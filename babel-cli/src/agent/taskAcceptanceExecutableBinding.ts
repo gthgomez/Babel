@@ -951,6 +951,7 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
       // A matching example cannot establish the surrounding requirement.
       if (input.meaning.interpretation_version >= 5 && (
         isQuantifiedArithmeticBehavior(criterion.description) ||
+        /\b(?:sum|difference|product|quotient)\s+of\s+(?:its|the)\s+(?:two\s+)?(?:signed\s+)?(?:numbers|integers|operands|inputs)\b/i.test(criterion.description) ||
         /\b(?:for example|e\.g\.|such as)(?=[\s,:])/i.test(criterion.description)
       )) return criterion
       const matches = relevantTrustedCommands({

@@ -61,6 +61,30 @@ test('OpenCode setup accepts its display name and keeps the existing subscriptio
   assert.equal(fetch.mock.callCount(), 0)
 })
 
+test('switching accounts keeps the outgoing active model and other remembered models', async t => {
+  const { runProviderSetup } = await import('./providerSetup.js')
+  const { readUserSettings, updateUserSettings } = await import('../config/userSettings.js')
+  const directory = mkdtempSync(join(tmpdir(), 'babel-setup-remembered-models-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const env = { BABEL_CONFIG_DIR: directory, BABEL_STATE_DIR: directory, OPENROUTER_API_KEY: 'fixture-only' }
+  const accounts = ['personal', 'office', 'third'].map(id => [id, { id, provider: 'openrouter' as const }] as const)
+  updateUserSettings({
+    connections: Object.fromEntries(accounts),
+    defaults: {
+      connection: 'personal', model: 'vendor/Personal-Exact',
+      modelsByConnection: { personal: 'vendor/Personal-Stale', third: 'vendor/Third-Remembered' },
+    },
+  }, { env })
+  assert.equal(readUserSettings({ env }).defaults?.modelsByConnection?.personal, 'vendor/Personal-Stale')
+  const answers = ['openrouter', 'office', 'vendor/Office-Exact', '', '', '5', 'yes']
+  await runProviderSetup({ env, projectRoot: directory, interactive: true,
+    question: async () => answers.shift()!, write: () => {} })
+
+  assert.deepEqual(readUserSettings({ env }).defaults?.modelsByConnection, {
+    personal: 'vendor/Personal-Exact', office: 'vendor/Office-Exact', third: 'vendor/Third-Remembered',
+  })
+})
+
 test('setup saves explicit provider model and budget without persisting a key', async () => {
   const { runProviderSetup } = await import('./providerSetup.js')
   const { readUserSettings } = await import('../config/userSettings.js')
