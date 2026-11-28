@@ -57,7 +57,7 @@ Do not copy those examples from older pages until `babel-harness --help` on your
 
 ## Connect a provider with your own API key
 
-In a current build, run `babel-harness setup`. Choose a provider, select or enter an exact model ID, and review your per-task budget. Confirm the selection and paste your API key into the masked prompt. Setup saves your key in your private Babel CLI profile and sends no model requests. Get your key from the provider's own account page. Babel uses the key directly without a provider sign-in flow.
+In a current build, run `babel-harness setup`. Choose a provider, select or enter an exact model ID, and review your per-task budget. Confirm the selection and paste your API key into the masked prompt. Setup saves your key in a local `.env` file in your private Babel CLI profile and sends no model requests. Get your key from the provider's own account page. Babel uses the key directly without a provider sign-in flow.
 
 | Provider to select | CLI provider ID | Private environment variable | Which account pays |
 | --- | --- | --- | --- |
@@ -65,7 +65,7 @@ In a current build, run `babel-harness setup`. Choose a provider, select or ente
 | Command Code | `command-code` | `COMMAND_CODE_API_KEY` | Eligible Command Code plans can cover API usage. The Command Code Go plan's included usage does not cover the Provider API. Go accounts use API credits. [Command Code Studio](https://commandcode.ai/studio) · [Provider API billing](https://commandcode.ai/docs/provider) |
 | OpenCode Go | `opencode-go` | `BABEL_OPENCODE_GO_API_KEY` | Usage draws on the Go subscription for the workspace that issued the key. Turn off Extra Usage in that workspace if you want to stay within the included allowance. [OpenCode Console](https://opencode.ai/console) · [OpenCode Go API and limits](https://opencode.ai/docs/console/go/) |
 
-Use **OpenCode Go** for the Go API key. The `opencode` provider refers to the installed OpenCode CLI. To add or replace a default CLI key without changing your model, connection, or budget, run `babel-harness provider key openrouter`, `babel-harness provider key command-code`, or `babel-harness provider key opencode-go`. Paste the key only at the masked prompt. A shell or opted-in project value for the same variable still takes precedence on the next launch. If your saved connection references a custom key variable, use that variable through your existing credential setup.
+Choose **OpenCode Go** (`opencode-go`) when you have a Go subscription key. To add or replace a default CLI key without changing your model, connection, or budget, run `babel-harness provider key openrouter`, `babel-harness provider key command-code`, or `babel-harness provider key opencode-go`. Paste the key only at the masked prompt. A shell or opted-in project value for the same variable still takes precedence on the next launch. If your saved connection references a custom key variable, use that variable through your existing credential setup.
 
 In Babel Desktop, open **Providers and Models**, choose the provider, enter the key, pick the private profile under **Credential storage**, and choose **Add a new key** or **Replace the saved key** before selecting **Save provider**. Keep key values out of project files, chat, and shared notes. A saved key confirms local configuration. Provider access and model availability are established when the provider accepts a request.
 

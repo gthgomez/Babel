@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline/promises';
 import { stdin as input, stderr as output } from 'node:process';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util'
@@ -102,17 +102,20 @@ export async function readMaskedLine(
 
 function updateCredentialText(existing: string, name: string, key: string, replace: boolean): string {
   const before = parseDotenv(existing)
+  if (process.platform === 'win32' && Object.keys(before).some(other => other !== name && other.toUpperCase() === name)) {
+    throw new Error(`Use only the canonical credential variable name ${name} in the private Babel profile.`)
+  }
   const assignment = new RegExp(`^[ \\t]*(?:export[ \\t]+)?${name}[ \\t]*(?:=|:[ \\t]+)[^\\r\\n]*`, 'gm')
   const prefix = existing.startsWith('\uFEFF') ? '\uFEFF' : ''
   const body = existing.slice(prefix.length)
   const matches = [...body.matchAll(assignment)]
   const stored = Object.hasOwn(before, name)
-  if (stored && !replace) {
-    if (before[name] === key) return existing
-    throw new Error('A key already exists in your private Babel profile. Use provider key to replace it.')
-  }
   if (matches.length !== (stored ? 1 : 0)) {
     throw new Error('The private profile contains an ambiguous credential assignment.')
+  }
+  if (before[name]?.trim() && !replace) {
+    if (before[name] === key) return existing
+    throw new Error('A key already exists in your private Babel profile. Use provider key to replace it.')
   }
   const newline = existing.includes('\r\n') ? '\r\n' : '\n'
   const separator = body && !/[\r\n]$/.test(body) ? newline : ''
@@ -147,8 +150,19 @@ function readPrivateCredentialFile(envFile: string): string {
         open.size !== info.size || open.mode !== info.mode || open.uid !== info.uid) {
       throw new Error('Credential file changed while opening it. Run credential setup again.')
     }
+    const bytes = Buffer.alloc(open.size)
+    let offset = 0
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, offset)
+      if (count === 0) break
+      offset += count
+    }
+    const after = fstatSync(fd)
+    if (offset !== bytes.length || after.size !== open.size || after.mtimeMs !== open.mtimeMs || after.ctimeMs !== open.ctimeMs) {
+      throw new Error('Credential file changed while reading it. Run credential setup again.')
+    }
     // Preserve all original UTF-8 bytes, including a UTF-8 BOM if present.
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(fd))
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } finally {
     closeSync(fd)
   }
@@ -156,12 +170,17 @@ function readPrivateCredentialFile(envFile: string): string {
 
 async function saveCredential(envFile: string, name: string, key: string, replace: boolean): Promise<void> {
   const { acquireProfileWriteLease } = await import('./profileWriteLease.js')
-  mkdirSync(dirname(envFile), { recursive: true, mode: 0o700 })
+  const directory = dirname(envFile)
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const physicalDirectory = realpathSync.native(directory)
+  const sameDirectory = process.platform === 'win32' ? physicalDirectory.toLowerCase() === directory.toLowerCase() : physicalDirectory === directory
+  if (!sameDirectory) throw new Error('The private Babel profile must use a directory path without symbolic links.')
   const release = acquireProfileWriteLease(envFile)
   try {
     const existing = readPrivateCredentialFile(envFile)
     const next = updateCredentialText(existing, name, key, replace)
     if (next === existing) return
+    if (Buffer.byteLength(next) > 256 * 1024) throw new Error('Private credential file would exceed its size limit.')
     const temp = `${envFile}.${randomUUID()}.tmp`
     const fd = openSync(temp, 'wx', 0o600)
     try {
@@ -169,6 +188,9 @@ async function saveCredential(envFile: string, name: string, key: string, replac
         writeFileSync(fd, next)
       } finally {
         closeSync(fd)
+      }
+      if (readPrivateCredentialFile(envFile) !== existing) {
+        throw new Error('Credential file changed before saving. Run credential setup again.')
       }
       renameSync(temp, envFile)
     } catch (error) {
