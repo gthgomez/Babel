@@ -1,8 +1,32 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { getSafeEnv } from '../utils/safeEnv.js'
+
+test('a second named account preserves the first account credential and saves only a reference', async t => {
+  const { runProviderSetup } = await import('./providerSetup.js')
+  const { readUserSettings, updateUserSettings } = await import('../config/userSettings.js')
+  const dir = mkdtempSync(join(tmpdir(), 'babel-setup-accounts-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const digest = createHash('sha256').update(`openrouter\0office`).digest('hex').slice(0, 32).toUpperCase()
+  const ref = `BABEL_ACCOUNT_${digest}_API_KEY`
+  const env = { BABEL_STATE_DIR: dir, BABEL_CONFIG_DIR: dir, OPENROUTER_API_KEY: 'first-fixture', [ref]: 'second-fixture' }
+  updateUserSettings({ connections: { personal: { id: 'personal', provider: 'openrouter', model: 'vendor/first' } },
+    defaults: { connection: 'personal', budgetUsd: 2 } }, { env })
+  const answers = ['openrouter', 'office', 'vendor/second', '', '', '', 'yes']
+  const result = await runProviderSetup({ env, projectRoot: dir, interactive: true,
+    question: async () => answers.shift() ?? '', write: () => {} })
+  const settings = readUserSettings({ env })
+  assert.equal(result.state, 'configured_unverified')
+  assert.equal(settings.connections['office']?.apiKeyEnvVar, ref)
+  assert.equal(settings.connections['personal']?.apiKeyEnvVar, undefined)
+  assert.equal(env.OPENROUTER_API_KEY, 'first-fixture')
+  assert.equal(getSafeEnv(env)[ref], undefined)
+  assert.equal(JSON.stringify(settings).includes('second-fixture'), false)
+})
 
 test('noninteractive setup prints the private file and a placeholder example', async t => {
   const { runProviderSetup } = await import('./providerSetup.js')

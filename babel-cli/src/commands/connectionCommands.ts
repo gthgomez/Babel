@@ -1,7 +1,7 @@
 /** One command grammar for CLI and slash connection/model/settings operations. */
 import { Command, CommanderError } from 'commander'
 import { resolveEffectiveSettings } from '../config/userSettings.js'
-import { connectProvider, connectionStatus, listConnectionModels, listConnections, resolveConnectionReference, resolveScopedModelReference, savePreferences, selectConnection, selectModel, type SaveScope, type SelectionSession } from '../services/connectionSettings.js'
+import { checkSelectedConnection, connectProvider, connectionStatus, listConnectionModels, listConnections, resolveConnectionReference, resolveScopedModelReference, savePreferences, selectConnection, selectModel, type SaveScope, type SelectionSession } from '../services/connectionSettings.js'
 import { inspectDefaults } from '../services/defaultsInspection.js'
 import { connectionModelSelector } from '../config/connectionModelPolicy.js'
 import type { ReplContext } from '../interactive/context.js'
@@ -35,6 +35,8 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
   const provider = program.command('provider').description('Manage provider connections and credential references')
   provider.command('list').description('List providers, capabilities and configured connections').option('--json').action(() => emit(listConnections()))
   provider.command('status').description('Show exact selection and local prerequisites; no network request').option('--json').action(() => emit(connectionStatus(host.session, host.projectRoot)))
+  provider.command('check').description('Request account or public catalog metadata for the selected connection').option('--json')
+    .action(async () => emit(await checkSelectedConnection(host.session, host.projectRoot)))
   if (!host.interactive) {
     provider.command('key <provider>').description('Add or replace a provider’s default key in your private CLI profile using masked entry')
       .action(async (id: string) => {
@@ -117,7 +119,7 @@ export async function handleConnectionCommand(ctx: ReplContext, name: 'provider'
   const parts = ctx.state.model?.startsWith('connection/') ? ctx.state.model.split('/') : []
   let session: SelectionSession = ctx.state.modelSource && ctx.state.modelSource !== 'session' ? {} : { ...(ctx.state.connectionId ? { connection: ctx.state.connectionId } : {}), ...(parts.length > 2 ? { model: parts.slice(2).join('/') } : {}), ...(ctx.state.modelsByConnection ? { modelsByConnection: ctx.state.modelsByConnection } : {}) }
   try {
-    if (name === 'provider' && args.length === 1 && !['list', 'status', 'use', 'connect'].includes(args[0]!)) {
+    if (name === 'provider' && args.length === 1 && !['list', 'status', 'check', 'use', 'connect'].includes(args[0]!)) {
       args = ['use', resolveConnectionReference(args[0]!)]
     } else if (name === 'model' && args.length === 1 && !['list', 'show', 'use'].includes(args[0]!)) {
       let reference = args[0]!

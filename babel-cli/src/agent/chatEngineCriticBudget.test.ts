@@ -3,6 +3,9 @@
  * so harness rollups never report criticVerdict=null after a complete.
  */
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
 
 import {
@@ -242,6 +245,39 @@ describe('computePostWriteRepairWallMs', () => {
 });
 
 describe('runAsymmetricDiffCritic early paths (C1)', () => {
+  test('preauthorizes both the initial critic and its escalation before invoking a runner', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'babel-critic-budget-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const flags = ['BABEL_DIFF_CRITIC', 'BABEL_DIFF_CRITIC_SWE_TIER'];
+    const previous = flags.map(flag => process.env[flag]);
+    t.after(() => flags.forEach((flag, index) => restoreEnv(flag, previous[index])));
+    flags.forEach(flag => { process.env[flag] = '1'; });
+
+    for (const admittedCalls of [0, 1]) {
+      let dispatches = 0;
+      let admissions = 0;
+      const runner = { executeRaw: async () => {
+        dispatches++;
+        return JSON.stringify({ verdict: 'pass', confidence: 0.95, reasons: ['fixture'] });
+      } } as unknown as CriticRunner;
+      const state = baseState({
+        projectRoot: root,
+        task: 'Update the text.',
+        toolCallLog: [{ tool: 'str_replace', target: 'text.txt', effect_status: 'confirmed_change' }],
+        primaryModel: 'fixture/model',
+        pinSelectedModel: true,
+        lastVerifierReceipt: { command: 'fixture', exit_code: 0, summary: 'passed' },
+        resolveDeliberationRunner: () => runner,
+        assertDispatchAllowed: candidate => {
+          assert.equal(candidate, runner);
+          if (++admissions > admittedCalls) throw new Error('Registered task cap denied the critic dispatch');
+        },
+      });
+      await runAsymmetricDiffCritic(state, 'Done.', 'execute');
+      assert.equal(dispatches, admittedCalls);
+      assert.ok(admissions > admittedCalls);
+    }
+  });
   test('confirmed mutation paths count as writes', () => {
     assert.equal(
       hasAnyWrites([

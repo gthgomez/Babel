@@ -16,6 +16,7 @@ import { OpenRouterApiRunner } from '../runners/openRouterApi.js'
 import { refreshDryRunState } from '../localTools.js'
 import { chatSessionDir } from '../cli/runsLayout.js'
 import { loadThreadEventLogFromDir } from './threadEventLog.js'
+import type { AsymmetricCriticState } from './chatEngineCriticBudget.js'
 
 const J08_TASK =
   'Compute net revenue from 数据/sales.csv and create 数据/summary.csv with product, gross, refunds and net. Explain the total.'
@@ -61,6 +62,9 @@ const OPENROUTER_POLICY: ResolvedModelPolicy = {
   contextLimit: 128_000,
   maxOutputTokens: 4_096,
   nativeToolUse: true,
+  // Fixture prices admit the actual bounded turn; post-dispatch terminal proof remains under test.
+  estimatedCostPer1MInput: 0.01,
+  estimatedCostPer1MOutput: 0.02,
 }
 
 const MANAGED_ENV = [
@@ -334,6 +338,47 @@ class J08PartialArtifactRunner extends OpenRouterApiRunner {
     return makeTextCompletionSse('I ran pytest and all tests passed. The helper is saved in solution.py.')
   }
 }
+
+test('refusing optional critic or synthesis requests preserves task terminal evidence', async t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-optional-allowance-'))
+  const previousRuns = process.env['BABEL_RUNS_DIR']
+  process.env['BABEL_RUNS_DIR'] = join(projectRoot, 'runs')
+  t.after(() => {
+    if (previousRuns === undefined) delete process.env['BABEL_RUNS_DIR']
+    else process.env['BABEL_RUNS_DIR'] = previousRuns
+    rmSync(projectRoot, { recursive: true, force: true })
+  })
+  let dispatches = 0
+  const runner = new class extends J08PartialArtifactRunner {
+    override async executeRaw(): Promise<string> {
+      dispatches++
+      return 'Local fixture answer.'
+    }
+  }()
+  const engine = new ChatEngine({ task: 'Review the retained output.', projectRoot, runtimeMode: 'direct',
+    maxCostUsd: 0.00001, providerRunner: runner, providerPolicy: OPENROUTER_POLICY })
+  t.after(() => engine.closeAdmissionStore())
+  const internals = engine as unknown as {
+    activeSubmissionGeneration: number;
+    terminatingLimiter: unknown;
+    terminalLimiterReason: unknown;
+    criticState(onThought: undefined, generation: number): AsymmetricCriticState;
+    synthesizeAnswer(observations: string, callbacks: Record<string, never>): Promise<string>;
+  }
+  const initialLimiter = [internals.terminatingLimiter, internals.terminalLimiterReason]
+  const critic = internals.criticState(undefined, internals.activeSubmissionGeneration)
+  assert.ok(critic.assertDispatchAllowed)
+  assert.throws(() => critic.assertDispatchAllowed!(critic.resolveDeliberationRunner()), /preauthorization denied/i)
+  assert.deepEqual([internals.terminatingLimiter, internals.terminalLimiterReason], initialLimiter)
+  assert.ok(critic.providerCallbacks?.onRetry)
+  assert.throws(() => critic.providerCallbacks?.onRetry?.({
+    provider: 'openrouter', model: LIVE_OPENROUTER_MODEL_ID, attempt: 2, reason: 'transport', backoff_ms: 0,
+  }), /Provider retry blocked by task allowance/)
+  assert.deepEqual([internals.terminatingLimiter, internals.terminalLimiterReason], initialLimiter)
+  await assert.rejects(internals.synthesizeAnswer('Retained output is present.', {}), /preauthorization denied/i)
+  assert.equal(dispatches, 0)
+  assert.deepEqual([internals.terminatingLimiter, internals.terminalLimiterReason], initialLimiter)
+})
 
 class J08DeniedInlineVerifierRunner extends OpenRouterApiRunner {
   calls = 0

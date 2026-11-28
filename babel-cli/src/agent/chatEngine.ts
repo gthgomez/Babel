@@ -148,6 +148,7 @@ import {
   type ChatEngineLimits,
   type ChatRunLimiter,
 } from "../config/chatEngineLimits.js";
+import { isProviderLocal } from "../config/offlineMode.js";
 import {
   classifyFailureText,
   projectChatTerminal,
@@ -1247,6 +1248,7 @@ export class ChatEngine {
           }
         : {}),
       resolveDeliberationRunner: () => this.resolveDeliberationRunner(),
+      assertDispatchAllowed: (runner) => this.assertAuxiliaryDispatchAllowed(runner, ownerGeneration),
       providerCallbacks: this.providerRetryCallbacks({
         deliveryMode: "text",
         conversationState: conversation,
@@ -1601,27 +1603,26 @@ export class ChatEngine {
 
   /**
    * Conservative one-request estimate for finite-cap preauthorization.
-   * Uses the last observed charge (same request shape) or policy pricing plus
-   * the effective output reserve. Unknown pricing stays unknown; Babel then
-   * keeps its existing incomplete-accounting refusal instead of inventing zero.
+   * A named route uses its declared context bound and wire output reserve.
+   * A previous charge can raise an estimate that uses the exact route's prices.
    */
   private estimateNextRequestCostUsd(maxCostUsd: number): number | undefined {
     if (!Number.isFinite(maxCostUsd)) return undefined;
     const metadata = this.deliberationRunner?.getLastInvocationMetadata?.() ?? null;
     const lastCharge = metadata?.estimated_cost_usd;
-    if (typeof lastCharge === 'number' && Number.isFinite(lastCharge) && lastCharge > 0) return lastCharge;
     const policy = this.modelPolicy;
-    if (!policy || policy.estimatedCostPer1MInput === undefined || policy.estimatedCostPer1MOutput === undefined) return undefined;
-    const outputReserve = Math.min(
-      this.limits.maxTokensPerRound,
-      policy.requestedOutputTokens ?? policy.maxOutputTokens ?? 8_000,
-    );
-    return estimateRequestCostUsd({
-      inputTokens: metadata?.prompt_tokens ?? policy.approximateInputTokens,
+    if (!policy || (policy.connectionId && !policy.contextWindow)) return undefined;
+    const contextBound = policy.connectionId ? policy.contextWindow : undefined;
+    const outputReserve = this.deliberationRunner?.getNativeRequestReservedCompletionTokens?.() ?? contextBound ??
+      Math.min(this.limits.maxTokensPerRound, policy.requestedOutputTokens ?? policy.maxOutputTokens ?? 8_000);
+    const estimate = estimateRequestCostUsd({
+      inputTokens: contextBound ?? metadata?.prompt_tokens ?? policy.approximateInputTokens,
       outputTokens: outputReserve,
       inputCostPer1M: policy.estimatedCostPer1MInput,
       outputCostPer1M: policy.estimatedCostPer1MOutput,
     });
+    return estimate !== undefined && typeof lastCharge === 'number' && Number.isFinite(lastCharge)
+      ? Math.max(estimate, lastCharge) : estimate;
   }
 
   private checkBudgets(skipTurnLimit = false): {
@@ -1629,11 +1630,22 @@ export class ChatEngine {
     reason?: string;
     limiter?: ChatRunLimiter;
   } {
+    const result = this.evaluateBudgets(skipTurnLimit);
+    if (!result.ok) {
+      this.terminatingLimiter = result.limiter ?? 'cost';
+      this.terminalLimiterReason = result.reason ?? 'Budget limit exceeded.';
+    }
+    return result;
+  }
+
+  private evaluateBudgets(skipTurnLimit: boolean): {
+    ok: boolean;
+    reason?: string;
+    limiter?: ChatRunLimiter;
+  } {
     if (this.taskCostScopeUnavailable || !this.taskAllowance) {
       const reason =
         "COST_ACCOUNTING_INCOMPLETE: Cannot restore durable task cost scope for resumed run; refusing a fresh allowance.";
-      this.terminatingLimiter = "cost";
-      this.terminalLimiterReason = reason;
       return { ok: false, reason, limiter: "cost" };
     }
     if (
@@ -1643,8 +1655,6 @@ export class ChatEngine {
       const reason =
         `Task turn allowance exhausted (${this.taskAllowance.consumed.turns} of ` +
         `${this.taskAllowance.grant.turnCap}).`;
-      this.terminatingLimiter = "turns";
-      this.terminalLimiterReason = reason;
       return { ok: false, reason, limiter: "turns" };
     }
     const taskCost = this.currentTaskCostUsd();
@@ -1664,13 +1674,11 @@ export class ChatEngine {
     ) {
       const reason =
         "COST_ACCOUNTING_INCOMPLETE: Task cost is incomplete because a provider charge has unknown pricing or usage; refusing paid dispatch under a finite dollar cap.";
-      this.terminatingLimiter = "cost";
-      this.terminalLimiterReason = reason;
       return { ok: false, reason, limiter: "cost" };
     }
     const estimatedNext = this.estimateNextRequestCostUsd(maxCostUsd);
     const maxWallMs = this.effectiveWallCapMs();
-    const result = checkCostWallBudgets({
+    return checkCostWallBudgets({
       totalCostUsd: taskCost,
       maxCostUsd,
       sessionStartTime: Date.now() - taskWallMs,
@@ -1681,13 +1689,27 @@ export class ChatEngine {
         this.limits.wallBudget?.requestedMs ?? this.limits.maxWallMs,
       postWriteRepairWallCapMs: this.postWriteRepairWallCapMs,
       criticRepairCostCapUsd: this.criticRepairCostCapUsd,
-      ...(estimatedNext !== undefined ? { estimatedNextRequestCostUsd: estimatedNext } : {}),
+      ...(this.modelPolicy && !isOfflineChatMode() && !isProviderLocal(this.modelPolicy.provider, this.modelPolicy.baseUrl)
+        ? { estimatedNextRequestCostUsd: estimatedNext ?? null } : {}),
     });
-    if (!result.ok) {
-      this.terminatingLimiter = result.limiter ?? "cost";
-      this.terminalLimiterReason = result.reason ?? "Budget limit exceeded.";
+  }
+
+  private hasFiniteOnlineAllowance(): boolean {
+    return !isOfflineChatMode() && this.taskAllowance !== null &&
+      Number.isFinite(allowanceCostCapUsd(this.taskAllowance.grant.costCap));
+  }
+
+  private assertAuxiliaryDispatchAllowed(runner: CriticRunner, ownerGeneration: number): void {
+    if (!this.isSubmissionCurrent(ownerGeneration)) throw new Error('Auxiliary request owner was superseded before dispatch.');
+    if (!this.taskAllowance || this.taskCostScopeUnavailable) {
+      throw new Error('COST_ACCOUNTING_INCOMPLETE: The task allowance for the auxiliary request is unavailable.');
     }
-    return result;
+    if (!this.hasFiniteOnlineAllowance()) return;
+    if (!this.modelPolicy || runner !== this.resolveDeliberationRunner()) {
+      throw new Error('COST_ACCOUNTING_INCOMPLETE: Cannot preauthorize a different auxiliary route under a finite cap.');
+    }
+    const budget = this.evaluateBudgets(true);
+    if (!budget.ok) throw new Error(budget.reason ?? 'Auxiliary request denied by its task allowance.');
   }
 
   /**
@@ -4098,12 +4120,14 @@ export class ChatEngine {
       task: currentRequest,
       toolObservations,
     });
-    this.synthesisRunner = this.options.providerRunner ?? resolveChatSynthesisRunner(
+    const admittedRunner = this.hasFiniteOnlineAllowance() ? this.resolveDeliberationRunner() : this.options.providerRunner;
+    this.synthesisRunner = admittedRunner ?? resolveChatSynthesisRunner(
       this.synthesisRunner,
       this.modelPolicy,
       this.modelPolicy?.provider === "opencode-go" && !this.options.providerRunner
         ? this.taskAllowanceOwner.resolveGoRunnerOptions() : undefined,
     );
+    this.assertAuxiliaryDispatchAllowed(this.synthesisRunner, ownerGeneration);
     const usageScope = this.captureProviderUsageScope(ownerGeneration);
     const answer = await synthesizeChatAnswer(
       this.synthesisRunner,
@@ -4274,7 +4298,7 @@ export class ChatEngine {
    * and the Promise.race rejects with a descriptive error.
    */
   /** Persist provider retry facts without exposing provider payloads in durable state. */
-  private providerAccountingHost(): ChatProviderRetryHost {
+  private providerAccountingHost(recordBudgetDenial = true): ChatProviderRetryHost {
     const engine = this;
     return {
       recordProviderPhase: (phase) => engine.currentTurnTelemetry?.markProviderPhase(phase),
@@ -4339,7 +4363,9 @@ export class ChatEngine {
       get campaignDispatchGate() {
         return engine.options.campaignDispatchGate ?? null;
       },
-      checkBudgets: (skipTurnLimit) => engine.checkBudgets(skipTurnLimit),
+      checkBudgets: (skipTurnLimit) => recordBudgetDenial
+        ? engine.checkBudgets(skipTurnLimit)
+        : engine.evaluateBudgets(skipTurnLimit ?? false),
       persistOwnerCharges: (ownerId, runDir) =>
         engine.persistOwnerCharges(ownerId, runDir),
       persistTaskCostBaseline: () => engine.persistTaskCostBaseline(),
@@ -4366,7 +4392,8 @@ export class ChatEngine {
       usageScope?: ChatUsageScope;
     } = {},
   ): RunnerCallbacks {
-    return buildProviderRetryCallbacks(this.providerAccountingHost(), context);
+    const optionalRequest = context.executionStage === 'critic' || context.executionStage === 'synthesis';
+    return buildProviderRetryCallbacks(this.providerAccountingHost(!optionalRequest), context);
   }
   private async executeWithTimeout(
     runner: ChatProviderRunner,
