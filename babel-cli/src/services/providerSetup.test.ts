@@ -28,18 +28,37 @@ test('noninteractive fresh setup provides guidance without inference or selectin
   assert.equal(result.connection, null)
 })
 
-test('guided coding setup explains unqualified providers before saving a connection', async () => {
+test('guided coding setup explains unqualified providers before saving a connection', async t => {
   const { runProviderSetup } = await import('./providerSetup.js')
   const { readUserSettings } = await import('../config/userSettings.js')
-  for (const provider of ['groq', 'opencode']) {
-    const env = { BABEL_STATE_DIR: mkdtempSync(join(tmpdir(), 'babel-setup-unqualified-')) }
-    let questions = 0; let output = ''
-    await assert.rejects(runProviderSetup({ env, interactive: true,
-      question: async () => { questions++; return provider }, write: text => { output += text } }), /UNSUPPORTED_OPERATION/)
-    assert.equal(questions, 1)
-    assert.match(output, /not yet qualified for coding/)
-    assert.deepEqual(readUserSettings({ env }).connections, {})
-  }
+  const directory = mkdtempSync(join(tmpdir(), 'babel-setup-unqualified-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const env = { BABEL_STATE_DIR: directory }
+  let questions = 0; let output = ''
+  await assert.rejects(runProviderSetup({ env, projectRoot: directory, interactive: true,
+    question: async () => { questions++; return 'groq' }, write: text => { output += text } }), /UNSUPPORTED_OPERATION/)
+  assert.equal(questions, 1)
+  assert.match(output, /not yet qualified for coding/)
+  assert.deepEqual(readUserSettings({ env }).connections, {})
+})
+
+test('OpenCode setup accepts its display name and keeps the existing subscription route', async t => {
+  const { runProviderSetup } = await import('./providerSetup.js')
+  const { readUserSettings } = await import('../config/userSettings.js')
+  const directory = mkdtempSync(join(tmpdir(), 'babel-setup-opencode-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const env = { BABEL_CONFIG_DIR: directory, BABEL_STATE_DIR: directory, BABEL_OPENCODE_GO_API_KEY: 'fixture-only' }
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
+  const answers = ['OpenCode', 'subscription', 'glm-5.3-flash', '', '', '5', 'yes']
+  let output = ''
+  const result = await runProviderSetup({ env, projectRoot: directory, interactive: true,
+    question: async () => answers.shift()!, write: text => { output += text } })
+
+  assert.match(output, /3\. OpenCode\n/)
+  assert.equal(result.state, 'configured_unverified')
+  assert.equal(result.provider, 'opencode-go')
+  assert.equal(readUserSettings({ env }).connections.subscription?.provider, 'opencode-go')
+  assert.equal(fetch.mock.callCount(), 0)
 })
 
 test('setup saves explicit provider model and budget without persisting a key', async () => {
@@ -113,7 +132,7 @@ test('the bundled model chooser searches its selected provider and persists the 
   const result = await runProviderSetup({ env, interactive: true, question: async () => answers.shift()!, write: text => { output += text } })
 
   assert.equal(answers.length, 0)
-  assert.match(output, /1\. OpenRouter\n2\. Command Code\n3\. OpenCode Go/)
+  assert.match(output, /1\. OpenRouter\n2\. Command Code\n3\. OpenCode\n/)
   assert.match(output, /#1\. deepseek\/deepseek-v4\.1-flash-1017/)
   assert.equal(result.connection, 'personal')
   assert.equal(getSetupStatus(env).model, 'deepseek/deepseek-v4.1-flash-1017')

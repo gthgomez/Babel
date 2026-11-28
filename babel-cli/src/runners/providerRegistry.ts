@@ -196,6 +196,12 @@ export function isProviderId(value: string): value is ProviderId {
   return (PROVIDER_IDS as readonly string[]).includes(value)
 }
 
+/** Resolve setup input to the subscription route while preserving stored provider IDs. */
+export function resolveProviderSetupId(value: string): ProviderId | undefined {
+  if (value.toLowerCase() === 'opencode') return 'opencode-go'
+  return isProviderId(value) ? value : undefined
+}
+
 /** Resolve immutable runtime metadata for a provider. */
 export function getProviderSpec(provider: ProviderId): ProviderSpec {
   return PROVIDER_SPECS[provider]

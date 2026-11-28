@@ -9,7 +9,7 @@ import { assertInteractiveRunAvailable } from '../interactive/context.js'
 import { CommandPalette } from '../ui/palette.js'
 import { withExclusiveStdin } from '../ui/inputCoordinator.js'
 import { promptForProviderCredential } from '../config/interactiveCredential.js'
-import { getProviderSpec, isProviderId } from '../runners/providerRegistry.js'
+import { getProviderSpec, resolveProviderSetupId } from '../runners/providerRegistry.js'
 
 interface CommandHost {
   session?: SelectionSession
@@ -38,13 +38,14 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
   if (!host.interactive) {
     provider.command('key <provider>').description('Add or replace a provider’s default key in your private CLI profile using masked entry')
       .action(async (id: string) => {
-        if (!isProviderId(id)) throw new Error('Choose an exact provider ID from provider list.')
-        const spec = getProviderSpec(id)
+        const providerId = resolveProviderSetupId(id)
+        if (!providerId) throw new Error('Choose an exact provider ID from provider list.')
+        const spec = getProviderSpec(providerId)
         if (spec.authorityConformance !== 'certified' || !spec.requiresCredential || !spec.credentialEnvVar) {
           throw new Error('Choose a certified provider with a default API key from provider list.')
         }
         const variable = spec.credentialEnvVar
-        process.stderr.write(`Add or replace ${variable} for ${spec.id} in your private CLI profile. No request is sent.\n`)
+        process.stderr.write(`Add or replace ${variable} for ${providerId === 'opencode-go' ? 'OpenCode' : providerId} in your private CLI profile. No request is sent.\n`)
         if (!await promptForProviderCredential(variable, process.env, { replace: true })) {
           throw new Error('Open a standalone interactive CLI terminal to enter your key.')
         }
