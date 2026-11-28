@@ -29,7 +29,6 @@ function Get-AgentJobAttemptSnapshot {
     [Parameter(Mandatory = $true)][scriptblock]$ReadJson,
     [Parameter(Mandatory = $true)][DateTimeOffset]$Deadline,
     [Parameter(Mandatory = $true)][ref]$ApiCalls,
-    [Parameter(Mandatory = $true)][hashtable]$JobMetadataCache,
     [Parameter(Mandatory = $true)][int]$MaxSnapshotRequests
   )
   $rows = @(); $expected = $null
@@ -72,6 +71,7 @@ function Get-AgentCISnapshot {
   param([string]$Repository, [string]$TargetSha, [scriptblock]$ReadJson, [DateTimeOffset]$Deadline = ([DateTimeOffset]::UtcNow.AddSeconds(120)), [int64[]]$AuthorityAppIds = @(15368), [hashtable]$JobMetadataCache = $null)
   $observations = @(); $workflows = @(); $cache = @{}; $apiCalls = 0
   $jobCache = if ($null -ne $JobMetadataCache) { $JobMetadataCache } else { @{} }
+  $activeJobCache = @{}
   # The recent 125-row PR snapshot needed 15 evidence reads (checks, workflows,
   # run metadata, and attempt jobs). 256 reads allow over 17x that complete
   # observed snapshot, including retries, while placing a deterministic bound
@@ -144,11 +144,15 @@ function Get-AgentCISnapshot {
           $matchedJobs = @()
           for ($attempt = 1; $attempt -le [int]$latestAttemptValue; $attempt++) {
             $jobKey = 'attempt-jobs:' + $Repository + ':' + $id + ':' + $TargetSha + ':' + $attempt
-            if ($jobCache.ContainsKey($jobKey)) {
-              $jobs = @($jobCache[$jobKey])
+            # An active attempt can add jobs between polls. Its job list is
+            # reusable only within this snapshot.
+            $attemptCache = if ($attempt -eq [int]$latestAttemptValue -and
+                [string](Get-CIProperty $run 'status') -cne 'completed') { $activeJobCache } else { $jobCache }
+            if ($attemptCache.ContainsKey($jobKey)) {
+              $jobs = @($attemptCache[$jobKey])
             } else {
-              $jobs = @(Get-AgentJobAttemptSnapshot -Repository $Repository -RunId $id -Attempt $attempt -TargetSha $TargetSha -ReadJson $ReadJson -Deadline $Deadline -ApiCalls ([ref]$apiCalls) -JobMetadataCache $jobCache -MaxSnapshotRequests $maxSnapshotRequests)
-              $jobCache[$jobKey] = @($jobs)
+              $jobs = @(Get-AgentJobAttemptSnapshot -Repository $Repository -RunId $id -Attempt $attempt -TargetSha $TargetSha -ReadJson $ReadJson -Deadline $Deadline -ApiCalls ([ref]$apiCalls) -MaxSnapshotRequests $maxSnapshotRequests)
+              $attemptCache[$jobKey] = @($jobs)
             }
             $matchedJobs += @($jobs | Where-Object { [string](Get-CIProperty $_ 'id') -ceq $jobId })
           }

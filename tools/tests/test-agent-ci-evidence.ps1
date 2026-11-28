@@ -88,9 +88,12 @@ $rerunRead = {
     $jobs = if ($attempt -eq 1) {
       @([pscustomobject]@{ id = 1; run_id = $rerunFixture.jobRun; run_attempt = 1; head_sha = $head; check_run_url = 'https://api.github.com/repos/test/repo/check-runs/140' })
     } elseif ($rerunFixture.includeAttemptTwoCheck) {
-      @([pscustomobject]@{ id = 2; run_id = $rerunFixture.jobRun; run_attempt = 2; head_sha = $head; check_run_url = 'https://api.github.com/repos/test/repo/check-runs/141' })
+      @(
+        [pscustomobject]@{ id = 3; run_id = $rerunFixture.jobRun; run_attempt = 2; head_sha = $head; check_run_url = 'https://api.github.com/repos/test/repo/check-runs/142' }
+        [pscustomobject]@{ id = 2; run_id = $rerunFixture.jobRun; run_attempt = 2; head_sha = $head; check_run_url = 'https://api.github.com/repos/test/repo/check-runs/141' }
+      )
     } else {
-      @([pscustomobject]@{ id = 2; run_id = $rerunFixture.jobRun; run_attempt = 2; head_sha = $head; check_run_url = 'https://api.github.com/repos/test/repo/check-runs/142' })
+      @([pscustomobject]@{ id = 3; run_id = $rerunFixture.jobRun; run_attempt = 2; head_sha = $head; check_run_url = 'https://api.github.com/repos/test/repo/check-runs/142' })
     }
     return [pscustomobject]@{ available = $true; value = [pscustomobject]@{ total_count = $jobs.Count; jobs = $jobs }; error = '' }
   }
@@ -125,6 +128,16 @@ foreach ($badShape in @('null_jobs','malformed_jobs','foreign_run_head')) {
   Assert-CI (-not $badShapeSnapshot.available) "$badShape attempt or run metadata must fail closed"
 }
 $rerunFixture.jobFault = ''
+$pollCache = @{}
+$rerunFixture.status = 'in_progress'
+$rerunFixture.includeAttemptTwoCheck = $false
+$beforeLateJob = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $rerunRead -JobMetadataCache $pollCache
+Assert-CI ($beforeLateJob.available -and -not (Get-AgentCIState -Snapshot $beforeLateJob -Policies $policy -TargetSha $head).ready) 'A running attempt without its required job remains pending'
+$rerunFixture.status = 'completed'
+$rerunFixture.includeAttemptTwoCheck = $true
+$afterLateJob = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $rerunRead -JobMetadataCache $pollCache
+Assert-CI ($afterLateJob.available -and (Get-AgentCIState -Snapshot $afterLateJob -Policies $policy -TargetSha $head).ready) 'Later polls must see new jobs in the same attempt'
+
 $batchChecks = @(); $batchJobs = @{ 1 = @(); 2 = @() }; $batchJobCount = 105
 for ($attempt = 1; $attempt -le 2; $attempt++) {
   for ($index = 1; $index -le $batchJobCount; $index++) {
