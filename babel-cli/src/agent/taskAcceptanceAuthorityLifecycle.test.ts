@@ -17,7 +17,7 @@ import {
   resolveLiveSessionAuthority,
 } from './liveSessionBridge.js'
 import { buildTaskContractV1, freezeTaskContract } from './taskContract.js'
-import { inferTaskAcceptanceV1, inferTaskAcceptanceV2, requireAcceptanceMeaningVersion } from './taskAcceptanceMeaning.js'
+import { inferTaskAcceptanceForVersion, inferTaskAcceptanceV1, inferTaskAcceptanceV2, requireAcceptanceMeaningVersion } from './taskAcceptanceMeaning.js'
 import {
   createTaskAcceptanceRevision,
   validateTaskAcceptanceRevision,
@@ -46,7 +46,7 @@ const refreshContext = (runtime: ReturnType<typeof createParityRuntime>, root: s
   engineRunDir: root,
 })
 
-test('refresh retains frozen v1 acceptance while the builder alone would emit v4', () => {
+test('refresh retains frozen v1 acceptance while the builder alone would emit v5', () => {
   const root = mkdtempSync(join(tmpdir(), 'babel-acceptance-lifecycle-'))
   const task = 'Fix it'
   try {
@@ -59,8 +59,8 @@ test('refresh retains frozen v1 acceptance while the builder alone would emit v4
     const resolved = prepareEngineInstructionAuthority(refreshContext(runtime, root, task))
     assert.equal(
       requireAcceptanceMeaningVersion(resolved.taskContract.provenance.records, resolved.taskContract),
-      4,
-      'resolveLiveSessionAuthority is a fresh v4 builder; its contract is not adopted on refresh',
+      5,
+      'resolveLiveSessionAuthority is a fresh v5 builder; its contract is not adopted on refresh',
     )
 
     refreshEngineInstructionManifest(refreshContext(runtime, root, task))
@@ -145,4 +145,24 @@ test('forged v2 target provenance cannot pick its own validating interpreter for
   }))
   const errors = validateTaskAcceptanceRevision(previous, forged, descriptor)
   assert.ok(errors.includes('interpretation_version') || errors.includes('provenance'))
+})
+
+test('recorded arithmetic revisions retain their original labeled criteria', () => {
+  const task = 'Requirements:\n- Preserve the existing API.'
+  const goal = 'Goal: Repair math.js to calculate the sum of its two inputs.'
+  const addition = `Also require:\n- ${goal}\n- npm test must pass.`
+  const before = inferTaskAcceptanceForVersion(task, 5)
+  const previous = freezeTaskContract(buildTaskContractV1({
+    mode: 'chat', user_request: task, acceptance: before.criteria,
+    provenance: before.provenance, source: 'archived-arithmetic-revision-fixture',
+  }))
+  const revision = createTaskAcceptanceRevision(previous, {
+    userInput: addition,
+    inputDigest: sha256Canonical({ task: addition, requestedOperation: 'AUTO', requestedTaskIntent: null, requestedContinueTask: false }),
+    attemptId: randomUUID(),
+  })
+
+  assert.ok(revision)
+  assert.ok(revision.contract.acceptance_criteria.includes(goal))
+  assert.deepEqual(validateTaskAcceptanceRevision(previous, revision.contract, revision.descriptor), [])
 })
