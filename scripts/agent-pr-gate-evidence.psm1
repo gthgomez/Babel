@@ -142,8 +142,10 @@ function Get-AgentCISnapshot {
           if ($url -notmatch $jobPattern) { throw 'workflow_check_attempt_unavailable' }
           $jobId = $Matches.jobId
           $matchedJobs = @()
+          $attemptJobKeys = [Collections.Generic.List[string]]::new()
           for ($attempt = 1; $attempt -le [int]$latestAttemptValue; $attempt++) {
             $jobKey = 'attempt-jobs:' + $Repository + ':' + $id + ':' + $TargetSha + ':' + $attempt
+            $attemptJobKeys.Add($jobKey)
             # An active attempt can add jobs between polls. Its job list is
             # reusable only within this snapshot.
             $attemptCache = if ($attempt -eq [int]$latestAttemptValue -and
@@ -158,7 +160,11 @@ function Get-AgentCISnapshot {
           }
           $checkUrl = 'https://api.github.com/repos/' + $Repository + '/check-runs/' + [string](Get-CIProperty $check 'id')
           if ($matchedJobs.Count -ne 1 -or [string](Get-CIProperty $matchedJobs[0] 'run_id') -ne $id -or
-              [string](Get-CIProperty $matchedJobs[0] 'check_run_url') -cne $checkUrl) { throw 'workflow_check_attempt_unavailable' }
+              [string](Get-CIProperty $matchedJobs[0] 'check_run_url') -cne $checkUrl) {
+            # A completed run's checks and job list may become visible at different times.
+            foreach ($attemptJobKey in $attemptJobKeys) { $jobCache.Remove($attemptJobKey) }
+            throw 'workflow_check_attempt_unavailable'
+          }
           $jobAttempt = [string](Get-CIProperty $matchedJobs[0] 'run_attempt')
           $metadata['workflow_run_attempt'] = $jobAttempt
         }

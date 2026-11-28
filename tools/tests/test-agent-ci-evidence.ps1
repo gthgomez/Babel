@@ -87,7 +87,7 @@ $rerunRead = {
     if ($attempt -eq 2 -and $rerunFixture.jobFault -eq 'malformed_jobs') { return [pscustomobject]@{ available = $true; value = [pscustomobject]@{ total_count = 1; jobs = 'not-a-job-array' }; error = '' } }
     $jobs = if ($attempt -eq 1) {
       @([pscustomobject]@{ id = 1; run_id = $rerunFixture.jobRun; run_attempt = 1; head_sha = $head; check_run_url = 'https://api.github.com/repos/test/repo/check-runs/140' })
-    } elseif ($rerunFixture.includeAttemptTwoCheck) {
+    } elseif ($rerunFixture.includeAttemptTwoCheck -and $rerunFixture.jobFault -ne 'lagging_completed_jobs') {
       @(
         [pscustomobject]@{ id = 3; run_id = $rerunFixture.jobRun; run_attempt = 2; head_sha = $head; check_run_url = 'https://api.github.com/repos/test/repo/check-runs/142' }
         [pscustomobject]@{ id = 2; run_id = $rerunFixture.jobRun; run_attempt = 2; head_sha = $head; check_run_url = 'https://api.github.com/repos/test/repo/check-runs/141' }
@@ -137,6 +137,14 @@ $rerunFixture.status = 'completed'
 $rerunFixture.includeAttemptTwoCheck = $true
 $afterLateJob = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $rerunRead -JobMetadataCache $pollCache
 Assert-CI ($afterLateJob.available -and (Get-AgentCIState -Snapshot $afterLateJob -Policies $policy -TargetSha $head).ready) 'Later polls must see new jobs in the same attempt'
+
+$pollCache = @{}
+$rerunFixture.jobFault = 'lagging_completed_jobs'
+$laggingJobs = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $rerunRead -JobMetadataCache $pollCache
+Assert-CI (-not $laggingJobs.available -and $laggingJobs.error -eq 'workflow_check_attempt_unavailable') 'A completed attempt without a matching job must remain unavailable'
+$rerunFixture.jobFault = ''
+$caughtUpJobs = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $rerunRead -JobMetadataCache $pollCache
+Assert-CI ($caughtUpJobs.available -and (Get-AgentCIState -Snapshot $caughtUpJobs -Policies $policy -TargetSha $head).ready) 'Later polls must refresh completed jobs whose earlier binding failed'
 
 $batchChecks = @(); $batchJobs = @{ 1 = @(); 2 = @() }; $batchJobCount = 105
 for ($attempt = 1; $attempt -le 2; $attempt++) {
