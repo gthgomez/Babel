@@ -12,7 +12,9 @@ function Invoke-AgentSnapshotRead {
   if ([DateTimeOffset]::UtcNow -ge $Deadline) { throw 'github_snapshot_deadline_exceeded' }
   if ($ApiCalls.Value -ge $MaxRequests) { throw 'github_snapshot_request_limit' }
   $ApiCalls.Value++
-  return (& $ReadJson $Endpoint)
+  $result = & $ReadJson $Endpoint
+  if ([DateTimeOffset]::UtcNow -ge $Deadline) { throw 'github_snapshot_deadline_exceeded' }
+  return $result
 }
 
 function Get-CIProperty($Object, [string]$Name) {
@@ -72,6 +74,7 @@ function Get-AgentCISnapshot {
   $observations = @(); $workflows = @(); $cache = @{}; $apiCalls = 0
   $jobCache = if ($null -ne $JobMetadataCache) { $JobMetadataCache } else { @{} }
   $activeJobCache = @{}
+  $listedAttempts = @{}
   # The recent 125-row PR snapshot needed 15 evidence reads (checks, workflows,
   # run metadata, and attempt jobs). 256 reads allow over 17x that complete
   # observed snapshot, including retries, while placing a deterministic bound
@@ -106,10 +109,15 @@ function Get-AgentCISnapshot {
       foreach ($row in $rows) {
         $rowId = [string](Get-CIProperty $row 'id')
         if ($rowId -notmatch '^[1-9]\d*$' -or -not $seen.Add($rowId)) { throw 'github_snapshot_duplicate_or_invalid_observation' }
+        if ($kind -eq 'workflows') {
+          $listedAttempt = [string](Get-CIProperty $row 'run_attempt')
+          if ($listedAttempt -match '^[1-9]\d*$') { $listedAttempts[$rowId] = $listedAttempt }
+        }
       }
       if ($kind -eq 'checks') { $checks = @($rows) } else { $workflows = @($rows) }
     }
     foreach ($check in $checks) {
+      if ([DateTimeOffset]::UtcNow -ge $Deadline) { throw 'github_snapshot_deadline_exceeded' }
       $metadata = @{}
       $url = [string](Get-CIProperty $check 'details_url')
       $appId = [string](Get-CIProperty (Get-CIProperty $check 'app') 'id')
@@ -130,6 +138,11 @@ function Get-AgentCISnapshot {
         if ([string](Get-CIProperty $run 'id') -ne $id -or
             [string](Get-CIProperty $run 'head_sha') -cne $TargetSha -or
             $latestAttemptValue -notmatch '^[1-9]\d*$') { throw 'workflow_check_attempt_unavailable' }
+        # The list and detail reads can straddle the start of a rerun. A
+        # mixed snapshot must not certify a check from the older attempt.
+        if ($listedAttempts.ContainsKey($id) -and $listedAttempts[$id] -cne $latestAttemptValue) {
+          throw 'workflow_check_attempt_unavailable'
+        }
         foreach ($pair in @(@('event', 'event'), @('workflow_id', 'workflow_id'), @('workflow_name', 'name'),
           @('workflow_run_id', 'id'), @('workflow_run_attempt', 'run_attempt'), @('started_at', 'created_at'))) {
           $metadata[$pair[0]] = [string](Get-CIProperty $run $pair[1])
@@ -181,6 +194,7 @@ function Get-AgentCISnapshot {
       }
       $observations += ConvertTo-AgentCheckObservation -Raw $raw -WorkflowMetadata $metadata
     }
+    if ([DateTimeOffset]::UtcNow -ge $Deadline) { throw 'github_snapshot_deadline_exceeded' }
     return [pscustomobject]@{ available = $true; observations = @($observations); workflows = @($workflows); error = ''; apiCalls = $apiCalls }
   } catch {
     # No raw API error/body is retained: it may contain private diagnostics.

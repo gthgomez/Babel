@@ -67,7 +67,7 @@ $rerunAttemptTwo = $raw[139].PSObject.Copy()
 $rerunAttemptTwo.id = 141
 $rerunAttemptTwo.started_at = '2026-10-07T12:02:00Z'
 $rerunAttemptTwo.details_url = 'https://github.com/test/repo/actions/runs/8/job/2'
-$rerunFixture = @{ status = 'queued'; checkAttempt = 1; jobRun = 8; jobTimeouts = 0; jobReads = 0; jobReadsByAttempt = @{ 1 = 0; 2 = 0 }; includeAttemptTwoCheck = $false; jobFault = '' }
+$rerunFixture = @{ status = 'queued'; checkAttempt = 1; jobRun = 8; jobTimeouts = 0; jobReads = 0; jobReadsByAttempt = @{ 1 = 0; 2 = 0 }; includeAttemptTwoCheck = $false; jobFault = ''; listedAttempt = 2 }
 $rerun = [pscustomobject]@{ id = 8; workflow_id = 7; name = 'Public Release Gate'; event = 'pull_request';
   head_sha = $head; run_attempt = 2; created_at = '2026-10-07T12:00:00Z'; status = 'queued' }
 $rerunRead = {
@@ -76,7 +76,14 @@ $rerunRead = {
     $rows = if ($rerunFixture.includeAttemptTwoCheck) { @($rerunAttemptOne, $rerunAttemptTwo) } else { @($rerunAttemptOne) }
     return [pscustomobject]@{ available = $true; value = [pscustomobject]@{ total_count = $rows.Count; check_runs = $rows }; error = '' }
   }
-  if ($Endpoint -like '*/actions/runs`?*') { $rerun.status = $rerunFixture.status; return [pscustomobject]@{ available = $true; value = [pscustomobject]@{ total_count = 1; workflow_runs = @($rerun) }; error = '' } }
+  if ($Endpoint -like '*/actions/runs`?*') {
+    $rerun.status = $rerunFixture.status
+    $listedRun = $rerun.PSObject.Copy()
+    $listedRun.head_sha = $head
+    $listedRun.run_attempt = $rerunFixture.listedAttempt
+    if ($listedRun.run_attempt -lt $rerun.run_attempt) { $listedRun.status = 'completed' }
+    return [pscustomobject]@{ available = $true; value = [pscustomobject]@{ total_count = 1; workflow_runs = @($listedRun) }; error = '' }
+  }
   if ($Endpoint -like '*/actions/runs/8') { $rerun.head_sha = if ($rerunFixture.jobFault -eq 'foreign_run_head') { 'b' * 40 } else { $head }; return [pscustomobject]@{ available = $true; value = $rerun; error = '' } }
   if ($Endpoint -match '/actions/runs/8/attempts/(?<attempt>[12])/jobs\?per_page=100&page=1$') {
     $attempt = [int]$Matches.attempt
@@ -145,6 +152,27 @@ Assert-CI (-not $laggingJobs.available -and $laggingJobs.error -eq 'workflow_che
 $rerunFixture.jobFault = ''
 $caughtUpJobs = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $rerunRead -JobMetadataCache $pollCache
 Assert-CI ($caughtUpJobs.available -and (Get-AgentCIState -Snapshot $caughtUpJobs -Policies $policy -TargetSha $head).ready) 'Later polls must refresh completed jobs whose earlier binding failed'
+
+$rerunFixture.status = 'queued'
+$rerunFixture.includeAttemptTwoCheck = $false
+$rerunFixture.listedAttempt = 1
+$staleWorkflowList = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $rerunRead
+Assert-CI (-not (Get-AgentCIState -Snapshot $staleWorkflowList -Policies $policy -TargetSha $head).ready) 'An older completed list entry must not conceal a newer attempt in run detail'
+$rerunFixture.listedAttempt = 2
+$rerunFixture.status = 'completed'
+$rerunFixture.includeAttemptTwoCheck = $true
+$expiry = [DateTimeOffset]::UtcNow.AddSeconds(3)
+$readAtExpiry = {
+  param($Endpoint)
+  $response = & $rerunRead $Endpoint
+  if ($Endpoint -like '*/attempts/2/jobs*') {
+    $remaining = [Math]::Max(0, [int][Math]::Ceiling(($expiry - [DateTimeOffset]::UtcNow).TotalMilliseconds))
+    Start-Sleep -Milliseconds $remaining
+  }
+  return $response
+}
+$expiredSnapshot = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $readAtExpiry -Deadline $expiry
+Assert-CI (-not $expiredSnapshot.available -and $expiredSnapshot.error -eq 'github_snapshot_deadline_exceeded') 'Batched cache hits must not let an expired snapshot succeed'
 
 $batchChecks = @(); $batchJobs = @{ 1 = @(); 2 = @() }; $batchJobCount = 105
 for ($attempt = 1; $attempt -le 2; $attempt++) {
