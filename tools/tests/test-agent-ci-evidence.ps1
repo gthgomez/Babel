@@ -69,7 +69,7 @@ $rerunAttemptTwo = $raw[139].PSObject.Copy()
 $rerunAttemptTwo.id = 141
 $rerunAttemptTwo.started_at = '2026-10-07T12:02:00Z'
 $rerunAttemptTwo.details_url = 'https://github.com/test/repo/actions/runs/8/job/2'
-$rerunFixture = @{ status = 'queued'; checkAttempt = 1; jobRun = 8; jobTimeouts = 0; jobReads = 0; jobReadsByAttempt = @{ 1 = 0; 2 = 0 }; includeAttemptTwoCheck = $false; jobFault = ''; listedAttempt = 2 }
+$rerunFixture = @{ status = 'queued'; checkAttempt = 1; jobRun = 8; jobTimeouts = 0; jobReads = 0; jobReadsByAttempt = @{ 1 = 0; 2 = 0 }; includeAttemptTwoCheck = $false; jobFault = ''; listedAttempt = 2; listedOverrides = @{} }
 $rerun = [pscustomobject]@{ id = 8; workflow_id = 7; name = 'Public Release Gate'; event = 'pull_request';
   head_sha = $head; run_attempt = 2; created_at = '2026-10-07T12:00:00Z'; status = 'queued' }
 $rerunRead = {
@@ -87,6 +87,7 @@ $rerunRead = {
     $listedRun.head_sha = $head
     $listedRun.run_attempt = $rerunFixture.listedAttempt
     if ($listedRun.run_attempt -lt $rerun.run_attempt) { $listedRun.status = 'completed' }
+    foreach ($field in $rerunFixture.listedOverrides.Keys) { $listedRun.$field = $rerunFixture.listedOverrides[$field] }
     return [pscustomobject]@{ available = $true; value = [pscustomobject]@{ total_count = 1; workflow_runs = @($listedRun) }; error = '' }
   }
   if ($Endpoint -like '*/actions/runs/8') { $rerun.head_sha = if ($rerunFixture.jobFault -eq 'foreign_run_head') { 'b' * 40 } else { $head }; return [pscustomobject]@{ available = $true; value = $rerun; error = '' } }
@@ -166,6 +167,12 @@ foreach ($listedAttempt in @(1, 0, $null)) {
   Assert-CI (-not (Get-AgentCIState -Snapshot $staleWorkflowList -Policies $policy -TargetSha $head).ready) "An old or missing list entry must not conceal a newer attempt in run detail (listed attempt: $listedAttempt)"
 }
 $rerunFixture.listedAttempt = 2
+foreach ($listedOverride in @(@{head_sha = 'b' * 40}, @{event = 'push'}, @{name = 'Foreign Workflow'}, @{workflow_id = 14})) {
+  $rerunFixture.listedOverrides = $listedOverride
+  $mixedWorkflowIdentity = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $rerunRead
+  Assert-CI (-not $mixedWorkflowIdentity.available) 'Conflicting workflow identity must invalidate mixed evidence'
+}
+$rerunFixture.listedOverrides = @{}
 $rerunFixture.status = 'completed'
 $rerunFixture.includeAttemptTwoCheck = $true
 $expiry = [DateTimeOffset]::UtcNow.AddSeconds(3)

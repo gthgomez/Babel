@@ -134,13 +134,15 @@ function Get-AgentCISnapshot {
         if ([string](Get-CIProperty $run 'id') -ne $id -or
             [string](Get-CIProperty $run 'head_sha') -cne $TargetSha -or
             $latestAttemptValue -notmatch '^[1-9]\d*$') { throw 'workflow_check_attempt_unavailable' }
-        # The list and detail reads can straddle the start of a rerun. A
-        # mixed snapshot must not certify a check from the older attempt.
-        $listedAttempt = [string](Get-CIProperty $workflows[$id] 'run_attempt')
-        if ($listedAttempt -match '^[1-9]\d*$' -and $listedAttempt -cne $latestAttemptValue) {
-          throw 'workflow_check_attempt_unavailable'
+        # The list and detail reads can straddle a rerun. Reject inconsistent
+        # evidence, and use validated detail to fill gaps in the listing.
+        $listedRun = $workflows[$id]
+        foreach ($field in @('run_attempt', 'head_sha', 'event', 'name', 'workflow_id')) {
+          $listedValue = [string](Get-CIProperty $listedRun $field)
+          if ($field -eq 'run_attempt' -and $listedValue -notmatch '^[1-9]\d*$') { continue }
+          if ($listedValue -and $listedValue -cne [string](Get-CIProperty $run $field)) { throw 'workflow_check_attempt_unavailable' }
         }
-        if ($listedAttempt -notmatch '^[1-9]\d*$') { $workflows[$id] = $run }
+        $workflows[$id] = $run
         foreach ($pair in @(@('event', 'event'), @('workflow_id', 'workflow_id'), @('workflow_name', 'name'),
           @('workflow_run_id', 'id'), @('workflow_run_attempt', 'run_attempt'), @('started_at', 'created_at'))) {
           $metadata[$pair[0]] = [string](Get-CIProperty $run $pair[1])
