@@ -27,14 +27,11 @@ const CREDENTIAL_DIRECTORIES = new Set(['.ssh', '.gnupg', '.password-store', '.a
 
 /**
  * `.env` and every `.env.*` suffix are live credential material, including
- * non-alphanumeric tails such as `.env.local~` and a bare `.env.`. Only the
- * three canonical value-free templates are readable.
+ * non-alphanumeric tails such as `.env.local~` and a bare `.env.`. Preserve
+ * the existing `.env.example` documentation exception.
  */
 function isDotenvCredential(basename: string): boolean {
-  if (basename === '.env.example' || basename === '.env.sample' || basename === '.env.template') {
-    return false;
-  }
-  return basename === '.env' || basename.startsWith('.env.');
+  return basename !== '.env.example' && (basename === '.env' || basename.startsWith('.env.'));
 }
 
 function isCredentialBasename(basename: string): boolean {
@@ -50,8 +47,8 @@ function isCredentialBasename(basename: string): boolean {
 /**
  * True when a path names a live credential store.
  *
- * Covers: `.env` plus every `.env.*` suffix except `.env.example`,
- * `.env.sample` and `.env.template`; private keys and certificate stores;
+ * Covers `.env` plus every `.env.*` suffix except `.env.example`,
+ * private keys and certificate stores,
  * cloud/registry credential stores; SSH/GPG agent stores; and `secrets`
  * directories. Synthetic-test friendly: pure path inspection,
  * never reads contents.
@@ -64,7 +61,7 @@ export function isCredentialTargetPath(path: string): boolean {
 
   if (isCredentialBasename(basename)) return true;
   if (segments.some((segment) => CREDENTIAL_DIRECTORIES.has(segment))) return true;
-  if (segments.includes('.aws') && (basename === 'credentials' || basename === 'config')) return true;
+  if (segments.includes('.codex') && basename === 'auth.json') return true;
   if (segments.includes('.docker') && basename === 'config.json') return true;
   if (segments.includes('.kube') && basename === 'config') return true;
   if (segments.includes('.config') && segments.includes('gh') && (basename === 'hosts.yml' || basename === 'config.yml')) {

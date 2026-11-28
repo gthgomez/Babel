@@ -14,6 +14,7 @@ import test from 'node:test';
 import { decodeCommand } from './commandDecoder.js';
 import { isCredentialPathReference, isCredentialTargetPath } from './protectedPath.js';
 import { SafeExecutor, isCredentialReadPath } from '../sandbox.js';
+import { validateExecutorShellCommand } from '../sandboxCommands.js';
 import { isCredentialExposureCommand } from './commandDecoder.js';
 
 const CANARY = 'w08-synthetic-inert-canary-value';
@@ -53,6 +54,9 @@ test('credential path classification is one registry shared by file effects and 
     '.env.',
     '.env.local~',
     '.env.example.local',
+    '.env.sample',
+    '.env.template',
+    '.codex/auth.json',
     '.npmrc',
     'id_ed25519',
     '.ssh/id_rsa',
@@ -64,7 +68,7 @@ test('credential path classification is one registry shared by file effects and 
     assert.equal(isCredentialTargetPath(path), true, path);
     assert.equal(isCredentialReadPath(path), isCredentialTargetPath(path), path);
   }
-  for (const path of ['.env.example', '.env.sample', '.env.template', 'normal.txt', 'src/index.ts']) {
+  for (const path of ['.env.example', 'auth.json', 'normal.txt', 'src/index.ts']) {
     assert.equal(isCredentialReadPath(path), false, path);
     assert.equal(isCredentialTargetPath(path), false, path);
   }
@@ -114,6 +118,21 @@ test('credential path classification is one registry shared by file effects and 
   assert.equal(isCredentialPathReference('npm test -- .env.test'), true, 'path classifier is conservative; command gate stays shape-aware');
 });
 
+test('credential path matches preserve explicit Git metadata-only inspection', () => {
+  for (const command of ['git diff --name-only -- .env', 'git diff --cached --name-only -- .env', 'git log --oneline -- .env']) {
+    assert.equal(decodeCommand(command).capability, 'inspect_repository');
+  }
+  for (const command of ['git diff --name-only --patch -- .env', 'git log --oneline --patch -- .env']) {
+    assert.equal(decodeCommand(command).capability, 'expose_credentials');
+  }
+});
+
+test('credential command denials omit command arguments', () => {
+  const denial = validateExecutorShellCommand(`cat .env ${CANARY}`, 'linux', 'host_native');
+  assert.equal(denial?.reason_code, 'credential_read_denied');
+  assert.equal(JSON.stringify(denial).includes(CANARY), false);
+});
+
 test('file_read denies credential-class effects without returning canary bytes', () => {
   const root = fixture();
   const executor = new SafeExecutor(root);
@@ -122,6 +141,8 @@ test('file_read denies credential-class effects without returning canary bytes',
       '.env',
       '.env.local~',
       '.env.example.local',
+      '.env.sample',
+      '.env.template',
       '.npmrc',
       'id_ed25519',
       '.ssh/id_rsa',

@@ -706,10 +706,15 @@ function decodeGit(tokens: string[], repoRoot?: string): DecodedCommand {
       if (args.some((a) => a.includes('--pickaxe'))) {
         return cmd('expose_credentials', 'credential_access');
       }
-      // `git diff .env` and `git log -p -- .env` print file contents, including
-      // index/staged forms. Status does not, so it stays inspection.
+      // Explicit metadata formats with a path separator yield names or commit
+      // subjects. Allow only options that cannot switch the output to a patch.
       if ((verb === 'diff' || verb === 'log') && isCredentialPathReference(args.join(' '))) {
-        return cmd('expose_credentials', 'credential_access');
+        const separator = args.indexOf('--');
+        const options = separator >= 0 ? args.slice(0, separator) : [];
+        const namesOnly = verb === 'diff' && options.includes('--name-only') &&
+          options.every(option => ['--name-only', '--cached', '--staged'].includes(option));
+        const subjectsOnly = verb === 'log' && options.length === 1 && options[0] === '--oneline';
+        if (!namesOnly && !subjectsOnly) return cmd('expose_credentials', 'credential_access');
       }
       return cmd('inspect_repository', 'read_local');
     }

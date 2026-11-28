@@ -339,9 +339,8 @@ export function validateExecutorShellCommand(
       reason_code: 'credential_read_denied',
       message:
         'Command rejected — this decoded command would read or transfer credential-class material. ' +
-        'Host-native interpreter scripts and filesystem symlinks are outside this command check; ' +
-        'select a container profile for an enforced boundary, or read .env.example instead.',
-      evidence: [command, decoded.semantic],
+        'The check covers decoded command effects. Interpreter scripts can read files available to their process, including mounted workspace files in a container.',
+      evidence: [decoded.semantic],
       command_base: cmdBase,
     };
   }
