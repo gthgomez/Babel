@@ -27,6 +27,8 @@ $waiting | Add-Member -NotePropertyName run_attempt -NotePropertyValue 1
 Assert-CI ((State @((Observation '1')) $true @($waiting)).state -eq 'queued') 'A newer zero-job run must not be concealed by old successful checks'
 $waiting.id = 8; $waiting.run_attempt = 2; $waiting.created_at = '2026-10-07T11:00:00Z'
 Assert-CI ((State @((Observation '1')) $true @($waiting)).state -eq 'queued') 'Later attempt of the same workflow must block old success even before jobs appear'
+$otherRun = [pscustomobject]@{ name = 'Public Release Gate'; event = 'pull_request'; head_sha = $head; status = 'completed'; created_at = '2026-10-07T11:30:00Z'; id = 9; run_attempt = 1 }
+Assert-CI ((State @((Observation '1')) $true @($waiting, $otherRun)).state -eq 'queued') 'A separate run created before the selected check must not hide its pending rerun'
 $waiting.run_attempt = 1
 Assert-CI ((State @((Observation '1')) $true @($waiting)).state -eq 'complete') 'An older workflow must not hide newer successful checks'
 $candidate = [pscustomobject]@{ state = 'OPEN'; isDraft = $false; headRefOid = $head; baseRefOid = $base; baseRefName = 'main'; mergeable = 'MERGEABLE'; isCrossRepository = $false }
@@ -78,6 +80,9 @@ $rerunRead = {
   }
   if ($Endpoint -like '*/actions/runs`?*') {
     $rerun.status = $rerunFixture.status
+    if ($null -eq $rerunFixture.listedAttempt) {
+      return [pscustomobject]@{ available = $true; value = [pscustomobject]@{ total_count = 0; workflow_runs = @() }; error = '' }
+    }
     $listedRun = $rerun.PSObject.Copy()
     $listedRun.head_sha = $head
     $listedRun.run_attempt = $rerunFixture.listedAttempt
@@ -155,9 +160,11 @@ Assert-CI ($caughtUpJobs.available -and (Get-AgentCIState -Snapshot $caughtUpJob
 
 $rerunFixture.status = 'queued'
 $rerunFixture.includeAttemptTwoCheck = $false
-$rerunFixture.listedAttempt = 1
-$staleWorkflowList = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $rerunRead
-Assert-CI (-not (Get-AgentCIState -Snapshot $staleWorkflowList -Policies $policy -TargetSha $head).ready) 'An older completed list entry must not conceal a newer attempt in run detail'
+foreach ($listedAttempt in @(1, 0, $null)) {
+  $rerunFixture.listedAttempt = $listedAttempt
+  $staleWorkflowList = Get-AgentCISnapshot -Repository 'test/repo' -TargetSha $head -ReadJson $rerunRead
+  Assert-CI (-not (Get-AgentCIState -Snapshot $staleWorkflowList -Policies $policy -TargetSha $head).ready) "An old or missing list entry must not conceal a newer attempt in run detail (listed attempt: $listedAttempt)"
+}
 $rerunFixture.listedAttempt = 2
 $rerunFixture.status = 'completed'
 $rerunFixture.includeAttemptTwoCheck = $true

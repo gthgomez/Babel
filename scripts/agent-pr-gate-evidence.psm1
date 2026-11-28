@@ -71,10 +71,9 @@ function Get-AgentJobAttemptSnapshot {
 
 function Get-AgentCISnapshot {
   param([string]$Repository, [string]$TargetSha, [scriptblock]$ReadJson, [DateTimeOffset]$Deadline = ([DateTimeOffset]::UtcNow.AddSeconds(120)), [int64[]]$AuthorityAppIds = @(15368), [hashtable]$JobMetadataCache = $null)
-  $observations = @(); $workflows = @(); $cache = @{}; $apiCalls = 0
+  $observations = @(); $workflows = [ordered]@{}; $cache = @{}; $apiCalls = 0
   $jobCache = if ($null -ne $JobMetadataCache) { $JobMetadataCache } else { @{} }
   $activeJobCache = @{}
-  $listedAttempts = @{}
   # The recent 125-row PR snapshot needed 15 evidence reads (checks, workflows,
   # run metadata, and attempt jobs). 256 reads allow over 17x that complete
   # observed snapshot, including retries, while placing a deterministic bound
@@ -109,12 +108,9 @@ function Get-AgentCISnapshot {
       foreach ($row in $rows) {
         $rowId = [string](Get-CIProperty $row 'id')
         if ($rowId -notmatch '^[1-9]\d*$' -or -not $seen.Add($rowId)) { throw 'github_snapshot_duplicate_or_invalid_observation' }
-        if ($kind -eq 'workflows') {
-          $listedAttempt = [string](Get-CIProperty $row 'run_attempt')
-          if ($listedAttempt -match '^[1-9]\d*$') { $listedAttempts[$rowId] = $listedAttempt }
-        }
+        if ($kind -eq 'workflows') { $workflows[$rowId] = $row }
       }
-      if ($kind -eq 'checks') { $checks = @($rows) } else { $workflows = @($rows) }
+      if ($kind -eq 'checks') { $checks = @($rows) }
     }
     foreach ($check in $checks) {
       if ([DateTimeOffset]::UtcNow -ge $Deadline) { throw 'github_snapshot_deadline_exceeded' }
@@ -140,9 +136,11 @@ function Get-AgentCISnapshot {
             $latestAttemptValue -notmatch '^[1-9]\d*$') { throw 'workflow_check_attempt_unavailable' }
         # The list and detail reads can straddle the start of a rerun. A
         # mixed snapshot must not certify a check from the older attempt.
-        if ($listedAttempts.ContainsKey($id) -and $listedAttempts[$id] -cne $latestAttemptValue) {
+        $listedAttempt = [string](Get-CIProperty $workflows[$id] 'run_attempt')
+        if ($listedAttempt -match '^[1-9]\d*$' -and $listedAttempt -cne $latestAttemptValue) {
           throw 'workflow_check_attempt_unavailable'
         }
+        if ($listedAttempt -notmatch '^[1-9]\d*$') { $workflows[$id] = $run }
         foreach ($pair in @(@('event', 'event'), @('workflow_id', 'workflow_id'), @('workflow_name', 'name'),
           @('workflow_run_id', 'id'), @('workflow_run_attempt', 'run_attempt'), @('started_at', 'created_at'))) {
           $metadata[$pair[0]] = [string](Get-CIProperty $run $pair[1])
@@ -195,7 +193,7 @@ function Get-AgentCISnapshot {
       $observations += ConvertTo-AgentCheckObservation -Raw $raw -WorkflowMetadata $metadata
     }
     if ([DateTimeOffset]::UtcNow -ge $Deadline) { throw 'github_snapshot_deadline_exceeded' }
-    return [pscustomobject]@{ available = $true; observations = @($observations); workflows = @($workflows); error = ''; apiCalls = $apiCalls }
+    return [pscustomobject]@{ available = $true; observations = @($observations); workflows = @($workflows.Values); error = ''; apiCalls = $apiCalls }
   } catch {
     # No raw API error/body is retained: it may contain private diagnostics.
     $reason = if ($_.Exception.Message -match '^(github_(api_(timeout|forbidden|rate_limited|server_error|unavailable)|json_malformed|source_unavailable|snapshot_(deadline_exceeded|request_limit|shape_invalid|changed_during_pagination|incomplete|duplicate_or_invalid_observation))|workflow_metadata_unavailable|workflow_check_attempt_unavailable)$') { $_.Exception.Message } else { 'github_snapshot_invalid' }
@@ -234,24 +232,25 @@ function Get-AgentCIState {
     # A later eligible run may still have zero jobs. Keep the resolver's
     # selected check, but do not certify an older success over that run.
     if ($resolution.status -eq 'PASS' -and $authority.configured) {
-      $eligible = @($Snapshot.workflows | Where-Object { $_.head_sha -eq $TargetSha -and $_.event -eq $authority.event -and $_.name -eq $authority.workflow_name } | Sort-Object created_at -Descending)
-      if ($eligible.Count -gt 0) {
-        $latest = $eligible[0]; $selected = $resolution.selected
-        $sameRun = [string](Get-CIProperty $latest 'id') -eq [string]$selected.workflow_run_id
-        $attempt = [string](Get-CIProperty $latest 'run_attempt')
-        $created = [DateTimeOffset]::MinValue
-        $hasTime = [DateTimeOffset]::TryParse([string](Get-CIProperty $latest 'created_at'), [ref]$created)
-        $newer = ($sameRun -and $attempt -match '^\d+$' -and [int]$attempt -gt [int]$selected.workflow_run_attempt) -or
-          (-not $sameRun -and $hasTime -and $created -gt (Get-AgentObservationTimestamp -Observation $selected))
-        if ($newer) {
-          $state = switch ([string]$latest.status) {
-            'queued' { 'queued' }; 'requested' { 'queued' }; 'pending' { 'queued' }
-            'in_progress' { 'running' }; 'waiting' { 'waiting' }
-            'completed' { 'failed' }; default { 'unknown' }
-          }
-          $resolution.status = if ($state -eq 'failed') { 'FAIL' } else { 'BLOCKED' }
-          $resolution.reason = 'newer_authoritative_workflow_without_current_check'
+      $selected = $resolution.selected
+      $selectedTime = Get-AgentObservationTimestamp -Observation $selected
+      $latest = $Snapshot.workflows | Where-Object {
+        if ($_.head_sha -ne $TargetSha -or $_.event -ne $authority.event -or $_.name -ne $authority.workflow_name) { return $false }
+        if ([string](Get-CIProperty $_ 'id') -eq [string]$selected.workflow_run_id) {
+          $attempt = [string](Get-CIProperty $_ 'run_attempt')
+          return $attempt -match '^[1-9]\d*$' -and [int64]$attempt -gt [int64]$selected.workflow_run_attempt
         }
+        $created = [DateTimeOffset]::MinValue
+        return [DateTimeOffset]::TryParse([string](Get-CIProperty $_ 'created_at'), [ref]$created) -and $created -gt $selectedTime
+      } | Sort-Object created_at -Descending | Select-Object -First 1
+      if ($null -ne $latest) {
+        $state = switch ([string]$latest.status) {
+          'queued' { 'queued' }; 'requested' { 'queued' }; 'pending' { 'queued' }
+          'in_progress' { 'running' }; 'waiting' { 'waiting' }
+          'completed' { 'failed' }; default { 'unknown' }
+        }
+        $resolution.status = if ($state -eq 'failed') { 'FAIL' } else { 'BLOCKED' }
+        $resolution.reason = 'newer_authoritative_workflow_without_current_check'
       }
     }
     $results += [pscustomobject]@{ name = $policy.context; state = $state; resolution = $resolution }
