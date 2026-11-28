@@ -146,7 +146,9 @@ export async function runProviderSetup(options: {
     const old = previousId ? previous.connections[previousId] : undefined
     const providers = listProviderSpecs()
     const qualified = providers.filter(spec => spec.authorityConformance === 'certified' && spec.operations.includes('native_tool_stream'))
-    const featured = new Map<ProviderId, string>([['openrouter', 'OpenRouter'], ['command-code', 'Command Code']])
+    const featured = new Map<ProviderId, string>([
+      ['openrouter', 'OpenRouter'], ['command-code', 'Command Code'], ['opencode-go', 'OpenCode Go'],
+    ])
     const codingProviders = [...[...featured.keys()].flatMap(id => qualified.filter(spec => spec.id === id)),
       ...qualified.filter(spec => !featured.has(spec.id))]
     write(`${codingProviders.map((spec, index) => `${index + 1}. ${featured.get(spec.id) ?? spec.id}\n`).join('')}0. Skip setup\n`)

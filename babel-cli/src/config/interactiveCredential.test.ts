@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { maybePromptForMissingProviderCredential, readMaskedLine } from './interactiveCredential.js';
+import { maybePromptForMissingProviderCredential, promptForProviderCredential, readMaskedLine } from './interactiveCredential.js';
+import { loadBabelCliEnv } from './envBootstrap.js'
 import { VirtualTerminal } from '../interactive/testing/ptyHarness.js';
 
+const fixtureTemp = realpathSync.native(tmpdir())
+
 test('maybePromptForMissingProviderCredential is a no-op for machine output', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'babel-interactive-cred-'));
+  const root = mkdtempSync(join(fixtureTemp, 'babel-interactive-cred-'));
   const env: NodeJS.ProcessEnv = {
     BABEL_CONFIG_DIR: join(root, 'config'),
     OPENROUTER_API_KEY: '',
@@ -19,8 +22,110 @@ test('maybePromptForMissingProviderCredential is a no-op for machine output', as
   rmSync(root, { recursive: true, force: true });
 });
 
+test('explicit replacement updates just one private credential and retains environment precedence', async t => {
+  const root = mkdtempSync(join(fixtureTemp, 'babel-credential-rotation-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, '.env')
+  const before = '\uFEFFexport OPENROUTER_API_KEY="fixture-superseded"\r\n# another provider\r\nCOMMAND_CODE_API_KEY=fixture-other\r\n'
+  writeFileSync(file, before, { mode: 0o600 })
+  const env = { BABEL_CONFIG_DIR: root, OPENROUTER_API_KEY: 'fixture-from-shell' }
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const key = 'fixture-replacement'
+  const saved = promptForProviderCredential('OPENROUTER_API_KEY', env, { replace: true, input: terminal.stdin, output: terminal.stderr })
+  await terminal.waitForOutput('Paste API key (masked):', 2000)
+  terminal.sendLine(key)
+  assert.equal(await saved, true)
+  assert.equal(readFileSync(file, 'utf8') === before.replace('export OPENROUTER_API_KEY="fixture-superseded"', `OPENROUTER_API_KEY=${key}`), true)
+  const fresh: NodeJS.ProcessEnv = { BABEL_CONFIG_DIR: root }
+  loadBabelCliEnv(fresh)
+  assert.equal(fresh.OPENROUTER_API_KEY === key, true)
+  const inherited = { ...fresh, OPENROUTER_API_KEY: 'fixture-from-shell' }
+  loadBabelCliEnv(inherited)
+  assert.equal(inherited.OPENROUTER_API_KEY === 'fixture-from-shell', true)
+  assert.equal(terminal.getRawOutput().includes(key), false)
+  assert.equal(terminal.isRaw, false)
+})
+
+test('ordinary setup fills an empty placeholder without requiring replacement mode', async t => {
+  const root = mkdtempSync(join(fixtureTemp, 'babel-credential-placeholder-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, '.env')
+  writeFileSync(file, 'COMMAND_CODE_API_KEY=""\n', { mode: 0o600 })
+  const env: NodeJS.ProcessEnv = { BABEL_CONFIG_DIR: root, COMMAND_CODE_API_KEY: '' }
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const saved = promptForProviderCredential('COMMAND_CODE_API_KEY', env, { input: terminal.stdin, output: terminal.stderr })
+  await terminal.waitForOutput('Paste API key (masked):', 2000)
+  terminal.sendLine('fixture-new-key')
+  assert.equal(await saved, true)
+  assert.equal(readFileSync(file, 'utf8') === 'COMMAND_CODE_API_KEY=fixture-new-key\n', true)
+  assert.equal(terminal.getRawOutput().includes('fixture-new-key'), false)
+})
+
+for (const [label, original] of [
+  ['duplicate assignment', 'OPENROUTER_API_KEY=fixture-first\nOPENROUTER_API_KEY=fixture-other\n'],
+  ['multiline key', 'OPENROUTER_API_KEY="fixture-first\nfixture-other"\n'],
+  ['assignment inside another variable', 'EXAMPLE="start\nOPENROUTER_API_KEY=fixture-other\nend"\n'],
+]) {
+  test(`replacement rejects ${label} without writing credentials`, async t => {
+    const root = mkdtempSync(join(fixtureTemp, 'babel-credential-conflict-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const file = join(root, '.env')
+    writeFileSync(file, original!, { mode: 0o600 })
+    const env: NodeJS.ProcessEnv = { BABEL_CONFIG_DIR: root }
+    const terminal = new VirtualTerminal({ isTTY: true })
+    const saved = promptForProviderCredential('OPENROUTER_API_KEY', env, { replace: true, input: terminal.stdin, output: terminal.stderr })
+    const rejected = assert.rejects(saved, /ambiguous credential assignment|Could not safely update/)
+    await terminal.waitForOutput('Paste API key (masked):', 2000)
+    terminal.sendLine('fixture-replacement')
+    await rejected
+    assert.equal(readFileSync(file, 'utf8') === original, true)
+    assert.equal(env.OPENROUTER_API_KEY, undefined)
+    assert.equal(terminal.getRawOutput().includes('fixture-replacement'), false)
+  })
+}
+
+test('credential entry follows the platform’s environment name casing', async t => {
+  const root = mkdtempSync(join(fixtureTemp, 'babel-credential-case-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, '.env')
+  const initial = 'openrouter_api_key=fixture-existing\n'
+  writeFileSync(file, initial, { mode: 0o600 })
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const saved = promptForProviderCredential('OPENROUTER_API_KEY', { BABEL_CONFIG_DIR: root }, { replace: true, input: terminal.stdin, output: terminal.stderr })
+  const result = process.platform === 'win32'
+    ? assert.rejects(saved, /canonical credential variable name/)
+    : saved
+  await terminal.waitForOutput('Paste API key (masked):', 2000)
+  terminal.sendLine('fixture-replacement')
+  if (process.platform === 'win32') {
+    await result
+    assert.equal(readFileSync(file, 'utf8') === initial, true)
+  } else {
+    assert.equal(await result, true)
+    assert.equal(readFileSync(file, 'utf8') === `${initial}OPENROUTER_API_KEY=fixture-replacement\n`, true)
+  }
+  assert.equal(terminal.getRawOutput().includes('fixture-replacement'), false)
+})
+
+test('credential entry rejects a profile through a linked ancestor', async t => {
+  const root = mkdtempSync(join(fixtureTemp, 'babel-credential-link-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const physical = join(root, 'physical')
+  const alias = join(root, 'alias')
+  mkdirSync(join(physical, 'config'), { recursive: true })
+  symlinkSync(physical, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const saved = promptForProviderCredential('OPENROUTER_API_KEY', { BABEL_CONFIG_DIR: join(alias, 'config') }, { input: terminal.stdin, output: terminal.stderr })
+  const rejected = assert.rejects(saved, /directory path without symbolic links/)
+  await terminal.waitForOutput('Paste API key (masked):', 2000)
+  terminal.sendLine('fixture-replacement')
+  await rejected
+  assert.equal(existsSync(join(physical, 'config', '.env')), false)
+  assert.equal(terminal.getRawOutput().includes('fixture-replacement'), false)
+})
+
 test('interactive credential entry masks API key and restores terminal mode', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'babel-interactive-cred-'));
+  const root = mkdtempSync(join(fixtureTemp, 'babel-interactive-cred-'));
   const env: NodeJS.ProcessEnv = {
     BABEL_CONFIG_DIR: join(root, 'config'),
     CI: '0',

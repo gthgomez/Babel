@@ -8,6 +8,8 @@ import type { ReplContext } from '../interactive/context.js'
 import { assertInteractiveRunAvailable } from '../interactive/context.js'
 import { CommandPalette } from '../ui/palette.js'
 import { withExclusiveStdin } from '../ui/inputCoordinator.js'
+import { promptForProviderCredential } from '../config/interactiveCredential.js'
+import { getProviderSpec, isProviderId } from '../runners/providerRegistry.js'
 
 interface CommandHost {
   session?: SelectionSession
@@ -33,6 +35,22 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
   const provider = program.command('provider').description('Manage provider connections and credential references')
   provider.command('list').description('List providers, capabilities and configured connections').option('--json').action(() => emit(listConnections()))
   provider.command('status').description('Show exact selection and local prerequisites; no network request').option('--json').action(() => emit(connectionStatus(host.session, host.projectRoot)))
+  if (!host.interactive) {
+    provider.command('key <provider>').description('Add or replace a provider’s default key in your private CLI profile using masked entry')
+      .action(async (id: string) => {
+        if (!isProviderId(id)) throw new Error('Choose an exact provider ID from provider list.')
+        const spec = getProviderSpec(id)
+        if (spec.authorityConformance !== 'certified' || !spec.requiresCredential || !spec.credentialEnvVar) {
+          throw new Error('Choose a certified provider with a default API key from provider list.')
+        }
+        const variable = spec.credentialEnvVar
+        process.stderr.write(`Add or replace ${variable} for ${spec.id} in your private CLI profile. No request is sent.\n`)
+        if (!await promptForProviderCredential(variable, process.env, { replace: true })) {
+          throw new Error('Open a standalone interactive CLI terminal to enter your key.')
+        }
+        process.stderr.write(`Remove or update any ${variable} override in your shell or opted-in project before the next launch. Connectivity is unverified.\n`)
+      })
+  }
   provider.command('connect <provider>').description('Save a provider connection; use setup for masked credential entry')
     .option('--name <id>', 'Connection name; supports multiple accounts for one provider')
     .option('--model <id>', 'Exact provider model ID')
