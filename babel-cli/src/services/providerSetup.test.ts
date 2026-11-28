@@ -76,6 +76,30 @@ test('setup saves explicit provider model and budget without persisting a key', 
   assert.equal(JSON.stringify(settings).includes(env.OPENROUTER_API_KEY), false)
 })
 
+for (const [provider, key, expected] of [
+  ['openrouter', 'OPENROUTER_API_KEY', 'deepseek/deepseek-v4.1-flash-1017'],
+  ['command-code', 'COMMAND_CODE_API_KEY', 'deepseek/deepseek-v4.1-flash'],
+] as const) {
+  test(`fresh ${provider} setup offers DeepSeek Flash 4.1 after explicit provider choice`, async t => {
+    const { getSetupStatus, runProviderSetup } = await import('./providerSetup.js')
+    const directory = mkdtempSync(join(tmpdir(), 'babel-setup-default-'))
+    t.after(() => rmSync(directory, { recursive: true, force: true }))
+    const env = { BABEL_STATE_DIR: directory, BABEL_CONFIG_DIR: directory, [key]: 'fixture-only' }
+    const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
+    assert.equal(getSetupStatus(env).provider, null)
+    const answers = [provider, '', '', '', '', '5', 'yes']
+    const prompts: string[] = []
+    const result = await runProviderSetup({ env, interactive: true, question: async prompt => {
+      prompts.push(prompt)
+      return answers.shift()!
+    }, write: () => {} })
+    assert.ok(prompts.find(prompt => prompt.startsWith('Exact model ID'))?.includes(`[${expected}]`))
+    assert.equal(result.model, expected)
+    assert.equal(result.state, 'configured_unverified')
+    assert.equal(fetch.mock.callCount(), 0)
+  })
+}
+
 for (const legacy of [false, true]) {
   test(`declining setup preserves the ${legacy ? 'legacy' : 'explicit'} account selection and preferences`, async t => {
     const { getSetupStatus, runProviderSetup } = await import('./providerSetup.js')
@@ -203,4 +227,29 @@ test('invalid confirmed setup is rejected before requesting or saving a credenti
   assert.equal(answers.length, 0)
   assert.equal(existsSync(userSettingsPath(env)), false)
   assert.equal(existsSync(join(directory, '.env')), false)
+})
+
+test('confirming a switch preserves the legacy exact model on the prior account', async t => {
+  const { runProviderSetup } = await import('./providerSetup.js')
+  const { readUserSettings, resolveEffectiveSettings, userSettingsPath } = await import('../config/userSettings.js')
+  const { writeFileSync } = await import('node:fs')
+  const directory = mkdtempSync(join(tmpdir(), 'babel-setup-switch-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const env = { BABEL_STATE_DIR: directory, BABEL_CONFIG_DIR: directory, OPENROUTER_API_KEY: 'fixture-only' }
+  writeFileSync(userSettingsPath(env), JSON.stringify({
+    schemaVersion: 1,
+    connections: {
+      personal: { id: 'personal', provider: 'openrouter', model: 'vendor/older-model' },
+      office: { id: 'office', provider: 'openrouter', model: 'vendor/office' },
+    },
+    defaults: { connection: 'personal', model: 'vendor/Personal-Exact', budgetUsd: 2 },
+  }))
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
+  const answers = ['', 'office', '', '', '', '', 'yes']
+  const result = await runProviderSetup({ env, interactive: true, question: async () => answers.shift()!, write: () => {} })
+  assert.equal(result.connection, 'office')
+  assert.equal(result.model, 'vendor/office')
+  const settings = readUserSettings({ env })
+  assert.equal(resolveEffectiveSettings({ settings, env, session: { connection: 'personal' } }).model.value, 'vendor/Personal-Exact')
+  assert.equal(fetch.mock.callCount(), 0)
 })

@@ -17,6 +17,7 @@ import { finalizeStreamingTurnLimit } from "./chatEngineStreamingFinalizer.js";
 import { recoverStreamingRequestAdmission } from './chatEngineRequestRecovery.js';
 import { ProviderHttpError } from '../runners/providerHttpError.js';
 import { settleStreamingCompletion } from "./chatEngineStreamingCompletion.js";
+import { requiredLocalExecutionBlock } from './requestedLocalExecution.js';
 import { normalizeChatAnswer, requestedChatJsonKind } from './chatResponseContract.js';
 import { recordChatHarnessFeedback } from "./chatHarnessFeedback.js";
 import { writeFileSync } from "node:fs";
@@ -119,6 +120,9 @@ function isEmptyStreamTransportReset(message: string): boolean {
   return /connection reset|econnreset|socket hang up|network error/i.test(message);
 }
 
+class RetryableBlankStopError extends Error {
+}
+
 export class ChatEngineStreamingLoop {
   constructor(private readonly host: ChatEngineStreamingLoopHost) {}
 
@@ -191,6 +195,16 @@ export class ChatEngineStreamingLoop {
         finalizeParityCancel(this.host.parity, this.host.engineRunDir);
         if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
         yield this.host.streamCancelled();
+        return;
+      }
+
+      // Neither compaction nor the last-chance critic may consume a provider
+      // call when the observation authority required by this turn is incomplete.
+      if (this.host.p11ObservationCaptureIssues?.length) {
+        yield this.host.streamFailed(
+          "Could not prepare context: observation recovery is incomplete. Inspect the run evidence before retrying.",
+          { code: 'context_preparation_failed', cause_class: 'harness', detail: 'observation_recovery_unavailable' },
+        );
         return;
       }
 
@@ -367,8 +381,8 @@ export class ChatEngineStreamingLoop {
             this.host.parity.eventLog,
             {
               systemPrompt: activeSystemPrompt,
-              ...(rebuildRoot
-                ? { installedContextCheckpoint: rebuildRoot }
+               ...(rebuildRoot || this.host.parity.admissionStore
+                 ? { installedContextCheckpoint: rebuildRoot ?? null }
                 : {}),
             },
           )
@@ -561,8 +575,9 @@ export class ChatEngineStreamingLoop {
                 nextTools.mode === "full" ? "act_or_verify" : nextTools.mode,
               )
             : this.host.services.tools.buildDefinitions(),
-          { executionScope:this.host.options.executionScope,operation: effectiveOperation,
-          requiredVerifiers: isReadOnlyInspection ? this.host.getResolvedRequiredVerifiers() : [],
+           { executionScope:this.host.options.executionScope,operation: effectiveOperation,
+           requiredVerifiers: isReadOnlyInspection ? this.host.getResolvedRequiredVerifiers() : [],
+           foregroundCommands: this.host.getReadOnlyForegroundCommands(),
           hostFallbackAllowed: this.host.isolationBrokerFlags().hostFallbackAllowed });
         const nativeActions: ChatToolAction[] = [];
         const nativeToolCallIds: string[] = [];
@@ -700,6 +715,7 @@ export class ChatEngineStreamingLoop {
               }
               case "error":
                 if (event.failure instanceof ProviderHttpError && (event.failure.status === 401 || event.failure.status === 403)) throw event.failure;
+                if (event.retryableBlankStop) throw new RetryableBlankStopError(event.message);
                 if (event.malformedToolArguments) {
                   const malformed = event.malformedToolArguments;
                   nativeProtocolInvalid = true;
@@ -809,6 +825,32 @@ export class ChatEngineStreamingLoop {
           if (admissionRecovery === 'recovered') continue;
           if (admissionRecovery === 'stopped') return;
           if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
+          if (err instanceof RetryableBlankStopError) {
+            this.host.trackRunnerUsage(runner, usageScope);
+            endSpan(_turnSpan, SpanStatusCode.ERROR);
+            _turnSpan = null;
+            const cancelled = this.host.emitCancelledIfOperatorAbort(err);
+            if (cancelled) { yield cancelled; return; }
+            if (
+              !sameRouteTransportRetryUsed &&
+              answerText.trim().length === 0 &&
+              nativeActions.length === 0 &&
+              receivedToolCallIds.size === 0 &&
+              !toolsAnnouncedInStream &&
+              !this.host.abortController.signal.aborted &&
+              this.host.checkBudgets(true).ok
+            ) {
+              sameRouteTransportRetryUsed = true;
+              answerText = "";
+              visibleNativeAnswerLength = 0;
+              nativeFinishReason = undefined;
+              nativeStreamExhausted = false;
+              nativeIdentityNormalized = false;
+              continue;
+            }
+            yield this.host.streamFailed(err.message);
+            return;
+          }
           // Retry the same runner once when the attempt produced no text and
           // no tool call. A different provider is not a substitute, and an
           // operator abort must not match this path.
@@ -1197,7 +1239,9 @@ export class ChatEngineStreamingLoop {
           });
           if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
           this.host.conversation.push({ role: 'assistant', content: deferral.answer });
-          yield this.host.streamDone(deferral.answer, { needsHumanDecision: true });
+          yield this.host.streamDone(deferral.answer, { needsHumanDecision: true, decisionContext: {
+            question: decisionRequest.question, options: decisionRequest.options, impact: decisionRequest.impact,
+          } });
           return;
         }
         if (turnResult.thinking) {
@@ -1529,6 +1573,15 @@ export class ChatEngineStreamingLoop {
           endSpan(_turnSpan, SpanStatusCode.OK);
           _turnSpan = null;
           yield this.host.streamStopped(executedStop);
+          return;
+        }
+
+        const requiredOperation = requiredLocalExecutionBlock(this.host.toolCallLog, { final: false });
+        if (requiredOperation) {
+          endSpan(_turnSpan, SpanStatusCode.OK);
+          _turnSpan = null;
+          this.host.conversation.push({ role: "assistant", content: requiredOperation.answer });
+          yield this.host.streamDone(requiredOperation.answer, { blockedReport: requiredOperation.blockedReport });
           return;
         }
 

@@ -15,6 +15,8 @@ import {
   mergeTrustedVerifierCommands,
 } from './taskAcceptanceExecutableBinding.js'
 import { inferTaskAcceptance, inferTaskAcceptanceV2, inferTaskAcceptanceV3, inferTaskAcceptanceV4 } from './taskAcceptanceMeaning.js'
+import { nodePointExecuted, POINT_TARGET_PREFIX, retainCurrentPointReceipts } from './pointVerifierWitness.js'
+import { taskProhibitsCommand, taskProhibitsForegroundCommand } from './taskCommandProhibitions.js'
 import { applyWorkingStateEvent, createWorkingState, formatWorkingStateBlock } from './codingLoop/workingState.js'
 
 test('plain-text npm test passes binds with suffix-anchored grammar', () => {
@@ -59,6 +61,228 @@ test('binds a clearly accepted positive command-success criterion with exact arg
   assert.equal(contract.user_request, task)
   assert.deepEqual(contract.acceptance_criteria, ['`npm test` must pass.'])
   assert.equal(contract.acceptance.some(item => item.description === 'Fix the parser bug.'), false)
+})
+
+test('a numeric point binds only to an exact assertion in the admitted Node test entry', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-point-witness-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'discount.js'), 'export const computeDiscount = amount => amount / 10\n')
+  const assertPoint = 'assert.equal(discount(100), 10)'
+  const testFile = (body: string) => [
+    'import test from "node:test"',
+    'import assert from "node:assert/strict"',
+    'import {computeDiscount as discount} from "./discount.js"',
+    body,
+  ].join('\n')
+  const checks = [
+    ['quoted entry', 'node --test "discount check.test.mjs"', `test("point", () => ${assertPoint})`, true],
+    ['nonportable single quote', "node --test 'discount check.test.mjs'", `test("point", () => ${assertPoint})`, false],
+    ['direct', 'node --test discount.test.mjs', `test("point", () => ${assertPoint})`, true],
+    ['wrong argument', 'node --test discount.test.mjs', 'test("other", () => assert.equal(discount(101), 10))', false],
+    ['wrong expected type', 'node --test discount.test.mjs', 'test("other", () => assert.equal(discount(100), "10"))', false],
+    ['unrelated assertion', 'node --test discount.test.mjs', 'test("other", () => assert.equal(10, 10))', false],
+    ['skipped', 'node --test discount.test.mjs', `test.skip("point", () => ${assertPoint})`, false],
+    ['shadowed', 'node --test discount.test.mjs', `test("point", (discount) => ${assertPoint})`, false],
+    ['duplicate case name', 'node --test discount.test.mjs',
+      `test("point", () => ${assertPoint}); test("point", () => assert.equal(10, 10))`, false],
+    ['unregistered', 'node --test discount.test.mjs', `const example = () => ${assertPoint}`, false],
+    ['filtered', 'node --test --test-name-pattern=other discount.test.mjs', `test("point", () => ${assertPoint})`, false],
+    ['different entry', 'node --test other.test.mjs', `test("point", () => ${assertPoint})`, false],
+    ['compound script', 'echo node --test discount.test.mjs', `test("point", () => ${assertPoint})`, false],
+  ] as const
+  writeFileSync(join(root, 'other.test.mjs'), 'import test from "node:test"; test("other", () => {});\n')
+  for (const [label, script, body, binds] of checks) {
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: script } }))
+    const inputFile = script.includes('discount check.test.mjs') ? 'discount check.test.mjs' : 'discount.test.mjs'
+    writeFileSync(join(root, inputFile), testFile(body))
+    for (const goal of [
+      'Fix computeDiscount so it returns 10 for a total of 100.',
+      'We need computeDiscount to return 10 for a total of 100.',
+      'We need computeDiscount to return 10 for a total of 100. Implement this change.',
+      'Goal: We need the `computeDiscount` function to return 10 when the total is 100.',
+    ]) {
+      const task = `${goal}\nRequirements:\n- npm test must pass.`
+      const { taskContract } = resolveLiveSessionAuthority({
+        mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'],
+      })
+      const [behavior, command] = taskContract.acceptance
+      assert.equal(taskContract.user_request, task)
+      assert.equal(taskContract.acceptance.length, 2, `${label}: ${goal}`)
+      assert.ok(behavior)
+      assert.match(behavior.description, /computeDiscount/)
+      assert.equal(behavior.verification.executable_id, binds ? 'npm' : undefined, label)
+      assert.equal(command?.verification.executable_id, 'npm', label)
+      if (binds) {
+        assert.ok(taskContract.protected_paths.includes(inputFile))
+        assert.ok(behavior.verification.target?.startsWith(POINT_TARGET_PREFIX))
+      }
+    }
+    if (inputFile === 'discount check.test.mjs') rmSync(join(root, inputFile))
+  }
+
+  const goal = 'We need computeDiscount to return 10 for a total of 100.'
+  const contract = (task: string) => resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'],
+  }).taskContract
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test discount.test.mjs' } }))
+  writeFileSync(join(root, 'discount.test.mjs'), testFile(`test("point", () => ${assertPoint})`))
+  assert.equal(contract(goal).acceptance[0]?.verification.executable_id, 'npm')
+  const linked = 'Requirements:\n- Fix computeDiscount so it returns 10 for a total of 100; verified by: npm test must pass.\n- npm test must pass.'
+  assert.ok(contract(linked).acceptance[0]?.verification.target?.startsWith(POINT_TARGET_PREFIX))
+  assert.equal(contract(linked).acceptance[1]?.verification.target, undefined)
+  writeFileSync(join(root, 'discount.test.mjs'), testFile('test("other", () => assert.equal(1, 1))'))
+  assert.equal(contract(linked).acceptance[0]?.verification.executable_id, undefined)
+  assert.equal(contract(linked).acceptance[1]?.verification.executable_id, 'npm')
+  writeFileSync(join(root, 'discount.test.mjs'), testFile(`test("point", () => ${assertPoint})`))
+  assert.equal(contract(`${goal}\nDo not run npm.`).acceptance[0]?.verification.executable_id, undefined)
+  assert.deepEqual(contract(`${goal}\nDo not run npm.`).verifier_requirements, [])
+  writeFileSync(join(root, '.npmrc'), '# fixture configuration\n')
+  assert.equal(contract(goal).acceptance[0]?.verification.executable_id, undefined)
+  rmSync(join(root, '.npmrc'))
+  writeFileSync(join(root, 'example.mjs'), 'export function computeDiscount() { return 5; }\n')
+  assert.equal(contract(goal).acceptance[0]?.verification.executable_id, undefined)
+  assert.equal(contract('Fix example.mjs so computeDiscount(100) returns 10.').acceptance[0]?.verification.executable_id, undefined)
+  rmSync(join(root, 'example.mjs'))
+  writeFileSync(join(root, 'package.json'), JSON.stringify({
+    type: 'module', exports: './production.mjs', scripts: { test: 'node --test discount.test.mjs' },
+  }))
+  writeFileSync(join(root, 'production.mjs'), 'export default function (total) { return total * 0.05; }\n')
+  assert.equal(contract(goal).acceptance[0]?.verification.executable_id, undefined)
+})
+
+test('task command restrictions are exact and do not turn quoted evidence into a denial', () => {
+  const active = ['Repair the parser. Do not run `npm test`.']
+  assert.equal(taskProhibitsCommand(active, 'npm run test'), true)
+  assert.equal(taskProhibitsCommand(active, 'node --test other.mjs'), false)
+  assert.equal(taskProhibitsCommand(['Please don’t run npm. Repair the parser.'], 'npm test'), true)
+  assert.equal(taskProhibitsCommand(['The log said "Skipped. Do not run npm." Repair the parser.'], 'npm test'), false)
+  assert.equal(taskProhibitsCommand(['Do not run npm or yarn.'], 'npm test'), true)
+  assert.equal(taskProhibitsCommand(['Do not run npm or yarn.'], 'yarn test'), true)
+  assert.equal(taskProhibitsCommand(['You must not run npm.'], 'npm test'), true)
+  assert.equal(taskProhibitsCommand(['Do not run npm during this task.'], 'npm test'), true)
+  assert.equal(taskProhibitsCommand(['Do not run npm and do not run yarn.'], 'yarn test'), true)
+  assert.equal(taskProhibitsCommand(['Do not run `npm test` or `yarn build`.'], 'yarn test'), false)
+  assert.equal(taskProhibitsCommand(['Do not edit files or run any tests or shell commands.'], 'node file.mjs'), true)
+  assert.equal(taskProhibitsCommand(['The issue said "Do not run npm".'], 'npm test'), false)
+})
+
+test('a script named in a no-run constraint stays off limits through its interpreter', () => {
+  const exportCommand = 'python3 export_warehouse.py warehouse.json warehouse.csv'
+  const request = 'Add export_warehouse.py, a Python CLI. Run the exporter to create warehouse.csv from warehouse.json.'
+  for (const constraint of [
+    'Do not run the exporter or generate warehouse.csv.',
+    'Do not execute `export_warehouse.py`.',
+    'Do not actually run it.',
+  ]) {
+    const prose = [request, constraint]
+    assert.equal(taskProhibitsForegroundCommand(prose, exportCommand), true, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'python3.12 -B ./export_warehouse.py warehouse.json warehouse.csv'), true, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'python3 -B jobs/../export_warehouse.py'), true, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'python3 -X dev export_warehouse.py'), true, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'python3 -m export_warehouse'), true, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'python3 -m doctest export_warehouse.py'), true, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'python3 -m unittest export_warehouse'), true, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'python3 -m pytest export_warehouse.py'), true, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'pytest export_warehouse.py::test_selected'), true, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'python3 -m doctest other.py'), false, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, './export_warehouse.py warehouse.json warehouse.csv'), true, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'python3 -m unittest check_export'), false, constraint)
+    assert.equal(taskProhibitsForegroundCommand(prose, 'python3 other.py export_warehouse.py'), false, constraint)
+  }
+  assert.equal(taskProhibitsForegroundCommand(['Fix export_warehouse.py but do not run it.'], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand([request, 'The logs said "Do not run the exporter".'], exportCommand), false)
+  assert.equal(taskProhibitsForegroundCommand(['Fix the exporter but do not run it.'], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand(['Fix the exporter but do not run it.'], 'git status'), false)
+  assert.equal(taskProhibitsForegroundCommand(['Fix export_warehouse.py. Add other.py. Do not run it.'], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand(['Fix export_warehouse.py. Add other.py. Do not run it.'], 'python3 other.py'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Fix export_warehouse.py. Add other.py. Do not run it.'], 'python3 -m unittest check_export'), false)
+  assert.equal(taskProhibitsForegroundCommand(['Fix export_warehouse.py. Add other.py. Do not run it.'], 'git status'), false)
+  assert.equal(taskProhibitsForegroundCommand([request, 'Also do not run the exporter.'], exportCommand), true)
+  const job = 'Execute export_warehouse.py using warehouse.json and save the resulting CSV as warehouse.csv. Do not run it.'
+  assert.equal(taskProhibitsForegroundCommand([job], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand([job], 'git status'), false)
+  assert.equal(taskProhibitsForegroundCommand(['Fix the exporter but do not run it. Add lint.py.'], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand(['Add lint.py. Fix the exporter but do not run it.'], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand(['Fix the exporter. Add lint.py. Do not run the exporter.'], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand(['Also do not run any shell commands.'], 'git status'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Also do not run `python3 export_warehouse.py`.'], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run export.py or execute gen.py.'], 'python3 gen.py'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not generate warehouse.csv or execute export_warehouse.py.'], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not edit or run export_warehouse.py.'], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `old/export_warehouse.py`.'], exportCommand), false)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `old/export_warehouse.py`.'], 'python3 old/export_warehouse.py'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `old/export_warehouse.py`.'], 'python3 export_warehouse.py', process.cwd(), 'old'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `old/export_warehouse.py`.'], 'python3 export_warehouse.py', process.cwd(), ' old '), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `old/export_warehouse.py`.'], 'python3 export_warehouse.py', process.cwd(), '/project/old'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `old/export_warehouse.py`.'], 'python3 export_warehouse.py', process.cwd(), '/app/old'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `old/export_warehouse.py`.'], './export_warehouse.py'), false)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run "old\\export_warehouse.py".'], 'python3 old/export_warehouse.py'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run "export_warehouse.py".'], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run "warehouse exporter.py".'], 'python3 "warehouse exporter.py"'), true)
+  const namedAbsolute = join(process.cwd(), 'export_warehouse.py')
+  assert.equal(taskProhibitsForegroundCommand([`Do not run "${namedAbsolute}".`], exportCommand), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `old/export_warehouse.py`.'], './export_warehouse.py', process.cwd(), 'old'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `export.mjs`.'], 'node --no-warnings export.mjs'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `export.mjs`.'], 'nodejs export.mjs'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `export.mjs`.'], 'bun run export.mjs'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `export.mjs`.'], 'deno run export.mjs'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `export.mjs`.'], 'node --test other.test.mjs'), false)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `export.mjs`.'], 'node --no-warnings --test export.mjs'), true)
+  assert.equal(taskProhibitsForegroundCommand(['Do not run `export_warehouse.py`.'], 'python3 EXPORT_WAREHOUSE.PY'), process.platform === 'win32')
+})
+
+test('a qualified call with value phrasing cannot bind a different module’s function', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-point-module-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'math.mjs'), 'export const add = () => 0\n')
+  writeFileSync(join(root, 'other.mjs'), 'export const add = (a, b) => a + b\n')
+  const run = 'node --test test.mjs'
+  const goal = 'Fix math.mjs so add(2, 3) returns the value 5.'
+  const binding = () => resolveLiveSessionAuthority({
+    mode: 'chat', task: `${goal}\nRequirements: ${run} must pass.`,
+    projectRoot: root, projectTestCommands: [run],
+  }).taskContract.acceptance.find(item => item.description === goal)?.verification
+  const testFile = (target: string) => [
+    'import test from "node:test"',
+    'import assert from "node:assert/strict"',
+    'import "./math.mjs"',
+    `import { add } from "./${target}"`,
+    'test("addition", () => assert.equal(add(2, 3), 5))',
+  ].join('\n')
+  writeFileSync(join(root, 'test.mjs'), testFile('other.mjs'))
+  assert.match(binding()?.verifier_id ?? '', /^meaning:/)
+  writeFileSync(join(root, 'test.mjs'), testFile('math.mjs'))
+  assert.ok(binding()?.target?.startsWith(POINT_TARGET_PREFIX))
+})
+
+test('a point needs the complete frozen runner report and newer same-scope checks supersede it', () => {
+  const witness = { entry: 'node --test point.test.mjs', npmScript: false, testNames: ['discount point'] }
+  const summary = (prefix: string) => [
+    'tests 1', 'suites 0', 'pass 1', 'fail 0', 'cancelled 0', 'skipped 0', 'todo 0', 'duration_ms 10.9',
+  ].map(line => `${prefix} ${line}`).join('\n')
+  const tap = `TAP version 13\nok 1 - discount point\n1..1\n${summary('#')}\n`
+  const spec = `✔ discount point (3.245ms)\n${summary('ℹ')}\n`
+  assert.equal(nodePointExecuted(tap, witness), true)
+  assert.equal(nodePointExecuted(spec, witness), true)
+  assert.equal(nodePointExecuted(`\n> project@1.0.0 test\n> ${witness.entry}\n\n${spec}`, { ...witness, npmScript: true }), true)
+  assert.equal(nodePointExecuted(`\n> project@1.0.0 test\n> node --test other.test.mjs\n\n${spec}`, { ...witness, npmScript: true }), false)
+  assert.equal(nodePointExecuted(`${tap}\n✔ other (1ms)\n${summary('ℹ')}`, witness), false)
+  for (const result of ['ok 1 - other', 'ok 1 - discount point # SKIP', 'not ok 1 - discount point', '# ok 1 - discount point']) {
+    assert.equal(nodePointExecuted(tap.replace('ok 1 - discount point', result), witness), false)
+  }
+  const green = { command: 'npm test', exit_code: 0, summary: 'pass', target: POINT_TARGET_PREFIX + 'frozen',
+    order: { sessionId: 'current', seq: 3 }, working_directory: '.', environment_policy: 'host-process' }
+  const later = { command: 'npm  test', exit_code: 0, summary: 'different test passed',
+    order: { sessionId: 'current', seq: 4 }, working_directory: '.', environment_policy: 'host-process' }
+  assert.deepEqual(retainCurrentPointReceipts([green, later]), [later])
+  assert.deepEqual(retainCurrentPointReceipts([{ ...green, target: 'node-test-point:v1:legacy' }]), [])
+  assert.deepEqual(retainCurrentPointReceipts([green, { ...later, working_directory: 'other' }]),
+    [green, { ...later, working_directory: 'other' }])
+  const secondPoint = POINT_TARGET_PREFIX + 'a'.repeat(64)
+  const multiple = { ...green, additionalPointTargets: [secondPoint, secondPoint, 'not-a-point'] }
+  assert.deepEqual(retainCurrentPointReceipts([multiple]),
+    [multiple, { ...multiple, target: secondPoint }])
+  assert.deepEqual(retainCurrentPointReceipts([multiple, later]), [later])
 })
 
 test('negated command-success assertions do not bind', () => {

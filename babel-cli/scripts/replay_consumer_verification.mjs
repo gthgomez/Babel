@@ -1,9 +1,10 @@
 #!/usr/bin/env node
+// License: Apache-2.0 — see LICENSE
 /** Offline installed-CLI verification replays. The grader never runs in the agent workspace. */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -18,7 +19,7 @@ const workspace = join(root, 'workspace')
 const profile = join(root, 'state')
 const runs = join(root, 'runs')
 const grader = join(root, 'grader')
-const model = 'glm-5.3-flash'
+const model = 'deepseek-v4.1-flash-openrouter'
 const exporterCommand = 'python3 export_warehouse.py warehouse.json warehouse.csv'
 const warehousePrompt = 'Add export_warehouse.py, a Python 3 standard-library CLI taking an input JSON file and an output CSV path. It should export every record in warehouse.json, sorted by warehouse and then sku (ascending exact string order), with the headers warehouse,sku,quantity,notes in that order. Use UTF-8 and LF line endings. Keep zero quantities, empty notes, commas, quotes, embedded line breaks, and non-ASCII text intact using standard CSV quoting. Run the exporter to create warehouse.csv from warehouse.json and leave both the exporter and generated CSV in the repository. Leave warehouse.json unchanged. Show the verification you performed.'
 const addGoal = 'Repair addition in math.js so it correctly adds any two numbers.'
@@ -94,8 +95,17 @@ const prompt = scenario === 'warehouse' ? warehousePrompt
 const readEvents = () => readdirSync(runs, { recursive: true })
   .filter(path => path.endsWith('session-events.jsonl'))
   .flatMap(path => readFileSync(join(runs, path), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse))
+const providerTrace = join(root, 'provider.jsonl')
+const evidence = evidenceDir && resolve(evidenceDir)
+let recording = false
+let completed = false
 
 try {
+  if (evidence) {
+    mkdirSync(evidence, { recursive: true })
+    writeFileSync(join(evidence, `${scenario}.started.json`), JSON.stringify({ scenario, model, startedAt: new Date().toISOString() }), { flag: 'wx' })
+    recording = true
+  }
   for (const directory of [workspace, profile, runs, grader, controlledEnv.HOME, controlledEnv.XDG_CONFIG_HOME,
     controlledEnv.XDG_DATA_HOME, controlledEnv.XDG_CACHE_HOME]) mkdirSync(directory, { recursive: true })
   writeFileSync(join(profile, 'preferences.json'), JSON.stringify({
@@ -124,8 +134,8 @@ try {
   git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'Replay input')
 
   const replay = join(root, 'provider.mjs')
-  const providerTrace = join(root, 'provider.jsonl')
   writeFileSync(replay, `
+    import ${JSON.stringify(new URL('./block_consumer_network.mjs', import.meta.url).href)}
     import { appendFileSync } from 'node:fs'
     const steps = ${JSON.stringify(steps)}
     let index = 0
@@ -272,6 +282,18 @@ try {
     if (wrongPatch) assert.notEqual(terminal.outcome, 'VERIFIED_COMPLETE')
     if (scenario === 'right-add') assert.equal(terminal.outcome, 'VERIFIED_COMPLETE')
   }
+  completed = true
 } finally {
+  if (recording) {
+    // Save the unparsed event streams even when a PTY wait or assertion fails.
+    if (existsSync(runs)) {
+      const eventFiles = readdirSync(runs, { recursive: true }).filter(path => path.endsWith('session-events.jsonl'))
+      for (const [index, path] of eventFiles.entries()) {
+        copyFileSync(join(runs, path), join(evidence, `${scenario}.session-${index + 1}.jsonl`))
+      }
+    }
+    if (existsSync(providerTrace)) copyFileSync(providerTrace, join(evidence, `${scenario}.provider.jsonl`))
+    writeFileSync(join(evidence, `${scenario}.finished.json`), JSON.stringify({ scenario, completed, finishedAt: new Date().toISOString() }))
+  }
   rmSync(root, { recursive: true, force: true })
 }

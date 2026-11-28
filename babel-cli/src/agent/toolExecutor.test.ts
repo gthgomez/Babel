@@ -389,27 +389,31 @@ describe('createToolExecutor', () => {
   });
 
   for (const approval of ['granted', 'denied', 'unavailable'] as const) {
-    it(`eligible scoped command with approval ${approval}`, async () => {
+    it(`dispatches an eligible scoped command only when approval is ${approval}`, async () => {
       const marker = 'babel-approval-fixture';
       let requests = 0;
       let starts = 0;
-      const executor = createToolExecutor({ executeTool: async request => {
-        assert.equal(request.tool, 'shell_exec');
-        starts++;
-        const child = process.platform === 'win32'
-          ? spawnSync('cmd.exe', ['/d', '/c', 'echo', marker], { encoding: 'utf8' })
-          : spawnSync('echo', [marker], { encoding: 'utf8' });
-        assert.ifError(child.error);
-        return { exit_code: child.status ?? 1, stdout: child.stdout, stderr: child.stderr };
-      } });
+      const executor = createToolExecutor({
+        executeTool: async request => {
+          assert.equal(request.tool, 'shell_exec');
+          const child = spawnSync(process.execPath, ['-p', JSON.stringify(marker)], { encoding: 'utf8' });
+          assert.ifError(child.error);
+          starts++;
+          return { exit_code: child.status ?? 1, stdout: child.stdout, stderr: child.stderr };
+        },
+      });
       const result = await executeActionWithPolicy(
-        { type: 'run_command', command: `echo ${marker}` }, 'ask_before_mutation',
-        { ...context, runId: `scoped-approval-${approval}`, projectRoot: process.cwd() }, {
+        { type: 'run_command', command: `echo ${marker}` },
+        'ask_before_mutation',
+        { ...context, runId: `scoped-approval-${approval}`, projectRoot: process.cwd() },
+        {
           executor,
-          ...(approval !== 'unavailable' ? { onAskApproval: async () => {
-            requests++;
-            return approval === 'granted';
-          } } : {}),
+          ...(approval !== 'unavailable' ? {
+            onAskApproval: async () => {
+              requests++;
+              return approval === 'granted';
+            },
+          } : {}),
         },
       );
       assert.equal(requests, approval === 'unavailable' ? 0 : 1);
