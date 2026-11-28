@@ -3,7 +3,7 @@
   "algorithm": "sha256",
   "purpose": "drift_detection_not_authorization",
   "normalization": "utf8_crlf_to_lf",
-  "policy_bundle_id": "68e02d32033f714b7d21c8487fc25bde17291cb033f4e997d92355471c0f570b",
+  "policy_bundle_id": "dc8974d58171b55768d3f831014f3f6ae99bcdde380cd962d4be294f9e81b19f",
   "files": {
     ".github/workflows/public-pr-metadata.yml": "67e630d700055533ee77157ed05fc347161c7c041e35151f2652ffd9b9973023",
     ".github/workflows/publish-npm.yml": "54036b704d59e513cbbb981efa00e82121e40871d6dfe789c8636bd0159f8c9e",
@@ -147,7 +147,7 @@
     "docs/guides/AGENT_GIT_OPERATIONS.md": "1c576dd03c1827703f631fa509d5b5e62b19abaadc19811dc75daaaf76bf843a",
     "scripts/agent-git-common.psm1": "6dff256a6f7ef3bdd25ef75c9e9f4096f89ce8eecaf12a73e3eac858c80bbc22",
     "scripts/agent-pr-gate-common.psm1": "9db58d817fa2589098737719c8411485fa462d8bf10a5c55c342f9a48b974e9d",
-    "scripts/agent-pr-gate-evidence.psm1": "df5d50721b96cda30a1c39421c94c99d5084e5b2c6aa729266c1dc7c4dce930b",
+    "scripts/agent-pr-gate-evidence.psm1": "962181ac9136e428025554ceb53e35eababc9b3ee74963f3979ca2ec2f5cd4fd",
     "scripts/agent-pr-gate.ps1": "8b1c262a27ecd2c05726d713cbeb805bb03d41a5402f872f019ac4949f537eed",
     "scripts/agent-pr-merge.ps1": "b85bcd60bdfd4597a76aa1ada164a8f1ae3cb81856d44a6582927c405993aece",
     "scripts/agent-review-evidence.ps1": "de3ba52ffb6d1307d40f41727c8ed86c40d10dbd4bcb7b6441ff244c18210e8b",
