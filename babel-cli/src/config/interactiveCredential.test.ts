@@ -84,7 +84,7 @@ for (const [label, original] of [
   })
 }
 
-test('Windows rejects a case alias that would shadow the saved key', { skip: process.platform !== 'win32' }, async t => {
+test('credential entry follows the platform’s environment name casing', async t => {
   const root = mkdtempSync(join(fixtureTemp, 'babel-credential-case-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const file = join(root, '.env')
@@ -92,11 +92,18 @@ test('Windows rejects a case alias that would shadow the saved key', { skip: pro
   writeFileSync(file, initial, { mode: 0o600 })
   const terminal = new VirtualTerminal({ isTTY: true })
   const saved = promptForProviderCredential('OPENROUTER_API_KEY', { BABEL_CONFIG_DIR: root }, { replace: true, input: terminal.stdin, output: terminal.stderr })
-  const rejected = assert.rejects(saved, /canonical credential variable name/)
+  const result = process.platform === 'win32'
+    ? assert.rejects(saved, /canonical credential variable name/)
+    : saved
   await terminal.waitForOutput('Paste API key (masked):', 2000)
   terminal.sendLine('fixture-replacement')
-  await rejected
-  assert.equal(readFileSync(file, 'utf8') === initial, true)
+  if (process.platform === 'win32') {
+    await result
+    assert.equal(readFileSync(file, 'utf8') === initial, true)
+  } else {
+    assert.equal(await result, true)
+    assert.equal(readFileSync(file, 'utf8') === `${initial}OPENROUTER_API_KEY=fixture-replacement\n`, true)
+  }
   assert.equal(terminal.getRawOutput().includes('fixture-replacement'), false)
 })
 
