@@ -242,6 +242,8 @@ test('shell execution denies decoded credential-class effects before a process s
 test('decoded credential effects cover registry, transfer and Git inspection variants', () => {
   for (const command of [
     'cat .env',
+    'cat .env.sample',
+    'cat .env.template',
     'cat .npmrc',
     'cp .env /tmp/out',
     'tar -czf out.tgz .env',
@@ -264,8 +266,6 @@ test('decoded credential effects cover registry, transfer and Git inspection var
   }
   for (const command of [
     'cat .env.example',
-    'cat .env.sample',
-    'cat .env.template',
     'cat normal.txt',
     'git status .env',
     'git show origin/main:src/app.ts',

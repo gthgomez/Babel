@@ -3,7 +3,7 @@
   "algorithm": "sha256",
   "purpose": "drift_detection_not_authorization",
   "normalization": "utf8_crlf_to_lf",
-  "policy_bundle_id": "e68b7a76d412f9d7ee5df322558eaddf25f38bf9fa62683110db64f5f4fbe698",
+  "policy_bundle_id": "d707d61d484e18a6cc3faa5ec63e919a2a21d10e232affd43a41cfe2a379c648",
   "files": {
     ".github/workflows/public-pr-metadata.yml": "67e630d700055533ee77157ed05fc347161c7c041e35151f2652ffd9b9973023",
     ".github/workflows/publish-npm.yml": "54036b704d59e513cbbb981efa00e82121e40871d6dfe789c8636bd0159f8c9e",
@@ -57,7 +57,7 @@
     "babel-cli/src/authority/pdp.ts": "9052279572a512e512b562312270266896a40f11b58b0ef7db2104ac45bab5fa",
     "babel-cli/src/authority/privilegedTargetBinding.test.ts": "5534756477d8ffa4997bc8ca58c22148ad3fa0678e4c6b64e11007598f6a8a6c",
     "babel-cli/src/authority/protectedPath.ts": "8cd7011922d703c0834c982324f879eb206d4f2ecf2ccaa909fc35657921894c",
-    "babel-cli/src/authority/protectedPathBoundary.test.ts": "de46954ceaf20e276345b894ea00746bc5ce78cd4b4e848280d4895b64f857df",
+    "babel-cli/src/authority/protectedPathBoundary.test.ts": "45d0d9721167f0c889e018b615a6f98474059de912ddf509dfa73f462e6be3df",
     "babel-cli/src/authority/publicationProhibition.cli.test.ts": "0a472b893303ccb5567f93bddd9b70d3d62f9ead13c2b1a6df2556090e5a68e5",
     "babel-cli/src/authority/reasonCodes.ts": "2cf6e26e5043f4e461374801cfea86993e69f6e1638f722164970c346683b675",
     "babel-cli/src/authority/remoteClarification.test.ts": "5514d7b30979c501217f3a60849fd404789f7af20b87e75819a305092ba8e86e",
