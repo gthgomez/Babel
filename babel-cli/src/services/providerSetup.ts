@@ -5,7 +5,7 @@ import { prepareUserSettingsUpdate, readUserSettings, updateUserSettings, type C
 import { promptForProviderCredential } from '../config/interactiveCredential.js'
 import { resolvePrivateCredentialEnvPath } from '../config/envBootstrap.js'
 import { connectionStatus, type SelectionSession } from './connectionSettings.js'
-import { getProviderSpec, isProviderId, listProviderSpecs, type ProviderId } from '../runners/providerRegistry.js'
+import { getProviderSpec, listProviderSpecs, resolveProviderSetupId, type ProviderId } from '../runners/providerRegistry.js'
 import { CLI_COMMAND } from '../cli/commandName.js'
 import { formatManualProviderEnvExample } from '../cli/firstRunText.js'
 import { getAvailableModels } from '../modelPolicy.js'
@@ -26,6 +26,9 @@ export function getSetupStatus(env: NodeJS.ProcessEnv = process.env, session: Se
 
 type AskSetup = (prompt: string, allowBack?: boolean) => Promise<string>
 const backChoice = '/back'
+const featured = new Map<ProviderId, string>([
+  ['openrouter', 'OpenRouter'], ['command-code', 'Command Code'], ['opencode-go', 'OpenCode'],
+])
 
 async function chooseSetupModel(
   provider: ProviderId, remembered: string | undefined, ask: AskSetup, write: (text: string) => void,
@@ -35,7 +38,7 @@ async function chooseSetupModel(
   let query = ''
   for (;;) {
     const shown = known.filter(id => id.toLowerCase().includes(query)).slice(0, 8)
-    if (shown.length) write(`Bundled models for ${provider} (unverified):\n${shown.map((id, index) => `#${index + 1}. ${sanitizeUntrustedTerminalField(id)}\n`).join('')}`)
+    if (shown.length) write(`Bundled models for ${featured.get(provider) ?? provider} (unverified):\n${shown.map((id, index) => `#${index + 1}. ${sanitizeUntrustedTerminalField(id)}\n`).join('')}`)
     else if (query) write('No matching models. Search again or enter an exact model ID.\n')
     const answer = (await ask(`Exact model ID${remembered ? ` [${sanitizeUntrustedTerminalField(remembered)}]` : ''} (#number or /search text): `)).trim()
     if (answer === '/search' || answer.startsWith('/search ')) {
@@ -76,7 +79,7 @@ async function reviewSetupSelection(
       || String(budgetDefault ?? '')
     const budget = budgetRaw === 'unlimited' ? budgetRaw : Number(budgetRaw)
     if (budget !== 'unlimited' && (!Number.isFinite(budget) || budget <= 0)) throw new Error('Choose a positive budget or unlimited.')
-    write(`Connection: ${sanitizeUntrustedTerminalField(connection.id)} (${connection.provider}); model: ${sanitizeUntrustedTerminalField(model)}; budget: ${budget === 'unlimited' ? 'unlimited' : `$${budget} per task`}.\n`)
+    write(`Connection: ${sanitizeUntrustedTerminalField(connection.id)} (${featured.get(connection.provider) ?? connection.provider}); model: ${sanitizeUntrustedTerminalField(model)}; budget: ${budget === 'unlimited' ? 'unlimited' : `$${budget} per task`}.\n`)
     write("Plan is read-only by default. Ordinary Chat execution defaults to host_native, which runs eligible commands with your OS user's authority and is not an OS sandbox. Selecting a container profile such as safe_repo requires Docker and a usable sandbox image.\n")
     write('Press Esc or enter /back to revisit the model.\n')
     const confirmation = (await ask('Save this connection and budget as your user default? [y/N]: ', true)).trim().toLowerCase()
@@ -146,16 +149,15 @@ export async function runProviderSetup(options: {
     const old = previousId ? previous.connections[previousId] : undefined
     const providers = listProviderSpecs()
     const qualified = providers.filter(spec => spec.authorityConformance === 'certified' && spec.operations.includes('native_tool_stream'))
-    const featured = new Map<ProviderId, string>([['openrouter', 'OpenRouter'], ['command-code', 'Command Code']])
     const codingProviders = [...[...featured.keys()].flatMap(id => qualified.filter(spec => spec.id === id)),
       ...qualified.filter(spec => !featured.has(spec.id))]
     write(`${codingProviders.map((spec, index) => `${index + 1}. ${featured.get(spec.id) ?? spec.id}\n`).join('')}0. Skip setup\n`)
-    write(`Other registered providers, not yet qualified for coding: ${providers.filter(spec => !codingProviders.includes(spec)).map(spec => spec.id).join(', ')}. Use provider list for capabilities.\n`)
-    const providerChoice = (await ask(`Provider${old ? ` [${old.provider}]` : ''} (number or name): `)).trim()
+    write(`Other registered providers, not yet qualified for coding: ${providers.filter(spec => !codingProviders.includes(spec) && resolveProviderSetupId(spec.id) === spec.id).map(spec => spec.id).join(', ')}. Use provider list for capabilities.\n`)
+    const providerChoice = (await ask(`Provider${old ? ` [${featured.get(old.provider) ?? old.provider}]` : ''} (number or name): `)).trim()
     if (providerChoice === '0' || (!providerChoice && !old)) return cancelled()
     const selected = /^\d+$/.test(providerChoice) ? codingProviders[Number(providerChoice) - 1]?.id
-      : providerChoice || old?.provider
-    if (!selected || !isProviderId(selected)) throw new Error('Choose a provider from provider list. No default cloud provider is selected.')
+      : providerChoice ? resolveProviderSetupId(providerChoice) : old?.provider
+    if (!selected) throw new Error('Choose a provider from provider list. No default cloud provider is selected.')
     if (!codingProviders.some(spec => spec.id === selected)) throw new Error(`UNSUPPORTED_OPERATION: ${selected} is not yet qualified for coding. Choose one of the coding providers above; no default connection was changed.`)
     const accounts = Object.values(previous.connections).filter(connection => connection.provider === selected)
     if (accounts.length) write(`Saved ${selected} accounts: ${accounts.map(account => account.id).join(', ')}\n`)

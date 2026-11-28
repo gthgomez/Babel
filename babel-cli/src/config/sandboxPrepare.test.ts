@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { RECOMMENDED_SANDBOX_IMAGE, prepareRecommendedSandbox, writeSandboxImageId, type DockerExecute } from './sandboxPrepare.js'
+import { acquireProfileWriteLease } from './profileWriteLease.js'
 
 const imageId = `sha256:${'b'.repeat(64)}`
 
@@ -119,9 +120,28 @@ test('sandbox image writes refuse symlinks and non-digests', () => {
   const link = join(root, 'config', 'link.env')
   try {
     writeFileSync(file, 'OPENROUTER_API_KEY=sentinel-secret\n', { mode: 0o600 })
-    symlinkSync(file, link)
+    // Windows file symlinks require a privilege that test runners may lack.
+    if (process.platform === 'win32') symlinkSync(join(root, 'config'), link, 'junction')
+    else symlinkSync(file, link)
     assert.throws(() => writeSandboxImageId(link, imageId), /unsafe/)
     assert.equal(readFileSync(file, 'utf8'), 'OPENROUTER_API_KEY=sentinel-secret\n')
     assert.throws(() => writeSandboxImageId(file, 'latest'), /sha256/)
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('sandbox image writes share the provider profile lease and can retry after it releases', t => {
+  const root = fixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const envFile = join(root, 'config', '.env')
+  const existing = 'OPENROUTER_API_KEY=fixture-existing\n'
+  writeFileSync(envFile, existing, { mode: 0o600 })
+  const release = acquireProfileWriteLease(envFile)
+  try {
+    assert.throws(() => writeSandboxImageId(envFile, imageId), /Profile is locked by another writer/)
+    assert.equal(readFileSync(envFile, 'utf8') === existing, true)
+  } finally {
+    release()
+  }
+  writeSandboxImageId(envFile, imageId)
+  assert.equal(readFileSync(envFile, 'utf8') === `${existing}BABEL_BENCHMARK_DOCKER_IMAGE=${imageId}\n`, true)
 })

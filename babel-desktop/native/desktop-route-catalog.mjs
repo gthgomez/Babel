@@ -16,7 +16,7 @@ const descriptors={
   'command-code':{label:'Command Code',requiresApiKey:true,envName:'COMMAND_CODE_API_KEY',manualModels:true},
   deepseek:{label:'DeepSeek',requiresApiKey:true,envName:'DEEPSEEK_API_KEY'},
   deepinfra:{label:'DeepInfra',requiresApiKey:true,envName:'DEEPINFRA_API_KEY'},
-  'opencode-go':{label:'OpenCode Go',requiresApiKey:true,envName:'BABEL_OPENCODE_GO_API_KEY'},
+  'opencode-go':{label:'OpenCode',requiresApiKey:true,envName:'BABEL_OPENCODE_GO_API_KEY'},
   ollama:{label:'Ollama',requiresApiKey:false,local:true},
 };
 export const MODEL_ID_PATTERN=/^[A-Za-z0-9][A-Za-z0-9._/:+-]{0,199}$/;

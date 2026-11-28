@@ -55,6 +55,20 @@ Current source registers `provider`, `model`, `settings`, and a `work` alias. On
 
 Do not copy those examples from older pages until `babel-harness --help` on your installed version lists them. The source contract is [CLI_COMMAND_CONTRACT.md](./CLI_COMMAND_CONTRACT.md), and it is marked as source-tree grammar.
 
+## Connect a provider with your own API key
+
+In a current build, run `babel-harness setup`. Choose a provider, select or enter an exact model ID, and review your per-task budget. Confirm the selection and paste your API key into the masked prompt. Setup saves your key in a local `.env` file in your private Babel CLI profile and sends no model requests. Get your key from the provider's own account page. Babel uses the key directly without a provider sign-in flow.
+
+| Provider to select | CLI setup name | Private environment variable | Which account pays |
+| --- | --- | --- | --- |
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY` | Usage follows the OpenRouter account and key limits. [OpenRouter API keys](https://openrouter.ai/settings/keys) |
+| Command Code | `command-code` | `COMMAND_CODE_API_KEY` | Eligible Command Code plans can cover API usage. The Command Code Go plan's included usage does not cover the Provider API. Go accounts use API credits. [Command Code Studio](https://commandcode.ai/studio) · [Provider API billing](https://commandcode.ai/docs/provider) |
+| OpenCode | `opencode` | `BABEL_OPENCODE_GO_API_KEY` | Use a Console key from the workspace with Go, Go Plus, or Go Teams. Go Teams allocates usage per member and excludes service accounts. Turn off Extra Usage in the workspace to stay within the included allowance. [OpenCode Console](https://opencode.ai/console) · [OpenCode subscription API and limits](https://opencode.ai/docs/console/go/) |
+
+Use the provider name in `babel-harness setup` or `babel-harness provider key <provider>`. For example, run `babel-harness provider key opencode` to add or replace the default OpenCode key without changing your model, connection, or budget. The stored OpenCode subscription route is `opencode-go`, which `provider key` also accepts. Paste the key only at the masked prompt. A shell or opted-in project value for the same variable still takes precedence on the next launch. If your saved connection references a custom key variable, use that variable through your existing credential setup.
+
+In Babel Desktop, open **Providers and Models**, choose the provider, enter the key, pick the private profile under **Credential storage**, and choose **Add a new key** or **Replace the saved key** before selecting **Save provider**. Keep key values out of project files, chat, and shared notes. A saved key confirms local configuration. Provider access and model availability are established when the provider accepts a request.
+
 ## Execution profile
 
 In current source, Ordinary Chat defaults to `host_native`: eligible project commands run with your OS user's authority, which is not an OS sandbox. Selecting `safe_repo` requires a Docker server and `BABEL_BENCHMARK_DOCKER_IMAGE`, and that profile does not fall back to the host. `doctor` names the effective boundary for the profile it checks. The image pull, and the fact that the recommended image is Node rather than a Python or Java toolchain, is in [TROUBLESHOOTING.md](./TROUBLESHOOTING.md#doctor-fails-on-docker-and-the-sandbox-image).

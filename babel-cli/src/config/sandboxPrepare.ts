@@ -2,12 +2,15 @@
 // The pinned image matches babel-desktop/native/sandbox-setup.mjs RECOMMENDED_IMAGE.
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module'
 import { dirname } from 'node:path';
 import { resolvePrivateCredentialEnvPath } from './envBootstrap.js';
 import { probeInstalledSandboxImage } from './installedSandbox.js';
 import { runInstalledDockerCommand } from '../installedDoctor.js';
 import { dockerCheckMessage, sandboxImageGuidance } from '../cli/firstRunText.js';
 import { CLI_COMMAND } from '../cli/commandName.js';
+
+const loadModule = createRequire(import.meta.url)
 
 export const RECOMMENDED_SANDBOX_IMAGE = 'docker.io/library/node:24-bookworm@sha256:9af606de2e947cfb3f276633b7c5130c4cd22365aa10f5a647b7675d5cfce0c0';
 const IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
@@ -38,21 +41,28 @@ export function writeSandboxImageId(envFile: string, imageId: string): void {
   if (!IMAGE_ID.test(imageId)) throw new Error('Refusing to store a sandbox image id that is not a sha256 digest.');
   const name = 'BABEL_BENCHMARK_DOCKER_IMAGE';
   mkdirSync(dirname(envFile), { recursive: true, mode: 0o700 });
-  let existing = '';
-  if (existsSync(envFile)) {
-    const info = lstatSync(envFile);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 256 * 1024) throw new Error('Existing private config file is unsafe to update.');
-    existing = readFileSync(envFile, 'utf8');
+  // The same private file also stores CLI provider keys.
+  const { acquireProfileWriteLease } = loadModule('./profileWriteLease.js') as typeof import('./profileWriteLease.js')
+  const release = acquireProfileWriteLease(envFile)
+  try {
+    let existing = '';
+    if (existsSync(envFile)) {
+      const info = lstatSync(envFile);
+      if (!info.isFile() || info.isSymbolicLink() || info.size > 256 * 1024) throw new Error('Existing private config file is unsafe to update.');
+      existing = readFileSync(envFile, 'utf8');
+    }
+    const line = `${name}=${imageId}`;
+    const has = new RegExp(`^[ \\t]*${name}=`, 'm').test(existing);
+    const next = has
+      ? existing.replace(new RegExp(`^[ \\t]*${name}=.*$`, 'gm'), line)
+      : `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`;
+    const temp = `${envFile}.${randomUUID()}.tmp`;
+    writeFileSync(temp, next, { flag: 'wx', mode: 0o600 });
+    renameSync(temp, envFile);
+    if (process.platform !== 'win32') chmodSync(envFile, 0o600);
+  } finally {
+    release()
   }
-  const line = `${name}=${imageId}`;
-  const has = new RegExp(`^[ \\t]*${name}=`, 'm').test(existing);
-  const next = has
-    ? existing.replace(new RegExp(`^[ \\t]*${name}=.*$`, 'gm'), line)
-    : `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`;
-  const temp = `${envFile}.${randomUUID()}.tmp`;
-  writeFileSync(temp, next, { flag: 'wx', mode: 0o600 });
-  renameSync(temp, envFile);
-  if (process.platform !== 'win32') chmodSync(envFile, 0o600);
 }
 
 /**

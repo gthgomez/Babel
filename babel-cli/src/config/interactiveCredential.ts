@@ -1,10 +1,13 @@
 import { createInterface } from 'node:readline/promises';
 import { stdin as input, stderr as output } from 'node:process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util'
+import { parse as parseDotenv } from 'dotenv'
 import { listProviderSpecs } from '../runners/providerRegistry.js';
 import { resolvePrivateCredentialEnvPath } from './envBootstrap.js';
+import { usesDesktopResolvedCredentials } from './desktopCredentialScope.js'
 
 type CredentialInput = NodeJS.ReadableStream & {
   isTTY?: boolean
@@ -97,34 +100,119 @@ export async function readMaskedLine(
   }
 }
 
-function appendCredential(envFile: string, name: string, key: string): void {
-  mkdirSync(dirname(envFile), { recursive: true, mode: 0o700 });
-  let existing = '';
-  if (existsSync(envFile)) {
-    const info = lstatSync(envFile);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 256 * 1024) {
-      throw new Error('Existing credential file is unsafe.');
-    }
-    existing = readFileSync(envFile, 'utf8');
-    if (new RegExp(`(?:^|\\n)\\s*${name}\\s*=`, 'm').test(existing)) return;
+function updateCredentialText(existing: string, name: string, key: string, replace: boolean): string {
+  const before = parseDotenv(existing)
+  if (process.platform === 'win32' && Object.keys(before).some(other => other !== name && other.toUpperCase() === name)) {
+    throw new Error(`Use only the canonical credential variable name ${name} in the private Babel profile.`)
   }
-  const temp = `${envFile}.${randomUUID()}.tmp`;
-  const separator = existing && !existing.endsWith('\n') ? '\n' : '';
-  writeFileSync(temp, `${existing}${separator}${name}=${key}\n`, { flag: 'wx', mode: 0o600 });
-  renameSync(temp, envFile);
+  const assignment = new RegExp(`^[ \\t]*(?:export[ \\t]+)?${name}[ \\t]*(?:=|:[ \\t]+)[^\\r\\n]*`, 'gm')
+  const prefix = existing.startsWith('\uFEFF') ? '\uFEFF' : ''
+  const body = existing.slice(prefix.length)
+  const matches = [...body.matchAll(assignment)]
+  const stored = Object.hasOwn(before, name)
+  if (matches.length !== (stored ? 1 : 0)) {
+    throw new Error('The private profile contains an ambiguous credential assignment.')
+  }
+  if (before[name]?.trim() && !replace) {
+    if (before[name] === key) return existing
+    throw new Error('A key already exists in your private Babel profile. Use provider key to replace it.')
+  }
+  const newline = existing.includes('\r\n') ? '\r\n' : '\n'
+  const separator = body && !/[\r\n]$/.test(body) ? newline : ''
+  const candidate = stored
+    ? prefix + body.replace(assignment, `${name}=${key}`)
+    : `${existing}${separator}${name}=${key}${newline}`
+  // A physical line can belong to another dotenv value. Check the effective
+  // result before writing and reject multiline credentials to remove the old value fully.
+  if ((stored && /[\r\n]/.test(before[name]!)) || !isDeepStrictEqual(parseDotenv(candidate), { ...before, [name]: key })) {
+    throw new Error('Could not safely update the selected credential assignment.')
+  }
+  return candidate
+}
+
+function readPrivateCredentialFile(envFile: string): string {
+  let info: ReturnType<typeof lstatSync>
+  try {
+    info = lstatSync(envFile)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
+    throw error
+  }
+  const uid = process.getuid?.()
+  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 256 * 1024 ||
+      (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0))) {
+    throw new Error('Existing credential file is unsafe.')
+  }
+  const fd = openSync(envFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const open = fstatSync(fd)
+    if (!open.isFile() || open.dev !== info.dev || open.ino !== info.ino || open.nlink !== info.nlink ||
+        open.size !== info.size || open.mode !== info.mode || open.uid !== info.uid) {
+      throw new Error('Credential file changed while opening it. Run credential setup again.')
+    }
+    const bytes = Buffer.alloc(open.size)
+    let offset = 0
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, offset)
+      if (count === 0) break
+      offset += count
+    }
+    const after = fstatSync(fd)
+    if (offset !== bytes.length || after.size !== open.size || after.mtimeMs !== open.mtimeMs || after.ctimeMs !== open.ctimeMs) {
+      throw new Error('Credential file changed while reading it. Run credential setup again.')
+    }
+    // Preserve all original UTF-8 bytes, including a UTF-8 BOM if present.
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function saveCredential(envFile: string, name: string, key: string, replace: boolean): Promise<void> {
+  const { acquireProfileWriteLease } = await import('./profileWriteLease.js')
+  const directory = dirname(envFile)
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const physicalDirectory = realpathSync.native(directory)
+  const sameDirectory = process.platform === 'win32' ? physicalDirectory.toLowerCase() === directory.toLowerCase() : physicalDirectory === directory
+  if (!sameDirectory) throw new Error('The private Babel profile must use a directory path without symbolic links.')
+  const release = acquireProfileWriteLease(envFile)
+  try {
+    const existing = readPrivateCredentialFile(envFile)
+    const next = updateCredentialText(existing, name, key, replace)
+    if (next === existing) return
+    if (Buffer.byteLength(next) > 256 * 1024) throw new Error('Private credential file would exceed its size limit.')
+    const temp = `${envFile}.${randomUUID()}.tmp`
+    const fd = openSync(temp, 'wx', 0o600)
+    try {
+      try {
+        writeFileSync(fd, next)
+      } finally {
+        closeSync(fd)
+      }
+      if (readPrivateCredentialFile(envFile) !== existing) {
+        throw new Error('Credential file changed before saving. Run credential setup again.')
+      }
+      renameSync(temp, envFile)
+    } catch (error) {
+      rmSync(temp, { force: true })
+      throw error
+    }
+  } finally {
+    release()
+  }
 }
 
 /** Prompt only for the explicitly selected connection's credential. */
 export async function promptForProviderCredential(name: string, env: NodeJS.ProcessEnv = process.env,
-  options: InteractiveCredentialOptions = {}): Promise<boolean> {
+  options: InteractiveCredentialOptions & { replace?: boolean } = {}): Promise<boolean> {
   if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error('Invalid credential environment variable name.')
-  if (env[name]?.trim()) return true
+  if (!options.replace && env[name]?.trim()) return true
   const inStream = options.input ?? input
   const outStream = options.output ?? output
-  if (!isInteractive(inStream, outStream, env)) return false
+  if (usesDesktopResolvedCredentials(env) || !isInteractive(inStream, outStream, env)) return false
   const key = (await readMaskedLine(inStream, outStream)).trim()
   if (!safeApiKey(key)) throw new Error('Credential was not saved: invalid token format.')
-  appendCredential(resolvePrivateCredentialEnvPath(env), name, key)
+  await saveCredential(resolvePrivateCredentialEnvPath(env), name, key, options.replace === true)
   env[name] = key
   outStream.write('Credential saved to your private Babel profile.\n')
   return true
@@ -141,7 +229,7 @@ export async function maybePromptForMissingProviderCredential(
 ): Promise<void> {
   const inStream = options?.input ?? input;
   const outStream = options?.output ?? output;
-  if (!isInteractive(inStream, outStream, env) || isMachineOutput(argv)) return;
+  if (usesDesktopResolvedCredentials(env) || !isInteractive(inStream, outStream, env) || isMachineOutput(argv)) return;
   const missing = listProviderSpecs()
     .filter(spec => spec.authorityConformance === 'certified' && spec.credentialEnvVar)
     .map(spec => spec.credentialEnvVar!)
@@ -168,7 +256,7 @@ export async function maybePromptForMissingProviderCredential(
     outStream.write('Credential was not saved: invalid token format.\n');
     return;
   }
-  appendCredential(resolve(target), name, key);
-  env[name] = key;
-  outStream.write('Credential saved to your private Babel profile.\n');
+  await saveCredential(target, name, key, false)
+  env[name] = key
+  outStream.write('Credential saved to your private Babel profile.\n')
 }
