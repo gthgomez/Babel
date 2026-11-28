@@ -33,7 +33,7 @@ babel-harness setup
 
 The command name to use in these docs is `babel-harness`. The published 0.2.0 installer also adds `babel-agent`, which is the same program. The current repository package (0.2.1) installs all three names — `babel`, `babel-agent`, and `babel-harness` — with identical behavior; use whichever you prefer.
 
-On the published `0.2.0` package, `doctor` exits 1 on a machine without Docker because that release defaulted to `safe_repo`; the install itself succeeded. The current source selects `host_native` for Ordinary Chat, so Docker is not required and `doctor` reports the effective boundary instead. `setup` prints a checklist. It does not ask you questions and it does not call a model.
+On the published `0.2.0` package, `doctor` exits 1 on a machine without Docker because that release defaulted to `safe_repo`. The current source selects `host_native` for Ordinary Chat, so Docker is optional and `doctor` reports the effective boundary. On `0.2.0`, `setup` prints a checklist without asking questions or calling a model. For a current build, see [Connect a provider with your own API key](docs/CLI_QUICKSTART.md#connect-a-provider-with-your-own-api-key).
 
 Create a private env file and set **one** key. `setup` on 0.2.0 lists these names:
 

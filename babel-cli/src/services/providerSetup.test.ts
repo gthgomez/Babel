@@ -4,12 +4,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-test('noninteractive setup prints the private file and a placeholder example', async () => {
+test('noninteractive setup prints the private file and a placeholder example', async t => {
   const { runProviderSetup } = await import('./providerSetup.js')
   const dir = mkdtempSync(join(tmpdir(), 'babel-setup-example-'))
-  const env = { BABEL_CONFIG_DIR: dir, OPENROUTER_API_KEY: 'sentinel-do-not-print' }
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const env = { BABEL_CONFIG_DIR: dir, BABEL_STATE_DIR: dir, OPENROUTER_API_KEY: 'sentinel-do-not-print' }
   let output = ''
-  const result = await runProviderSetup({ env, interactive: false, write: text => { output += text } })
+  const result = await runProviderSetup({ env, projectRoot: dir, interactive: false, write: text => { output += text } })
   assert.equal(result.state, 'setup_required')
   assert.match(output, /babel-harness setup/)
   assert.match(output, /your-key-here/)
@@ -112,7 +113,7 @@ test('the bundled model chooser searches its selected provider and persists the 
   const result = await runProviderSetup({ env, interactive: true, question: async () => answers.shift()!, write: text => { output += text } })
 
   assert.equal(answers.length, 0)
-  assert.match(output, /1\. OpenRouter\n2\. Command Code/)
+  assert.match(output, /1\. OpenRouter\n2\. Command Code\n3\. OpenCode Go/)
   assert.match(output, /#1\. deepseek\/deepseek-v4\.1-flash-1017/)
   assert.equal(result.connection, 'personal')
   assert.equal(getSetupStatus(env).model, 'deepseek/deepseek-v4.1-flash-1017')
