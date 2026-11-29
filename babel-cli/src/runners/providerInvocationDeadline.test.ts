@@ -26,6 +26,19 @@ describe('invocation deadline helpers', { concurrency: 1 }, () => {
     assert.equal(now - 1_000_000, 25, 'the backoff must be capped to the remaining budget')
   })
 
+  it('rejects a backoff that consumes the budget even when the timer wakes early', async (t) => {
+    const start = 1_500_000
+    let now = start
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    for (const backoffMs of [25, 100]) {
+      now = start
+      const pending = sleepInvocationRetryBackoff(backoffMs, start + 25, 'fixture', 'model', 80, undefined, () => now)
+      t.mock.timers.tick(25)
+      now += 15
+      await assert.rejects(pending, /request timeout after 80ms/)
+    }
+  })
+
   it('sleepInvocationRetryBackoff refuses a retry below the physical dispatch floor', async (t) => {
     let now = 2_000_000
     const clock = () => now

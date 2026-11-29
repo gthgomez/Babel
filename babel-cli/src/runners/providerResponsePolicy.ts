@@ -95,7 +95,8 @@ export async function sleepInvocationRetryBackoff(
   now: () => number = invocationNowMs,
 ): Promise<void> {
   assertInvocationBudgetRemaining(invocationDeadlineAt, providerId, model, requestTimeoutMs, now());
-  const capped = Math.min(backoffMs, remainingInvocationBudgetMs(invocationDeadlineAt, now()));
+  const remaining = remainingInvocationBudgetMs(invocationDeadlineAt, now());
+  const capped = Math.min(backoffMs, remaining);
   if (capped <= 0) {
     // Retry-After: 0 (or sub-ms leftover) means an immediate retry, not an exhausted budget.
     if (backoffMs === 0 && canDispatchPhysicalRequest(invocationDeadlineAt, now())) {
@@ -104,10 +105,10 @@ export async function sleepInvocationRetryBackoff(
     throw new Error(invocationTimeoutMessage(providerId, model, requestTimeoutMs));
   }
   await sleep(capped, signal);
-  // A capped backoff ends at the deadline, but timer/clock granularity can wake
-  // a millisecond early. The caller will not admit another physical dispatch
-  // below PHYSICAL_DISPATCH_MIN_BUDGET_MS, so refuse here instead of returning
-  // a retry that can only fail the dispatch floor.
+  // Require time for the full backoff and another dispatch even if the timer wakes early.
+  if (backoffMs >= remaining) {
+    throw new Error(invocationTimeoutMessage(providerId, model, requestTimeoutMs));
+  }
   assertInvocationBudgetRemaining(invocationDeadlineAt, providerId, model, requestTimeoutMs, now());
   if (!canDispatchPhysicalRequest(invocationDeadlineAt, now())) {
     throw new Error(invocationTimeoutMessage(providerId, model, requestTimeoutMs));
