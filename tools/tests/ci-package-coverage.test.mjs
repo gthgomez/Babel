@@ -89,7 +89,12 @@ test('clean dependency preflight gates full workloads without gating security ch
   assert.ok(preflight.steps.some(step => step.run === 'npm ci --ignore-scripts' && step['working-directory'] === 'babel-cli'));
   for (const [name, job] of Object.entries(workflow.jobs)) {
     if (name === 'dependency-preflight' || !job.needs?.includes('detect-scope')) continue;
-    if (name === 'fast-validation') continue;
+    if (name === 'fast-validation' || name === 'draft-feedback') continue;
+    if (name === 'consumer-artifact') {
+      assert.ok(job.needs.includes('consumer-candidate'), 'The producer must pass preflight and its install canary');
+      assert.ok(workflow.jobs['consumer-candidate'].needs.includes('dependency-preflight'));
+      continue;
+    }
     assert.ok(job.needs.includes('dependency-preflight'), `${name} must wait for clean install`);
   }
   for (const name of ['security', 'public-content-policy', 'policy-integrity', 'public-pr-metadata-tests']) {

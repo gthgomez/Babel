@@ -152,7 +152,8 @@ test('consumer guard blocks direct and normalized socket arguments without conta
 });
 for (const [label, mutate] of [
   ['quoted consumer command', w => { w.jobs['consumer-artifact'].steps.find(s => s.run?.startsWith('npm run test:consumer-artifact')).run = "echo 'npm run test:consumer-artifact'"; }],
-  ['consumer excludes Windows', w => { w.jobs['consumer-artifact'].strategy.matrix.exclude = [{ os: 'windows-latest' }]; }],
+  ['consumer excludes Windows', w => { w.jobs['consumer-artifact'].strategy.matrix = { os: ['ubuntu-latest'] }; }],
+  ['consumer matrix omits its reviewed producer', w => { w.jobs['detect-scope'].steps.find(s => s.id === 'scope').run = 'echo consumer_matrix=fixture'; }],
   ['consumer missing dependency', w => { w.jobs['windows-portability'].needs = w.jobs['windows-portability'].needs.filter(n => n !== 'consumer-artifact'); }],
 ]) test(label + ' fails closed', () => {
   const changed = structuredClone(workflow);

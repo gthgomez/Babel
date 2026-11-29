@@ -5,8 +5,9 @@ the local checks that keep pushes green.
 
 ## Markers
 
-Review markers are advisory evidence read by the `trusted-control-plane`
-merge audit. Posting a marker does **not** start, cancel, or rerun any
+The `trusted-control-plane` audit validates owner-authenticated V3 review
+markers for protected changes. Routine review evidence is advisory.
+Posting a marker does **not** start, cancel, or rerun any
 workflow: the audit is intentionally not subscribed to comments, so an
 owner comment cannot restart privileged jobs. The audit reads markers on its
 next lifecycle run: `pull_request_target` events `opened`, `synchronize`,
@@ -43,15 +44,15 @@ review evidence and do not restart product checks.
 
 ## Required CI scope
 
-`typecheck.yml` uses `tools/ci-merge-lane.mjs`: docs and skills can take the fast
-lane; runtime and tooling changes require the full matrix. The trusted base
-classifier and its policy are materialized together and unioned with the head
-decision. Missing trusted inputs require full qualification.
+`typecheck.yml` uses `tools/ci-merge-lane.mjs` to pick documentation, ordinary
+integration or comprehensive coverage. The exact base classifier and its risk
+policy can raise the candidate's coverage requirements. Missing trusted inputs
+require comprehensive qualification.
 
-Readiness and draft transitions rerun the trusted metadata audit. Label changes
-retain ordinary `pull_request` product qualification because `full-ci` raises
-the required matrix and installer coverage. A newer eligible run still
-invalidates an older success for the same head until it completes.
+Opening or updating a draft starts focused feedback. Marking it ready runs the
+qualification for that scope. Converting it back to draft cancels superseded
+qualification. Label changes refresh the trusted metadata audit only. A newer
+eligible run invalidates an older success for the same head until it completes.
 
 ## Local execution vs planning preflight
 

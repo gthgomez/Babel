@@ -16,7 +16,7 @@ const oracle = 'src/eval/harness-journey-oracle.test.ts'
 const calibration = 'src/eval/harness-journey-calibration.test.ts'
 const html = 'src/eval/harness-journey-html.test.ts'
 
-function preparation() {
+function preparation(os) {
   const job = workflow.jobs['unit-shards']
   const step = job.steps.find(step => step.name === 'Prepare selected journey oracle prerequisites')
   assert.ok(step, 'Exhaustive unit shards must prepare their selected real oracle prerequisites')
@@ -27,13 +27,15 @@ function preparation() {
   const execution = job.steps.find(step => step.id === 'unit_shard')
   assert.ok(execution && !execution.run.includes('--list'), 'Selection alone cannot establish unit execution')
   assert.ok(job.steps.indexOf(step) < job.steps.indexOf(execution))
-  return step.run.replaceAll('${{ matrix.shard }}', '0')
+  return step.run
+    .replaceAll('${{ matrix.shard }}', '0')
+    .replaceAll("${{ matrix.os == 'windows-latest' && 5 || 4 }}", os === 'Windows' ? '5' : '4')
 }
 
 function executePreparation({ os = 'Linux', linuxDocker = true, probeExit = 0, pullExit = 0, browserExit = 0, selected = [oracle, calibration, html] } = {}) {
   const fixture = mkdtempSync(join(tmpdir(), 'babel-journey-ci-'))
   try {
-    writeFileSync(join(fixture, 'prepare.ps1'), preparation())
+    writeFileSync(join(fixture, 'prepare.ps1'), preparation(os))
     writeFileSync(join(fixture, 'commands.jsonl'), '')
     writeFileSync(join(fixture, 'github-env'), '')
     writeFileSync(join(fixture, 'harness.ps1'), `
@@ -81,6 +83,7 @@ exit $LASTEXITCODE
 test('selected Linux unit shards admit the actual pinned grader and installed browser before testing', () => {
   const result = executePreparation()
   assert.equal(result.status, 0)
+  assert.deepEqual(result.commands[0], ['node', 'scripts/run_ci_unit_shard.mjs', '--shard-index', 0, '--shard-count', 4, '--list'])
   assert.ok(result.commands.some(command => JSON.stringify(command) === JSON.stringify(['docker', 'pull', image])))
   assert.ok(result.commands.some(command => JSON.stringify(command) === JSON.stringify(['node', 'node_modules/playwright/cli.js', 'install', 'chromium', '--with-deps'])))
   assert.ok(result.env.includes(`BABEL_JOURNEY_ORACLE_TEST_IMAGE=${image}`))
@@ -101,6 +104,7 @@ for (const [selected, code, browser] of [[oracle, true, false], [html, false, tr
 test('Windows uses an admitted Linux Docker boundary when one is actually available', () => {
   const result = executePreparation({ os: 'Windows' })
   assert.equal(result.status, 0)
+  assert.deepEqual(result.commands[0], ['node', 'scripts/run_ci_unit_shard.mjs', '--shard-index', 0, '--shard-count', 5, '--list'])
   assert.ok(result.commands.some(command => command[0] === 'docker' && command[1] === 'info'))
   assert.ok(result.commands.some(command => command[0] === 'docker' && command[1] === 'pull'))
   assert.ok(result.env.includes(`BABEL_JOURNEY_ORACLE_TEST_IMAGE=${image}`))

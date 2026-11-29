@@ -240,8 +240,20 @@ async function tui(configured = false) {
     records.push({ check: 'TUI start/doctor/exit and owned daemon cleanup', status: 'pass', transport: 'pipes; PTY qualification separately recorded' })
   } finally { clearTimeout(timer); child.kill() }
 }
-try {
-  const { values } = parseArgs({ options: Object.fromEntries(['archive', 'manifest', 'expected-sha256', 'expected-source'].map(key => [key, { type: 'string' }])) })
+async function verifyConsumer() {
+  const { values } = parseArgs({
+    options: {
+      archive: { type: 'string' },
+      manifest: { type: 'string' },
+      'expected-sha256': { type: 'string' },
+      'expected-source': { type: 'string' },
+      'install-only': { type: 'boolean' },
+    },
+  })
+  if (values['install-only']) {
+    assert.ok(values.archive && values.manifest && values['expected-sha256'] && values['expected-source'],
+      'An install canary requires an independently identified archive')
+  }
   let artifact, identity
   if (values.archive) {
     artifact = resolve(values.archive)
@@ -262,6 +274,14 @@ try {
   const payloadCheck = verifyInstalledPayloadFiles({ root: installed, files: identity.manifest, binTargets: pkg.bin })
   const buildInfoPath = join(installed, 'dist', 'cli', 'build-info.json')
   const buildInfo = verifyInstalledBuildIdentity(readFileSync(buildInfoPath), identity)
+  if (values['install-only']) {
+    verifyConsumerArchive({
+      archive: artifact, manifest: JSON.parse(readFileSync(resolve(values.manifest), 'utf8')),
+      expectedDigest: values['expected-sha256'], expectedSource: values['expected-source'], expectedVersion: pkg.version,
+    })
+    console.log(`Production npm install canary passed for ${identity.sourceSha}`)
+    return
+  }
   records.push({
     check: 'installed build identity and payload match the archive receipt',
     status: 'pass',
@@ -540,6 +560,9 @@ try {
     { check: 'native vectors', status: 'optional', reason: 'sqlite-vec availability depends on OS/architecture' })
   writeFileSync(join(output, 'verification.json'), JSON.stringify({ ...identity, checks: records, doctor }, null, 2) + '\n')
   console.log(JSON.stringify({ tarball: identity.tarball, sha256: identity.sha256, sourceSha: identity.sourceSha, checks: records }, null, 2))
+}
+try {
+  await verifyConsumer()
 } finally {
   if (existsSync(installed)) readonly(installed, false)
   rmSync(scratch, { recursive: true, force: true })

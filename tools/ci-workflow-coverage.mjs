@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { consumerMatrix } from './ci-merge-lane.mjs';
 
 const { load } = createRequire(new URL('../babel-cli/package.json', import.meta.url))('js-yaml');
 export const parseWorkflow = text => load(text);
@@ -62,8 +63,15 @@ export function commandCoverage(workflow, command) {
       if (!job || job['continue-on-error'] !== undefined) continue;
       if (job.if !== undefined && job.if !== fullLaneIf) continue;
       const matrix = job.strategy?.matrix;
+      const scope = workflow.jobs['detect-scope']?.steps?.find(step => step.id === 'scope');
+      const isPlannedConsumer = name === 'consumer-artifact' &&
+        matrix === '${{ fromJSON(needs.detect-scope.outputs.consumer_matrix) }}' &&
+        workflow.jobs['detect-scope']?.outputs?.consumer_matrix === '${{ steps.scope.outputs.consumer_matrix }}' &&
+        scope?.if === undefined && scope?.['continue-on-error'] === undefined &&
+        scope?.run === 'node tools/ci-merge-lane.mjs >> "$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)';
       const platforms = job['runs-on'] === '${{ matrix.os }}'
-        ? (!matrix?.include && !matrix?.exclude && Array.isArray(matrix?.os) ? matrix.os : [])
+        ? (isPlannedConsumer ? consumerMatrix('release').os
+          : !matrix?.include && !matrix?.exclude && Array.isArray(matrix?.os) ? matrix.os : [])
         : [job['runs-on']];
       if (!platforms.includes(os)) continue;
       for (const step of job.steps ?? []) {

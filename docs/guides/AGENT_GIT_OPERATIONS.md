@@ -181,11 +181,11 @@ After verification, run:
 .\scripts\agent-pr-gate.ps1 -PR 110 -ReviewedHeadSha <verified-sha> -RiskTier HIGH
 ```
 
-The result is `MERGE_READY` or `BLOCKED`, with exact head/base, current remote
-state, live GitHub ruleset, required check producer/conclusion, thread resolution
-and optional review diagnostics. The gate reads policy from GitHub; it does not
-grant merge permission. The actual merging account must have permission and
-current task authorization. Use an expected-head merge; never use admin bypass.
+The result is `MERGE_READY` or `BLOCKED`, with `nextAction`, exact head/base,
+current remote state, live GitHub ruleset, required check results and review
+status. Protected scope requires an owner-authenticated exact review handoff.
+Use [CI failure recovery](CI_FAILURE_RECOVERY.md) for a failed check. The merge
+executor requires current task authorization and strict GitHub status checks.
 
 The trusted launcher materializes the gate and its evidence modules from the
 immutable execution base. `sha.trustedPolicySha` records that base separately
@@ -225,6 +225,49 @@ Controller V3 publication uses the canonical serializer and the real consumer
 validator. Legacy V2 payloads are not promoted into certification by changing
 their marker or schema number. Runtime-owned proof and exact-candidate review
 requirements still apply.
+
+### Integrate a stack
+
+One integration owner records the constituent branches and their frozen heads.
+Run `gh pr list --state open --json number,headRefOid,baseRefName,isDraft` and
+check each claimed dependency with
+`git merge-base --is-ancestor <constituent-head> <integration-head>`. Use
+`git diff --stat <constituent-head> <integration-head>` to inspect the added
+scope. Keep development checkpoints in draft. Recover unique divergent work
+before qualifying the combined candidate.
+
+Pass the verified constituent heads to the merge executor's
+`-ConstituentHeadSha` parameter, using a PowerShell array for multiple heads.
+This selects a merge commit and checks that each head will remain reachable.
+Standalone candidates default to squash. After integration, confirm each
+constituent's current head is reachable and refresh its live PR state with
+`gh pr view <number> --json state,headRefOid,mergeCommit`. A moved head needs
+its own reconciliation.
+
+If the executor reports a merge with unverified identity, refresh the live PR
+and inspect the landed commit and its CI. Resolve the observed state before
+issuing another merge command.
+
+### Enable strict merge execution
+
+The owner can edit `protect-main` and enable **Require branches to be up to date
+before merging** under **Require status checks to pass**. Keep the existing
+required check producers, review-thread resolution and bypass settings. An
+active campaign can qualify one current integration head at a time to limit
+reruns after main advances.
+
+After the change, check the effective rule. The command should return `true`.
+
+```sh
+gh api repos/gthgomez/Babel/rules/branches/main --jq '
+  .[] | select(.type == "required_status_checks") |
+  .parameters.strict_required_status_checks_policy'
+```
+
+Read a stale PR with the gate and verify that it requests current-base
+qualification. Use a GitHub CLI version that exposes `baseRefOid` and
+`potentialMergeCommit` in `gh pr view --json`. This path was checked with
+GitHub CLI 2.83.2.
 
 ## Required CI coverage evidence
 

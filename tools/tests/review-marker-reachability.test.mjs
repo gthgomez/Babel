@@ -31,6 +31,8 @@ test('the unreachable comment-only job cannot be silently re-enabled', () => {
   assert.match(refresh.if, /github\.event_name == 'issue_comment'/)
   const product = load(readFileSync(new URL('.github/workflows/typecheck.yml', root), 'utf8'))
   const productTypes = product.on.pull_request.types
-  assert.equal(productTypes.includes('ready_for_review'), false)
-  assert.equal(productTypes.includes('converted_to_draft'), false)
+  assert.equal(productTypes.includes('ready_for_review'), true)
+  assert.equal(productTypes.includes('converted_to_draft'), true)
+  assert.equal(productTypes.includes('labeled'), false)
+  assert.equal(productTypes.includes('unlabeled'), false)
 })

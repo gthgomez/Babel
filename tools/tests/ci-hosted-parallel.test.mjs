@@ -245,25 +245,28 @@ test('security, public policy, review contracts, dual-OS manifest and metadata r
   metadata.if = "github.event_name == 'pull_request'";
   assert.deepEqual(metadata, baseline.jobs['public-pr-metadata-tests']);
   assert.deepEqual(workflow.permissions, { contents: 'read' });
-  // Candidate bytes do not change on draft/readiness transitions. Label events
-  // remain necessary because full-ci changes lane applicability.
+  // A readiness change selects either development or merge qualification.
   assert.deepEqual(workflow.on, {
     pull_request: {
-      types: ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled'],
+      types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft'],
     },
     push: { branches: ['main'] },
   });
   assert.deepEqual(workflow.concurrency, baseline.concurrency);
 });
 
-test('hosted unit shards retain exhaustive selection evidence with serial execution inside four shards per OS', () => {
+test('hosted unit shards retain exhaustive selection with four Linux and five Windows shards', () => {
   const job = workflow.jobs['unit-shards'];
   assert.ok(job);
   assert.deepEqual(job.strategy.matrix.os, ['ubuntu-latest', 'windows-latest']);
   assert.deepEqual(job.strategy.matrix.shard, [0, 1, 2, 3]);
+  assert.deepEqual(job.strategy.matrix.include, [{ os: 'windows-latest', shard: 4 }]);
   assert.equal(job.strategy['fail-fast'], false);
   const run = job.steps.find(step => step.id === 'unit_shard');
-  assert.match(run.run, /run_ci_unit_shard\.mjs --shard-index \$\{\{ matrix\.shard \}\} --shard-count 4/);
+  const prepare = job.steps.find(step => step.name === 'Prepare selected journey oracle prerequisites');
+  for (const step of [prepare, run]) {
+    assert.ok(step.run.includes('--shard-index ${{ matrix.shard }} --shard-count ${{ matrix.os == \'windows-latest\' && 5 || 4 }}'));
+  }
   // The live TAP must stay outside babel-cli while tests capture that project.
   assert.match(run.run, /Tee-Object -FilePath \.\.\/artifacts\/ci-unit\/full\.tap/);
   assert.match(run.run, /exit \$LASTEXITCODE/);
@@ -302,9 +305,11 @@ function assertImmutableConsumerGraph(candidate) {
   const expectedMatrix = {os:['ubuntu-latest','windows-latest','macos-latest'], node:['22.19.0','24.13.1','24']};
   for (const name of ['consumer-build-toolchains','consumer-artifact']) {
     const job = jobs[name];
-    assert.deepEqual(job.strategy.matrix, expectedMatrix, name);
+    assert.deepEqual(job.strategy.matrix, name === 'consumer-artifact'
+      ? '${{ fromJSON(needs.detect-scope.outputs.consumer_matrix) }}' : expectedMatrix, name);
     assert.equal(job.strategy['fail-fast'], false);
-    assert.equal(job.if, name === 'consumer-build-toolchains' ? "needs.detect-scope.outputs.full == 'true'" : undefined);
+    assert.equal(job.if, name === 'consumer-build-toolchains'
+      ? "needs.detect-scope.outputs.compatibility == 'true'" : "needs.detect-scope.outputs.full == 'true'");
     assert.equal(job['continue-on-error'], undefined);
     assert.equal(job.steps[0].with.ref, exactSource);
     for (const gate of ['linux-validation','windows-portability']) assert.ok(jobs[gate].needs.includes(name));
@@ -312,7 +317,14 @@ function assertImmutableConsumerGraph(candidate) {
   const build = jobs['consumer-build-toolchains'].steps.find(s => s.run === 'npm run build');
   assert.ok(build); assert.equal(build.if, undefined); assert.equal(build['continue-on-error'], undefined);
   const consumer = jobs['consumer-artifact'];
-  assert.deepEqual(consumer.needs, ['consumer-candidate']);
+  assert.deepEqual(consumer.needs, ['detect-scope', 'consumer-candidate']);
+  const canary = producer.steps.findIndex(step => step.run?.includes('--install-only'));
+  const upload = producer.steps.findIndex(step => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.ok(producer.steps.indexOf(pack) < canary && canary < upload);
+  assert.equal(producer.steps[canary].if, undefined);
+  assert.equal(producer.steps[canary]['continue-on-error'], undefined);
+  assert.equal(producer.steps[canary].env.CONSUMER_DIGEST, '${{ steps.pack.outputs.sha256 }}');
+  assert.equal(producer.steps[canary].env.CONSUMER_SOURCE, '${{ steps.pack.outputs.source_sha }}');
   const download = consumer.steps.find(s => s.uses?.startsWith('actions/download-artifact@'));
   assert.equal(download.with.name, 'consumer-candidate');
   assert.equal(download.if, undefined);
@@ -327,12 +339,13 @@ function assertImmutableConsumerGraph(candidate) {
 test('all nine retained build and consumer rows bind the same independent archive and source outputs', () => {
   assertImmutableConsumerGraph(workflow);
   for (const mutate of [
-    w => { w.jobs['consumer-artifact'].strategy.matrix.node.pop(); },
+    w => { w.jobs['consumer-artifact'].strategy.matrix = {os: ['ubuntu-latest'], node: ['24.13.1']}; },
     w => { w.jobs['consumer-build-toolchains'].strategy.matrix.os.pop(); },
     w => { w.jobs['consumer-artifact'].steps.find(s => s.name === 'Verify consumer artifact').env.CONSUMER_DIGEST = 'archive supplied digest'; },
     w => { w.jobs['consumer-artifact'].steps.find(s => s.name === 'Verify consumer artifact').env.CONSUMER_SOURCE = '${{ github.sha }}'; },
     w => { w.jobs['consumer-artifact'].steps.push({run:'npm run build'}); },
     w => { w.jobs['consumer-candidate'].steps.find(s => s.id === 'pack').if = 'false'; },
+    w => { w.jobs['consumer-candidate'].steps.find(s => s.run?.includes('--install-only')).if = 'false'; },
     w => { w.jobs['windows-portability'].needs = w.jobs['windows-portability'].needs.filter(n => n !== 'consumer-build-toolchains'); },
   ]) {
     const changed = structuredClone(workflow); mutate(changed);
@@ -344,7 +357,8 @@ test('heavy jobs wait for the merge lane and the installer is not on every pull 
   const slow = ['native-rg','desktop-tests','architecture-regressions','package-components','platform-core','harness-runtime','chat-truth','remote-ui-browser','windows-policy','docker-smoke','unit-shards','consumer-candidate','consumer-build-toolchains'];
   for (const name of slow) {
     assert.deepEqual(workflow.jobs[name].needs, ['detect-scope', 'dependency-preflight'], name);
-    assert.equal(workflow.jobs[name].if, "needs.detect-scope.outputs.full == 'true'", name);
+    assert.equal(workflow.jobs[name].if, name === 'consumer-build-toolchains'
+      ? "needs.detect-scope.outputs.compatibility == 'true'" : "needs.detect-scope.outputs.full == 'true'", name);
   }
   assert.deepEqual(workflow.jobs['installer-lifecycle'].needs, ['detect-scope', 'dependency-preflight']);
   assert.equal(workflow.jobs['installer-lifecycle'].if, "github.event_name == 'push' || needs.detect-scope.outputs.installer == 'true'");

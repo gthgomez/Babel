@@ -53,15 +53,46 @@ if ($GhArguments[0] -eq 'api' -and $GhArguments[1] -eq 'repos/gthgomez/Babel/git
   @{ ref = $ref; url = $url; object = @{ type = 'commit'; sha = $tip } } | ConvertTo-Json -Compress
   exit 0
 }
-if ($GhArguments[0] -eq 'api' -and $env:BABEL_MERGE_TEST_NONSTRICT -eq '1') {
-  if ($GhArguments[1] -like '*rulesets?*') { Write-Output '[{"id":1,"name":"protect-main","enforcement":"active"}]' }
-  else { Write-Output '{"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false}}]}' }
+if ($GhArguments[0] -eq 'api' -and $GhArguments[1] -like 'repos/gthgomez/Babel/git/commits/*') {
+  $oid = $GhArguments[1].Split('/')[-1]
+  $expected = 'c' * 40
+  $actual = 'd' * 40
+  if ($oid -notin @($expected, $actual)) { exit 9 }
+  $tree = if ($oid -eq $actual -and $env:BABEL_MERGE_TEST_WRONG_MERGE_TREE -eq '1') { 'f' * 40 } else { 'e' * 40 }
+  $baseParent = if ($oid -eq $expected -and $env:BABEL_MERGE_TEST_WRONG_EXPECTED_BASE -eq '1') { 'b' * 40 } else { $env:BABEL_MERGE_TEST_LIVE_TIP }
+  $parents = @(@{ sha = $baseParent })
+  if ($oid -eq $expected -or (Get-Content -Raw -LiteralPath $env:BABEL_MERGE_TEST_GH_LOG) -match '(?m)^pr merge .+ --merge\r?$') {
+    $parents += @{ sha = $env:BABEL_MERGE_TEST_HEAD }
+  }
+  @{ sha = $oid; url = "https://api.github.com/repos/gthgomez/Babel/git/commits/$oid"; tree = @{ sha = $tree }; parents = $parents } | ConvertTo-Json -Compress -Depth 5
+  exit 0
+}
+if ($GhArguments[0] -eq 'api' -and $GhArguments[1] -eq 'repos/gthgomez/Babel/rules/branches/main') {
+  if ($env:BABEL_MERGE_TEST_STRICT -eq 'unavailable') { exit 9 }
+  $parameters = switch ($env:BABEL_MERGE_TEST_STRICT) {
+    'false' { @{ strict_required_status_checks_policy = $false } }
+    'missing' { @{} }
+    'invalid' { @{ strict_required_status_checks_policy = 'true' } }
+    default { @{ strict_required_status_checks_policy = $true } }
+  }
+  ConvertTo-Json -InputObject @(@{ type = 'required_status_checks'; ruleset_id = 1; ruleset_source = 'gthgomez/Babel';
+    ruleset_source_type = 'Repository'; parameters = $parameters }) -Compress -Depth 5
   exit 0
 }
 if ($GhArguments.Count -lt 3 -or $GhArguments -notcontains '--repo' -or $GhArguments -notcontains 'gthgomez/Babel') { exit 9 }
 if ($GhArguments[0] -eq 'pr' -and $GhArguments[1] -eq 'view') {
-  if ($GhArguments -contains 'baseRefOid' -or $GhArguments -contains 'baseRefOid,baseRefName') {
-    @{ baseRefOid = $env:BABEL_MERGE_TEST_RECORDED; baseRefName = 'main' } | ConvertTo-Json -Compress
+  $log = Get-Content -Raw -LiteralPath $env:BABEL_MERGE_TEST_GH_LOG
+  if ($log -match 'pr merge ') {
+    if ($env:BABEL_MERGE_TEST_POST_STATE -eq 'UNAVAILABLE') { exit 9 }
+    $state = $env:BABEL_MERGE_TEST_POST_STATE
+    @{ number = 42; baseRefName = 'main'; headRefOid = $env:BABEL_MERGE_TEST_HEAD; state = $state;
+      mergeCommit = $(if ($state -eq 'MERGED') { @{ oid = 'd' * 40 } }) } | ConvertTo-Json -Compress
+  } elseif ($GhArguments -contains 'baseRefOid' -or $GhArguments -contains 'baseRefOid,baseRefName' -or
+      $GhArguments -contains 'number,state,baseRefOid,baseRefName,headRefOid,mergeCommit') {
+    $state = if ($env:BABEL_MERGE_TEST_ALREADY_MERGED -eq '1') { 'MERGED' } else { 'OPEN' }
+    @{ number = 42; state = $state; baseRefOid = $env:BABEL_MERGE_TEST_RECORDED; baseRefName = 'main';
+      headRefOid = $env:BABEL_MERGE_TEST_HEAD;
+      mergeCommit = $(if ($state -eq 'MERGED') { @{ oid = 'd' * 40 } }) } | ConvertTo-Json -Compress
   } else {
     Write-Output $env:BABEL_MERGE_TEST_PR_VIEW
   }
@@ -81,6 +112,13 @@ function Invoke-MergeFixture {
     [int]$GateExit = 0,
     [int]$MergeExit = 0,
     [string]$MergeMethod = 'squash',
+    [string]$ReviewedHead = $head,
+    [string[]]$Constituents = @(),
+    [string]$PostState = '',
+    [string]$StrictPolicy = 'true',
+    [switch]$WrongExpectedBase,
+    [switch]$WrongMergeTree,
+    [switch]$AlreadyMerged,
     [string]$RecordedBase = '',
     [string]$LiveTip = '',
     [string]$NextLiveTip = '',
@@ -97,13 +135,20 @@ function Invoke-MergeFixture {
   $env:BABEL_MERGE_TEST_REF_FAILURE = $RefFailure
   $env:BABEL_MERGE_TEST_GATE_JSON = $GateJson
   $env:BABEL_MERGE_TEST_PR_VIEW = $ViewJson
+  $env:BABEL_MERGE_TEST_HEAD = $ReviewedHead
+  $env:BABEL_MERGE_TEST_STRICT = $StrictPolicy
+  $env:BABEL_MERGE_TEST_POST_STATE = if ($PostState) { $PostState } elseif ($MergeExit -eq 0) { 'MERGED' } else { 'OPEN' }
+  $env:BABEL_MERGE_TEST_WRONG_EXPECTED_BASE = [string][int]$WrongExpectedBase.IsPresent
+  $env:BABEL_MERGE_TEST_WRONG_MERGE_TREE = [string][int]$WrongMergeTree.IsPresent
+  $env:BABEL_MERGE_TEST_ALREADY_MERGED = [string][int]$AlreadyMerged.IsPresent
   $env:BABEL_MERGE_TEST_GATE_EXIT = [string]$GateExit
   $env:BABEL_MERGE_TEST_MERGE_EXIT = [string]$MergeExit
   $env:BABEL_MERGE_TEST_GH_LOG = $ghLog
   $env:BABEL_MERGE_TEST_LAUNCHER_LOG = $launcherLog
   $arguments = @('-NoProfile', '-NonInteractive', '-File', $mergeScript, '-PR', '42',
-    '-ReviewedHeadSha', $head, '-RepoRoot', $repoRoot,
-    '-MergeMethod', $MergeMethod)
+    '-ReviewedHeadSha', $ReviewedHead, '-RepoRoot', $repoRoot)
+  if ($PSBoundParameters.ContainsKey('MergeMethod')) { $arguments += @('-MergeMethod', $MergeMethod) }
+  if ($Constituents.Count -gt 0) { $arguments += @('-ConstituentHeadSha', ($Constituents -join ',')) }
   if ($SuppliedBase) { $arguments += @('-BaseSha', $SuppliedBase) }
   if ($PSBoundParameters.ContainsKey('WaitSeconds')) { $arguments += @('-CheckWaitSeconds', [string]$WaitSeconds) }
   if ($CleanupFailure) {
@@ -163,14 +208,72 @@ try {
     pr = @{ number = 42 }; sha = @{ baseHead = $base; reviewedHead = $head; prHead = $head;
     remoteHead = $head; ciHead = $head; liveTargetHead = $base; fetchedTargetHead = $base; trustedPolicySha = $base } } | ConvertTo-Json -Compress -Depth 6
   $view = @{ state = 'OPEN'; baseRefOid = $base; baseRefName = 'main'; headRefOid = $head; isDraft = $false;
-    mergeable = 'MERGEABLE'; mergeStateStatus = 'CLEAN' } | ConvertTo-Json -Compress
+    mergeable = 'MERGEABLE'; mergeStateStatus = 'CLEAN'; potentialMergeCommit = @{ oid = 'c' * 40 } } | ConvertTo-Json -Compress
 
   $happy = Invoke-MergeFixture -GateJson $ready -ViewJson $view -SuppliedBase $base
   Assert-MergeTest ($happy.exitCode -eq 0 -and $happy.json.status -eq 'MERGED') "exact-head merge must succeed: $($happy.text); gh: $($happy.gh)"
+  Assert-MergeTest (($happy.json.PSObject.Properties.Name -contains 'merge_commit_sha') -and $happy.json.merge_commit_sha -eq ('d' * 40) -and $happy.json.tree_sha -eq ('e' * 40)) 'success must report the authenticated merge commit and verified integration tree'
   Assert-MergeTest ($happy.launcher.Contains("trusted_base=$base")) 'gate launcher must come from trusted base commit'
   Assert-MergeTest ($happy.gh.Contains("pr merge 42 --repo gthgomez/Babel --match-head-commit $head --squash")) 'merge must bind repository and exact head'
 
   Assert-MergeTest ($happy.launcher.Contains('check_wait_seconds=0')) 'omitted wait must preserve zero default'
+  $standaloneRebase = Invoke-MergeFixture -GateJson $ready -ViewJson $view -MergeMethod 'rebase'
+  Assert-MergeTest ($standaloneRebase.exitCode -ne 0 -and @($standaloneRebase.json.blockers) -contains 'merge_rebase_unsupported' -and -not $standaloneRebase.gh.Contains('pr merge')) 'rebase cannot verify the qualified base directly and must never reach the merge command'
+
+  foreach ($policy in @(
+      @{ Value = 'false'; Blocker = 'merge_native_strict_required' },
+      @{ Value = 'unavailable'; Blocker = 'merge_native_strict_unavailable' },
+      @{ Value = 'missing'; Blocker = 'merge_native_strict_unavailable' },
+      @{ Value = 'invalid'; Blocker = 'merge_native_strict_unavailable' }
+    )) {
+    $strictResult = Invoke-MergeFixture -GateJson $ready -ViewJson $view -StrictPolicy $policy.Value
+    Assert-MergeTest ($strictResult.exitCode -ne 0 -and @($strictResult.json.blockers) -contains $policy.Blocker -and -not $strictResult.gh.Contains('pr merge')) "native strict policy $($policy.Value) must block before the merge request"
+  }
+
+  $wrongExpected = Invoke-MergeFixture -GateJson $ready -ViewJson $view -WrongExpectedBase
+  Assert-MergeTest ($wrongExpected.exitCode -ne 0 -and @($wrongExpected.json.blockers) -contains 'expected_merge_commit_parents_mismatch' -and -not $wrongExpected.gh.Contains('pr merge')) 'a potential merge generated for another base must never mutate'
+
+  $ambiguous = Invoke-MergeFixture -GateJson $ready -ViewJson $view -MergeExit 1 -PostState 'MERGED'
+  Assert-MergeTest ($ambiguous.exitCode -eq 0 -and $ambiguous.json.status -eq 'ALREADY_MERGED' -and $ambiguous.json.merge_commit_sha -eq ('d' * 40)) 'recover an ambiguous command failure by exact post-merge verification'
+  Assert-MergeTest (([regex]::Matches($ambiguous.gh, 'pr merge')).Count -eq 1) 'confirmed merge must never be retried'
+
+  $previous = Invoke-MergeFixture -GateJson $ready -ViewJson $view -AlreadyMerged
+  Assert-MergeTest ($previous.json.status -eq 'ALREADY_MERGED' -and -not $previous.gh.Contains('pr merge') -and -not $previous.launcher.Trim()) 'previously merged PR must report the observed commit without another merge attempt or gate'
+
+  $mismatch = Invoke-MergeFixture -GateJson $ready -ViewJson $view -WrongMergeTree
+  Assert-MergeTest ($mismatch.exitCode -ne 0 -and $mismatch.json.status -eq 'MERGED_UNVERIFIED' -and $mismatch.json.merge_commit_sha -eq ('d' * 40) -and $mismatch.json.reason -eq 'post_merge_tree_mismatch') 'landed tree mismatch must report the real merge without claiming verification'
+  Assert-MergeTest (([regex]::Matches($mismatch.gh, 'pr merge')).Count -eq 1) 'landed tree mismatch cannot trigger a second merge'
+
+  $unknown = Invoke-MergeFixture -GateJson $ready -ViewJson $view -PostState 'UNAVAILABLE'
+  Assert-MergeTest ($unknown.exitCode -ne 0 -and $unknown.json.status -eq 'MERGE_UNVERIFIED' -and $unknown.json.reason -eq 'post_merge_state_unavailable') 'successful command exit without authenticated PR state does not verify a merge'
+  Assert-MergeTest (([regex]::Matches($unknown.gh, 'pr merge')).Count -eq 1) 'unreadable post-state cannot trigger a second merge'
+
+  $fixtureTree = (& git -C $repoRoot rev-parse "${base}^{tree}").Trim()
+  $first = (& git -C $repoRoot commit-tree $fixtureTree -p $base -m 'first constituent').Trim()
+  $second = (& git -C $repoRoot commit-tree $fixtureTree -p $first -m 'second constituent').Trim()
+  $stackHead = (& git -C $repoRoot commit-tree $fixtureTree -p $second -m 'stack integration').Trim()
+  $unrelated = (& git -C $repoRoot commit-tree $fixtureTree -p $base -m 'unrelated constituent').Trim()
+  $stackReady = $ready | ConvertFrom-Json
+  foreach ($name in @('reviewedHead', 'prHead', 'remoteHead', 'ciHead')) { $stackReady.sha.$name = $stackHead }
+  $stackView = $view | ConvertFrom-Json; $stackView.headRefOid = $stackHead
+  $stackArgs = @{ GateJson = ($stackReady | ConvertTo-Json -Depth 6 -Compress); ViewJson = ($stackView | ConvertTo-Json -Compress); ReviewedHead = $stackHead }
+  $stack = Invoke-MergeFixture @stackArgs -Constituents @($first, $second)
+  Assert-MergeTest ($stack.exitCode -eq 0 -and $stack.json.status -eq 'MERGED' -and $stack.gh.Contains("--match-head-commit $stackHead --merge")) 'declared stack must default to an ancestry-preserving merge'
+  $wrongStack = Invoke-MergeFixture @stackArgs -Constituents @($first, $unrelated) -MergeMethod 'merge'
+  Assert-MergeTest ($wrongStack.exitCode -ne 0 -and @($wrongStack.json.blockers) -contains 'constituent_head_not_ancestor' -and -not $wrongStack.gh.Contains('pr merge')) 'same-tree but unrelated constituent must block a stack merge'
+  $graftPath = Join-Path $tempRoot 'legacy-grafts'
+  Set-Content -LiteralPath $graftPath -Value "$stackHead $second $unrelated" -Encoding ascii
+  $priorGraft = $env:GIT_GRAFT_FILE
+  try {
+    $env:GIT_GRAFT_FILE = $graftPath
+    $graftedStack = Invoke-MergeFixture @stackArgs -Constituents @($first, $unrelated) -MergeMethod 'merge'
+    Assert-MergeTest ($graftedStack.exitCode -ne 0 -and @($graftedStack.json.blockers) -contains 'constituent_head_not_ancestor' -and -not $graftedStack.gh.Contains('pr merge')) 'legacy graft metadata must never count as published commit ancestry'
+  } finally { [Environment]::SetEnvironmentVariable('GIT_GRAFT_FILE', $priorGraft, 'Process') }
+  foreach ($rewrite in @('squash', 'rebase')) {
+    $rewrittenStack = Invoke-MergeFixture @stackArgs -Constituents @($first, $second) -MergeMethod $rewrite
+    Assert-MergeTest ($rewrittenStack.exitCode -ne 0 -and @($rewrittenStack.json.blockers) -contains 'stack_requires_merge_method' -and -not $rewrittenStack.gh.Contains('pr merge')) 'a stack cannot be merged with a rewriting method'
+  }
+
   $waited = Invoke-MergeFixture -GateJson $ready -ViewJson $view -WaitSeconds 180
   Assert-MergeTest ($waited.exitCode -eq 0 -and $waited.launcher.Contains('check_wait_seconds=180')) "explicit wait must reach trusted base launcher: $($waited.text)"
   Assert-MergeTest ($waited.gh.Contains("--match-head-commit $head")) 'waiting must retain exact-head merge binding'
@@ -186,14 +289,11 @@ try {
 
   $oldRecorded = $ready | ConvertFrom-Json; $oldRecorded.sha.baseHead = $otherHead
   $oldView = $view | ConvertFrom-Json; $oldView.baseRefOid = $otherHead
-  try {
-    $env:BABEL_MERGE_TEST_NONSTRICT = '1'
-    $disjoint = Invoke-MergeFixture -GateJson ($oldRecorded | ConvertTo-Json -Compress -Depth 6) -ViewJson ($oldView | ConvertTo-Json -Compress) -RecordedBase $otherHead
-    Assert-MergeTest ($disjoint.exitCode -eq 0 -and $disjoint.launcher.Contains("trusted_base=$base")) 'old recorded provenance must not select the evaluator or block qualified live-base merge'
-    $movedTarget = Invoke-MergeFixture -GateJson $ready -ViewJson $view -NextLiveTip $otherHead
-    Assert-MergeTest ($movedTarget.exitCode -ne 0 -and @($movedTarget.json.blockers) -contains 'live_target_changed') 'target advancement after nonstrict qualification must block'
-    Assert-MergeTest (-not $movedTarget.gh.Contains('pr merge')) 'target advancement must never reach merge'
-  } finally { Remove-Item Env:BABEL_MERGE_TEST_NONSTRICT -ErrorAction SilentlyContinue }
+  $disjoint = Invoke-MergeFixture -GateJson ($oldRecorded | ConvertTo-Json -Compress -Depth 6) -ViewJson ($oldView | ConvertTo-Json -Compress) -RecordedBase $otherHead -StrictPolicy 'false'
+  Assert-MergeTest ($disjoint.exitCode -ne 0 -and @($disjoint.json.blockers) -contains 'merge_native_strict_required' -and $disjoint.launcher.Contains("trusted_base=$base")) 'old provenance must keep its evaluator authenticated and require strict native protection before merge'
+  $movedTarget = Invoke-MergeFixture -GateJson $ready -ViewJson $view -NextLiveTip $otherHead
+  Assert-MergeTest ($movedTarget.exitCode -ne 0 -and @($movedTarget.json.blockers) -contains 'live_target_changed') 'target advancement after qualification must block'
+  Assert-MergeTest (-not $movedTarget.gh.Contains('pr merge')) 'target advancement must never reach merge'
   foreach ($failure in @('missing', 'branch', 'repository')) {
     $badRef = Invoke-MergeFixture -GateJson $ready -ViewJson $view -RefFailure $failure
     Assert-MergeTest ($badRef.exitCode -ne 0 -and -not $badRef.gh.Contains('pr merge')) "invalid target $failure must stop before merge"
@@ -253,12 +353,9 @@ try {
   $stale.baseRefOid = $otherHead
   $changedBase = Invoke-MergeFixture -GateJson $ready -ViewJson ($stale | ConvertTo-Json -Compress)
   Assert-MergeTest ($changedBase.exitCode -ne 0 -and @($changedBase.json.blockers) -contains 'pr_base_mismatch') 'moved PR base must block'
-  try {
-    $env:BABEL_MERGE_TEST_NONSTRICT = '1'
-    $changedNonstrictBase = Invoke-MergeFixture -GateJson $ready -ViewJson ($stale | ConvertTo-Json -Compress)
-    Assert-MergeTest ($changedNonstrictBase.exitCode -ne 0 -and @($changedNonstrictBase.json.blockers) -contains 'pr_base_mismatch') 'base movement after nonstrict qualification must require requalification'
-    Assert-MergeTest (-not $changedNonstrictBase.gh.Contains('pr merge')) 'stale nonstrict qualification must never reach merge'
-  } finally { Remove-Item Env:BABEL_MERGE_TEST_NONSTRICT -ErrorAction SilentlyContinue }
+  $changedNonstrictBase = Invoke-MergeFixture -GateJson $ready -ViewJson ($stale | ConvertTo-Json -Compress) -StrictPolicy 'false'
+  Assert-MergeTest ($changedNonstrictBase.exitCode -ne 0 -and @($changedNonstrictBase.json.blockers) -contains 'pr_base_mismatch') 'base movement after qualification must require requalification'
+  Assert-MergeTest (-not $changedNonstrictBase.gh.Contains('pr merge')) 'stale qualification must never reach merge'
 
   foreach ($scenario in @(
       @{ Name = 'closed'; Change = @{ state = 'CLOSED' }; Blocker = 'pr_not_open' },
@@ -308,7 +405,9 @@ try {
   foreach ($name in @('BABEL_MERGE_TEST_BASE', 'BABEL_MERGE_TEST_GATE_JSON', 'BABEL_MERGE_TEST_PR_VIEW',
       'BABEL_MERGE_TEST_GATE_EXIT', 'BABEL_MERGE_TEST_MERGE_EXIT', 'BABEL_MERGE_TEST_GH_LOG',
       'BABEL_MERGE_TEST_LAUNCHER_LOG', 'BABEL_MERGE_TEST_SCRIPT', 'BABEL_MERGE_TEST_RECORDED',
-      'BABEL_MERGE_TEST_LIVE_TIP', 'BABEL_MERGE_TEST_NEXT_TIP', 'BABEL_MERGE_TEST_REF_FAILURE')) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+      'BABEL_MERGE_TEST_LIVE_TIP', 'BABEL_MERGE_TEST_NEXT_TIP', 'BABEL_MERGE_TEST_REF_FAILURE', 'BABEL_MERGE_TEST_HEAD',
+      'BABEL_MERGE_TEST_POST_STATE', 'BABEL_MERGE_TEST_WRONG_EXPECTED_BASE', 'BABEL_MERGE_TEST_WRONG_MERGE_TREE',
+      'BABEL_MERGE_TEST_ALREADY_MERGED', 'BABEL_MERGE_TEST_STRICT')) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 

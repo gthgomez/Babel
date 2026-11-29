@@ -9,7 +9,7 @@
 # Coverage:
 #   1. RED control-plane change + two controller-owned V3 reviews -> audit passes
 #   2. one exact Babel chat review satisfies GREEN/NORMAL; RED/CRITICAL needs two
-#   3. missing or invalid optional evidence remains visibly invalid and advisory
+#   3. missing or invalid evidence blocks protected scope and remains advisory otherwise
 #   4. dirty candidate worktree blocks
 [CmdletBinding()]
 param(
@@ -45,6 +45,16 @@ function Get-GateReviewPolicy {
     throw "gate aborted: $message"
   }
   return $Run.result.reviewPolicy
+}
+
+function Assert-InvalidReviewGate {
+  param($Run)
+  $protected = $CandidateLane -eq 'RED'
+  if ((Get-GateReviewPolicy $Run).independentReviewSatisfied -or
+      ($Run.exitCode -ne 0) -ne $protected -or
+      ($Run.result.blockers -contains 'protected_independent_review_required') -ne $protected) {
+    throw 'Invalid review must block only protected scope.'
+  }
 }
 
 try {
@@ -341,7 +351,7 @@ exit 0
     if ($run.exitCode -ne 0) { throw "exit=$($run.exitCode) blockers=$($run.result.blockers -join ',')" }
     if ($run.result.blockers.Count -ne 0) { throw "unexpected blockers: $($run.result.blockers -join ',')" }
     if ($policy.effectiveRiskLane -ne $CandidateLane) { throw "unexpected lane: $($policy.effectiveRiskLane)" }
-    if ($policy.independentReviewRequired -or $policy.minimumIndependentReviewCount -ne $minimumIndependentReviewCount) { throw 'Custom certification must be advisory while retaining its optional validation floor.' }
+    if ($policy.independentReviewRequired -ne ($CandidateLane -eq 'RED') -or $policy.minimumIndependentReviewCount -ne $minimumIndependentReviewCount) { throw 'Review policy must match the trusted risk scope.' }
     if (-not $policy.independentReviewSatisfied) { throw 'Valid supplied evidence must remain valid.' }
     if ($policy.observedIndependentReviewCount -ne 2) { throw 'the positive fixture must retain both valid reviews' }
   }
@@ -388,9 +398,9 @@ exit 0
 
   foreach ($installationCase in @(
       @{ Name = 'exact-base-controller-pass'; Sha = $baseSha; Pass = $true },
-      @{ Name = 'older-controller-invalid-advisory'; Sha = $previousInstallationSha; Pass = $false },
-      @{ Name = 'unmerged-candidate-ancestor-reviewer-invalid-advisory'; Sha = $unmergedInstallationSha; Pass = $false },
-      @{ Name = 'missing-reviewer-source-invalid-advisory'; Sha = ('d' * 40); Pass = $false }
+      @{ Name = 'older-controller-invalid'; Sha = $previousInstallationSha; Pass = $false },
+      @{ Name = 'unmerged-candidate-ancestor-reviewer-invalid'; Sha = $unmergedInstallationSha; Pass = $false },
+      @{ Name = 'missing-reviewer-source-invalid'; Sha = ('d' * 40); Pass = $false }
     )) {
     Invoke-Step $installationCase.Name {
       $sourceBundle = $bundle | ConvertTo-Json -Depth 30 | ConvertFrom-Json
@@ -407,13 +417,16 @@ exit 0
       }
       if ($installationCase.Pass) {
         if ($run.exitCode -ne 0) { throw 'The exact base controller must remain eligible.' }
-      } elseif ($run.exitCode -ne 0 -or (Get-GateReviewPolicy $run).independentReviewSatisfied -or (Get-GateReviewPolicy $run).independentReviewEvidenceErrors -notcontains 'autonomous_evidence_controller_source_not_exact_base') {
-        throw 'An older, unmerged, or unavailable controller must not satisfy protected review.'
+      } else {
+        Assert-InvalidReviewGate $run
+        if ((Get-GateReviewPolicy $run).independentReviewEvidenceErrors -notcontains 'autonomous_evidence_controller_source_not_exact_base') {
+          throw 'An older, unmerged, or unavailable controller must not satisfy protected review.'
+        }
       }
     }
   }
 
-  Invoke-Step 'non-strict-required-check-policy-allows-stale-base' {
+  Invoke-Step 'non-strict-policy-reports-qualification-but-blocks-merge' {
     # Advance trusted main from its own previous tip, never from the candidate
     # whose gate intentionally throws. R stays old; B/F/P advance together.
     $previousSeedHead = (& $git -C $seedPath rev-parse HEAD).Trim()
@@ -429,8 +442,12 @@ exit 0
     $stalePrView | ConvertTo-Json -Depth 10 -Compress | Set-Content -LiteralPath (Join-Path $root 'pr-view.json') -Encoding utf8NoBOM
     try {
       $run = Invoke-Gate -Label 'non-strict-policy' -Extra @{ '-AutonomousReviewEvidencePath' = $evidencePath } -OriginMainSha $advancedMain
-      if ($run.exitCode -ne 0 -or @($run.result.blockers) -contains 'pr_base_sha_is_stale') {
-        throw "Non-strict freshness must not block solely on stale base: $($run.result.blockers -join ',')"
+      if ($run.exitCode -eq 0 -or $run.result.blockers -notcontains 'merge_native_strict_required' -or
+          $run.result.blockers -contains 'pr_base_sha_is_stale' -or $run.result.ciEvidence.state -ne 'complete') {
+        throw "Non-strict rules must record CI evidence and block merge on native protection: $($run.result.blockers -join ',')"
+      }
+      if ($CandidateLane -eq 'RED' -and (Get-GateReviewPolicy $run).independentReviewEvidenceErrors -notcontains 'protected_review_base_changed') {
+        throw 'Protected review must bind the live base even when GitHub rules permit a stale branch.'
       }
       if (-not [bool]$run.result.checks.STALE_BASE_INTEGRATION_CLEAR) { throw 'Stale-base integration clearance must be evaluated.' }
       if ($run.result.sha.baseHead -ne $baseSha -or $run.result.sha.liveTargetHead -ne $advancedMain -or
@@ -481,7 +498,7 @@ exit 0
       Get-Content -Raw (Join-Path $root 'comment-102.json') | Set-Content -LiteralPath (Join-Path $root 'comments.json') -Encoding utf8NoBOM
     }
     if ($CandidateLane -eq 'RED') {
-      if ($run.exitCode -ne 0 -or (Get-GateReviewPolicy $run).independentReviewSatisfied) { throw 'Insufficient optional evidence must remain invalid without blocking readiness.' }
+      Assert-InvalidReviewGate $run
       $policy = Get-GateReviewPolicy $run
       if ($policy.independentReviewEvidenceErrors -notcontains 'controller_review_bundle_insufficient_or_excess_reviews') {
         throw "blockers=$($run.result.blockers -join ',') errors=$($policy.independentReviewEvidenceErrors -join ',')"
@@ -492,30 +509,41 @@ exit 0
   }
 
   # 3. A local bundle from a different owner cannot impersonate the live owner handoff.
-  Invoke-Step 'wrong-owner-bundle-invalid-advisory' {
+  Invoke-Step 'wrong-owner-bundle-invalid' {
     $wrongControllerPath = Join-Path $root 'ai-review-wrong-controller.json'
     $wrongControllerBundle = $bundle | ConvertTo-Json -Depth 20 | ConvertFrom-Json
     $wrongControllerBundle.publisher_id = '15368'
     $wrongControllerBundle | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $wrongControllerPath -Encoding utf8NoBOM
     $run = Invoke-Gate -Label 'wrong-controller' -Extra @{ '-AutonomousReviewEvidencePath' = $wrongControllerPath }
-    if ($run.exitCode -ne 0 -or (Get-GateReviewPolicy $run).independentReviewSatisfied) { throw 'Invalid advisory evidence must remain invalid without blocking readiness.' }
+    Assert-InvalidReviewGate $run
   }
 
-  Invoke-Step 'forged-local-review-body-invalid-advisory' {
+  Invoke-Step 'forged-local-review-body-invalid' {
     $forgedPath = Join-Path $root 'forged-reviews.json'
     $forged = $bundle | ConvertTo-Json -Depth 20 | ConvertFrom-Json
     $forged.handoff.reviews[0].scope = @('forged local scope')
     $forged | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $forgedPath -Encoding utf8NoBOM
     $run = Invoke-Gate -Label 'forged-body' -Extra @{ '-AutonomousReviewEvidencePath' = $forgedPath }
-    if ($run.exitCode -ne 0 -or (Get-GateReviewPolicy $run).independentReviewSatisfied -or (Get-GateReviewPolicy $run).independentReviewEvidenceErrors -notcontains 'controller_review_live_provenance_mismatch') { throw 'Forged review body was not rejected by live provenance validation.' }
+    Assert-InvalidReviewGate $run
+    if ((Get-GateReviewPolicy $run).independentReviewEvidenceErrors -notcontains 'controller_review_live_provenance_mismatch') { throw 'Forged review body was not rejected by live provenance validation.' }
   }
 
-  # 4. Missing custom evidence remains invalid and advisory.
-  Invoke-Step 'missing-review-invalid-advisory' {
-    $run = Invoke-Gate -Label 'missing-review' -Extra @{}
+  Invoke-Step 'missing-review-blocks-only-protected-scope' {
+    $commentsPath = Join-Path $root 'comments.json'
+    $savedComments = Get-Content -Raw -LiteralPath $commentsPath
+    try {
+      Set-Content -LiteralPath $commentsPath -Value '[]' -Encoding utf8NoBOM
+      $run = Invoke-Gate -Label 'missing-review' -Extra @{}
+    } finally {
+      Set-Content -LiteralPath $commentsPath -Value $savedComments -Encoding utf8NoBOM
+    }
     $policy = Get-GateReviewPolicy $run
-    if ($run.exitCode -ne 0 -or (Get-GateReviewPolicy $run).independentReviewSatisfied) { throw 'Invalid advisory evidence must remain invalid without blocking readiness.' }
-    if ($policy.independentReviewRequired) { throw 'Missing custom evidence must be advisory.' }
+    $protected = $CandidateLane -eq 'RED'
+    if ($policy.independentReviewRequired -ne $protected -or $policy.independentReviewSatisfied) { throw 'Only protected scope requires independently verified review.' }
+    if (($run.exitCode -ne 0) -ne $protected -or
+        ($run.result.blockers -contains 'protected_independent_review_required') -ne $protected) {
+      throw 'Missing protected review must block and missing routine review must remain advisory.'
+    }
   }
 
   # Mutable readiness changes without a new head. A prior draft observation
