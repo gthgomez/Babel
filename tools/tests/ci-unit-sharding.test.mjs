@@ -190,7 +190,7 @@ test('inventory and selected manifests are stable and differ when the canonical 
   assert.notEqual(before.inventoryHash, prepareUnitShard(root, 0, 1).inventoryHash);
 });
 
-test('duration hints reproduce LF/CRLF drift and recover with a platform-matched timing update', async t => {
+test('duration hints survive LF and CRLF checkout differences on the observed platform', async t => {
   const { prepareUnitShard } = await api();
   const root = fixture(t, ['src/a.test.ts'], ['src/*.test.ts']);
   const path = 'src/a.test.ts';
@@ -211,15 +211,17 @@ test('duration hints reproduce LF/CRLF drift and recover with a platform-matched
 
   const windowsSource = Buffer.from(source.toString().replaceAll('\n', '\r\n'));
   writeFileSync(join(root, path), windowsSource);
-  const mismatched = prepareUnitShard(root, 0, 1, { platform: 'win32' });
-  assert.equal(mismatched.scheduling.measuredFiles, 0, 'LF timing identity must not match CRLF source bytes');
-  assert.deepEqual(mismatched.selected, [path], 'a stale hint must never remove selected work');
+  const windowsCheckout = prepareUnitShard(root, 0, 1, { platform: 'win32' });
+  assert.equal(windowsCheckout.scheduling.measuredFiles, 1);
+  assert.equal(windowsCheckout.scheduling.estimatedMs, 4500);
 
   const refreshed = updateUnitDurations(JSON.parse(readFileSync(timingPath, 'utf8')), [artifact(windowsSource)]);
   writeFileSync(timingPath, JSON.stringify(refreshed));
-  const matched = prepareUnitShard(root, 0, 1, { platform: 'win32' });
-  assert.equal(matched.scheduling.measuredFiles, 1);
-  assert.equal(matched.scheduling.estimatedMs, 4500);
+  writeFileSync(join(root, path), source);
+  const linuxCheckout = prepareUnitShard(root, 0, 1, { platform: 'win32' });
+  assert.equal(linuxCheckout.scheduling.measuredFiles, 1);
+  assert.equal(linuxCheckout.scheduling.estimatedMs, 4500);
+  assert.equal(prepareUnitShard(root, 0, 1, { platform: 'linux' }).scheduling.measuredFiles, 0);
 
   writeFileSync(join(root, path), Buffer.from(windowsSource.toString().replace('controlled', 'meaningful')));
   const changed = prepareUnitShard(root, 0, 1, { platform: 'win32' });
