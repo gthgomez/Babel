@@ -151,21 +151,36 @@ export function planQualification(input) {
     lane = "comprehensive";
     reason = "The diff contains shared, protected, packaging or unclassified inputs";
   }
-  return { version: 1, lane, installer, linuxDesktop: linuxDesktopPackageChange(files), reason };
+  return {
+    version: 1, lane, installer, linuxDesktop: linuxDesktopPackageChange(files), reason,
+    matrix: lane === "documentation" ? null : consumerMatrix(lane),
+  };
+}
+
+function validConsumerMatrix(matrix) {
+  return ["os", "node"].every((key) => Array.isArray(matrix?.[key]) &&
+    matrix[key].length > 0 && matrix[key].every((value) => typeof value === "string" && /^[\w.-]+$/.test(value)));
 }
 
 export function bindQualification(candidate, base) {
   if (base?.version !== 1 || !LANES.includes(base.lane) ||
-      typeof base.installer !== "boolean" || typeof base.linuxDesktop !== "boolean") {
+      typeof base.installer !== "boolean" || typeof base.linuxDesktop !== "boolean" ||
+      (base.lane === "documentation" ? base.matrix !== null : !validConsumerMatrix(base.matrix))) {
     return {
       ...candidate, lane: "comprehensive", installer: true,
+      matrix: consumerMatrix("comprehensive"),
       reason: "Compatible trusted base policy is unavailable",
     };
   }
   const conservative = LANES.indexOf(base.lane) > LANES.indexOf(candidate.lane);
+  const lane = conservative ? base.lane : candidate.lane;
+  const matrix = lane === "documentation" ? null : consumerMatrix(lane);
+  if (matrix && base.matrix) {
+    for (const axis of ["os", "node"]) matrix[axis] = [...new Set([...matrix[axis], ...base.matrix[axis]])];
+  }
   return {
     ...candidate,
-    lane: conservative ? base.lane : candidate.lane,
+    lane, matrix,
     installer: candidate.installer || base.installer,
     linuxDesktop: candidate.linuxDesktop || base.linuxDesktop,
     reason: conservative ? "Trusted base policy requires higher coverage" : candidate.reason,
@@ -189,10 +204,13 @@ function draftFeedback(files) {
       if (pattern.test(path)) for (const test of family) tests.add(test);
     }
   }
+  const selected = [...tests].filter((path) => existsSync(join("babel-cli", path))).slice(0, 12);
+  const sourceOnly = new Set(FOCUSED_FAMILIES.flatMap(([, family]) => family));
   return {
     cli: paths.length > 0,
     os: paths.some((path) => /(?:[Ww]indows|[Pp]atchCompensation)/.test(path)) ? "windows-latest" : "ubuntu-latest",
-    tests: [...tests].filter((path) => existsSync(join("babel-cli", path))).slice(0, 12),
+    tests: selected,
+    build: selected.some((path) => !sourceOnly.has(path)),
   };
 }
 
@@ -203,11 +221,14 @@ function runDraftTests() {
     throw new Error("Invalid draft test selection");
   }
   if (!paths.length) return;
+  const env = { ...process.env, FORCE_COLOR: "1" };
+  delete env.NO_COLOR;
+  delete env.UPDATE_SNAPSHOTS;
   const result = spawnSync(process.execPath, [
     "--import", "tsx", "--import", "./src/testinfra/register-no-ambient-inference.mjs",
     "--test-concurrency=1", "--test", ...paths,
   ], {
-    cwd: "babel-cli", stdio: "inherit", windowsHide: true,
+    cwd: "babel-cli", env, stdio: "inherit", windowsHide: true,
   });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
@@ -256,6 +277,13 @@ async function main() {
   if (process.argv[2] === "--run-draft-tests") return runDraftTests();
   const event = process.env.EVENT_NAME || "";
   const baseSha = process.env.BASE_SHA || "";
+  if (event === "pull_request") {
+    const headSha = process.env.HEAD_SHA || "";
+    const parents = execFileSync("git", ["--no-replace-objects", "show", "-s", "--format=%P", "HEAD"], { encoding: "utf8" }).trim();
+    if (!/^[a-f0-9]{40}$/.test(headSha) || parents !== `${baseSha} ${headSha}`) {
+      throw new Error("Checkout does not bind the expected pull request base and head");
+    }
+  }
   const files = changedFilesForLane({ event, baseSha });
   const input = { event, files };
   let plan = planQualification(input);
@@ -271,17 +299,18 @@ async function main() {
   const draft = event === "pull_request" && process.env.IS_DRAFT === "true";
   const lane = draft ? "development" : plan.lane;
   const full = lane === "integration" || COMPATIBILITY_LANES.has(lane);
-  const feedback = draft ? draftFeedback(files) : { cli: false, os: "ubuntu-latest", tests: [] };
+  const feedback = draft ? draftFeedback(files) : { cli: false, os: "ubuntu-latest", tests: [], build: false };
   const lines = [
     `lane=${lane}`,
     `full=${full}`,
     `compatibility=${COMPATIBILITY_LANES.has(lane)}`,
     `installer=${!draft && plan.installer}`,
     `linux_desktop=${!draft && event === "pull_request" && plan.linuxDesktop}`,
-    `consumer_matrix=${JSON.stringify(full ? consumerMatrix(lane) : {})}`,
+    `consumer_matrix=${JSON.stringify(full ? plan.matrix : {})}`,
     `draft_cli=${feedback.cli}`,
     `draft_os=${feedback.os}`,
     `draft_tests=${JSON.stringify(feedback.tests)}`,
+    `draft_build=${feedback.build}`,
   ];
   process.stderr.write(`Qualification lane ${lane}: ${draft ? "Draft feedback only" : plan.reason}\n`);
   process.stderr.write("Security, public-content, metadata contracts and policy integrity run in every lane.\n");

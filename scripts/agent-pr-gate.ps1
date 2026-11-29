@@ -492,7 +492,7 @@ try {
     else { [pscustomobject]@{ ready = $false; attempts = 0; reason = 'required_check_wait_prerequisite_missing' } }
   if ($CheckWaitSeconds -gt 0 -and -not $requiredChecksReady.ready) { $warnings += ('peer_wait:' + $requiredChecksReady.reason) }
 
-  if ($requiredChecksReady.ready -and $requiredChecksReady.attempts -gt 0) {
+  if ($requiredChecksReady.attempts -gt 0) {
     # A wait cannot freeze approvals, threads, base policy or remote identity.
     $freshPR = Get-AgentJsonFromGh -Arguments @('pr', 'view', [string]$PR, '--repo', $ExpectedRepository, '--json', $prFields)
     $freshIdentity = if ($freshPR.available) { Get-AgentCurrentCandidateIdentity }

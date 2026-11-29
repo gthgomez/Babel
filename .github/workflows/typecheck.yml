@@ -402,6 +402,7 @@ jobs:
       draft_cli: ${{ steps.scope.outputs.draft_cli }}
       draft_os: ${{ steps.scope.outputs.draft_os }}
       draft_tests: ${{ steps.scope.outputs.draft_tests }}
+      draft_build: ${{ steps.scope.outputs.draft_build }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -413,6 +414,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: node tools/ci-merge-lane.mjs >> "$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)
 
@@ -434,11 +436,16 @@ jobs:
       - name: Install locked CLI dependencies
         run: npm ci --ignore-scripts
         working-directory: babel-cli
+      - name: Build for selected dist-backed tests
+        if: needs.detect-scope.outputs.draft_build == 'true'
+        run: npm run qualify:build
+        working-directory: babel-cli
       - name: Reproduce changed and adjacent tests
         env:
           DRAFT_TESTS: ${{ needs.detect-scope.outputs.draft_tests }}
         run: node tools/ci-merge-lane.mjs --run-draft-tests
       - name: Typecheck the CLI
+        if: needs.detect-scope.outputs.draft_build == 'false'
         run: npm run typecheck
         working-directory: babel-cli
 
