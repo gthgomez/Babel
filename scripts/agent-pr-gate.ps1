@@ -102,6 +102,7 @@ function Get-AgentRulesetPolicy {
   $pullRule = $pullRules[0]
   $statusRule = $statusRules[0]
   $statusParameters = Get-AgentLocalValue -Object $statusRule -Name 'parameters'
+  $strictStatusChecks = Get-AgentLocalValue -Object $statusParameters -Name 'strict_required_status_checks_policy'
   $statusEntries = Get-AgentLocalValue -Object $statusParameters -Name 'required_status_checks'
   $requiredStatusCheckPolicies = @($statusEntries | ForEach-Object {
       $context = Get-AgentLocalValue -Object $_ -Name 'context'
@@ -116,7 +117,7 @@ function Get-AgentRulesetPolicy {
     required_review_thread_resolution = [bool]$pullRule.parameters.required_review_thread_resolution
     require_code_owner_review = [bool]$pullRule.parameters.require_code_owner_review
     allowed_merge_methods = @($pullRule.parameters.allowed_merge_methods | ForEach-Object { [string]$_ })
-    strict_required_status_checks_policy = [bool]$statusRule.parameters.strict_required_status_checks_policy
+    strict_required_status_checks_policy = if ($strictStatusChecks -is [bool]) { $strictStatusChecks } else { $null }
     required_status_checks = @($requiredStatusCheckPolicies | ForEach-Object { [string]$_.context })
     required_status_check_policies = @($requiredStatusCheckPolicies)
     # GitHub may omit bypass_actors for a token that can read the ruleset
@@ -218,12 +219,15 @@ function Read-AgentAutonomousReviewEvidence {
     [Parameter(Mandatory = $true)][int]$MinimumReviewCount
   )
   $path = $AutonomousReviewEvidencePath
-  if ([string]::IsNullOrWhiteSpace($path)) { $path = Join-Path $resolvedRepoRoot ('.babel/merge-reviews/pr-{0}.ai-reviews.json' -f $PR) }
-  if (-not [IO.Path]::IsPathRooted($path)) { $path = Join-Path $resolvedRepoRoot $path }
-  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return [pscustomobject]@{ path = $path; valid = $false; errors = @('autonomous_review_evidence_missing'); reviewCount = 0 } }
-  try { $evidence = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json } catch { return [pscustomobject]@{ path = $path; valid = $false; errors = @('autonomous_review_evidence_malformed'); reviewCount = 0 } }
-  $transportError = Get-AgentEvidenceTransportError -Document $evidence
-  if ($null -ne $transportError) { return [pscustomobject]@{ path = $path; valid = $false; errors = @($transportError); reviewCount = 0 } }
+  $evidence = $null
+  if (-not [string]::IsNullOrWhiteSpace($path)) {
+    if (-not [IO.Path]::IsPathRooted($path)) { $path = Join-Path $resolvedRepoRoot $path }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return [pscustomobject]@{ path = $path; valid = $false; errors = @('autonomous_review_evidence_missing'); reviewCount = 0 } }
+    try { $evidence = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json } catch { return [pscustomobject]@{ path = $path; valid = $false; errors = @('autonomous_review_evidence_malformed'); reviewCount = 0 } }
+    $transportError = Get-AgentEvidenceTransportError -Document $evidence
+    if ($null -ne $transportError) { return [pscustomobject]@{ path = $path; valid = $false; errors = @($transportError); reviewCount = 0 } }
+    if ($evidence -isnot [pscustomobject]) { return [pscustomobject]@{ path = $path; valid = $false; errors = @('autonomous_review_evidence_malformed'); reviewCount = 0 } }
+  }
   $numstatResult = Invoke-AgentGit -GitPath $GitPath -RepoRoot $resolvedRepoRoot -Arguments @('diff', '--no-ext-diff', '--no-textconv', '--numstat', "$BaseSha...$HeadSha")
   if ($numstatResult.exitCode -ne 0) { return [pscustomobject]@{ path = $path; valid = $false; errors = @('autonomous_review_numstat_unavailable'); reviewCount = 0 } }
   $expectedDigest = Get-AgentNumstatDigest -NumstatLines @($numstatResult.output)
@@ -242,7 +246,11 @@ function Read-AgentAutonomousReviewEvidence {
       $page++
     }
     $liveBundle = Select-AgentHostReviewBundle -Comments $comments -Repository $ExpectedRepository -PR $PR -BaseSha $BaseSha -HeadSha $HeadSha -PublisherId $publisherId
-    if (($liveBundle | ConvertTo-Json -Depth 40 -Compress) -cne ($evidence | ConvertTo-Json -Depth 40 -Compress)) { throw 'Live handoff differs.' }
+    if ($null -eq $evidence) {
+      $evidence = $liveBundle
+      $transportError = Get-AgentEvidenceTransportError -Document $evidence
+      if ($null -ne $transportError) { return [pscustomobject]@{ path = ''; valid = $false; errors = @($transportError); reviewCount = 0 } }
+    } elseif (($liveBundle | ConvertTo-Json -Depth 40 -Compress) -cne ($evidence | ConvertTo-Json -Depth 40 -Compress)) { throw 'Live handoff differs.' }
   } catch {
     return [pscustomobject]@{ path = $path; valid = $false; errors = @('controller_review_live_provenance_mismatch'); reviewCount = 0 }
   }
@@ -365,6 +373,7 @@ try {
   Add-AgentCheck -Name 'NO_CROSS_REPO' -Passed ($prAvailable -and (-not [bool]$prView.isCrossRepository)) -Blocker 'cross_repository_pr'
   Add-AgentCheck -Name 'PR_OPEN' -Passed ($prAvailable -and [string]$prView.state -eq 'OPEN') -Blocker 'pr_not_open'
   Add-AgentCheck -Name 'NO_DRAFT' -Passed ($prAvailable -and -not [bool]$prView.isDraft) -Blocker 'pr_is_draft'
+  Add-AgentCheck -Name 'NATIVE_STRICT_CHECKS' -Passed $strictBaseFreshness -Blocker 'merge_native_strict_required'
 
   # A draft cannot be merge-ready. Audit callers need that observed blocker
   # immediately; do not wait for peer CI or manufacture unobserved verdicts.
@@ -378,6 +387,7 @@ try {
     Add-AgentCheck -Name 'REMOTE_HEAD_MATCH' -Passed ((Test-AgentShaValue $remotePrHead) -and [string]::Equals($remotePrHead, $prHead, [StringComparison]::OrdinalIgnoreCase)) -Blocker 'remote_branch_head_differs_from_pr_head'
     $result = [ordered]@{
       schemaVersion = 4; ciEvidence = [ordered]@{ available = $ciSnapshot.available; state = $ciEvaluation.state; error = $ciSnapshot.error; apiCalls = $ciSnapshot.apiCalls; wait = $requiredChecksReady }; kind = 'babel_agent_pr_gate'; status = 'BLOCKED'; mergeReady = $false
+      nextAction = 'finish_draft_and_mark_ready'
       repository = $ExpectedRepository; remote = $ExpectedRemote
       pr = [ordered]@{ number = $PR; url = [string]$prView.url }
       sha = [ordered]@{ reviewedHead = $reviewedHead; prHead = $prHead; remoteHead = $remotePrHead; ciHead = $null; baseHead = $prBase; liveTargetHead = $liveBaseSha; fetchedTargetHead = $originMain; currentOriginMain = $originMain; trustedPolicySha = $executionBase }
@@ -439,9 +449,9 @@ try {
   $diffPaths = @()
   $diffPathsAvailable = $false
   if ((Test-AgentShaValue $originMain) -and (Test-AgentShaValue $reviewedHead)) {
-    $diffResult = Invoke-AgentGit -GitPath $GitPath -RepoRoot $resolvedRepoRoot -Arguments @('diff', '--name-only', "$originMain...$reviewedHead")
+    $diffResult = Invoke-AgentGit -GitPath $GitPath -RepoRoot $resolvedRepoRoot -Arguments @('diff', '--no-renames', '--name-only', '-z', "$originMain...$reviewedHead")
     if ($diffResult.exitCode -eq 0) {
-      $diffPaths = @($diffResult.output | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+      $diffPaths = @(([string]$diffResult.text -split "`0") | Where-Object { $_.Length -gt 0 })
       $diffPathsAvailable = $true
     }
   }
@@ -449,22 +459,23 @@ try {
   $baseDerivedLane = Get-AgentRiskLane -ChangedPaths $diffPaths
   $requestedLane = ConvertTo-AgentRiskLane -Lane $RiskTier
   $effectiveLane = if ((Get-AgentLaneRank -Lane $requestedLane) -gt (Get-AgentLaneRank -Lane $baseDerivedLane)) { $requestedLane } else { $baseDerivedLane }
-  # Custom Babel evidence is advisory. GitHub permission and live branch rules
-  # govern the eventual merge; this read-only gate does not grant merge authority.
+  # Classify protected scope from trusted source. The owner-authenticated review
+  # verifies exact scope; task authorization still governs merge execution.
   $minimumReviewCount = Get-AgentMinimumReviewCount -Lane $effectiveLane
-  $independentRequired = $false
+  $independentRequired = $baseDerivedLane -eq 'RED'
   $autonomousEvidenceResult = [pscustomobject]@{ path = ''; valid = $false; errors = @('autonomous_review_evidence_missing'); reviewCount = 0 }
-  if ($prAvailable -and -not [string]::IsNullOrWhiteSpace($AutonomousReviewEvidencePath)) {
+  if ($independentRequired -and $prBase -cne $executionBase) {
+    $autonomousEvidenceResult.errors = @('protected_review_base_changed')
+  } elseif ($prAvailable -and ($independentRequired -or -not [string]::IsNullOrWhiteSpace($AutonomousReviewEvidencePath))) {
     try { $autonomousEvidenceResult = Read-AgentAutonomousReviewEvidence -BaseSha $prBase -HeadSha $prHead -MinimumReviewCount $minimumReviewCount }
     catch { $autonomousEvidenceResult = [pscustomobject]@{ path = $AutonomousReviewEvidencePath; valid = $false; errors = @('advisory_review_validation_failed'); reviewCount = 0 } }
   }
   $independentReviewTier = 'ADVISORY_INDEPENDENT_AGENT'
   $independentReviewSatisfied = [bool]$autonomousEvidenceResult.valid
-  # Invalid or missing advisory evidence remains visible in reviewPolicy without
-  # becoming a custom merge blocker or being reported as a valid review.
   Add-AgentCheck -Name 'RISK_LANE_NOT_BLACK' -Passed ($effectiveLane -ne 'BLACK') -Blocker 'black_scope_requires_owner_decision'
   $reviewPolicy = Get-AgentReviewPolicyVerdict -RequiredApprovalCount $githubApprovalCount -ObservedApprovalCount $observedApprovalCount -ThreadsRequired ([bool]$rulesetPolicy.required_review_thread_resolution) -ThreadsResolved ([bool]$threads.resolved) -IndependentRequired $independentRequired -IndependentSatisfied $independentReviewSatisfied
   Add-AgentCheck -Name 'GITHUB_APPROVAL_SATISFIED' -Passed ($rulesetPolicy.available -and $reviewPolicy.github_approval_satisfied) -Blocker 'github_required_approval_not_satisfied'
+  Add-AgentCheck -Name 'PROTECTED_REVIEW_SATISFIED' -Passed $reviewPolicy.independent_review_satisfied -Blocker 'protected_independent_review_required'
 
 
   $remotePrHead = ''
@@ -481,7 +492,7 @@ try {
     else { [pscustomobject]@{ ready = $false; attempts = 0; reason = 'required_check_wait_prerequisite_missing' } }
   if ($CheckWaitSeconds -gt 0 -and -not $requiredChecksReady.ready) { $warnings += ('peer_wait:' + $requiredChecksReady.reason) }
 
-  if ($requiredChecksReady.ready -and $requiredChecksReady.attempts -gt 0) {
+  if ($requiredChecksReady.attempts -gt 0) {
     # A wait cannot freeze approvals, threads, base policy or remote identity.
     $freshPR = Get-AgentJsonFromGh -Arguments @('pr', 'view', [string]$PR, '--repo', $ExpectedRepository, '--json', $prFields)
     $freshIdentity = if ($freshPR.available) { Get-AgentCurrentCandidateIdentity }
@@ -505,6 +516,12 @@ try {
     Add-AgentCheck -Name 'POST_WAIT_THREADS_RESOLVED' -Passed ($freshThreads.available -and $freshThreads.resolved) -Blocker 'review_threads_changed_during_wait'
     $freshApprovals = if ($freshPR.available) { Get-AgentLatestApprovalCount -PRData $freshPR.value } else { -1 }
     Add-AgentCheck -Name 'POST_WAIT_APPROVALS_CURRENT' -Passed ($freshApprovals -ge $githubApprovalCount) -Blocker 'required_approvals_changed_during_wait'
+    if ($independentRequired -and $freshIdentity.valid) {
+      try { $autonomousEvidenceResult = Read-AgentAutonomousReviewEvidence -BaseSha $prBase -HeadSha $prHead -MinimumReviewCount $minimumReviewCount }
+      catch { $autonomousEvidenceResult = [pscustomobject]@{ path = $AutonomousReviewEvidencePath; valid = $false; errors = @('protected_review_source_unavailable'); reviewCount = 0 } }
+      $independentReviewSatisfied = [bool]$autonomousEvidenceResult.valid
+      Add-AgentCheck -Name 'PROTECTED_REVIEW_SATISFIED' -Passed $independentReviewSatisfied -Blocker 'protected_independent_review_required'
+    }
     $freshRemote = Invoke-AgentGit -GitPath $GitPath -RepoRoot $resolvedRepoRoot -Arguments @('ls-remote', $ExpectedRemote, "refs/heads/$prHeadBranch")
     $freshRemoteSha = if ($freshRemote.exitCode -eq 0) { (($freshRemote.text -split '\s+')[0]).Trim() } else { '' }
     Add-AgentCheck -Name 'POST_WAIT_REMOTE_CURRENT' -Passed ($freshRemoteSha -ceq $prHead) -Blocker 'remote_head_changed_during_wait'
@@ -571,7 +588,6 @@ try {
     }
   }
   Add-AgentCheck -Name 'NO_UNEXPECTED_DIFF' -Passed $noUnexpectedDiff -Blocker 'unexpected_diff_scope'
-  # Report missing/invalid advisory evidence without affecting readiness.
   $independentReviewSummary = Get-AgentIndependentReviewSummary -IndependentReviewSatisfied $independentReviewSatisfied -RequiredChecksGreen $requiredChecksGreen -RequiredCheckCount $requiredChecks.Count -EvidenceErrors @($autonomousEvidenceResult.errors) -IndependentRequired $independentRequired
   if (-not [string]::IsNullOrWhiteSpace($independentReviewSummary) -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
     try { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $independentReviewSummary -ErrorAction Stop }
@@ -581,21 +597,28 @@ try {
   Add-AgentCheck -Name 'FINAL_CANDIDATE_CURRENT' -Passed ([bool]$finalIdentity.valid) -Blocker $finalIdentity.reason
   $auditPassed = $blockers.Count -eq 0
   $mergeReady = $auditPassed
+  $nextAction = if ($mergeReady) { 'verify_task_authorization_and_merge' }
+    elseif ($ciEvaluation.state -eq 'failed') { 'diagnose_failed_qualification' }
+    elseif ($ciEvaluation.state -in @('queued', 'running', 'waiting')) { 'observe_current_qualification' }
+    elseif ($blockers -contains 'protected_independent_review_required') { 'obtain_exact_protected_review' }
+    elseif ($blockers -contains 'merge_native_strict_required') { 'enable_strict_merge_protection' }
+    else { 'resolve_reported_blockers' }
   $result = [ordered]@{
     schemaVersion = 4; ciEvidence = [ordered]@{ available = $ciSnapshot.available; state = $ciEvaluation.state; error = $ciSnapshot.error; apiCalls = $ciSnapshot.apiCalls; wait = $requiredChecksReady }; kind = 'babel_agent_pr_gate'; status = if ($mergeReady) { 'MERGE_READY' } else { 'BLOCKED' }; mergeReady = $mergeReady; summary = $independentReviewSummary
+    nextAction = $nextAction
     repository = $ExpectedRepository; remote = $ExpectedRemote; pr = [ordered]@{ number = $PR; url = if ($prAvailable) { [string]$prView.url } else { $null } }
     sha = [ordered]@{ reviewedHead = $reviewedHead; prHead = $prHead; remoteHead = $remotePrHead; ciHead = if ($ciHeadMatch) { $prHead } else { $null }; baseHead = $prBase; liveTargetHead = $liveBaseSha; fetchedTargetHead = $originMain; currentOriginMain = $originMain; trustedPolicySha = $executionBase }
     branch = [ordered]@{ local = $localBranch; prHead = $prHeadBranch; prBase = $prBaseBranch }
     worktree = [ordered]@{ clean = $status.clean; dirtyPaths = @($status.dirtyPaths); isolated = $topology.isolated }
     repositoryPolicy = [ordered]@{ source = 'github_ruleset'; rulesetId = if ($rulesetPolicy.available) { $rulesetPolicy.id } else { $null }; name = if ($rulesetPolicy.available) { $rulesetPolicy.name } else { $null }; enforcement = if ($rulesetPolicy.available) { $rulesetPolicy.enforcement } else { $null }; githubRequiredApprovalCount = $githubApprovalCount; requiredReviewThreadResolution = if ($rulesetPolicy.available) { $rulesetPolicy.required_review_thread_resolution } else { $null }; requiredStatusChecks = @($requiredChecks); requiredStatusCheckProducers = @($requiredCheckPolicies); requiredStatusCheckProducersBound = [bool]$producerBindingsComplete; strictRequiredStatusChecksPolicy = if ($rulesetPolicy.available) { $rulesetPolicy.strict_required_status_checks_policy } else { $null }; staleBaseIntegrationOverlap = if ($integrationOverlap.available) { @($integrationOverlap.overlap) } else { @() }; staleBaseIntegrationOverlapEvaluated = [bool]$integrationOverlap.available; staleBaseIntegrationOverlapError = if ($integrationOverlap.available) { '' } else { [string]$integrationOverlap.error } }
-    reviewPolicy = [ordered]@{ requestedRiskLane = $requestedLane; baseDerivedRiskLane = $baseDerivedLane; effectiveRiskLane = $effectiveLane; githubApprovalSatisfied = [bool]$reviewPolicy.github_approval_satisfied; observedApprovalCount = $observedApprovalCount; reviewThreadsRequired = if ($rulesetPolicy.available) { [bool]$rulesetPolicy.required_review_thread_resolution } else { $null }; reviewThreadsSatisfied = [bool]$reviewPolicy.review_threads_satisfied; independentReviewRequired = $independentRequired; independentReviewMode = 'ADVISORY'; mergeAuthorizationSource = 'GITHUB_SERVER'; minimumIndependentReviewCount = $minimumReviewCount; independentReviewSatisfied = $independentReviewSatisfied; independentReviewTier = $independentReviewTier; independentReviewEvidence = $autonomousEvidenceResult.path; independentReviewEvidenceErrors = @($autonomousEvidenceResult.errors); observedIndependentReviewCount = $autonomousEvidenceResult.reviewCount; taskAuthorization = 'dispatch_scope'; auditOnly = [bool]$AuditOnly }
+    reviewPolicy = [ordered]@{ requestedRiskLane = $requestedLane; baseDerivedRiskLane = $baseDerivedLane; effectiveRiskLane = $effectiveLane; githubApprovalSatisfied = [bool]$reviewPolicy.github_approval_satisfied; observedApprovalCount = $observedApprovalCount; reviewThreadsRequired = if ($rulesetPolicy.available) { [bool]$rulesetPolicy.required_review_thread_resolution } else { $null }; reviewThreadsSatisfied = [bool]$reviewPolicy.review_threads_satisfied; independentReviewRequired = $independentRequired; independentReviewMode = if ($independentRequired) { 'PROTECTED_REQUIRED' } else { 'ADVISORY' }; mergeAuthorizationSource = 'GITHUB_SERVER'; minimumIndependentReviewCount = $minimumReviewCount; independentReviewSatisfied = $independentReviewSatisfied; independentReviewTier = $independentReviewTier; independentReviewEvidence = $autonomousEvidenceResult.path; independentReviewEvidenceErrors = @($autonomousEvidenceResult.errors); observedIndependentReviewCount = $autonomousEvidenceResult.reviewCount; taskAuthorization = if ($independentRequired) { 'explicit_owner_scope' } else { 'dispatch_scope' }; auditOnly = [bool]$AuditOnly }
     checks = $checks; requiredChecks = @($requiredResults); diff = [ordered]@{ scopeBasis = 'reviewed_head_exact'; paths = @($diffPaths) }; environment = $envState; blockers = @($blockers | Select-Object -Unique); warnings = @($warnings | Select-Object -Unique)
   }
   Write-AgentResult -Result $result -OutputFormat $OutputFormat
   if (-not $auditPassed) { exit 1 }
   exit 0
 } catch {
-  $fallback = [ordered]@{ schemaVersion = 4; ciEvidence = [ordered]@{ available = $ciSnapshot.available; state = $ciEvaluation.state; error = $ciSnapshot.error; apiCalls = $ciSnapshot.apiCalls; wait = $requiredChecksReady }; kind = 'babel_agent_pr_gate'; status = 'BLOCKED'; mergeReady = $false; repository = $ExpectedRepository; pr = [ordered]@{ number = $PR }; checks = $checks; blockers = @($blockers + 'pr_gate_exception' | Select-Object -Unique); warnings = @($warnings | Select-Object -Unique); errorType = $_.Exception.GetType().FullName; errorMessage = $_.Exception.Message; errorScriptStackTrace = $_.ScriptStackTrace }
+  $fallback = [ordered]@{ schemaVersion = 4; ciEvidence = [ordered]@{ available = $ciSnapshot.available; state = $ciEvaluation.state; error = $ciSnapshot.error; apiCalls = $ciSnapshot.apiCalls; wait = $requiredChecksReady }; kind = 'babel_agent_pr_gate'; status = 'BLOCKED'; mergeReady = $false; nextAction = 'resolve_reported_blockers'; repository = $ExpectedRepository; pr = [ordered]@{ number = $PR }; checks = $checks; blockers = @($blockers + 'pr_gate_exception' | Select-Object -Unique); warnings = @($warnings | Select-Object -Unique); errorType = $_.Exception.GetType().FullName; errorMessage = $_.Exception.Message; errorScriptStackTrace = $_.ScriptStackTrace }
   Write-AgentResult -Result $fallback -OutputFormat $OutputFormat
   exit 1
 }

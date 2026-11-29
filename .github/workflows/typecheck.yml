@@ -1,10 +1,5 @@
-# Standard hosted workloads; stable required names aggregate every dependency fail closed.
-# Docs and skill pull requests take the fast lane: heavy jobs skip, and the aggregators
-# accept those skips. Runtime, desktop, packaging, workflow, and tool changes run the full matrix.
-# The installer lifecycle runs on pushes to main, on pull requests labeled full-ci,
-# and when installer-sensitive paths change (see tools/ci-merge-lane.mjs).
-# Full architecture budgets are enforced on both operating systems after the combined owner split.
-# No baseline or process-boundary grant is increased.
+# Stable required checks aggregate coverage selected by tools/ci-merge-lane.mjs.
+# Drafts get focused feedback. Main pushes provide exhaustive release evidence.
 name: Public Release Gate
 'on':
   pull_request:
@@ -12,8 +7,8 @@ name: Public Release Gate
       - opened
       - synchronize
       - reopened
-      - labeled
-      - unlabeled
+      - ready_for_review
+      - converted_to_draft
   push:
     branches:
       - main
@@ -260,13 +255,15 @@ jobs:
         run: >
           node --test --test-reporter=tap tools/tests/qualified-consumer-promotion.test.mjs tools/tests/package-metadata-drift.test.mjs tools/tests/architectural-boundaries.test.mjs
           tools/tests/architectural-budget.test.mjs tools/tests/ci-package-coverage.test.mjs
-          tools/tests/ci-hosted-parallel.test.mjs tools/tests/ci-performance-report.test.mjs tools/tests/ci-record-script-timing.test.mjs tools/tests/journey-qualification-ci.test.mjs tools/tests/ci-unit-sharding.test.mjs tools/tests/ci-workflow-coverage.test.mjs
+          tools/tests/ci-hosted-parallel.test.mjs tools/tests/ci-performance-report.test.mjs tools/tests/ci-record-script-timing.test.mjs tools/tests/journey-qualification-ci.test.mjs tools/tests/ci-unit-sharding.test.mjs tools/tests/ci-workflow-coverage.test.mjs tools/tests/ci-qualification-plan.test.mjs tools/tests/ci-failure.test.mjs
           tools/tests/package-scripts-and-tests.test.mjs tools/tests/hook-redaction.test.mjs tools/tests/push-candidates.test.mjs tools/tests/push-preflight.test.mjs tools/tests/public-content-worker.test.mjs tools/tests/pre-commit-batch.test.mjs tools/tests/logged-tap-child.test.mjs tools/tests/installed-dependencies.test.mjs tools/tests/unit-scheduling.test.mjs tools/tests/committed-content-policy.test.mjs tools/tests/consumer-environment.test.mjs tools/tests/native-rg-setup.test.mjs tools/tests/required-tap-coverage.test.mjs tools/tests/required-skip-policy.test.mjs tools/tests/required-tap-reporter.test.mjs tools/tests/consumer-archive.test.mjs tools/tests/dist-content.test.mjs tools/tests/review-summary.test.mjs tools/tests/review-marker-reachability.test.mjs tools/tests/ci-release-validation.test.mjs tools/tests/ci-dead-code-gate.test.mjs tools/tests/ci-daemon-json-framing-gate.test.mjs tools/tests/release-package-validation.test.mjs tools/tests/release-tag-identity.test.mjs tools/tests/release-workflow-contract.test.mjs 2>&1 | Tee-Object
           artifacts/architecture-regressions/full.tap
 
           exit $LASTEXITCODE
       - name: Verify architecture boundary registry
         run: pwsh -NoProfile -File tools/tests/test-architectural-budget-allowlist.ps1
+      - name: Verify trusted workflow boundary
+        run: pwsh -NoProfile -File tools/tests/test-trust-root-boundaries.ps1
       - name: Enforce full combined architecture budget
         run: pwsh -NoProfile -File tools/check-architectural-budget.ps1
       # Merge-order dependency: PR #537 adds check_dead_code.mjs, knip.json and
@@ -396,9 +393,16 @@ jobs:
     name: detect-scope
     runs-on: ubuntu-latest
     outputs:
+      lane: ${{ steps.scope.outputs.lane }}
       full: ${{ steps.scope.outputs.full }}
+      compatibility: ${{ steps.scope.outputs.compatibility }}
       installer: ${{ steps.scope.outputs.installer }}
       linux_desktop: ${{ steps.scope.outputs.linux_desktop }}
+      consumer_matrix: ${{ steps.scope.outputs.consumer_matrix }}
+      draft_cli: ${{ steps.scope.outputs.draft_cli }}
+      draft_os: ${{ steps.scope.outputs.draft_os }}
+      draft_tests: ${{ steps.scope.outputs.draft_tests }}
+      draft_build: ${{ steps.scope.outputs.draft_build }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -410,8 +414,40 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-        run: node tools/ci-merge-lane.mjs >> "$GITHUB_OUTPUT"
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: node tools/ci-merge-lane.mjs >> "$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)
+
+  draft-feedback:
+    name: Focused draft feedback
+    needs: [detect-scope]
+    if: needs.detect-scope.outputs.lane == 'development' && needs.detect-scope.outputs.draft_cli == 'true'
+    runs-on: ${{ needs.detect-scope.outputs.draft_os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '22.19.0'
+          cache: npm
+          cache-dependency-path: babel-cli/package-lock.json
+      - name: Install locked CLI dependencies
+        run: npm ci --ignore-scripts
+        working-directory: babel-cli
+      - name: Build for selected dist-backed tests
+        if: needs.detect-scope.outputs.draft_build == 'true'
+        run: npm run qualify:build
+        working-directory: babel-cli
+      - name: Reproduce changed and adjacent tests
+        env:
+          DRAFT_TESTS: ${{ needs.detect-scope.outputs.draft_tests }}
+        run: node tools/ci-merge-lane.mjs --run-draft-tests
+      - name: Typecheck the CLI
+        if: needs.detect-scope.outputs.draft_build == 'false'
+        run: npm run typecheck
+        working-directory: babel-cli
 
   fast-validation:
     name: fast-validation
@@ -442,6 +478,7 @@ jobs:
       - native-rg
       - policy-integrity
       - public-pr-metadata-tests
+      - consumer-candidate
       - consumer-artifact
       - consumer-build-toolchains
       - unit-shards
@@ -455,21 +492,24 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           MERGE_LANE: ${{ needs.detect-scope.outputs.full == 'true' && 'full' || 'fast' }}
-          INSTALLER_OPTIONAL: ${{ github.event_name == 'pull_request' && needs.detect-scope.outputs.installer != 'true' && 'true' || 'false' }}
+          QUALIFICATION_LANE: ${{ needs.detect-scope.outputs.lane }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $results = $env:NEEDS_JSON | ConvertFrom-Json
           $dependencies = @($results.PSObject.Properties)
           if ($dependencies.Count -eq 0) { throw 'Required CI dependencies are missing' }
+          if ($env:IS_DRAFT -eq 'true' -or $env:QUALIFICATION_LANE -eq 'development') {
+            throw 'Draft feedback does not qualify this candidate. Mark it ready to run merge qualification.'
+          }
           $fastLane = $env:MERGE_LANE -eq 'fast'
-          $installerOptional = $env:INSTALLER_OPTIONAL -eq 'true'
           $always = @('detect-scope', 'fast-validation', 'security', 'public-content-policy', 'public-release-validation', 'policy-integrity', 'public-pr-metadata-tests')
           foreach ($dependency in $dependencies) {
             $result = [string]$dependency.Value.result
             if ($dependency.Value.result -ne 'success') {
               if ($result -eq 'skipped' -and $fastLane -and $always -notcontains $dependency.Name) { continue }
-              if ($result -eq 'skipped' -and $installerOptional -and $dependency.Name -eq 'installer-lifecycle') { continue }
+              if ($result -eq 'skipped' -and $env:QUALIFICATION_LANE -eq 'integration' -and $dependency.Name -eq 'consumer-build-toolchains') { continue }
               throw "Required CI dependency $($dependency.Name) concluded $result"
             }
           }
@@ -562,7 +602,7 @@ jobs:
   windows-portability:
     name: windows-portability
     if: always()
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     needs:
       - detect-scope
       - dependency-preflight
@@ -576,6 +616,7 @@ jobs:
       - native-rg
       - policy-integrity
       - public-pr-metadata-tests
+      - consumer-candidate
       - consumer-artifact
       - consumer-build-toolchains
       - unit-shards
@@ -590,13 +631,18 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           MERGE_LANE: ${{ needs.detect-scope.outputs.full == 'true' && 'full' || 'fast' }}
-          INSTALLER_OPTIONAL: ${{ github.event_name == 'pull_request' && needs.detect-scope.outputs.installer != 'true' && 'true' || 'false' }}
+          QUALIFICATION_LANE: ${{ needs.detect-scope.outputs.lane }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          INSTALLER_OPTIONAL: ${{ github.event_name == 'pull_request' && needs.detect-scope.outputs.installer == 'false' && 'true' || 'false' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $results = $env:NEEDS_JSON | ConvertFrom-Json
           $dependencies = @($results.PSObject.Properties)
           if ($dependencies.Count -eq 0) { throw 'Required CI dependencies are missing' }
+          if ($env:IS_DRAFT -eq 'true' -or $env:QUALIFICATION_LANE -eq 'development') {
+            throw 'Draft feedback does not qualify this candidate. Mark it ready to run merge qualification.'
+          }
           $fastLane = $env:MERGE_LANE -eq 'fast'
           $installerOptional = $env:INSTALLER_OPTIONAL -eq 'true'
           $always = @('detect-scope', 'fast-validation', 'security', 'public-content-policy', 'public-release-validation', 'policy-integrity', 'public-pr-metadata-tests')
@@ -605,6 +651,7 @@ jobs:
             if ($dependency.Value.result -ne 'success') {
               if ($result -eq 'skipped' -and $fastLane -and $always -notcontains $dependency.Name) { continue }
               if ($result -eq 'skipped' -and $installerOptional -and $dependency.Name -eq 'installer-lifecycle') { continue }
+              if ($result -eq 'skipped' -and $env:QUALIFICATION_LANE -eq 'integration' -and $dependency.Name -eq 'consumer-build-toolchains') { continue }
               throw "Required CI dependency $($dependency.Name) concluded $result"
             }
           }
@@ -1181,6 +1228,9 @@ jobs:
           - 1
           - 2
           - 3
+        include:
+          - os: windows-latest
+            shard: 4
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -1225,7 +1275,7 @@ jobs:
         working-directory: babel-cli
         run: |
           $ErrorActionPreference = 'Stop'
-          node scripts/run_ci_unit_shard.mjs --shard-index ${{ matrix.shard }} --shard-count 4 --list
+          node scripts/run_ci_unit_shard.mjs --shard-index ${{ matrix.shard }} --shard-count ${{ matrix.os == 'windows-latest' && 5 || 4 }} --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $journeySelection = (Get-Content -LiteralPath 'artifacts/ci-unit/selection.json' -Raw | ConvertFrom-Json).selected
           $journeyCalibration = $journeySelection -contains 'src/eval/harness-journey-calibration.test.ts'
@@ -1264,7 +1314,7 @@ jobs:
         run: |
           Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force ../artifacts/ci-unit | Out-Null
-          node scripts/run_ci_unit_shard.mjs --shard-index ${{ matrix.shard }} --shard-count 4 2>&1 | Tee-Object -FilePath ../artifacts/ci-unit/full.tap
+          node scripts/run_ci_unit_shard.mjs --shard-index ${{ matrix.shard }} --shard-count ${{ matrix.os == 'windows-latest' && 5 || 4 }} 2>&1 | Tee-Object -FilePath ../artifacts/ci-unit/full.tap
           exit $LASTEXITCODE
       - name: Stage unit shard TAP
         if: always() && steps.unit_shard.outcome != 'skipped' && steps.unit_shard.outcome != ''
@@ -1323,6 +1373,17 @@ jobs:
         env:
           CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           RELEASE_WORKFLOW_SHA: ${{ github.workflow_sha }}
+      - name: Canary production npm install before matrix fan-out
+        working-directory: babel-cli
+        shell: bash
+        env:
+          CONSUMER_ARCHIVE: ../artifacts/consumer-candidate/${{ steps.pack.outputs.archive }}
+          CONSUMER_DIGEST: ${{ steps.pack.outputs.sha256 }}
+          CONSUMER_SOURCE: ${{ steps.pack.outputs.source_sha }}
+        run: >-
+          npm run test:consumer-artifact -- --install-only --archive "$CONSUMER_ARCHIVE"
+          --manifest ../artifacts/consumer-candidate/manifest.json
+          --expected-sha256 "$CONSUMER_DIGEST" --expected-source "$CONSUMER_SOURCE"
       - name: Retain immutable candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -1333,7 +1394,7 @@ jobs:
     needs:
       - detect-scope
       - dependency-preflight
-    if: needs.detect-scope.outputs.full == 'true'
+    if: needs.detect-scope.outputs.compatibility == 'true'
     name: Retained consumer build toolchain (${{ matrix.os }}, Node ${{ matrix.node }})
     strategy:
       fail-fast: false
@@ -1358,12 +1419,11 @@ jobs:
         working-directory: babel-cli
   consumer-artifact:
     name: consumer-artifact (${{ matrix.os }}, Node ${{ matrix.node }})
-    needs: [consumer-candidate]
+    needs: [detect-scope, consumer-candidate]
+    if: needs.detect-scope.outputs.full == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        node: ['22.19.0', '24.13.1', '24']
+      matrix: ${{ fromJSON(needs.detect-scope.outputs.consumer_matrix) }}
     runs-on: ${{ matrix.os }}
     # macOS matrix cells routinely exceed 30m under release-gate queue load.
     timeout-minutes: 45

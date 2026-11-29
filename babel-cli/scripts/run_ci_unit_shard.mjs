@@ -10,6 +10,18 @@ import { probeUnitShardHostPython, writeHostPythonProbeRecord } from './ci_unit_
 
 const hash = files => createHash('sha256').update(files.join('\n')).digest('hex');
 
+function matchesTimingHint(source, expectedSha) {
+  const digest = bytes => createHash('sha256').update(bytes, 'latin1').digest('hex');
+  if (digest(source) === expectedSha) return true;
+  // Checkout line endings may differ from the timing producer. Preserve every
+  // other byte here and keep the selection and TAP evidence on raw hashes.
+  const text = source.toString('latin1');
+  const lf = text.replaceAll('\r\n', '\n');
+  if (lf !== text && digest(lf) === expectedSha) return true;
+  const crlf = lf.replaceAll('\n', '\r\n');
+  return crlf !== text && digest(crlf) === expectedSha;
+}
+
 /** Duration hints affect scheduling only; every file is assigned exactly once. */
 export function balanceUnitInventory(inventory, count, durations = {}) {
   if (!Number.isInteger(count) || count < 1 || count > inventory.length || new Set(inventory).size !== inventory.length) throw new Error('Invalid shard inventory');
@@ -127,7 +139,9 @@ export function prepareUnitShard(packageRoot, index, count, { platform = process
     try {
       const hints = JSON.parse(readFileSync(durationPath, 'utf8'));
       for (const [path, hint] of Object.entries(hints.schemaVersion === 1 ? hints.platforms?.[platform] ?? {} : {})) {
-        if (files.has(path) && hint?.sha256 === createHash('sha256').update(readFileSync(join(packageRoot, path))).digest('hex')) durations[path] = hint.durationMs;
+        if (files.has(path) && typeof hint?.sha256 === 'string' && matchesTimingHint(readFileSync(join(packageRoot, path)), hint.sha256)) {
+          durations[path] = hint.durationMs;
+        }
       }
     } catch { /* Advisory hints never remove work or fail a correctness gate. */ }
   }

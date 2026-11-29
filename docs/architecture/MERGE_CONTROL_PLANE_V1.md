@@ -17,21 +17,22 @@ record:
 - PR state: open, non-draft, same-repository, mergeable, and clean merge state
 - repository policy: the active `protect-main` ruleset read from GitHub
 - CI: required contexts resolved only from the exact head with workflow authority
-- technical review: optional advisory evidence from any harness; no custom certificate grants merge permission
+- technical review from independent reviewers for protected scope, with advisory evidence for routine scope
 - task authority: the original task authorizes routine Git/PR actions; no
   separate per-merge switch exists
 - scope: exact diff paths and optional path allowlist
 
 The result is `MERGE_READY` only when every required dimension is satisfied.
 Unreadable policy, pending required checks, ambiguous check lineage, or a stale
-verified head produces `BLOCKED`. Optional review evidence never becomes a false approval.
+verified head produces `BLOCKED`. Protected work also needs valid exact-base and
+exact-head review.
 
 ## Risk lanes
 
 The immutable base derives a minimum path-based lane; callers may raise, never lower it.
-Risk lanes guide review effort and diagnostics. They do not require a vendor,
-supervisor or custom certificate for GitHub merge authorization. BLACK remains
-an owner-decision boundary for a genuinely unclassified action or scope.
+Risk lanes guide review effort and diagnostics. RED uses the exact review
+requirements from the trusted risk policy. BLACK remains an owner-decision
+boundary for a genuinely unclassified action or scope.
 
 ## GitHub policy versus Babel policy
 
@@ -48,10 +49,10 @@ independentReviewEvidence
 taskAuthorization
 ```
 
-GitHub's required approval count is discovered from the active ruleset. Custom
-Babel independent evidence is advisory. The gate reports evidence validity
-truthfully and queries review-thread resolution separately. Actual merge
-permission is enforced by GitHub, not inferred from CI or metadata access.
+The gate reads GitHub's approval and review-thread requirements from the active
+ruleset. For protected scope it also validates independent V3 review evidence
+against the latest owner-authenticated handoff. Merge execution needs explicit
+owner authorization for protected work.
 
 ## Exact-head CI resolution
 
@@ -90,16 +91,14 @@ PR-controlled code, and cannot satisfy a differently bound same-name check.
 
 ## Independent technical review
 
-Use a reviewer from any harness and publish actual findings against the exact
-head in a normal comment or native review. Separate executions improve review
-quality; no supervisor or custom receipt is an authorization prerequisite.
-Optional V3 certification continues to validate its own stronger assertions.
-Missing or invalid custom evidence remains visible and does not block readiness.
+Record review findings against the exact base and head. The protected gate
+reads its authenticated evidence from GitHub, with an optional local copy for
+validation. It refreshes that evidence after waiting for CI.
 
-Privileged workflows execute immutable base only and do not require the optional
-evidence materializer. GitHub requires an up-to-date branch, closing the
-base-change race after an audit. Task authority survives repairs; changed heads
-require fresh checks.
+Privileged workflows execute the immutable base. The merge executor requires
+GitHub to enforce up-to-date status checks, uses the reviewed head as a
+precondition, and confirms the landed commit and integration tree. Changed
+heads require fresh checks.
 
 ## Trusted execution ownership
 

@@ -85,17 +85,17 @@ $events = @($trustedEvents.Groups['events'].Value.Split(',') | ForEach-Object { 
 foreach ($event in @('opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft')) {
   if ($events -notcontains $event) { throw "Trusted audit must refresh mutable readiness on $event." }
 }
-# Product CI qualifies source-changing events only. Draft/readiness transitions
-# refresh the trusted audit (pull_request_target) without re-running the full
-# product matrix on identical bytes (AGENTS step 5: identical-source readiness
-# changes refresh trusted audit, not product CI).
+# A readiness transition can change the qualification level at the same head.
 $productWorkflow = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot '.github/workflows/typecheck.yml')
 $productEvents = [regex]::Match($productWorkflow, '(?ms)^  pull_request:\r?\n    types:\r?\n(?<body>(?:      - .+\r?\n)+)')
 if (-not $productEvents.Success) { throw 'Product CI pull_request types unavailable.' }
 foreach ($event in @('ready_for_review', 'converted_to_draft')) {
-  if ($productEvents.Groups['body'].Value -match [regex]::Escape($event)) {
-    throw "Product CI must not re-qualify on $event; trusted audit owns readiness refresh."
+  if ($productEvents.Groups['body'].Value -notmatch [regex]::Escape($event)) {
+    throw "Product CI must observe $event to select development or merge qualification."
   }
+}
+if ($productEvents.Groups['body'].Value -match '(?m)^\s*- (?:un)?labeled\s*$') {
+  throw 'Label edits must not start product qualification.'
 }
 $productConcurrency = [regex]::Match($productWorkflow, '(?ms)^concurrency:\r?\n(?<body>  .*(?:\r?\n|$))*')
 if (-not $productConcurrency.Success -or $productConcurrency.Value -notmatch [regex]::Escape('github.event.pull_request.number')) {
