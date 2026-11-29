@@ -1,4 +1,5 @@
 /** First-run provider setup without network requests or automatic provider selection. */
+import { createHash } from 'node:crypto'
 import { createInterface } from 'node:readline/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { prepareUserSettingsUpdate, readUserSettings, updateUserSettings, type Connection, type UserSettings } from '../config/userSettings.js'
@@ -173,7 +174,13 @@ export async function runProviderSetup(options: {
     const custom = selected === 'openai-compatible'
     const baseUrl = custom ? (await ask(`Compatible API base URL${saved?.baseUrl ? ` [${saved.baseUrl}]` : ''}: `)).trim() || saved?.baseUrl : undefined
     const authentication = custom ? (/^(?:n|no)$/i.test((await ask('Does this endpoint require an API key? [Y/n]: ')).trim()) ? 'none' as const : 'api-key' as const) : undefined
-    const connection = { ...saved, id, provider: selected, ...(baseUrl ? { baseUrl } : {}), ...(authentication ? { authentication } : {}) }
+    // Keep the existing default key reference for saved accounts. A new
+    // named account must not replace another account's credential.
+    const accountKey = !saved && accounts.length > 0 && spec.requiresCredential && authentication !== 'none'
+      ? `BABEL_ACCOUNT_${createHash('sha256').update(`${selected}\0${id}`).digest('hex').slice(0, 32).toUpperCase()}_API_KEY`
+      : undefined
+    const connection = { ...saved, id, provider: selected, ...(baseUrl ? { baseUrl } : {}),
+      ...(authentication ? { authentication } : {}), ...(accountKey ? { apiKeyEnvVar: accountKey } : {}) }
     const remembered = (previous.defaults?.connection === id ? previous.defaults.model : undefined)
       ?? previous.defaults?.modelsByConnection?.[id] ?? saved?.model
     const defaultKey = setupDefaultModelKeys.get(selected)
@@ -208,7 +215,7 @@ export async function runProviderSetup(options: {
       if (!await promptForProviderCredential(variable, env)) return cancelled()
     }
     updateUserSettings(settingsChange, { env })
-    write(`Configured, connectivity unverified. No request has been sent.\nNext: ${CLI_COMMAND} doctor for execution prerequisites, then ${CLI_COMMAND} work "Explain this project".\nCommands: /provider status, /model use <id>, /mode plan, /settings show, /help.\n`)
+    write(`Configured, connectivity unverified. No request has been sent.\nNext: ${CLI_COMMAND} doctor for execution prerequisites, then ${CLI_COMMAND} work "Explain this project".\nCommands: /provider status, /provider check, /model use <id>, /mode plan, /settings show, /help.\n`)
     return current()
   } catch (error) {
     if (!cancellation.signal.aborted) throw error

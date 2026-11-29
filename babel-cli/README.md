@@ -264,7 +264,10 @@ Switching connection invalidates the old engine and pending plan. Legacy
 repository `.babel/settings.json` never automatically selects a fresh user's account.
 
 `provider status` distinguishes configured/unverified from missing setup or a
-missing credential. It does not claim authentication. `doctor` also identifies
+missing credential. `provider check` or `/provider check` explicitly requests
+metadata for the selected OpenRouter or Command Code connection. OpenRouter
+checks the account's catalog with its key. Command Code reports its public
+catalog. Both report inference as unverified. `doctor` also identifies
 the executing package/version/path and checks Node, bundled resources, Docker and
 the sandbox image. Failed credentials, quota, rate limits and missing models get
 specific recovery guidance. No failure silently chooses another provider.

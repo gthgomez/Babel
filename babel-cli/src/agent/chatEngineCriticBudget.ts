@@ -143,8 +143,8 @@ export function estimateRequestCostUsd(input: {
 }): number | undefined {
   const inputPrice = input.inputCostPer1M;
   const outputPrice = input.outputCostPer1M;
-  if (typeof inputPrice !== 'number' || !Number.isFinite(inputPrice) ||
-    typeof outputPrice !== 'number' || !Number.isFinite(outputPrice)) return undefined
+  if (typeof inputPrice !== 'number' || !Number.isFinite(inputPrice) || inputPrice < 0 ||
+    typeof outputPrice !== 'number' || !Number.isFinite(outputPrice) || outputPrice < 0) return undefined
   const inputTokens = Math.max(1, Math.floor(input.inputTokens ?? 0))
   const outputTokens = Math.max(1, Math.floor(input.outputTokens ?? 0))
   return (inputTokens * inputPrice + outputTokens * outputPrice) / 1_000_000
@@ -157,8 +157,11 @@ export function checkCostPreauthorization(input: {
   estimatedNextRequestCostUsd?: number | null;
 }): { ok: boolean; reason?: string } {
   const estimate = input.estimatedNextRequestCostUsd
-  if (!Number.isFinite(input.maxCostUsd) || typeof estimate !== 'number' || !Number.isFinite(estimate) || estimate <= 0) {
+  if (!Number.isFinite(input.maxCostUsd) || estimate === undefined) {
     return { ok: true }
+  }
+  if (estimate === null || !Number.isFinite(estimate) || estimate < 0) {
+    return { ok: false, reason: 'COST_ACCOUNTING_INCOMPLETE: Cannot preauthorize a request under a finite cap without a known cost estimate. The request was rejected before dispatch.' }
   }
   const remaining = Math.max(0, input.maxCostUsd - input.totalCostUsd)
   if (remaining + 1e-12 >= estimate) return { ok: true }
@@ -167,7 +170,7 @@ export function checkCostPreauthorization(input: {
     reason:
       `Cost budget preauthorization denied: remaining ${formatBudgetUsd(remaining)} of ` +
       `${formatBudgetUsd(input.maxCostUsd)} cannot cover the estimated next request ` +
-      `${formatBudgetUsd(estimate)}. Babel made no paid request.`,
+      `${formatBudgetUsd(estimate)}. The request was rejected before dispatch.`,
   }
 }
 
@@ -547,6 +550,7 @@ export interface AsymmetricCriticState {
   /** Transport identity survives secondary model resolution; never infer it from a name. */
   primaryProvider?: string;
   resolveDeliberationRunner: () => CriticRunner;
+  assertDispatchAllowed?: (runner: CriticRunner) => void;
   /** Provider lifecycle callbacks for secondary critic inferences. */
   providerCallbacks?: RunnerCallbacks;
   trackRunnerUsage: (runner: CriticRunner) => void;
@@ -633,6 +637,12 @@ export async function runAsymmetricDiffCritic(
       abortController: state.abortController,
       timeoutMs: state.turnTimeoutMs,
     };
+    const invoke = async (candidate: CriticRunner, prompt: string, systemPrompt: string): Promise<string> => {
+      state.assertDispatchAllowed?.(candidate);
+      const text = await executeCriticWithTimeout(candidate, prompt, systemPrompt, session, state.providerCallbacks);
+      state.trackRunnerUsage(candidate);
+      return text;
+    };
 
     const verdict = await runDiffCritic(
       {
@@ -647,17 +657,7 @@ export async function runAsymmetricDiffCritic(
             ? collected.files
             : mutationTargets.map((t) => t.replace(/\\/g, '/')),
       },
-      async (prompt, systemPrompt) => {
-        const text = await executeCriticWithTimeout(
-          runner,
-          prompt,
-          systemPrompt,
-          session,
-          state.providerCallbacks,
-        );
-        state.trackRunnerUsage(runner);
-        return text;
-      },
+      (prompt, systemPrompt) => invoke(runner, prompt, systemPrompt),
       {
         model: modelId,
         sweTier,
@@ -679,16 +679,7 @@ export async function runAsymmetricDiffCritic(
             state.primaryProvider,
           );
           state.criticProRunner = proResolved.cache;
-          const proRunner = proResolved.runner;
-          const text = await executeCriticWithTimeout(
-            proRunner,
-            prompt,
-            systemPrompt,
-            session,
-            state.providerCallbacks,
-          );
-          state.trackRunnerUsage(proRunner);
-          return text;
+          return invoke(proResolved.runner, prompt, systemPrompt);
         },
       },
     );

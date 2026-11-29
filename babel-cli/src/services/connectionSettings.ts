@@ -5,6 +5,7 @@ import { buildProviderRouteReport } from '../runners/providerRouteReport.js'
 import { getProviderSpec, isProviderId, listProviderSpecs } from '../runners/providerRegistry.js'
 import { mergeUserPreferences, readUserSettings, resolveEffectiveSettings, updateUserSettings, type Connection, type UserPreferences } from '../config/userSettings.js'
 import { connectionModelSelector } from '../config/connectionModelPolicy.js'
+import { checkSetupConnection, setupMetadataEndpoint } from './providerSetupCatalog.js'
 
 export interface SelectionSession { [key: string]: unknown; connection?: string; model?: string | undefined; modelsByConnection?: Record<string, string> }
 export type SaveScope = 'user' | 'project'
@@ -94,6 +95,19 @@ export function connectionStatus(session: SelectionSession = {}, projectRoot = p
           ? 'babel-harness setup'
           : 'babel-harness work "Explain this project"',
   }
+}
+
+/** Check only the selected connection's pinned metadata endpoint, on request. */
+export async function checkSelectedConnection(session: SelectionSession = {}, projectRoot = process.cwd(), env: NodeJS.ProcessEnv = process.env) {
+  const settings = readUserSettings({ env })
+  const connection = resolveEffectiveSettings({ settings, env, session, projectRoot }).connection.value
+  const identity = { connection: connection?.id ?? null, provider: connection?.provider ?? null, inference: 'unverified' as const }
+  if (!connection) return { ...identity, status: 'setup_required' as const }
+  const endpoint = setupMetadataEndpoint(connection.provider)
+  if (!endpoint || (connection.baseUrl && connection.baseUrl !== endpoint)) return { ...identity, status: 'unavailable' as const }
+  const keyName = connection.apiKeyEnvVar ?? getProviderSpec(connection.provider).credentialEnvVar
+  const key = connection.authentication !== 'none' && keyName ? env[keyName]?.trim() : undefined
+  return { ...identity, ...await checkSetupConnection(connection.provider, key, env) }
 }
 
 /** Select a connection/model for the current session; persistence is explicit. */
