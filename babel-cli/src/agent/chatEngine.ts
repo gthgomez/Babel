@@ -1,5 +1,6 @@
 import { computeCriticRepairCostBudget, computePostWriteRepairBudget } from './chatEngineBudgetPolicy.js';
-import { durableAdmissionState } from './chatEngineAdmissionState.js';
+import { durableAdmissionState, reconcileChatSubmissions } from './chatEngineAdmissionState.js';
+import { recoverCurrentTaskMutationPaths } from './recoveredMutationWitness.js';
 import type { ChatLlmRunner } from '../runners/base.js'
 import { restoreFailedVerifierHistory, unresolvedFailedVerifierHistory, attestedFailedVerifierExecution } from './codingLoop/failedVerifierExecution.js';
 import { chatVerifierOwner, chatVerifierRequirements } from './chatVerifierContext.js';
@@ -155,8 +156,10 @@ import {
 import {
   resolveTaskShape,
   getChatTaskTune,
+  hasExplicitEditDenial,
   isMutationExecutionTask,
   resolveChatTaskClass,
+  stripScopedEditProhibitions,
   type ChatTaskClass,
   type VerificationPolicy,
   type RequestedTaskOperation,
@@ -171,6 +174,7 @@ import {
   formatTestCommandsForGate,
   type DiscoveredTestCommand,
   discoverProjectTestCommands,
+  formatTestDiscoveryGuidance,
 } from "./projectTestDiscovery.js";
 
 import {
@@ -420,6 +424,7 @@ import { RepetitionDetector } from "./repetitionDetector.js";
 import { captureThought } from "./thoughtCapture.js";
 import { persistPreambleBudget } from "./preambleBudgetDiagnostics.js";
 import {
+  attestChatPointReceipt,
   captureCompletionWorkspaceRevisionHash,
   prepareKernelVerifierInput,
   resolveVerifierCacheIdentity,
@@ -434,7 +439,14 @@ import {
 } from "./turnRuntime.js";
 import {restoreTurnRuntime} from './restoreTurnRuntime.js';
 import {admitObjectiveSubmission,prepareObjectiveSubmission,type PreparedObjectiveSubmission,type ObjectiveAdmissionHost,type ObjectiveAdmissionResult} from './chatEngineObjectiveAdmission.js';
-import type { CriterionCompletionServiceV1 } from '../authority/criterionCompletion.js';
+import { evaluateCriterionCompletionV1, isForegroundOnlyAcceptance, type CriterionCompletionServiceV1 } from '../authority/criterionCompletion.js';
+import { retainCurrentPointReceipts } from './pointVerifierWitness.js';
+import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
+import { frozenExactForegroundCommands, isReadOnlyForegroundQuery, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
+import { decisionHasExecutionLimits, matchesDecisionChoice } from './chatDecisionRequest.js';
+import { frozenForegroundAmendmentSources } from './taskAcceptanceSource.js';
+import { sha256Canonical } from '../acceptance/canonical.js';
+import { parseSingleProcessArgv } from '../utils/commandArgv.js';
 import { chatFinalRevisionWitness, chatFinalRevisionRequiredForChat } from '../authority/finalRevision.js';
 import {requiresObjectiveLifecycle,activeObjectiveSessionLog,activeAcceptanceSessionLog} from './taskObjectiveLifecycle.js';
 
@@ -619,6 +631,7 @@ export class ChatEngine {
   private repoMapCache: string | null = null;
   /** Map value baked into the rendered prompt caches. Null means no map. */
   private renderedRepoMapIdentity: string | null = null;
+  private renderedDiscoveryWriteCount = 0
   /** True after a write drops repoMapCache until the next refresh attempt. */
   private repoMapInvalidated = false;
   /**
@@ -944,6 +957,12 @@ export class ChatEngine {
       contract: this.parity.liveAuthority?.taskContract,
       runId: this.engineRunId,
       projectRoot: this.options.projectRoot ?? null,
+      foreground: {
+        runDir: this.engineRunDir, log: this.parity.sessionEvents,
+        ...(this.parity.liveAuthority?.taskModeHistory?.schema_version === 2
+          ? { history: this.parity.liveAuthority.taskModeHistory } : {}),
+        amendments: this.getFrozenForegroundAmendments(),
+      },
     }));
     if (options.admissionStore)
       this.parity.admissionStore = options.admissionStore;
@@ -1125,12 +1144,14 @@ export class ChatEngine {
         .map((entry) => entry.command)
         .filter((command) => command.trim().length > 0);
       const verifierInput = this.buildVerifierInput();
+      if (turnResult.type === 'completion' && this.verifiedForegroundOnly(verifierInput)) return 'allow';
       return evaluateCompletionGateForEngine({
         turnType: turnResult.type,
         taskIntent,
         task: this.options.task,
         taskClass: this.taskClass,
         toolCallLog: this.toolCallLog,
+        recoveredTaskMutation: this.recoveredTaskMutationPaths().length > 0,
         lastVerifierReceipt: this.lastVerifierReceipt,
         executedVerifierLedger: verifierInput.executedVerifierLedger ?? null,
         verifierEvidenceErrors: verifierInput.verifierEvidenceErrors ?? null,
@@ -1167,7 +1188,7 @@ export class ChatEngine {
       taskClass: this.taskClass,
       toolCallLog: this.toolCallLog,
       lastVerifierReceipt: this.lastVerifierReceipt,
-      hasAnyWrites: this.hasAnyWrites(),
+      hasAnyWrites: this.hasTaskMutationForCompletion(),
       gateStrikes: this.gateStrikes,
       executedVerifierLedger: verifierInput.executedVerifierLedger ?? null,
       verifierEvidenceErrors: verifierInput.verifierEvidenceErrors ?? null,
@@ -1410,6 +1431,25 @@ export class ChatEngine {
     return sessionHasAnyWrites(this.toolCallLog);
   }
 
+  /** Recheck same-objective ledger paths for verifier capture and completion. */
+  public recoveredTaskMutationPaths(): string[] {
+    const runtime = this.lastTurnRuntime;
+    const authority = this.parity.liveAuthority;
+    const contract = authority?.taskContract;
+    const history = authority?.taskModeHistory;
+    const { turnId, sessionEvents: log } = this.parity;
+    const projectRoot = this.options.projectRoot;
+    return runtime?.objectiveContinuation && runtime.effectiveOperation === 'MUTATING' &&
+      !runtime.presentationOnly && contract && turnId && projectRoot
+      ? recoverCurrentTaskMutationPaths({ log, runDir: this.engineRunDir, projectRoot, turnId, contract,
+        ...(history?.schema_version === 2 ? { history } : {}) })
+      : [];
+  }
+
+  private hasTaskMutationForCompletion(): boolean {
+    return this.hasAnyWrites() || this.recoveredTaskMutationPaths().length > 0;
+  }
+
   /**
    * Build the synchronous proof summary passed to the shared completion
    * authority. Uses SessionEventV1 + bound receipts, then kernel evaluateEvidenceSync.
@@ -1419,12 +1459,14 @@ export class ChatEngine {
     errors?: string[];
   } {
     const selected = this.buildVerifierInput();
+    const recoveredMutationPaths = this.recoveredTaskMutationPaths();
     const proofs = selected.selectedChatReceipts.map(receipt => evaluateChatCompletionProof({
       projectRoot: requireProjectRoot(this.options),
       hasMutation,
       verifierTampered: this.verifierTampered,
       receipt,
       events: this.parity.sessionEvents.events,
+      recoveredMutationPaths,
       isAuthoritativeCommand: isAuthoritativeVerifierCommand,
     }));
     const errors = [...selected.proofSelection.evidenceErrors, ...selected.proofSelection.integrityFindings,
@@ -2209,7 +2251,7 @@ export class ChatEngine {
       ...(submitOpts?.continueTask !== undefined ? {continueTask:submitOpts.continueTask} : {}),
     });
     const claim = this.admitCurrentSubmission(submissionGeneration, userInput, {
-      taskId: objective.taskId, taskClass: objective.submission.runtime.taskClass,
+      taskId: objective.taskId, taskClass: objective.submission.runtime.taskClass, attemptId: objective.attemptId,
     });
     let loopFinished = false;
     let terminalObserved = false;
@@ -2324,8 +2366,8 @@ export class ChatEngine {
       this.parity.eventLog,
       {
         systemPrompt,
-        ...(this.parity.contextCheckpoint
-          ? { installedContextCheckpoint: this.parity.contextCheckpoint }
+        ...(this.parity.contextCheckpoint || this.parity.admissionStore
+          ? { installedContextCheckpoint: this.parity.contextCheckpoint ?? null }
           : {}),
       },
     );
@@ -2582,11 +2624,16 @@ export class ChatEngine {
   }
 
   public getResolvedRequiredVerifiers(): string[] {
-    return [...new Set([...(this.parity.liveAuthority?.taskContract.verifier_requirements ?? []),...resolveEngineRequiredVerifiers({
-      task: this.options.task,
-      projectTestCommands: this.discoveredTestCommands.map((e) => e.command),
-      requiredVerifierCommands: this.options.requiredVerifierCommands ?? null,
-    })])];
+    const activeProse = inferFreshTaskAcceptance(this.getTurnRuntimeSnapshot()?.taskText ?? this.options.task).activeProse;
+    const commands = new Set([
+      ...(this.parity.liveAuthority?.taskContract.verifier_requirements ?? []),
+      ...resolveEngineRequiredVerifiers({
+        task: this.options.task,
+        projectTestCommands: this.discoveredTestCommands.map((entry) => entry.command),
+        requiredVerifierCommands: this.options.requiredVerifierCommands ?? null,
+      }),
+    ]);
+    return [...commands].filter(command => !taskProhibitsRequestedCommand(activeProse, command, this.options.projectRoot));
   }
 
   private clearVerifierEvidenceState(): void {
@@ -2644,17 +2691,18 @@ export class ChatEngine {
     const canonical = prepareKernelVerifierInput(this.lastVerifierReceipt, this.executedVerifierLedger);
     const currentOwnerReceipts = this.executedVerifierLedger.filter(receipt => receipt.executionContext?.taskId === verifierOwner?.taskId &&
       receipt.executionContext?.contractHash === verifierOwner?.contractHash && receipt.executionContext?.workspaceRoot === verifierOwner?.workspaceRoot);
+    const mutationPaths = mutationPathsFromSessionEvents(this.parity.sessionEvents.events, this.recoveredTaskMutationPaths());
     const currentReceiptRevisionHashes: Record<string,string> = {};
     for (const receipt of currentOwnerReceipts) {
       try {
-        const live = captureCompletionWorkspaceRevisionHash(this.options, mutationPathsFromSessionEvents(this.parity.sessionEvents.events), receipt);
+        const live = captureCompletionWorkspaceRevisionHash(this.options, mutationPaths, receipt);
         if (live && receipt.receiptId) currentReceiptRevisionHashes[receipt.receiptId] = live;
       } catch { /* This receipt cannot establish live currency. */ }
     }
     let currentWorkspaceRevisionHash: string | undefined;
     try {
       currentWorkspaceRevisionHash = captureCompletionWorkspaceRevisionHash(this.options,
-        mutationPathsFromSessionEvents(this.parity.sessionEvents.events), currentOwnerReceipts.at(-1) ?? null);
+        mutationPaths, currentOwnerReceipts.at(-1) ?? null);
     } catch { /* Missing live evidence remains missing, never copied from a receipt. */ }
     if (this.testWorkspaceRevisionHash !== undefined) {
       currentWorkspaceRevisionHash = this.testWorkspaceRevisionHash ?? undefined;
@@ -2681,7 +2729,10 @@ export class ChatEngine {
       ? ['Settled failed verifier execution requires newer covering current green evidence'] : [];
     proofSelection.evidenceErrors.push(...historyErrors);
     const selectedChatReceipts = selectLedgerReceiptsById(this.executedVerifierLedger, proofSelection.selectedCoveringReceipts);
-    const criterionChatReceipts = currentOwnerReceipts.filter(receipt => attemptSelection.currentAttempts.some(attempt => attempt.receiptId === receipt.receiptId));
+    const criterionChatReceipts = retainCurrentPointReceipts(
+      currentOwnerReceipts.filter(receipt => attemptSelection.currentAttempts.some(attempt => attempt.receiptId === receipt.receiptId))
+        .map(receipt => attestChatPointReceipt(this.parity.sessionEvents, receipt)),
+    );
     return { ...canonical, verifierEvidenceErrors: canonical.verifierEvidenceErrors, requiredVerifierCommands, requiredVerifiers, verifierOwner, currentWorkspaceRevisionHash, currentReceiptRevisionHashes, unplannedAttemptEnvironmentFingerprint, proofSelection, selectedChatReceipts, criterionChatReceipts };
   }
 
@@ -2703,6 +2754,44 @@ export class ChatEngine {
     });
   }
 
+  /** Advertise the same frozen foreground command identities that dispatch can admit. */
+  public getReadOnlyForegroundCommands(): string[] {
+    const runtime = this.getTurnRuntimeSnapshot();
+    const contract = this.parity.liveAuthority?.taskContract;
+    if (!contract || runtime?.effectiveOperation !== 'READ_ONLY' || runtime.presentationOnly || isReadOnlyChat() ||
+        this.executionProfile === 'plan' || this.hardPlanMode) return [];
+    const activeProse = inferFreshTaskAcceptance(runtime.taskText).activeProse;
+    return [...frozenExactForegroundCommands(contract, this.getFrozenForegroundAmendments())]
+      .filter(([command, effect]) => isReadOnlyForegroundQuery(effect.argv) &&
+        !taskProhibitsRequestedCommand(activeProse, command, this.options.projectRoot))
+      .map(([command]) => command);
+  }
+
+  /** Read exact amendment text from the accepted thread lineage. */
+  public getFrozenForegroundAmendments(): string[] {
+    const authority = this.parity.liveAuthority;
+    return frozenForegroundAmendmentSources(
+      authority?.taskObjectiveLifecycle,
+      authority?.taskModeHistory?.schema_version === 2 ? authority.taskModeHistory : undefined,
+      this.parity.eventLog,
+    );
+  }
+
+  private verifiedForegroundOnly(verifier: ReturnType<ChatEngine['buildVerifierInput']>): boolean {
+    const service = this.criterionCompletion
+    const request = service?.currentRequest()
+    if (!service || !request || this.executionProfile === 'plan' || !isForegroundOnlyAcceptance(request.contract) ||
+        !request.contract.allowed_effects.includes('non_idempotent_local_effect') || this.verifierTampered ||
+        this.verifierInputsUnfrozen || verifier.requiredVerifierCommands.length || verifier.requiredVerifiers.length ||
+        verifier.verifierEvidenceErrors?.length || verifier.proofSelection.integrityFindings.length ||
+        contractPreservationErrors(request.contract, this.options.projectRoot).length) return false;
+    service.refreshPrivateEvidence({
+      proof: { compliant: false }, allowPartialEvidence: true, receipts: verifier.criterionChatReceipts,
+      candidate_sha: this.criterionCandidateRevisionSha(), has_mutation: this.hasAnyWrites(),
+    });
+    return evaluateCriterionCompletionV1(request).verified;
+  }
+
   private decideCompletion(
     requestedOutcome: TerminalOutcome | "PLAN_COMPLETE",
     hasMutation: boolean,
@@ -2711,8 +2800,13 @@ export class ChatEngine {
     refreshChatCompletionVerifierCurrency(this.options, hasMutation, this.lastVerifierReceipt, this.executedVerifierLedger);
     const verifierInput = this.buildVerifierInput();
     const finalRevision = publicationRevision ?? chatFinalRevisionWitness(this.options.projectRoot, toGateToolLog(this.toolCallLog), verifierInput.requiredVerifierCommands);
-    const evidenceProof = requestedOutcome === "VERIFIED_COMPLETE" || hasMutation ? this.buildCompletionProof(hasMutation) : { compliant: false, errors: ["no mutation-bound verifier evidence is available"] };
-    if (this.criterionCompletion && (requestedOutcome === 'VERIFIED_COMPLETE' || hasMutation)) {
+    const foregroundVerified = (requestedOutcome === 'UNVERIFIED_PATCH' || requestedOutcome === 'VERIFIED_COMPLETE') &&
+      this.verifiedForegroundOnly(verifierInput);
+    if (foregroundVerified) requestedOutcome = 'VERIFIED_COMPLETE';
+    const evidenceProof = foregroundVerified ? { compliant: true }
+      : requestedOutcome === "VERIFIED_COMPLETE" || hasMutation ? this.buildCompletionProof(hasMutation)
+      : { compliant: false, errors: ["no mutation-bound verifier evidence is available"] };
+    if (!foregroundVerified && this.criterionCompletion && (requestedOutcome === 'VERIFIED_COMPLETE' || hasMutation)) {
       this.criterionCompletion.refreshPrivateEvidence({
         proof: evidenceProof,
         allowPartialEvidence: !this.verifierTampered && !this.verifierInputsUnfrozen,
@@ -2838,6 +2932,8 @@ export class ChatEngine {
 
   attachSessionPolicyLease(lease: SessionPolicyLease): void {
     if (this.sessionPolicyLease) throw new Error('Session policy ownership is already attached.');
+    if (lease.sessionId !== this.engineRunId) throw new Error('Session policy ownership is for a different session.');
+    if (!this.activeAdmissionClaim && this.options.resumeExisting) reconcileChatSubmissions(this.parity);
     this.sessionPolicyLease = lease;
   }
 
@@ -2904,12 +3000,13 @@ export class ChatEngine {
       budgetUsd: Number.isFinite(this.limits.maxCostUsd) ? this.limits.maxCostUsd : 'unlimited' };
   }
 
-  getProviderConversation(): ProviderMessage[] {
+  getProviderConversation(systemPrompt?: string): ProviderMessage[] {
     return this.services.conversation.rebuildProviderMessages(
       this.parity.eventLog,
       {
-        ...(this.parity.contextCheckpoint
-          ? { installedContextCheckpoint: this.parity.contextCheckpoint }
+        ...(systemPrompt === undefined ? {} : { systemPrompt }),
+        ...(this.parity.contextCheckpoint || this.parity.admissionStore
+          ? { installedContextCheckpoint: this.parity.contextCheckpoint ?? null }
           : {}),
       },
     );
@@ -2956,6 +3053,25 @@ export class ChatEngine {
 
   taskMutationOwnership: import('./taskMutationOwnership.js').TaskMutationOwnership | null = null;
 
+  isPendingDecisionReply(input: string): boolean {
+    return this.pendingDecisionReply(input) === 'continue';
+  }
+
+  private pendingDecisionReply(input: string): 'continue' | 'restricted' | undefined {
+    const events = [...this.parity.eventLog.events].reverse();
+    const latest = events.find(event => !event.context_copy && (event.kind === 'turn_started' || event.kind === 'turn_ended'));
+    if (latest?.kind !== 'turn_ended' || latest.outcome !== 'NEEDS_HUMAN_DECISION' || latest.response?.kind !== 'answer') return;
+    const decision = latest.response.decision_context;
+    if (!decision || !matchesDecisionChoice(decision.options, input)) return;
+    const start = events.find(event => !event.context_copy && event.turn_id === latest.turn_id && event.kind === 'turn_started');
+    if (start?.kind !== 'turn_started' || start.task_id === undefined ||
+        start.task_id !== this.parity.liveAuthority?.taskContract.task_id || start.projectRoot !== this.options.projectRoot) return;
+    // Admission needs a full request when the choice or its context would narrow the task's authority.
+    return decisionHasExecutionLimits(input, 'choice') ||
+      [decision.question, decision.impact].some(text => decisionHasExecutionLimits(text, 'context')) ||
+      hasExplicitEditDenial(input) || stripScopedEditProhibitions(input) !== input ? 'restricted' : 'continue';
+  }
+
   /**
    * W0.3: open TurnRuntime for a user submission.
    * Isolates write/gate counters by default so a prior task's patch cannot
@@ -2964,6 +3080,12 @@ export class ChatEngine {
    */
   prepareUserSubmission(input: import('./turnRuntime.js').UserSubmissionInput): import('./turnRuntime.js').PreparedUserSubmission {
     const previous = this.snapshotPreviousForBegin();
+    const decision = previous === null ? undefined : this.pendingDecisionReply(input.userInput);
+    if (decision === 'restricted') {
+      throw new Error('Restate the requested action and its execution limits in a new request.');
+    }
+    const decisionContinuation = input.continueTask === undefined && decision === 'continue';
+    const continueTask = input.continueTask ?? (decisionContinuation ? true : undefined);
     const runtime = beginUserSubmission({
       userInput: input.userInput,
       projectRoot: this.options.projectRoot,
@@ -2976,13 +3098,14 @@ export class ChatEngine {
       ...(input.taskIntent !== undefined
         ? { taskIntent: input.taskIntent }
         : {}),
-      ...(input.continueTask !== undefined
-        ? { continueTask: input.continueTask }
+      ...(continueTask !== undefined
+        ? { continueTask }
         : {}),
       classifyIntent: (text) => ChatEngine.classifyChatTaskIntent(text),
       previous,
     });
-    return {input:{...input},runtime,objectiveDisposition:previous===null?'initial':runtime.objectiveContinuation?'preserve':'replace'};
+    return {input:{...input},runtime,objectiveDisposition:previous===null?'initial':runtime.objectiveContinuation?'preserve':'replace',
+      ...(decisionContinuation ? { decisionContinuation: true } : {})};
   }
 
   private resolveSubmissionLimits(runtime:TurnRuntimeSnapshot):ChatEngineLimits {
@@ -3028,7 +3151,6 @@ export class ChatEngine {
     }
 
     const previousTask = this.options.task;
-    const previousClass = this.taskClass;
     this.options = { ...this.options, task: runtime.taskText,...(accepted?.compiledChatStack?{compiledChatStack:accepted.compiledChatStack}:{}) };
     this.taskClass = runtime.taskClass;
     const continuationScopeUnavailable =
@@ -3039,10 +3161,9 @@ export class ChatEngine {
     if ((previousTask !== runtime.taskText || accepted?.acceptanceChanged) && !isolateFresh) {
       this.initializeVerifierGuard();
     }
-    if (previousTask !== runtime.taskText || previousClass !== runtime.taskClass
-      || this.lastTurnRuntime?.effectiveOperation !== runtime.effectiveOperation) {
-      this.clearSystemPromptCache();
-    }
+    // Workspace check discovery can change between submissions even when the
+    // accepted objective and mutation count carry forward.
+    this.clearSystemPromptCache()
     this.gatePolicy = runtime.gatePolicy;
     this.writeCount = runtime.writeCount;
     this.gateStrikes = runtime.gateStrikes;
@@ -3359,14 +3480,24 @@ export class ChatEngine {
     return this.p11Authority.buildP11Sources(routeOverride);
   }
 
-  private currentP11Owner(): ContextCheckpointOwnerV1 | null {
+  /** Return the currently admitted owner only while it matches durable authority. */
+  public currentP11Owner(): ContextCheckpointOwnerV1 | null {
     return this.p11Authority.currentP11Owner();
+  }
+
+  /** Fence one synchronous foreground effect with the currently claimed submission. */
+  public captureForegroundEffectFence(): (<T>(effect: () => T) => T | undefined) | undefined {
+    const owner = this.currentP11Owner();
+    const store = this.parity.admissionStore;
+    const claim = this.activeAdmissionClaim;
+    if (!owner || !store || !claim) return undefined;
+    return effect => store.withCurrentOwner(owner, claim.commandId, effect);
   }
 
   private admitCurrentSubmission(
     submissionGeneration: number,
     userInput: string,
-    objective?: {taskId:string;taskClass:ChatTaskClass},
+    objective?: {taskId:string;taskClass:ChatTaskClass;attemptId:string},
   ): ChatEngineAdmissionClaim | null {
     return this.p11Authority.admitCurrentSubmission(
       submissionGeneration,
@@ -3627,11 +3758,14 @@ export class ChatEngine {
   private persistToolStartedAtExecutorDispatch(
     action: ChatToolAction,
     meta: { index: number; idempotencyKey?: string },
+    foregroundCriterionId?: string,
   ): void {
     const idempotencyKey =
       meta.idempotencyKey ??
       this._streamNativeToolCallIds[meta.index] ??
       `tool_call_${this._turnIndex}_${meta.index}`;
+    const argv = action.type === 'run_command' || action.type === 'test_run'
+      ? parseSingleProcessArgv(action.command) : null;
     const started = paritySettleToolStarted(
       this.parity,
       {
@@ -3642,6 +3776,8 @@ export class ChatEngine {
           ? { batch_id: this._activeToolBatchId }
           : {}),
         target_summary: chatActionTarget(action),
+        ...(argv ? { command_digest: sha256Canonical(argv) } : {}),
+        ...(foregroundCriterionId ? { foreground_criterion_id: foregroundCriterionId } : {}),
       },
       this.engineRunDir,
     );
@@ -3815,6 +3951,7 @@ export class ChatEngine {
     try {
       const raw = mutationPathsFromSessionEvents(
         this.parity.sessionEvents.events,
+        this.recoveredTaskMutationPaths(),
       );
       if (raw.length === 0) return null;
       // Session mutation batches may carry absolute or repo-relative paths;
@@ -3983,7 +4120,7 @@ export class ChatEngine {
       refreshChatVerifierReceiptStalenessSync(this.options.projectRoot, this.lastVerifierReceipt);
       for (const receipt of this.executedVerifierLedger) refreshChatVerifierReceiptStalenessSync(this.options.projectRoot, receipt);
     }
-    if (unsupportedMutationClaim(answer, this.hasAnyWrites()) || unsupportedTestClaim(answer, this.lastVerifierReceipt, this.executedVerifierLedger)) {
+    if (unsupportedMutationClaim(answer, this.hasTaskMutationForCompletion()) || unsupportedTestClaim(answer, this.lastVerifierReceipt, this.executedVerifierLedger)) {
       throw new Error('RESPONSE_EVIDENCE_INVALID: terminal synthesis claimed completed work without corresponding execution or mutation evidence.');
     }
     return normalizeChatAnswer(answer, currentRequest);
@@ -4028,6 +4165,7 @@ export class ChatEngine {
       executionScope:this.options.executionScope,
       operation,
       requiredVerifiers: this.getResolvedRequiredVerifiers(),
+      foregroundCommands: this.getReadOnlyForegroundCommands(),
       hostFallbackAllowed: this.isolationBrokerFlags().hostFallbackAllowed,
     });
     const nativeWireRunner = runner as {
@@ -4287,6 +4425,7 @@ export class ChatEngine {
       acceptedOperation: this.getTurnRuntimeSnapshot()?.effectiveOperation,
       executionScope:this.options.executionScope,
       requiredVerifierCommands: this.getResolvedRequiredVerifiers(),
+      foregroundCommands: this.getReadOnlyForegroundCommands(),
       hostFallbackAllowed: this.isolationBrokerFlags().hostFallbackAllowed,
       systemPrompt: (mode) => this.getOrBuildSystemPrompt(mode),
       useTextTools: () => this.shouldUseTextTools(),
@@ -4337,11 +4476,12 @@ export class ChatEngine {
   private getOrBuildSystemPrompt(
     mode: "native" | "legacy" | "text" = "legacy",
   ): string {
-    // The rendered prompt embeds repoMapCache, including when the map is absent.
-    // A later refresh must not reuse a prompt built for a different identity.
-    if (this.renderedRepoMapIdentity !== this.repoMapCache) {
+    // Repo map and test discovery are snapshots. A confirmed write can change
+    // available development checks without altering frozen verifier authority.
+    if (this.renderedRepoMapIdentity !== this.repoMapCache || this.renderedDiscoveryWriteCount !== this.writeCount) {
       this.clearSystemPromptCache();
       this.renderedRepoMapIdentity = this.repoMapCache;
+      this.renderedDiscoveryWriteCount = this.writeCount
     }
     if (mode === "native" && this.cachedSystemPromptNative !== null) {
       return this.cachedSystemPromptNative;
@@ -4356,9 +4496,11 @@ export class ChatEngine {
     const textTools = mode === "text";
     const operation = this.lastTurnRuntime?.effectiveOperation
       ?? resolveTaskShape(this.options.task, this.options.operation).operation;
+    const foregroundCommands = this.getReadOnlyForegroundCommands();
     const availableToolNames = availableChatToolNames(
       [...this.services.tools.buildDefinitions().map(tool => tool.function.name), ...TEXT_TOOL_NAMES],
-      { executionScope:this.options.executionScope, operation, requiredVerifiers: operation === "READ_ONLY" ? this.getResolvedRequiredVerifiers() : [],
+      { executionScope:this.options.executionScope, operation, foregroundCommands,
+        requiredVerifiers: operation === "READ_ONLY" ? this.getResolvedRequiredVerifiers() : [],
         hostFallbackAllowed: this.isolationBrokerFlags().hostFallbackAllowed },
     );
     const systemCtx = [this.options.systemContext, this.options.compiledChatStack?.system_context]
@@ -4369,7 +4511,7 @@ export class ChatEngine {
       textTools,
       availableToolNames,
       availableToolDefinitions: availableChatTools(this.services.tools.buildDefinitions(), {
-        executionScope:this.options.executionScope, operation, requiredVerifiers: this.getResolvedRequiredVerifiers(),
+        executionScope:this.options.executionScope, operation, foregroundCommands, requiredVerifiers: this.getResolvedRequiredVerifiers(),
         hostFallbackAllowed: this.isolationBrokerFlags().hostFallbackAllowed,
       }),
       executionFirst: isMutationExecutionTask(
@@ -4383,10 +4525,17 @@ export class ChatEngine {
       systemContent +=
         "\n\nRead-only capability boundary: only read_file, read_range, list_dir, grep and glob are available. Do not request shell commands, writes, subagents or shared memory. If a read/search fails, use another available reading tool or report the missing evidence; unavailable tools cannot work around this boundary.";
     }
+    const contract = this.parity.liveAuthority?.taskContract;
+    if (contract && operation !== 'READ_ONLY' && !isReadOnlyChat() &&
+        [...frozenExactForegroundCommands(contract, this.getFrozenForegroundAmendments()).values()].some(effect => effect.outputPath)) {
+      systemContent += '\n\nDeclared foreground output: use run_command with the requested process, input, and output arguments. ' +
+        'Write the output normally to the path supplied to the program. For supported native execution Babel stages that path ' +
+        'and publishes the settled file to the requested destination if it is absent. Check the published artifact against the user’s requirements.';
+    }
 
-    if (this.options.projectRoot && this.discoveredTestCommands.length === 0) {
-      systemContent +=
-        '\n\nTest discovery: the host found no project test command from repository metadata or conventional test files. Do not invent a test filename or choose a runtime from habit. Inspect the repository language and available test configuration first; if no project tests or compatible runner are available, report that verification was not performed. A command denied before dispatch did not run; distinguish that from a command that started and failed.';
+    if (this.options.projectRoot) {
+      const checks = discoverProjectTestCommands(this.options.projectRoot, { includeUnittestHints: true })
+      systemContent += '\n\n' + formatTestDiscoveryGuidance(checks)
     }
 
     // Packet D2: the active edit format is visible in the preamble — format
@@ -4504,7 +4653,7 @@ export class ChatEngine {
   }
 
   private buildVerifierBlockedReport(reason: string): BlockedReport {
-    return buildVerifierBlockedReportFromHost({ workingState: this.workingState, lastVerifierReceipt: this.lastVerifierReceipt, hasAnyWrites: () => this.hasAnyWrites() }, reason);
+    return buildVerifierBlockedReportFromHost({ workingState: this.workingState, lastVerifierReceipt: this.lastVerifierReceipt, hasAnyWrites: () => this.hasTaskMutationForCompletion() }, reason);
   }
 
   private hashContent(content: string): string {
@@ -4647,7 +4796,7 @@ export class ChatEngine {
           acceptedOperation: this.lastTurnRuntime?.effectiveOperation ?? this.lastTurnRuntime?.taskShape?.operation,
         },
         outcome: {
-          hasMutation: this.hasAnyWrites(),
+          hasMutation: this.hasTaskMutationForCompletion(),
           readOnly: this.isAcceptedReadOnlyTerminal(),
           budgetExceeded: this.budgetExceeded,
           terminatingLimiter: this.terminatingLimiter,

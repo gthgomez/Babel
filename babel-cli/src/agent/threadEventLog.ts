@@ -21,8 +21,16 @@ import {sha256Canonical} from '../acceptance/canonical.js';
 
 export const THREAD_EVENT_LOG_VERSION = 1 as const;
 
-/** Presentation evidence only; never reconstructed as provider context or authority. */
-export type ThreadTerminalResponse = { kind: 'answer' | 'error'; content: string };
+export interface ThreadDecisionContext {
+  question: string;
+  options: readonly string[];
+  impact: string;
+}
+
+/** Rendered content is presentation evidence; only structured decision context can be projected. */
+export type ThreadTerminalResponse =
+  | { kind: 'answer'; content: string; decision_context?: ThreadDecisionContext }
+  | { kind: 'error'; content: string };
 
 /** A present-but-invalid durable log must never be downgraded to legacy resume. */
 export class ThreadEventLogRestoreError extends Error {
@@ -85,6 +93,8 @@ export type ThreadEvent =
       continuedTask?: boolean;
       /** Accepted host inputs, distinct from derived status/counter policy. */
       requestedOperation?: import('../config/chatTaskClass.js').RequestedTaskOperation;
+      /** Accepted objective operation; status presentation may be narrower. */
+      objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
       requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;
       requestedContinueTask?: boolean;
       task_id?:string;
@@ -250,6 +260,7 @@ export function startTurn(
     submissionIndex?: number;
     continuedTask?: boolean;
     requestedOperation?: import('../config/chatTaskClass.js').RequestedTaskOperation;
+    objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
     requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;
     requestedContinueTask?: boolean;
     task_id?:string;
@@ -280,6 +291,7 @@ export function startTurn(
     ...(input.submissionIndex !== undefined ? { submissionIndex: input.submissionIndex } : {}),
     ...(input.continuedTask !== undefined ? { continuedTask: input.continuedTask } : {}),
     ...(input.requestedOperation !== undefined ? { requestedOperation: input.requestedOperation } : {}),
+    ...(input.objectiveOperation !== undefined ? { objectiveOperation: input.objectiveOperation } : {}),
     ...(input.requestedTaskIntent !== undefined ? { requestedTaskIntent: input.requestedTaskIntent } : {}),
     ...(input.requestedContinueTask !== undefined ? { requestedContinueTask: input.requestedContinueTask } : {}),
     ...(input.task_id!==undefined?{task_id:input.task_id,contract_id:input.contract_id!,contract_hash:input.contract_hash!,attempt_id:input.attempt_id!}:{}),
@@ -339,6 +351,7 @@ export function amendLatestTurnEndedForTurn(
     const event = log.events[i];
     if (event?.kind === 'turn_ended' && event.turn_id === turnId) {
       event.outcome = input.outcome;
+      if (input.outcome !== 'NEEDS_HUMAN_DECISION' && event.response?.kind === 'answer') delete event.response.decision_context;
       event.status = input.status;
       event.reason_code = input.reason.code;
       if (input.reason.detail !== undefined) event.reason_detail = input.reason.detail;
@@ -431,8 +444,8 @@ export function rebuildProviderMessagesFromEvents(
   options: {
     systemPrompt?: string;
     upToSeq?: number;
-    /** Production reconstruction must name the durably installed context root. */
-    installedContextCheckpoint?: ContextCheckpoint;
+    /** null means no installed root; omission preserves legacy reconstruction. */
+    installedContextCheckpoint?: ContextCheckpoint | null;
   } = {},
 ): ProviderMessage[] {
   const events =
@@ -483,15 +496,24 @@ export function rebuildProviderMessagesFromEvents(
   // New logs carry the summary as a sibling advisory event. Legacy logs may
   // contain the old combined marker; split it into assistant context so old
   // model text is never re-promoted to system authority on resume.
-  const summaryEvent = events
-    .slice(lastCapsuleIdx + 1)
-    .find((event): event is Extract<ThreadEvent, { kind: 'compaction_summary' }> =>
-      event.kind === 'compaction_summary' &&
-      (lastCapsuleIdx >= 0
-        ? event.ownership_generation === undefined ||
-          event.ownership_generation === lastCapsuleEvent?.ownership_generation
-        : event.ownership_generation === currentOwnershipGeneration),
-    );
+  let summaryEvent: Extract<ThreadEvent, { kind: 'compaction_summary' }> | undefined;
+  if (options.installedContextCheckpoint !== undefined) {
+    const sibling = events[lastCapsuleIdx + 1];
+    if (lastCapsuleEvent && sibling?.kind === 'compaction_summary' &&
+        sibling.turn_id === lastCapsuleEvent.turn_id &&
+        sibling.ownership_generation === lastCapsuleEvent.ownership_generation) {
+      summaryEvent = sibling;
+    }
+  } else {
+    summaryEvent = events.slice(lastCapsuleIdx + 1)
+      .find((event): event is Extract<ThreadEvent, { kind: 'compaction_summary' }> =>
+        event.kind === 'compaction_summary' &&
+        (lastCapsuleIdx >= 0
+          ? event.ownership_generation === undefined ||
+            event.ownership_generation === lastCapsuleEvent?.ownership_generation
+          : event.ownership_generation === currentOwnershipGeneration),
+      );
+  }
   if (summaryEvent) {
     summaryContent = summaryEvent.content;
   } else if (capsuleContent?.includes('\n\n--- compaction_summary ---\n')) {
@@ -609,6 +631,15 @@ export function rebuildProviderMessagesFromEvents(
           name: e.tool_name,
         });
         break;
+      case 'turn_ended': {
+        const decision = e.outcome === 'NEEDS_HUMAN_DECISION' && e.response?.kind === 'answer'
+          ? e.response.decision_context : undefined;
+        if (decision) messages.push({
+          role: 'assistant',
+          content: [decision.question, ...decision.options.map(option => `- ${option}`), decision.impact].join('\n'),
+        });
+        break;
+      }
       default:
         break;
     }
@@ -630,8 +661,9 @@ function isCurrentCompactionGeneration(
   event: Extract<ThreadEvent, { kind: 'compaction_capsule' }>,
   currentOwnershipGeneration: number,
   currentOwnerTurnId: string | undefined,
-  installedContextCheckpoint?: ContextCheckpoint,
+  installedContextCheckpoint?: ContextCheckpoint | null,
 ): boolean {
+  if (installedContextCheckpoint === null) return false;
   if (installedContextCheckpoint !== undefined) {
     const lineage = installedContextCheckpoint.installed_lineage;
     if (!lineage || lineage.checkpoint_id !== installedContextCheckpoint.checkpointId) return false;
@@ -963,6 +995,7 @@ function assertThreadEventPayload(event: Record<string, unknown>, kind: string, 
       requireOptionalInteger(event, 'submissionIndex', context);
       requireOptionalBoolean(event, 'continuedTask', context);
       if(event['requestedOperation']!==undefined&&!['AUTO','READ_ONLY','CHANGE'].includes(event['requestedOperation'] as string))throw new Error(`${context} has invalid requestedOperation`);
+      if(event['objectiveOperation']!==undefined&&!['READ_ONLY','MUTATING','HYBRID'].includes(event['objectiveOperation'] as string))throw new Error(`${context} has invalid objectiveOperation`);
       if(event['requestedTaskIntent']!==undefined&&!['execute','explain'].includes(event['requestedTaskIntent'] as string))throw new Error(`${context} has invalid requestedTaskIntent`);
       requireOptionalBoolean(event, 'requestedContinueTask', context);
       requireOptionalInteger(event, 'ownership_generation', context);
@@ -1028,6 +1061,17 @@ function assertThreadEventPayload(event: Record<string, unknown>, kind: string, 
         const response = requireRecord(event['response'], `${context} response`);
         if (response['kind'] !== 'answer' && response['kind'] !== 'error') throw new Error(`${context} has invalid response kind`);
         requireString(response, 'content', `${context} response`);
+        if (response['decision_context'] !== undefined) {
+          const decision = requireRecord(response['decision_context'], `${context} decision context`);
+          const validText = (value: unknown, limit: number) => typeof value === 'string' &&
+            value.length > 0 && value.length <= limit && value === value.trim();
+          if (event['outcome'] !== 'NEEDS_HUMAN_DECISION' || response['kind'] !== 'answer' ||
+              !validText(decision['question'], 1000) || !validText(decision['impact'], 1000) ||
+              !Array.isArray(decision['options']) || decision['options'].length < 2 || decision['options'].length > 6 ||
+              !decision['options'].every(choice => validText(choice, 300))) {
+            throw new Error(`${context} has invalid decision context`);
+          }
+        }
       }
       if (event['outcome'] !== undefined) {
         if (typeof event['outcome'] !== 'string' || !TERMINAL_OUTCOMES.has(event['outcome'] as TerminalOutcome)) {

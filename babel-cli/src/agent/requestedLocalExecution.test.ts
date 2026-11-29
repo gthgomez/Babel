@@ -1,33 +1,355 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
-import { requestsLocalExporterExecution } from './requestedLocalExecution.js'
+import { sha256Canonical } from '../acceptance/canonical.js'
+import { createCriterionCompletionServiceV1, evaluateCriterionCompletionV1 } from '../authority/criterionCompletion.js'
+import { resolveGovernedCriterionCandidateRevisionSha } from '../evidence/chatRevisionBinding.js'
+import { captureChatVerifierReceipt } from './chatEngineVerifierAdapter.js'
+import { loadLiveSessionAuthority, persistLiveSessionAuthority, resolveLiveSessionAuthority } from './liveSessionBridge.js'
+import {
+  REQUESTED_LOCAL_EXECUTION_KIND,
+  hasSettledLocalJobSetup,
+  requestedForegroundEffect,
+  requestedLocalExecutionAcceptance,
+  requiredLocalExecutionBlock,
+  requiredLocalExecutionDenialMarker,
+  requiredLocalExecutionScope,
+  substitutesRequestedProcessOutput,
+  taskProhibitsDirectTestEdit,
+  taskProhibitsDeclaredJob,
+  taskProhibitsRequestedOutput,
+} from './requestedLocalExecution.js'
+import { buildTaskContractV1, freezeTaskContract } from './taskContract.js'
 
-const command = 'python3 export.py source.json output.csv'
-const create = 'Add `export.py`, a local CLI.'
-const execute = 'Run the exporter to create `output.csv` from `source.json` and leave both generated files.'
-const root = resolve('fixture-project')
+const root = resolve('workspace-fixture')
+const command = 'node tools/build-index.mjs --output "docs search.json"'
+const directRequest = `Run \`${command}\`.`
 
-test('recognizes a user-requested run of the exporter just written', () => {
-  assert.equal(requestsLocalExporterExecution(`${create} ${execute}`, command, root, [resolve(root, 'export.py')]), true)
-  assert.equal(requestsLocalExporterExecution(`${create} ${execute}`, command, root, ['other.py', '../export.py']), false)
+function admit(activeProse: readonly string[]) {
+  return requestedLocalExecutionAcceptance({
+    request: activeProse.join('\n'), activeProse, existingCriteria: [],
+  })
+}
+
+test('freezes exact required foreground argv and does not retain a command in provenance', () => {
+  const admitted = admit([directRequest])
+  const refs = admitted.provenance
+  assert.equal(admitted.criteria.length, 1)
+  assert.equal(refs.length, 2)
+  assert.ok(refs.every(record => !record.ref.includes('build-index')))
+  assert.ok(refs.some(record => record.ref.includes(sha256Canonical(directRequest)) &&
+    record.ref.endsWith(`:${admitted.criteria[0]?.id}`)))
+  assert.equal(requiredLocalExecutionScope(refs, { type: 'run_command', command }, root), 'standalone')
+  assert.equal(requiredLocalExecutionScope(refs, { type: 'run_command', command, cwd: '.' }, root), 'standalone')
+  assert.equal(requiredLocalExecutionScope(refs, { type: 'run_command', command, cwd: '/project' }, root), 'standalone')
+  assert.equal(requiredLocalExecutionScope(refs, { type: 'run_command', command, cwd: 'tools' }, root), null)
+  assert.equal(requiredLocalExecutionScope(refs, { type: 'run_command', command, background: true }, root), null)
+  assert.equal(requiredLocalExecutionScope(refs, { type: 'run_command', command: `${command} --dry-run` }, root), null)
+  assert.equal(requiredLocalExecutionScope(refs, { type: 'run_command', command: `${command} && echo ok` }, root), null)
+  const { provenance: mixed } = admit([`Create a README. ${directRequest}`])
+  assert.equal(requiredLocalExecutionScope(mixed, { type: 'run_command', command }, root), 'mixed')
+  const projected = requestedLocalExecutionAcceptance({
+    request: `Use the README to explain this tool.\n${directRequest}`,
+    activeProse: [directRequest], existingCriteria: [],
+  }).provenance
+  assert.equal(requiredLocalExecutionScope(projected, { type: 'run_command', command }, root), 'mixed')
+  assert.equal(admit([directRequest, directRequest]).criteria.length, 1)
 })
 
-test('leaves optional, prohibited, example and different command failures recoverable', () => {
-  for (const request of [
-    create,
-    `${create} If possible, ${execute}`,
-    `${create} Do not ${execute}`,
-    `${create} ${execute} Never run the exporter.`,
-    `${create} ${execute.slice(0, -1)} if possible.`,
-    `${create}\nExamples:\n${execute}`,
-    `${create}\n> ${execute}`,
-    `${create}\n\`\`\`text\n${execute}\n\`\`\``,
-    `${create} Add backup.py. ${execute}`,
-  ]) assert.equal(requestsLocalExporterExecution(request, command, root, ['export.py']), false, request)
+test('a blocked transformation closes only after the one declared setup write has settled', () => {
+  const task = [
+    'Add export.py, a Python 3 standard-library CLI taking an input JSON file and an output CSV path.',
+    'It should export every record in input.json, sorted by aisle and then sku.',
+    'Use UTF-8 and LF line endings.',
+    'Keep empty notes and non-ASCII text intact using standard CSV quoting.',
+    'Run the exporter to create output.csv from input.json and leave both the exporter and generated CSV in the repository.',
+    'Leave input.json unchanged. Show the verification you performed.',
+  ].join(' ')
+  const scopeRoot = mkdtempSync(join(tmpdir(), 'babel-local-job-scope-'))
+  const inspect = (request: string, log: Parameters<typeof hasSettledLocalJobSetup>[0]['log']) => {
+    const { taskContract: contract } = resolveLiveSessionAuthority({ mode: 'chat', task: request, projectRoot: scopeRoot })
+    const effect = requestedForegroundEffect(contract, {
+      type: 'run_command', command: 'python3 export.py input.json output.csv',
+    }, scopeRoot)
+    assert.ok(effect)
+    return hasSettledLocalJobSetup({ contract, effect, root: scopeRoot, log })
+  }
+  try {
+    const write = { tool: 'write_file', target: 'export.py', effect_status: 'confirmed_change', mutation_paths: ['export.py'] }
+    assert.equal(inspect(task, [write]), true)
+    assert.equal(inspect(task.replace('taking an input JSON file and an output CSV path', 'with input and output arguments'), [write]), true)
+    const inputFirst = task.replace(
+      'Run the exporter to create output.csv from input.json and leave both the exporter and generated CSV in the repository.',
+      'Execute export.py using input.json and save the resulting CSV as output.csv. Keep the program and its output in the project.',
+    )
+    assert.equal(inspect(inputFirst, [write]), true)
+    assert.equal(inspect(`${inputFirst} Document the data format in README.`, [write]), false)
+    assert.equal(inspect(task, []), false)
+    assert.equal(inspect(`${task} Update README independently.`, [write]), false)
+    assert.equal(inspect(task.replace('sorted by aisle and then sku', 'sorted by aisle and then sku and update README'), [write]), false)
+    assert.equal(inspect(task.replace('in the repository', 'in the repository, then update README'), [write]), false)
+    assert.equal(inspect(task, [{ ...write, mutation_paths: ['input.json'] }]), false)
+  } finally {
+    rmSync(scopeRoot, { recursive: true, force: true })
+  }
+})
 
-  for (const attempted of [
-    'python3 --version', 'python3 export.py output.csv source.json', 'python3 export.py source.json other.csv',
-    'python3 export.py source.json output.csv && echo done', 'python3 "export.py',
-  ]) assert.equal(requestsLocalExporterExecution(`${create} ${execute}`, attempted, root, ['export.py']), false, attempted)
+test('does not create a required effect from optional, prohibited, quoted or composite commands', () => {
+  for (const prose of [
+    `If possible, run \`${command}\`.`,
+    `Run \`${command}\` if possible.`,
+    `Run \`${command}\`?`,
+    `Do not run \`${command}\`.`,
+    `Run \`${command}\`. Never run shell commands.`,
+    `"Run \`${command}\`."`,
+    `Example: Run \`${command}\`.`,
+    `For example. Run \`${command}\`.`,
+    `Run \`${command} && echo ok\`.`,
+  ]) assert.deepEqual(admit([prose]), { criteria: [], provenance: [], sources: [] }, prose)
+  for (const prose of [
+    'Execute export.py using input.json and save the resulting CSV as output.csv if possible.',
+    'Execute export.py using ../input.json and save the resulting CSV as output.csv.',
+    'Execute export.py using input.json and save the resulting CSV as output.csv. Do not run shell commands.',
+    'Add export.py, a local CLI. Run the exporter to create output.csv from input.json. Do not run the exporter.',
+    'Add export.py, a local CLI. Run the exporter to create output.csv from input.json. Do not run it.',
+    'Execute export.py using input.json and save the resulting CSV as output.csv. Do not execute `export.py`.',
+    'Execute export.py using input.json and save the resulting CSV as output.csv. Do not generate output.csv.',
+    'Execute export.py using input.json and save the resulting CSV as output.csv. Run `python3 export.py input.json output.csv`. Do not generate output.csv.',
+  ]) assert.deepEqual(admit([prose]), { criteria: [], provenance: [], sources: [] }, prose)
+})
+
+test('an unrelated prohibition does not erase an independently required operation', () => {
+  const denied = 'npm test'
+  const { criteria, provenance } = admit([directRequest, `Do not run \`${denied}\`.`, `Run \`${denied}\`.`])
+  assert.deepEqual(criteria.map(item => item.required), [true])
+  assert.equal(requiredLocalExecutionScope(provenance, { type: 'run_command', command }, root), 'mixed')
+  assert.equal(requiredLocalExecutionScope(provenance, { type: 'test_run', command: denied }, root), null)
+
+  const exportCommand = 'python3 export.py input.json output.csv'
+  const job = admit(['Add export.py, a local CLI.', 'Run the exporter to create output.csv from input.json.', 'Do not run tests.'])
+  assert.equal(job.criteria.length, 1)
+  assert.equal(requiredLocalExecutionScope(job.provenance, { type: 'run_command', command: exportCommand }, root), 'mixed')
+})
+
+test('binds the declared warehouse pattern and a renamed pre-existing non-CSV job', () => {
+  const { criteria, provenance: exporter } = admit([
+    'Add export_warehouse.py, a Python 3 CLI taking an input JSON file and an output CSV path.',
+    'Run the exporter to create warehouse.csv from warehouse.json and leave both the exporter and generated CSV in the repository.',
+  ])
+  assert.equal(criteria.length, 1, 'interpreter aliases identify one user obligation')
+  const exportCommand = 'python3 export_warehouse.py warehouse.json warehouse.csv'
+  assert.equal(requiredLocalExecutionScope(exporter, { type: 'run_command', command: exportCommand }, root), 'mixed')
+  assert.equal(requiredLocalExecutionScope(exporter, {
+    type: 'run_command', command: 'python3 export_warehouse.py warehouse.csv warehouse.json',
+  }, root), null)
+  const { provenance: job } = admit(['Run `jobs/build-index.mjs` to generate `public/検索.txt` from `inputs/catalog.txt`.'])
+  assert.equal(requiredLocalExecutionScope(job, {
+    type: 'run_command', command: 'node jobs/build-index.mjs inputs/catalog.txt public/検索.txt',
+  }, root), 'standalone')
+  const { provenance: mixed } = admit([
+    'Add export_warehouse.py, a Python CLI.',
+    'Use the existing README to document how inventory is ordered.',
+    'Run the exporter to create warehouse.csv from warehouse.json.',
+  ])
+  assert.equal(requiredLocalExecutionScope(mixed, { type: 'run_command', command: exportCommand }, root), 'mixed')
+})
+
+test('process-owned outputs reject direct substitutes without blocking independent edits', () => {
+  const prose = ['Add export.py, a local CLI.', 'Run the exporter to create warehouse.csv from warehouse.json.']
+  const records = admit(prose).provenance
+  const requests = [prose.join('\n'), 'Also require:\n- Add preview.py.']
+  assert.equal(substitutesRequestedProcessOutput(records, requests, { type: 'write_file', path: './warehouse.csv', content: 'substitute' }, root), true)
+  assert.equal(substitutesRequestedProcessOutput(records, requests, {
+    type: 'apply_patch', patch: '--- /dev/null\n+++ b/warehouse.csv\n@@ -0,0 +1 @@\n+substitute\n',
+  }, root), true)
+  assert.equal(substitutesRequestedProcessOutput(records, requests, {
+    type: 'apply_patch', patch: '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n--- warehouse.csv\n+++ warehouse.csv\n',
+  }, root), false)
+  assert.equal(substitutesRequestedProcessOutput(records, requests, { type: 'str_replace', file_path: 'export.py', old_str: 'old', new_str: 'new' }, root), false)
+  assert.equal(substitutesRequestedProcessOutput([], requests, { type: 'write_file', path: 'warehouse.csv', content: 'untied' }, root), false)
+  const noRun = [prose.join('\n') + '\nDo not run the exporter.']
+  assert.equal(substitutesRequestedProcessOutput([], noRun, { type: 'write_file', path: 'warehouse.csv', content: 'substitute' }, root), true)
+  assert.equal(substitutesRequestedProcessOutput([], noRun, { type: 'write_file', path: 'export.py', content: 'ready' }, root), false)
+  const noGenerate = ['Add export.py, a local CLI. Do not run the exporter or generate warehouse.csv.']
+  assert.equal(substitutesRequestedProcessOutput([], noGenerate, { type: 'write_file', path: 'warehouse.csv', content: 'substitute' }, root), true)
+  assert.equal(substitutesRequestedProcessOutput([], noGenerate, { type: 'write_file', path: 'preview.csv', content: 'separate' }, root), false)
+  const retainedDenial = ['Also do not generate warehouse.csv.']
+  assert.equal(substitutesRequestedProcessOutput([], [], { type: 'write_file', path: '/project/warehouse.csv', content: 'substitute' }, root, retainedDenial), true)
+  assert.equal(substitutesRequestedProcessOutput([], [], { type: 'write_file', path: ' warehouse.csv ', content: 'substitute' }, root, retainedDenial), true)
+  assert.equal(taskProhibitsRequestedOutput(retainedDenial, '/project/warehouse.csv', root), true)
+  assert.equal(taskProhibitsRequestedOutput(['Do not generate "warehouse.csv".'], 'warehouse.csv', root), true)
+  assert.equal(taskProhibitsRequestedOutput(['Do not generate warehouse.csv or execute export.py.'], 'warehouse.csv', root), true)
+  assert.equal(taskProhibitsRequestedOutput(['Do not generate warehouse.csv or preview.csv.'], 'preview.csv', root), true)
+  assert.equal(taskProhibitsRequestedOutput(['Do not generate "reports\\warehouse.csv".'], 'reports/warehouse.csv', root), true)
+  assert.equal(taskProhibitsRequestedOutput(['Do not generate reports\\warehouse.csv.'], 'reports/warehouse.csv', root), true)
+  assert.equal(taskProhibitsRequestedOutput(retainedDenial, 'preview.csv', root), false)
+})
+
+test('explicit test edit restrictions guard additions, replacements and mixed patches without forbidding source edits', () => {
+  const prose = ['Update label.py. Do not add or change tests. Use the existing module if available.']
+  const root = process.cwd()
+  const writesTest = { type: 'write_file', path: '/project/test_development.py', content: 'test fixture' } as const
+  assert.equal(taskProhibitsDirectTestEdit(prose, writesTest, root), true)
+  for (const path of ['test.py', 'test.js', 'test-label.js', 'candidate_test.go'])
+    assert.equal(taskProhibitsDirectTestEdit(prose, { ...writesTest, path }, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Never modify the test files.'], {
+    type: 'str_replace', file_path: 'packages/unit/format_label.spec.ts', old_str: 'old', new_str: 'new',
+  }, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(prose, {
+    type: 'apply_patch', patch: '--- a/src/label.py\n+++ b/src/label.py\n@@ -1 +1 @@\n-old\n+new\n' +
+      '--- a/tests/test_label.py\n+++ b/tests/test_label.py\n@@ -1 +1 @@\n-old\n+new\n',
+  }, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(prose, { ...writesTest, path: 'label.py' }, root), false)
+  assert.equal(taskProhibitsDirectTestEdit(['Do not run tests.'], writesTest, root), false)
+  assert.equal(taskProhibitsDirectTestEdit(['- Do not change tests, but run the existing check.'], writesTest, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Update label.py. Do not change tests. Example: use input AA.'], writesTest, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Update label.py. Example: use input AA.', 'Do not change tests.'], writesTest, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Fix label.py, but do not add or change tests.'], writesTest, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Do not modify tests or fixtures.'], writesTest, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Do not add or change tests and run the existing test suite.'], writesTest, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Do not add new tests.'], writesTest, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Do not add new tests.'], { ...writesTest, path: 'src/agent/requestedLocalExecution.test.ts' }, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Do not change the existing tests.'], writesTest, root), true)
+  const addsTest = {
+    type: 'apply_patch', patch: '--- /dev/null\n+++ b/test_development.py\n@@ -0,0 +1 @@\n+new\n',
+  } as const
+  assert.equal(taskProhibitsDirectTestEdit(['Do not change the existing tests.'], addsTest, root), false)
+  for (const request of ['Do not add new tests and do not modify existing tests.',
+    'Do not add new tests or change existing tests.', 'Do not add or edit any new or existing test files.',
+    'Do not add or change tests in this task.', 'Do not add or change tests, just run them.']) {
+    assert.equal(taskProhibitsDirectTestEdit([request], writesTest, root), true)
+    assert.equal(taskProhibitsDirectTestEdit([request], addsTest, root), true)
+  }
+  assert.equal(taskProhibitsDirectTestEdit(['Example: Do not change tests.'], writesTest, root), false)
+  for (const example of ['`prepare input and do not add tests but run the suite`', '“prepare input. And do not add tests.”'])
+    assert.equal(taskProhibitsDirectTestEdit([`The message says ${example}. Add the missing test.`], writesTest, root), false)
+  assert.equal(taskProhibitsDirectTestEdit(['The README says "Add the missing test." Do not add or change tests.'], writesTest, root), true)
+})
+
+test('a prohibited declared output is denied even when equivalent argv cannot earn a positive receipt', () => {
+  const request = ['Add export.py, a local CLI.', 'Run the exporter to create output.csv from input.json.', 'Do not generate output.csv.']
+  assert.equal(taskProhibitsDeclaredJob(request, 'python3 export.py input.json output.csv', root), true)
+  assert.equal(taskProhibitsDeclaredJob(request, 'python3 ./export.py ./input.json ./output.csv', root, '/project'), true)
+  assert.equal(taskProhibitsDeclaredJob(request, 'python3 ./export.py ./another.json ./output.csv', root, '/project'), true)
+  assert.equal(taskProhibitsDeclaredJob(request, 'python3 -B export.py input.json output.csv --verbose', root), true)
+  assert.equal(taskProhibitsDeclaredJob(request, 'python3 -B export.py output.csv preview.csv --verbose', root), false)
+  assert.equal(taskProhibitsDeclaredJob(request, 'python3 other.py input.json output.csv', root), false)
+  assert.equal(taskProhibitsDeclaredJob(request, 'python3 export.py input.json preview.csv', root), false)
+})
+
+test('a missing destination resolves relative to the physical command cwd', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-output-path-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  const jobDir = join(projectRoot, 'nested', 'tools')
+  mkdirSync(jobDir, { recursive: true })
+  symlinkSync(jobDir, join(projectRoot, 'job-alias'), 'junction')
+  const request = [
+    'Add nested/tools/export.py, a local CLI.',
+    'Run the exporter to create nested/output.csv from nested/input.json.',
+    'Do not generate nested/output.csv.',
+  ]
+  assert.equal(taskProhibitsDeclaredJob(request, 'python3 export.py ../input.json ../output.csv', projectRoot, 'job-alias'), true)
+  assert.equal(taskProhibitsDeclaredJob(request, 'python3 export.py ../input.json ../preview.csv', projectRoot, 'job-alias'), false)
+})
+
+test('does not demand a verifier that the current no-run restriction prohibits', () => {
+  const { taskContract } = resolveLiveSessionAuthority({
+    mode: 'chat', task: 'Update README.md. Do not run export.mjs.', projectRoot: root,
+    verifierRequirements: ['node --test export.mjs', 'node --test independent.test.mjs'],
+  })
+  assert.deepEqual(taskContract.verifier_requirements, ['node --test independent.test.mjs'])
+})
+
+test('a command denied by the declared output policy never enters the required verifier list', () => {
+  const { taskContract } = resolveLiveSessionAuthority({
+    mode: 'chat', projectRoot: root,
+    task: 'Add export.py, a local CLI. Run the exporter to create output.csv from input.json. Do not generate "output.csv".',
+    verifierRequirements: ['python3 export.py input.json output.csv', 'node --test independent.test.mjs'],
+  })
+  assert.deepEqual(taskContract.verifier_requirements, ['node --test independent.test.mjs'])
+})
+
+test('a skipped runtime effect remains missing alongside a green governed verifier', async t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-local-operation-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  const verifier = 'node --test math.test.mjs'
+  writeFileSync(join(projectRoot, 'math.test.mjs'), 'import test from "node:test"; test("fixture arithmetic", () => {});\n')
+  writeFileSync(join(projectRoot, 'math.js'), 'export const result = 2;\n')
+  const task = `${directRequest}\nRequirements:\n- \`${verifier}\` must pass.`
+  const { taskContract: contract } = resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot, projectTestCommands: [verifier], verifierRequirements: [verifier],
+  })
+  const effect = contract.acceptance.find(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND)
+  assert.ok(effect?.required)
+  assert.equal(effect.type, 'runtime')
+  assert.ok(contract.provenance.records.some(record => record.ref.endsWith(`:${effect.id}`)))
+  assert.deepEqual(contract.verifier_requirements, [verifier])
+  const receipt = await captureChatVerifierReceipt({
+    projectRoot, command: verifier, exitCode: 0, summary: 'fixture arithmetic passed',
+    mutationPaths: ['math.js'], execution: { working_directory: '.', environment_policy: 'host-process' },
+  })
+  assert.ok(receipt)
+  receipt.tests_total = 1
+  const candidate = resolveGovernedCriterionCandidateRevisionSha(projectRoot, receipt)
+  assert.ok(candidate)
+  const service = createCriterionCompletionServiceV1(() => ({ contract, runId: 'operation-fixture', projectRoot }))
+  service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
+  const verdict = evaluateCriterionCompletionV1(service.currentRequest())
+  assert.equal(verdict.verified, false)
+  assert.equal(verdict.criterion_results?.find(item => item.requirement_id === effect.id)?.status, 'missing')
+  assert.ok(verdict.criterion_results?.some(item => item.status === 'satisfied'), JSON.stringify(verdict.errors))
+
+  const sameCheck = resolveLiveSessionAuthority({
+    mode: 'chat', task: `Run \`${verifier}\`.\nRequirements:\n- \`${verifier}\` must pass.`,
+    projectRoot, projectTestCommands: [verifier], verifierRequirements: [verifier],
+  }).taskContract
+  assert.equal(sameCheck.acceptance.some(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND), false,
+    'an already-bound exact check does not acquire an unsupported second proof obligation')
+})
+
+test('restoring an older operation binding keeps its original frozen acceptance', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-archived-operation-'))
+  const runDir = mkdtempSync(join(tmpdir(), 'babel-archived-operation-run-'))
+  t.after(() => { rmSync(projectRoot, { recursive: true, force: true }); rmSync(runDir, { recursive: true, force: true }) })
+  const fresh = resolveLiveSessionAuthority({ mode: 'chat', task: directRequest, projectRoot })
+  const legacyRecord = admit([directRequest]).provenance.find(record => record.ref.includes(':v2:standalone:'))
+  assert.ok(legacyRecord)
+  const legacy = freezeTaskContract(buildTaskContractV1({
+    mode: 'chat', user_request: directRequest,
+    provenance: [{ ...legacyRecord, ref: legacyRecord.ref.replace(':v2:', ':v1:') }],
+  }))
+  persistLiveSessionAuthority(runDir, { ...fresh, taskContract: legacy })
+  const restored = loadLiveSessionAuthority(runDir)?.taskContract
+  assert.equal(restored?.contract_hash, legacy.contract_hash)
+  assert.deepEqual(restored?.acceptance, legacy.acceptance)
+  assert.equal(requiredLocalExecutionScope(legacy.provenance.records, { type: 'run_command', command }, projectRoot), 'mixed')
+})
+
+test('a hard denial settles a standalone command; mixed tasks can finish independent work', () => {
+  const refusal = (scope: 'standalone' | 'mixed', provenance: 'no_lease' | 'missing_capability') => ({
+    tool: 'run_command', target: command, working_directory: root,
+    detail: requiredLocalExecutionDenialMarker(scope, provenance), preDispatchNoEffect: true as const,
+  })
+  const missingLease = requiredLocalExecutionBlock([refusal('standalone', 'no_lease')], { final: false })
+  assert.equal(missingLease?.blockedReport.reason_code, 'permission_denied')
+  assert.match(missingLease?.answer ?? '', /no execution lease/)
+  assert.match(missingLease?.answer ?? '', /No process started/)
+  const missingCapability = refusal('mixed', 'missing_capability')
+  assert.equal(requiredLocalExecutionBlock([missingCapability], { final: false }), null)
+  assert.match(requiredLocalExecutionBlock([missingCapability], { final: true })?.answer ?? '', /does not include the required execution capability/)
+  assert.equal(requiredLocalExecutionBlock([{ ...missingCapability, preDispatchNoEffect: undefined }], { final: true }), null)
+  assert.equal(requiredLocalExecutionBlock([{ ...missingCapability, detail: 'blocked' }], { final: true }), null)
+  const green = { tool: 'test_run', target: command, working_directory: root, processExecuted: true, processCompleted: true, exit_code: 0 }
+  assert.equal(requiredLocalExecutionBlock([missingCapability, green], { final: true }), null)
+  assert.notEqual(requiredLocalExecutionBlock([green, missingCapability], { final: true }), null)
+  for (const nonProof of [
+    { exit_code: 1 },
+    { processCompleted: false },
+    { simulated: true },
+    { working_directory: resolve(root, 'tools') },
+    { detail: 'background started fixture' },
+  ]) assert.notEqual(requiredLocalExecutionBlock([missingCapability, { ...green, ...nonProof }], { final: true }), null)
+  assert.notEqual(requiredLocalExecutionBlock([missingCapability, green, { ...green, exit_code: 1 }], { final: true }), null)
 })

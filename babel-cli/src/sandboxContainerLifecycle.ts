@@ -6,6 +6,12 @@ export interface PreparedShellInvocation {
   executable: string;
   args: string[];
   cwd: string;
+  /** Parsed user command, before the platform-specific executable shim. */
+  commandArgv?: readonly string[];
+  /** Physical host cwd resolved before spawn for foreground custody. */
+  canonicalHostCwd?: string;
+  /** Validated native executable before wrapping a Windows shell invocation. */
+  nativeHostExecutable?: string;
   env: NodeJS.ProcessEnv;
   validateExecutable?: () => boolean;
   ownedContainerName?: string;

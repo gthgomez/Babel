@@ -84,7 +84,8 @@ import {
 } from './childSpec.js'
 import { confirmedMutationPaths } from './mutationTools.js'
 import { detectAndBuildBlockedReport } from './chatEngineSupport.js'
-import type { ThreadTerminalResponse } from './threadEventLog.js'
+import type { ThreadDecisionContext, ThreadTerminalResponse } from './threadEventLog.js'
+import { redactSecrets } from '../utils/redaction.js'
 import type {
   FinalizeParityTurnExtras,
   FinalizeParityTurnResult,
@@ -108,6 +109,7 @@ import {
 } from './preservedUnverifiedTerminal.js'
 import { requestedChatJsonKind } from './chatResponseContract.js'
 import { describeUnverifiedVerifierStatus } from './unverifiedFileDelivery.js'
+import { requiredLocalExecutionBlock } from './requestedLocalExecution.js'
 
 export const SESSION_EVENT_PERSISTENCE_FINALIZE_MESSAGE =
   'session event persistence failed before terminal evidence could be durably recorded'
@@ -253,6 +255,7 @@ function formatTerminalAnswerForOutcome(input: {
   outcome: TerminalOutcome
   status: ChatResult['status']
   hasMutation: boolean
+  requiredExecutionBlocked?: boolean
   task: string
   toolCallLog: ChatTerminalSnapshot['evidence']['observability']['toolCallLog']
   verifierReceipt?: BoundChatVerifierReceipt | null | undefined
@@ -302,7 +305,7 @@ function formatTerminalAnswerForOutcome(input: {
   if ((!unverifiedTerminal && !blockedRecovery) || !input.hasMutation) return input.answer
 
   const artifactRefs = collectConfirmedMutationArtifactPaths(input.toolCallLog)
-  const blockedAnswerLabel = input.toolCallLog.some(entry => entry.detail === 'requested_execution_denied')
+  const blockedAnswerLabel = input.requiredExecutionBlocked
     ? 'Babel execution status:'
     : 'Model response (task remains blocked):'
   if (blockedRecovery && input.preservedUnverifiedCandidate) {
@@ -465,6 +468,7 @@ export type ChatStreamDoneExtra = {
   stopRequest?: import('../runtime/run-control.js').StopRequest
   /** Controller-only deferral; never accepted as a model tool argument. */
   needsHumanDecision?: boolean
+  decisionContext?: ThreadDecisionContext
   blockedReport?: BlockedReport | null
   verifierTampered?: boolean
   criticReceipt?: import('./diffCritic.js').DiffCriticVerdict | null
@@ -612,10 +616,23 @@ export function completeChatStream(
   const { snapshot, effects } = input
   effects.settleActiveExecution()
   const hasMutation = snapshot.outcome.hasMutation
+  const requiredExecution = !extra?.stopRequest && !extra?.reason && !extra?.needsHumanDecision &&
+    !snapshot.outcome.budgetExceeded && !snapshot.outcome.verifierTampered && !extra?.verifierTampered &&
+    (!snapshot.outcome.terminatingLimiter || snapshot.outcome.terminatingLimiter === 'stall') &&
+    (!extra?.blockedReport || extra.blockedReport.reason_code === 'recovery_exhausted' ||
+      extra.blockedReport.reason.startsWith('DENY_MISSING_AUTHORITY:'))
+    ? requiredLocalExecutionBlock(snapshot.evidence.observability.toolCallLog, { final: true })
+    : null
+  const originalAnswer = answer
+  if (requiredExecution) {
+    answer = requiredExecution.answer
+    extra = { ...extra, blockedReport: requiredExecution.blockedReport }
+  }
   const needsHumanDecision = extra?.needsHumanDecision === true &&
     !snapshot.outcome.budgetExceeded && !snapshot.outcome.verifierTampered && !extra?.blockedReport && !extra?.verifierTampered
   const {
     needsHumanDecision: _privateDecision,
+    decisionContext,
     stopRequest: stop,
     preservedUnverifiedCandidate,
     ...publicExtra
@@ -747,7 +764,8 @@ export function completeChatStream(
     hasMutation,
     task: snapshot.context.options.task,
     toolCallLog: snapshot.evidence.observability.toolCallLog,
-    ...(preservedUnverifiedCandidate !== undefined
+    ...(requiredExecution ? { requiredExecutionBlocked: true } : {}),
+    ...(preservedUnverifiedCandidate !== undefined && !requiredExecution
       ? { preservedUnverifiedCandidate }
       : {}),
     ...(decision.acceptanceEvidence ? { acceptanceEvidence: decision.acceptanceEvidence } : {}),
@@ -759,7 +777,7 @@ export function completeChatStream(
   })
   replaceLastMatchingAssistantAnswer(
     snapshot.presentation.conversation,
-    answer,
+    originalAnswer,
     deliveredAnswer,
   )
   const finalizeResult = effects.finalizeTurn(
@@ -769,6 +787,9 @@ export function completeChatStream(
     {
       kind: 'answer',
       content: deliveredAnswer,
+      ...(terminal.outcome === 'NEEDS_HUMAN_DECISION' && decisionContext &&
+          [decisionContext.question, ...decisionContext.options, decisionContext.impact].every(text => redactSecrets(text) === text)
+        ? { decision_context: { ...decisionContext, options: [...decisionContext.options] } } : {}),
     },
     { completionDecision: completionDecisionPayload },
   )
@@ -941,16 +962,8 @@ export function stoppedChatStream(
   if (stop.kind === 'failed') {
     return failChatStream(inputForTerminal(), `Execution stopped: ${stop.reasonCode}.`)
   }
-  const input = inputForTerminal()
-  const refusedCommand = stop.reasonCode === 'permission_denied'
-    ? input.snapshot.evidence.observability.toolCallLog.filter(entry => entry.detail === 'requested_execution_denied').at(-1)?.target
-    : undefined
-  const answer = refusedCommand
-    ? `Babel denied the required command before dispatch: \`${singleLineEvidence(refusedCommand)}\`. The current session lacks authority for this script and cannot request approval for it. The exporter did not run. To finish, use an authorized execution environment to run the command and check its output.`
-    : `Execution stopped: ${stop.reasonCode}.`
-  return completeChatStream(input, answer, {
+  return completeChatStream(inputForTerminal(), `Execution stopped: ${stop.reasonCode}.`, {
     stopRequest: stop,
-    ...(refusedCommand ? { reason: { code: 'permission_denied', cause_class: 'harness' } } : {}),
   })
 }
 
