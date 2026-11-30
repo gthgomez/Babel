@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
 import {
+  ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
   bindExecutableVerifiersToTaskAcceptance,
   canonicalCommandFromFrozenVerification,
   commandsMatchForExecutableBinding,
@@ -436,6 +437,44 @@ test('a criterion binds only to its own explicit exact verifier designation', ()
   assert.deepEqual(bound.criteria[0]?.verification.argv, ['--test', 'test/parser.test.mjs'])
   assert.equal(bound.criteria[0]?.verification.verifier_id, 'verifier:node')
   assert.equal(bound.provenance.some(item => item.ref.startsWith('babel:criterion-verifier-link:v1:')), true)
+})
+
+test('an assertion-specific frozen verifier target is emitted only when its existing assertion matches', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-assertion-witness-target-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'), { recursive: true })
+  mkdirSync(join(root, 'test'), { recursive: true })
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test test/count.test.mjs' } }))
+  writeFileSync(join(root, 'src/count.js'), 'export const parseCount = value => value\n')
+  const testPath = join(root, 'test/count.test.mjs')
+  const writeTest = (expected: string) => writeFileSync(testPath, [
+    "import assert from 'node:assert/strict'",
+    "import test from 'node:test'",
+    "import { parseCount } from '../src/count.js'",
+    `const value = 3; test('parses the count', () => assert.equal(parseCount(value), ${expected}))`,
+    '',
+  ].join('\n'))
+  const task = [
+    'Requirements:',
+    '- parseCount(value) returns 3; verified by: `npm test` must pass.',
+  ].join('\n')
+  const bind = () => bindExecutableVerifiersToTaskAcceptance({
+    meaning: inferTaskAcceptanceV4(task),
+    trustedVerifierCommands: ['npm test'],
+    projectRoot: root,
+    defaultWorkingDirectory: '.',
+  }).criteria[0]!
+
+  writeTest('3')
+  const matched = bind()
+  assert.equal(matched.verification.verifier_id, 'verifier:npm')
+  assert.match(matched.verification.target ?? '', new RegExp(`^${ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX}[0-9a-f]{64}$`))
+
+  writeTest('BLUE')
+  const unrelated = bind()
+  assert.equal(unrelated.verification.verifier_id, 'verifier:npm',
+    'the explicit command link may remain frozen for execution reporting')
+  assert.equal(unrelated.verification.target, undefined)
 })
 
 test('a verifier named in a separate requirement cannot bind the behavioral goal', () => {
@@ -870,6 +909,61 @@ test('task-designated regression witness binds a preservation criterion to the f
   assert.deepEqual(preserved.verification.argv, explicit.verification.argv)
   assert.equal(preserved.verification.executable_id, explicit.verification.executable_id)
   assert.equal(preserved.verification.command_hash, explicit.verification.command_hash)
+})
+
+test('a designated preservation witness receives assertion evidence only from its matching existing test', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-preservation-assertion-witness-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'), { recursive: true })
+  mkdirSync(join(root, 'test'), { recursive: true })
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test test/name.test.mjs' } }))
+  writeFileSync(join(root, 'src/name.js'), "export function formatName(value) { return value[0].toUpperCase() + value.slice(1) }\n")
+  writeFileSync(join(root, 'test/name.test.mjs'), [
+    "import assert from 'node:assert/strict'",
+    "import test from 'node:test'",
+    "import { formatName } from '../src/name.js'",
+    "const input = 'maya'",
+    "test('formats the preserved display name', () => assert.equal(formatName(input), 'Maya'))",
+    '',
+  ].join('\n'))
+  const task = [
+    'Fix src/name.js.',
+    "Preserve formatName(input) so it returns 'Maya'. The default regression tests are already present; run both tests using: npm test.",
+    'Acceptance criteria:',
+    '- `npm test` must pass.',
+  ].join('\n')
+  const { taskContract } = resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'],
+  })
+  const preserved = taskContract.acceptance.find(item => item.description.includes('Preserve formatName'))
+  assert.ok(preserved)
+  assert.equal(preserved.verification.verifier_id, 'verifier:npm')
+  assert.match(preserved.verification.target ?? '', /^babel:assertion-witness:v1:[0-9a-f]{64}$/)
+
+  const compoundTask = [
+    'Fix src/name.js.',
+    "Preserve formatName(input) so it returns 'Maya'. Also preserve parseLegacyName(input) so it returns 'LEGACY'. The default regression tests are already present; run both tests using: npm test.",
+    'Acceptance criteria:',
+    '- `npm test` must pass.',
+  ].join('\n')
+  const compoundPreservation = resolveLiveSessionAuthority({
+    mode: 'chat', task: compoundTask, projectRoot: root, projectTestCommands: ['npm test'],
+  }).taskContract.acceptance.find(item => item.description.includes('Preserve formatName'))
+  assert.ok(compoundPreservation)
+  assert.equal(compoundPreservation.verification.target, undefined,
+    'a second independent behavior in the same sentence cannot be covered by one assertion witness')
+
+  writeFileSync(join(root, 'test/name.test.mjs'), [
+    "import assert from 'node:assert/strict'",
+    "import test from 'node:test'",
+    "test('unrelated green assertion', () => assert.equal(2 + 2, 4))",
+    '',
+  ].join('\n'))
+  const withoutWitness = resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'],
+  }).taskContract.acceptance.find(item => item.description.includes('Preserve formatName'))
+  assert.ok(withoutWitness)
+  assert.equal(withoutWitness.verification.target, undefined)
 })
 
 test('designation without a preservation claim stays fail-closed', () => {

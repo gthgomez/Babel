@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { inferTaskAcceptance } from '../agent/taskAcceptanceMeaning.js'
+import { ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX } from '../agent/taskAcceptanceExecutableBinding.js'
+import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
 import { buildTaskContractV1, freezeTaskContract } from '../agent/taskContract.js'
 import { resolveLiveSessionAuthority } from '../agent/liveSessionBridge.js'
 import {
@@ -43,7 +45,7 @@ const GOVERNED_EXECUTION = {
   environment_policy: 'host-process',
 } as const
 
-async function npmTestReceipt(root: string, mutationPaths: string[], exitCode = 0) {
+async function npmTestReceipt(root: string, mutationPaths: string[], exitCode = 0, target?: string) {
   const boundReceipt = await bindChatVerifierReceipt({
     projectRoot: root,
     command: 'npm test',
@@ -56,7 +58,7 @@ async function npmTestReceipt(root: string, mutationPaths: string[], exitCode = 
       executable: 'npm',
       args: ['test'],
     },
-    execution: GOVERNED_EXECUTION,
+    execution: { ...GOVERNED_EXECUTION, ...(target ? { target } : {}) },
   })
   return {
     ...boundReceipt,
@@ -198,6 +200,100 @@ test('governed chat execution publishes criterion evidence only for dispatched f
   const result = evaluateCriterionCompletionV1(request)
   assert.equal(result.verified, true, JSON.stringify(result))
   assert.equal(result.status, 'VERIFIED')
+})
+
+test('completion recognizes the two structured assertion-witness target families', async t => {
+  const targetDigest = 'a'.repeat(64)
+  const semanticRequirement = (id: string, description: string, target: string) => ({
+    id,
+    description,
+    type: 'custom' as const,
+    required: true,
+    verification_strategy: 'A frozen assertion-specific witness is bound to this behavior.',
+    verification: {
+      kind: 'unit_test',
+      verifier_id: NPM_VERIFIER_ID,
+      executable_id: 'npm',
+      argv: NPM_ARGV,
+      command_hash: sha256Canonical({ executable_id: 'npm', argv: NPM_ARGV }),
+      target,
+    },
+  })
+  for (const requirement of [
+    semanticRequirement('acceptance:point', 'parseSum(2, 3) returns 5', `${POINT_TARGET_PREFIX}${targetDigest}`),
+    semanticRequirement('acceptance:assertion', "formatLabel('red') returns 'RED'", `${ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX}${targetDigest}`),
+  ]) {
+    const { root, service, request } = await fixtureWithAcceptance(t, [requirement])
+    const receipt = await npmTestReceipt(root, ['parser.ts'], 0, requirement.verification.target)
+    const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+    const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+    service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
+
+    const result = evaluateCriterionCompletionV1(request)
+    assert.equal(result.status, 'VERIFIED', requirement.id)
+    assert.equal(result.verified, true, requirement.id)
+    assert.deepEqual(result.satisfied_requirements, [requirement.id])
+  }
+})
+
+test('a designated semantic command link without a structured witness cannot certify behavior', async t => {
+  const linkedSemantic = {
+    id: 'acceptance:behavior',
+    description: 'parseSum(2, 3) returns 5',
+    type: 'custom' as const,
+    required: true,
+    verification_strategy: 'The task explicitly designates the exact frozen command as evidence for this criterion: parseSum(2, 3) returns 5',
+    verification: {
+      kind: 'unit_test',
+      verifier_id: NPM_VERIFIER_ID,
+      executable_id: 'npm',
+      argv: NPM_ARGV,
+      command_hash: sha256Canonical({ executable_id: 'npm', argv: NPM_ARGV }),
+    },
+  }
+  const { root, service, receipt } = await fixtureWithAcceptance(t, [
+    linkedSemantic,
+    npmTestRequirement('acceptance:npm', 'npm test passes'),
+  ])
+  const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+  const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+  service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
+
+  const result = evaluateCriterionCompletionV1(service.currentRequest())
+  assert.equal(result.status, 'PARTIAL')
+  assert.equal(result.verified, false)
+  assert.deepEqual(result.satisfied_requirements, ['acceptance:npm'])
+  assert.deepEqual(result.missing_requirements, ['acceptance:behavior'])
+})
+
+test('a designated preservation strategy without a structured witness cannot certify behavior', async t => {
+  const preservedSemantic = {
+    id: 'acceptance:preserved-behavior',
+    description: 'Preserve parseSum(2, 3) returning 5',
+    type: 'custom' as const,
+    required: true,
+    verification_strategy: 'The task text designates npm test as the regression witness for this preservation requirement; the already-present regression tests must stay unchanged and pass on the candidate revision.',
+    verification: {
+      kind: 'unit_test',
+      verifier_id: NPM_VERIFIER_ID,
+      executable_id: 'npm',
+      argv: NPM_ARGV,
+      command_hash: sha256Canonical({ executable_id: 'npm', argv: NPM_ARGV }),
+    },
+  }
+  const { root, service, receipt } = await fixtureWithAcceptance(t, [
+    preservedSemantic,
+    npmTestRequirement('acceptance:npm', 'npm test passes'),
+  ])
+  const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+  const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+  service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
+
+  const result = evaluateCriterionCompletionV1(service.currentRequest())
+  assert.equal(result.status, 'PARTIAL')
+  assert.equal(result.verified, false)
+  assert.deepEqual(result.satisfied_requirements, ['acceptance:npm'])
+  assert.deepEqual(result.missing_requirements, ['acceptance:preserved-behavior'])
 })
 
 test('an unrelated green suite cannot certify the designated preservation behavior at completion', async t => {

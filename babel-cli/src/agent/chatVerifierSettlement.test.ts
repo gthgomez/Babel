@@ -1,10 +1,200 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { SafeExecutor, getTrustedShellExecutionBackend } from '../sandbox.js'
+import { resolveGovernedCriterionCandidateRevisionSha } from '../evidence/chatRevisionBinding.js'
+import { withExecutionPolicyChoice } from '../config/executionPolicySelection.js'
+import { chatReceiptMatchesRequirement } from '../authority/criterionVerifierDispatch.js'
+import { createCriterionCompletionServiceV1, evaluateCriterionCompletionV1 } from '../authority/criterionCompletion.js'
+import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
+import { createSessionEventLog, recordToolProposed, recordToolStarted } from './sessionEvents.js'
 import { settleChatVerifierResult } from './chatVerifierSettlement.js'
 import { createWorkingState } from './codingLoop/workingState.js'
+
+async function captureAssertionTargetReceipt(projectRoot: string, testContent?: string) {
+  const task = [
+    "Fix formatName(input) so it returns 'Maya'.",
+    "Preserve parseLegacyName(input) so it returns 'LEGACY'.",
+    'Acceptance criteria:',
+    "- Fix formatName(input) so it returns 'Maya'; verified by: `npm test` must pass.",
+  ].join('\n')
+  const authority = resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot, projectTestCommands: ['npm test'],
+  })
+  const requirement = authority.taskContract.acceptance.find(item => item.description.includes('formatName(input)'))
+  assert.ok(requirement)
+  // Freeze the valid assertion above before this optional mutation. The settlement
+  // path must revalidate the current verifier input bytes, not trust admission-time state.
+  if (testContent !== undefined) writeFileSync(join(projectRoot, 'test/name.test.mjs'), testContent)
+
+  const sessionEvents = createSessionEventLog('assertion-witness-session')
+  const turnId = 'turn-1'
+  const toolCallId = 'tool-call-1'
+  recordToolProposed(sessionEvents, { turn_id: turnId, tool_call_id: toolCallId, tool_name: 'test_run', target_summary: 'npm test' })
+  recordToolStarted(sessionEvents, { turn_id: turnId, tool_call_id: toolCallId, tool_name: 'test_run', target_summary: 'npm test' })
+  const result = await withExecutionPolicyChoice(
+    { profile: 'host_native', source: 'persisted', expectedBoundary: 'host' },
+    () => new SafeExecutor(projectRoot).shellExecAsync('npm test', '.', 20_000, 'test_run'),
+  )
+  assert.equal(result.process_started, true, result.stderr)
+  assert.equal(result.process_termination, 'exited')
+  assert.equal(result.exit_code, 0, result.stderr)
+  assert.equal(getTrustedShellExecutionBackend(result), 'host-process')
+
+  const owner = {
+    workspaceRoot: projectRoot,
+    taskId: authority.taskContract.task_id,
+    contractHash: authority.taskContract.contract_hash,
+    sessionId: sessionEvents.session_id,
+  }
+  const host = {
+    options: { projectRoot },
+    _streamNativeToolCallIds: [],
+    _turnIndex: 0,
+    parity: { turnId, sessionEvents, liveAuthority: authority },
+    isSubmissionCurrent: () => true,
+    workingState: createWorkingState(task),
+    persistRecoveryWorkingState: () => undefined,
+    recoveredTaskMutationPaths: () => [],
+    executedVerifierLedger: [],
+    verifierReceiptCache: new Map(),
+    writeCount: 0,
+    platformUnusableVerifiers: new Set<string>(),
+    lastVerifierReceipt: null as Awaited<ReturnType<typeof import('./chatEngineVerifierAdapter.js').captureAndRecordVerifierReceipt>>,
+    lastVerifierFailed: false,
+    consumeFailureBudget: () => undefined,
+    currentRecoveryBinding: () => null,
+    settleStaleActionResult: () => { throw new Error('unexpected stale settlement') },
+  }
+  await settleChatVerifierResult({
+    host: host as never,
+    action: { type: 'test_run', command: 'npm test' },
+    result,
+    target: 'npm test',
+    tool: 'test_run',
+    meta: { index: 0, idempotencyKey: toolCallId },
+    ownerGeneration: 1,
+    confirmedShellMutation: false,
+    obsParts: [],
+    verifierOwner: owner,
+    foregroundDispatch: { owner, candidate: null, identity: { cwd: projectRoot, envKey: 'test-env' } },
+  })
+  return { requirement, receipt: host.lastVerifierReceipt, contract: authority.taskContract }
+}
+
+const ASSERTION_TEST = [
+  "import assert from 'node:assert/strict'",
+  "import test from 'node:test'",
+  "import { formatName } from '../src/name.js'",
+  "const input = 'maya'",
+  "test('formats the display name', () => assert.equal(formatName(input), 'Maya'))",
+  '',
+].join('\n')
+
+function initializeAssertionFixtureGit(projectRoot: string): void {
+  execFileSync('git', ['init', '-q'], { cwd: projectRoot })
+  execFileSync('git', ['config', 'user.name', 'Babel test fixture'], { cwd: projectRoot })
+  execFileSync('git', ['config', 'user.email', 'babel-fixture@example.invalid'], { cwd: projectRoot })
+  execFileSync('git', ['add', 'package.json', 'src/name.js', 'test/name.test.mjs'], { cwd: projectRoot })
+  execFileSync('git', ['commit', '-qm', 'freeze verifier fixture'], { cwd: projectRoot })
+}
+
+test('production receipt finalization credits only its relevant frozen assertion and leaves unsupported preservation pending', async t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-assertion-settlement-positive-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  mkdirSync(join(projectRoot, 'src'), { recursive: true })
+  mkdirSync(join(projectRoot, 'test'), { recursive: true })
+  writeFileSync(join(projectRoot, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test test/name.test.mjs' } }))
+  writeFileSync(join(projectRoot, 'src/name.js'), "export function formatName(value) { return value }\n")
+  writeFileSync(join(projectRoot, 'test/name.test.mjs'), ASSERTION_TEST)
+  initializeAssertionFixtureGit(projectRoot)
+  writeFileSync(join(projectRoot, 'src/name.js'), "export function formatName(value) { return value[0].toUpperCase() + value.slice(1) }\n")
+
+  const { requirement, receipt, contract } = await captureAssertionTargetReceipt(projectRoot)
+  assert.ok(receipt)
+  assert.match(requirement.verification.target ?? '', /^babel:assertion-witness:v1:[0-9a-f]{64}$/)
+  assert.equal(receipt.exit_code, 0)
+  assert.equal(receipt.tests_total, 1)
+  assert.equal(receipt.tests_skipped, 0)
+  assert.match(receipt.target ?? '', /^babel:assertion-witness:v1:[0-9a-f]{64}$/)
+  assert.equal(chatReceiptMatchesRequirement(receipt, requirement), true)
+
+  const runId = 'assertion-settlement-positive-finalization'
+  const completion = createCriterionCompletionServiceV1(() => ({ contract, runId, projectRoot }))
+  const candidate = resolveGovernedCriterionCandidateRevisionSha(projectRoot, receipt)
+  assert.ok(candidate)
+  completion.refreshPrivateEvidence({ proof: { compliant: true }, allowPartialEvidence: true,
+    receipt, candidate_sha: candidate, has_mutation: true })
+  const finalized = evaluateCriterionCompletionV1(completion.currentRequest())
+  const relevant = contract.acceptance.filter(item => item.verification.target === receipt.target)
+  const unsupportedPreservation = contract.acceptance.find(item => item.description.includes('parseLegacyName'))
+  assert.ok(relevant.length > 0)
+  assert.ok(unsupportedPreservation)
+  assert.equal(finalized.status, 'PARTIAL')
+  assert.equal(finalized.verified, false)
+  assert.deepEqual(finalized.satisfied_requirements, relevant.map(item => item.id))
+  assert.deepEqual(finalized.missing_requirements, [unsupportedPreservation.id])
+
+  writeFileSync(join(projectRoot, 'test/name.test.mjs'), [
+    "import assert from 'node:assert/strict'",
+    "import test from 'node:test'",
+    "test('unrelated green assertion after receipt', () => assert.equal(2 + 2, 4))",
+    '',
+  ].join('\n'))
+  assert.equal(resolveGovernedCriterionCandidateRevisionSha(projectRoot, receipt), null,
+    'changing a frozen verifier input makes the prior receipt stale')
+  const staleRunId = 'assertion-settlement-stale-finalization'
+  const staleCompletion = createCriterionCompletionServiceV1(() => ({ contract, runId: staleRunId, projectRoot }))
+  staleCompletion.refreshPrivateEvidence({ proof: { compliant: true }, allowPartialEvidence: true,
+    receipt, candidate_sha: null, has_mutation: true })
+  const staleFinalized = evaluateCriterionCompletionV1(staleCompletion.currentRequest())
+  assert.equal(staleFinalized.verified, false)
+  assert.ok(relevant.every(item => staleFinalized.missing_requirements.includes(item.id)))
+})
+
+test('production receipt finalization gives no semantic credit to an unrelated green test substituted after freeze', async t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-assertion-settlement-negative-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  mkdirSync(join(projectRoot, 'src'), { recursive: true })
+  mkdirSync(join(projectRoot, 'test'), { recursive: true })
+  writeFileSync(join(projectRoot, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test test/name.test.mjs' } }))
+  writeFileSync(join(projectRoot, 'src/name.js'), "export function formatName(value) { return value }\n")
+  writeFileSync(join(projectRoot, 'test/name.test.mjs'), ASSERTION_TEST)
+  initializeAssertionFixtureGit(projectRoot)
+  writeFileSync(join(projectRoot, 'src/name.js'), "export function formatName(value) { return value[0].toUpperCase() + value.slice(1) }\n")
+
+  const unrelatedGreenTest = [
+    "import assert from 'node:assert/strict'",
+    "import test from 'node:test'",
+    "test('unrelated test remains green', () => assert.equal(2 + 2, 4))",
+    '',
+  ].join('\n')
+  const { requirement, receipt, contract } = await captureAssertionTargetReceipt(projectRoot, unrelatedGreenTest)
+  assert.ok(receipt)
+  assert.equal(receipt.exit_code, 0)
+  assert.equal(receipt.tests_total, 1)
+  assert.equal(receipt.target, undefined)
+  assert.equal(chatReceiptMatchesRequirement(receipt, requirement), false)
+
+  const runId = 'assertion-settlement-unrelated-finalization'
+  const completion = createCriterionCompletionServiceV1(() => ({ contract, runId, projectRoot }))
+  const candidate = resolveGovernedCriterionCandidateRevisionSha(projectRoot, receipt)
+  assert.ok(candidate)
+  completion.refreshPrivateEvidence({ proof: { compliant: true }, allowPartialEvidence: true,
+    receipt, candidate_sha: candidate, has_mutation: true })
+  const finalized = evaluateCriterionCompletionV1(completion.currentRequest())
+  const semantic = contract.acceptance.find(item => item.description.includes('formatName(input)'))
+  const unsupportedPreservation = contract.acceptance.find(item => item.description.includes('parseLegacyName'))
+  assert.ok(semantic && unsupportedPreservation)
+  assert.equal(finalized.status, 'UNVERIFIED')
+  assert.equal(finalized.verified, false)
+  assert.equal(finalized.satisfied_requirements.includes(semantic.id), false)
+  assert.equal(finalized.missing_requirements.includes(semantic.id), true)
+  assert.equal(finalized.missing_requirements.includes(unsupportedPreservation.id), true)
+})
 
 test('started cancellation, timeout, termination and pre-start denial produce no receipt or replay history', async () => {
   const host = new Proxy({}, { get(_target, key) { throw new Error(`unexpected host mutation/read: ${String(key)}`) } }) as never

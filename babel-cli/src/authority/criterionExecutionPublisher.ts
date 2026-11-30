@@ -8,7 +8,9 @@ import { buildAgentEndpointV1 } from '../agent/agentEndpoint.js'
 import {
   canonicalCommandFromFrozenVerification,
   criterionExplicitlyNamesTrustedCommand,
+  ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
 } from '../agent/taskAcceptanceExecutableBinding.js'
+import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
 import type { TaskContractV1 } from '../agent/taskContract.js'
 import type { TaskModeHistoryV2 } from '../agent/taskAcceptanceRevision.js'
 import {
@@ -122,8 +124,9 @@ function hasSoundReceiptBasis(requirement: TaskContractV1['acceptance'][number])
   const command = canonicalCommandFromFrozenVerification(requirement.verification)
   if (command && (criterionExplicitlyNamesTrustedCommand(requirement.description, command) ||
       commandOnlySuccessCriterion(requirement.description, command))) return true
-  return requirement.verification.target !== undefined ||
-    requirement.verification_strategy.includes('relevance-matched executable witness')
+  const target = requirement.verification.target
+  return target?.startsWith(POINT_TARGET_PREFIX) === true ||
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true
 }
 
 function commandOnlySuccessCriterion(description: string, command: string): boolean {
