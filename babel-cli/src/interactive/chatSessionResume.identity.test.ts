@@ -22,6 +22,7 @@ import {
 import {
   createSessionEventLog,
   flushSessionEventLog,
+  recordCompletionDecision,
   recordTurnEnded,
   recordUserSubmitted,
 } from '../agent/sessionEvents.js';
@@ -33,7 +34,7 @@ import { ShellRuntimeBinding } from '../ui/shell/shellRuntimeBinding.js';
 import type { ShellHost } from '../ui/shell/shellHost.js';
 import type { AgentTargetContext } from '../services/targetResolver.js';
 import type { ReplContext } from './context.js';
-import { resumeChatSession } from './chatSessionResume.js';
+import { formatResumedTerminalNotice, resumeChatSession } from './chatSessionResume.js';
 import { handleResume } from './commands/resume.js';
 import type { SessionState } from './types.js';
 import { loadExecutionPolicyRecord, persistExecutionPolicyRecord } from '../config/executionPolicySelection.js';
@@ -142,6 +143,53 @@ function writeThreadIdentity(sessionDir: string, sessionId: string, projectRoot:
   startTurn(log, { task: 't', model: 'm', provider: 'p', projectRoot, policyPreset: 'workspace_write' });
   persistThreadEventLog(sessionDir, log);
 }
+
+test('resume notice includes the missing criterion from the unique persisted latest-turn decision', async () => {
+  const fixture = withTempRunsDir();
+  const targetRoot = mkdtempSync(join(tmpdir(), 'babel-resume-criteria-target-'));
+  const sessionId = 'resume-criteria-live-seam';
+  let ctx: ReplContext | undefined;
+  try {
+    const sessionDir = writeTranscript(fixture.root, sessionId, 'Fix the fixture calculation');
+    const thread = createThreadEventLog(sessionId);
+    const turnId = startTurn(thread, {
+      task: 'Fix the fixture calculation', model: 'fixture-model', provider: 'ollama',
+      projectRoot: targetRoot, policyPreset: 'workspace_write',
+    });
+    endTurn(thread, turnId, 'UNVERIFIED_PATCH', 'completed');
+    await persistThreadEventLog(sessionDir, thread);
+
+    const sessionEvents = createSessionEventLog(sessionId);
+    recordUserSubmitted(sessionEvents, {
+      turn_id: turnId, task: 'Fix the fixture calculation', model: 'fixture-model', provider: 'ollama', projectRoot: targetRoot,
+    });
+    recordTurnEnded(sessionEvents, { turn_id: turnId, outcome: 'UNVERIFIED_PATCH', status: 'completed' });
+    // The accepted decision is persisted after turn_ended, as recovery can do.
+    recordCompletionDecision(sessionEvents, turnId, {
+      requestedOutcome: 'completed', finalOutcome: 'UNVERIFIED_PATCH', allowed: false,
+      reason: 'the required behavioral criterion lacks evidence', evidenceRefs: [], policyVersion: 'fixture-policy',
+      acceptanceEvidence: [{
+        requirement_id: 'behavioral-result', description: 'The required behavioral test passes', required: true,
+        status: 'missing', evidence_refs: [], proof_plan: 'propose_focused_check',
+      }],
+    });
+    flushSessionEventLog(sessionDir, sessionEvents);
+
+    ctx = makeResumeCtx(makeTarget(targetRoot));
+    const resumed = await resumeChatSession(ctx, sessionId);
+    assert.equal(resumed.ok, true);
+    if (resumed.ok) {
+      assert.deepEqual(resumed.missingAcceptanceCriteria, {
+        items: ['The required behavioral test passes'], remaining: 0,
+      });
+      assert.match(formatResumedTerminalNotice(resumed.terminal, resumed.missingAcceptanceCriteria), /The required behavioral test passes/);
+    }
+  } finally {
+    ctx?.chatEngine?.closeAdmissionStore();
+    fixture.cleanup();
+    rmSync(targetRoot, { recursive: true, force: true });
+  }
+});
 
 test('cold conversation resume dispatches exact continuation, status, and amendment text to the same objective', async (t) => {
   const fixture = withTempRunsDir();
