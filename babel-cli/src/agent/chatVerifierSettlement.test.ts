@@ -102,7 +102,7 @@ function initializeAssertionFixtureGit(projectRoot: string): void {
   execFileSync('git', ['commit', '-qm', 'freeze verifier fixture'], { cwd: projectRoot })
 }
 
-test('production receipt finalization credits only its relevant frozen assertion and leaves unsupported preservation pending', async t => {
+test('aggregate runner success proves the test command but not a particular semantic assertion', async t => {
   const projectRoot = mkdtempSync(join(tmpdir(), 'babel-assertion-settlement-positive-'))
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
   mkdirSync(join(projectRoot, 'src'), { recursive: true })
@@ -119,8 +119,8 @@ test('production receipt finalization credits only its relevant frozen assertion
   assert.equal(receipt.exit_code, 0)
   assert.equal(receipt.tests_total, 1)
   assert.equal(receipt.tests_skipped, 0)
-  assert.match(receipt.target ?? '', /^babel:assertion-witness:v1:[0-9a-f]{64}$/)
-  assert.equal(chatReceiptMatchesRequirement(receipt, requirement), true)
+  assert.equal(receipt.target, undefined)
+  assert.equal(chatReceiptMatchesRequirement(receipt, requirement), false)
 
   const runId = 'assertion-settlement-positive-finalization'
   const completion = createCriterionCompletionServiceV1(() => ({ contract, runId, projectRoot }))
@@ -129,14 +129,15 @@ test('production receipt finalization credits only its relevant frozen assertion
   completion.refreshPrivateEvidence({ proof: { compliant: true }, allowPartialEvidence: true,
     receipt, candidate_sha: candidate, has_mutation: true })
   const finalized = evaluateCriterionCompletionV1(completion.currentRequest())
-  const relevant = contract.acceptance.filter(item => item.verification.target === receipt.target)
+  const semantic = contract.acceptance.find(item => item.description.includes('formatName(input)'))
   const unsupportedPreservation = contract.acceptance.find(item => item.description.includes('parseLegacyName'))
-  assert.ok(relevant.length > 0)
+  assert.ok(semantic)
   assert.ok(unsupportedPreservation)
-  assert.equal(finalized.status, 'PARTIAL')
+  assert.equal(finalized.status, 'UNVERIFIED')
   assert.equal(finalized.verified, false)
-  assert.deepEqual(finalized.satisfied_requirements, relevant.map(item => item.id))
-  assert.deepEqual(finalized.missing_requirements, [unsupportedPreservation.id])
+  assert.equal(finalized.satisfied_requirements.includes(semantic.id), false)
+  assert.ok(finalized.missing_requirements.includes(semantic.id))
+  assert.ok(finalized.missing_requirements.includes(unsupportedPreservation.id))
 
   writeFileSync(join(projectRoot, 'test/name.test.mjs'), [
     "import assert from 'node:assert/strict'",
@@ -152,7 +153,7 @@ test('production receipt finalization credits only its relevant frozen assertion
     receipt, candidate_sha: null, has_mutation: true })
   const staleFinalized = evaluateCriterionCompletionV1(staleCompletion.currentRequest())
   assert.equal(staleFinalized.verified, false)
-  assert.ok(relevant.every(item => staleFinalized.missing_requirements.includes(item.id)))
+  assert.equal(staleFinalized.missing_requirements.includes(semantic.id), true)
 })
 
 test('production receipt finalization gives no semantic credit to an unrelated green test substituted after freeze', async t => {
@@ -194,6 +195,71 @@ test('production receipt finalization gives no semantic credit to an unrelated g
   assert.equal(finalized.satisfied_requirements.includes(semantic.id), false)
   assert.equal(finalized.missing_requirements.includes(semantic.id), true)
   assert.equal(finalized.missing_requirements.includes(unsupportedPreservation.id), true)
+})
+
+test('a matching but skipped assertion earns no semantic receipt even when another test passes', async t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-assertion-settlement-skipped-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  mkdirSync(join(projectRoot, 'src'), { recursive: true })
+  mkdirSync(join(projectRoot, 'test'), { recursive: true })
+  writeFileSync(join(projectRoot, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test test/name.test.mjs' } }))
+  writeFileSync(join(projectRoot, 'src/name.js'), "export function formatName(value) { return value[0].toUpperCase() + value.slice(1) }\n")
+  writeFileSync(join(projectRoot, 'test/name.test.mjs'), ASSERTION_TEST)
+  initializeAssertionFixtureGit(projectRoot)
+  const skippedMatchingAssertion = [
+    "import assert from 'node:assert/strict'",
+    "import test from 'node:test'",
+    "import { formatName } from '../src/name.js'",
+    "test('formats the display name', { skip: true }, () => assert.equal(formatName('maya'), 'Maya'))",
+    "test('unrelated test passes', () => assert.equal(2 + 2, 4))",
+    '',
+  ].join('\n')
+  const { requirement, receipt, contract } = await captureAssertionTargetReceipt(projectRoot, skippedMatchingAssertion)
+  assert.ok(receipt)
+  assert.equal(receipt.exit_code, 0)
+  assert.equal(receipt.tests_total, 2)
+  assert.equal(receipt.tests_skipped, 1)
+  assert.equal(receipt.target, undefined)
+  assert.equal(chatReceiptMatchesRequirement(receipt, requirement), false)
+  const candidate = resolveGovernedCriterionCandidateRevisionSha(projectRoot, receipt)
+  assert.ok(candidate)
+  const completion = createCriterionCompletionServiceV1(() => ({ contract, runId: 'skipped-assertion-finalization', projectRoot }))
+  completion.refreshPrivateEvidence({ proof: { compliant: true }, allowPartialEvidence: true, receipt,
+    candidate_sha: candidate, has_mutation: true })
+  const finalized = evaluateCriterionCompletionV1(completion.currentRequest())
+  const semantic = contract.acceptance.find(item => item.description.includes('formatName(input)'))
+  assert.ok(semantic)
+  assert.equal(finalized.verified, false)
+  assert.ok(finalized.missing_requirements.includes(semantic.id))
+})
+
+test('a successful npm wrapper that does not execute the matching test earns no semantic receipt', async t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-assertion-settlement-no-runner-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  mkdirSync(join(projectRoot, 'src'), { recursive: true })
+  mkdirSync(join(projectRoot, 'test'), { recursive: true })
+  writeFileSync(join(projectRoot, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node -e "process.exit(0)"' } }))
+  writeFileSync(join(projectRoot, 'src/name.js'), "export function formatName(value) { return value[0].toUpperCase() + value.slice(1) }\n")
+  writeFileSync(join(projectRoot, 'test/name.test.mjs'), ASSERTION_TEST)
+  initializeAssertionFixtureGit(projectRoot)
+  const { requirement, receipt, contract } = await captureAssertionTargetReceipt(projectRoot)
+  assert.ok(receipt)
+  assert.equal(receipt.exit_code, 0)
+  assert.equal(receipt.tests_total, undefined)
+  assert.equal(receipt.tests_skipped, undefined)
+  assert.equal(receipt.target, undefined)
+  assert.equal(chatReceiptMatchesRequirement(receipt, requirement), true,
+    'command identity alone remains available, but no semantic target is published')
+  const candidate = resolveGovernedCriterionCandidateRevisionSha(projectRoot, receipt)
+  assert.ok(candidate)
+  const completion = createCriterionCompletionServiceV1(() => ({ contract, runId: 'no-runner-finalization', projectRoot }))
+  completion.refreshPrivateEvidence({ proof: { compliant: true }, allowPartialEvidence: true, receipt,
+    candidate_sha: candidate, has_mutation: true })
+  const finalized = evaluateCriterionCompletionV1(completion.currentRequest())
+  const semantic = contract.acceptance.find(item => item.description.includes('formatName(input)'))
+  assert.ok(semantic)
+  assert.equal(finalized.verified, false)
+  assert.ok(finalized.missing_requirements.includes(semantic.id))
 })
 
 test('started cancellation, timeout, termination and pre-start denial produce no receipt or replay history', async () => {
