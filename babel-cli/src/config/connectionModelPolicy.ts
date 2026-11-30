@@ -9,6 +9,20 @@ export function connectionModelSelector(connection: string, model: string): stri
   return `connection/${connection}/${model}`
 }
 
+/** Resolve only an exact model-policy key owned by the selected provider. */
+export function resolveConnectionModelAlias(
+  provider: string,
+  requestedModel: string,
+  models: Record<string, ModelPolicyModelEntry> = {},
+): { providerModelId: string; alias: { from: string; to: string } | null } {
+  const entry = models[requestedModel]
+  const providerModelId = entry?.provider === provider ? entry.model_id : requestedModel
+  return {
+    providerModelId,
+    alias: providerModelId === requestedModel ? null : { from: requestedModel, to: providerModelId },
+  }
+}
+
 /** Resolve connection selectors without model-name provider inference or gateway substitution. */
 export function resolveConnectionModelPolicy(
   selector?: string,
@@ -29,9 +43,7 @@ export function resolveConnectionModelPolicy(
   // policy key instead of the provider's exact model ID. Normalize only a
   // key explicitly present in this provider's pinned policy; preserve custom
   // model IDs verbatim.
-  const model = options.models?.[requestedModel]?.provider === connection.provider
-    ? options.models[requestedModel]!.model_id
-    : requestedModel
+  const { providerModelId: model } = resolveConnectionModelAlias(connection.provider, requestedModel, options.models)
   const spec = getProviderSpec(connection.provider)
   if (spec.authorityConformance !== 'certified' || !providerSupportsOperation(connection.provider, 'native_tool_stream')) {
     throw new Error(`UNSUPPORTED_OPERATION: ${connection.provider} coding tools are not qualified. Your connection is saved; use provider status for its capabilities.`)

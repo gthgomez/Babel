@@ -1,10 +1,10 @@
 /** Shared CLI/TUI application operations for non-secret connection preferences. */
 import { resolve } from 'node:path'
-import { getAvailableModels, resolveModelByKey } from '../modelPolicy.js'
+import { getAvailableModels, loadModelPolicyConfig, resolveModelByKey } from '../modelPolicy.js'
 import { buildProviderRouteReport } from '../runners/providerRouteReport.js'
 import { getProviderSpec, isProviderId, listProviderSpecs } from '../runners/providerRegistry.js'
 import { mergeUserPreferences, readUserSettings, resolveEffectiveSettings, updateUserSettings, type Connection, type UserPreferences } from '../config/userSettings.js'
-import { connectionModelSelector } from '../config/connectionModelPolicy.js'
+import { connectionModelSelector, resolveConnectionModelAlias } from '../config/connectionModelPolicy.js'
 import { checkSetupConnection, setupMetadataEndpoint } from './providerSetupCatalog.js'
 
 export interface SelectionSession { [key: string]: unknown; connection?: string; model?: string | undefined; modelsByConnection?: Record<string, string> }
@@ -43,10 +43,17 @@ export function connectionStatus(session: SelectionSession = {}, projectRoot = p
   const connection = effective.connection.value
   const spec = connection ? getProviderSpec(connection.provider) : null
   const keyName = connection?.apiKeyEnvVar ?? spec?.credentialEnvVar ?? null
-  // Reveal a legacy vendor alias instead of letting a saved key imply the wrong transport.
   const requestedModel = effective.model.value
   let alias: { from: string; to: string; notice: string | null } | null = null
-  if (requestedModel && (requestedModel.startsWith('connection/') || !isProviderId(connection?.provider ?? ''))) alias = null
+  let resolvedModel = requestedModel
+  if (requestedModel && connection && isProviderId(connection.provider)) {
+    const models = loadModelPolicyConfig().config.models ?? {}
+    const resolution = resolveConnectionModelAlias(connection.provider, requestedModel, models)
+    resolvedModel = resolution.providerModelId
+    if (resolution.alias) alias = { ...resolution.alias, notice: null }
+  }
+  // Reveal a legacy vendor alias instead of letting a saved key imply the wrong transport.
+  else if (requestedModel && (requestedModel.startsWith('connection/') || !isProviderId(connection?.provider ?? ''))) alias = null
   else if (requestedModel && !requestedModel.includes('/') && !connection) {
     try {
       const resolved = resolveModelByKey({ key: requestedModel })
@@ -56,7 +63,7 @@ export function connectionStatus(session: SelectionSession = {}, projectRoot = p
   const report = buildProviderRouteReport({
     requestedModel,
     provider: connection?.provider ?? null,
-    model: requestedModel,
+    model: resolvedModel,
     ...(connection?.baseUrl ? { baseUrl: connection.baseUrl } : {}),
     ...(connection?.apiKeyEnvVar ? { apiKeyEnvVar: connection.apiKeyEnvVar } : {}),
     ...(connection?.authentication ? { authentication: connection.authentication } : {}),
@@ -151,10 +158,8 @@ export function selectModel(model: string, session: SelectionSession, options: {
   if (!effective.connection.value) throw new Error('Select a connection with provider use before selecting a model.')
   if (!model.trim() || model.length > 500 || /[\u0000-\u001f]/.test(model)) throw new Error('An exact model ID is required.')
   const requestedModel = model.trim()
-  const policyModel = effective.connection.value.provider === 'openrouter'
-    ? getAvailableModels().find(({ key, entry }) => key === requestedModel && entry.provider === 'openrouter')?.entry.model_id
-    : undefined
-  const exactModel = policyModel ?? requestedModel
+  const availableModels = Object.fromEntries(getAvailableModels().map(({ key, entry }) => [key, entry]))
+  const exactModel = resolveConnectionModelAlias(effective.connection.value.provider, requestedModel, availableModels).providerModelId
   const selection = { connection: effective.connection.value.id, model: exactModel, modelsByConnection: { ...session.modelsByConnection, [effective.connection.value.id]: exactModel } }
   if (options.save) savePreferences({ connection: selection.connection, model: selection.model, modelsByConnection: { [selection.connection]: selection.model } }, options.save, options.projectRoot)
   return selection
