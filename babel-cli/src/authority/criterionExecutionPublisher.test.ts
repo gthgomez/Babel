@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,7 @@ import test, { type TestContext } from 'node:test'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { inferTaskAcceptance } from '../agent/taskAcceptanceMeaning.js'
 import { buildTaskContractV1, freezeTaskContract } from '../agent/taskContract.js'
+import { resolveLiveSessionAuthority } from '../agent/liveSessionBridge.js'
 import {
   bindChatVerifierReceipt,
   resolveGovernedCriterionCandidateRevisionSha,
@@ -198,6 +200,67 @@ test('governed chat execution publishes criterion evidence only for dispatched f
   assert.equal(result.status, 'VERIFIED')
 })
 
+test('an unrelated green suite cannot certify the designated preservation behavior at completion', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-unrelated-preservation-proof-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'), { recursive: true })
+  mkdirSync(join(root, 'test'), { recursive: true })
+  writeFileSync(join(root, 'src/page.js'), 'export function paginate(items, offset, limit) { return []; }\n')
+  writeFileSync(join(root, 'package.json'), JSON.stringify({
+    name: 'unrelated-green-preservation', type: 'module', scripts: { test: 'node --test' },
+  }))
+  writeFileSync(join(root, 'test/page-cli.test.mjs'), [
+    "import test from 'node:test'",
+    "import assert from 'node:assert/strict'",
+    "test('unrelated arithmetic', () => assert.equal(2 + 2, 4))",
+    '',
+  ].join('\n'))
+  const task = [
+    'Fix the final-page regression in src/page.js: the CLI currently discards any requested page whose end reaches the array length. For the frozen cases, CLI output must equal items.slice(offset, offset + limit), including partial and exact full final pages; offsets at or beyond the length and empty input produce []; order and JSON-only CLI output stay unchanged. The pagination regression tests are already present in test/page-cli.test.mjs. Preserve the CLI interface and JSON item order. Make the smallest source change and run tests using: npm test. Do not edit regression tests or unrelated files.',
+    '',
+    'Requirements:',
+    '- `npm test` must pass.',
+  ].join('\n')
+  const authority = resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'],
+  })
+  const contract = authority.taskContract
+  const semantic = contract.acceptance.find(item => item.description.includes('final-page regression'))
+  const commandOnly = contract.acceptance.find(item => item.description === '`npm test` must pass.')
+  assert.ok(semantic && commandOnly)
+  assert.equal(semantic.verification.verifier_id, NPM_VERIFIER_ID)
+  assert.equal(commandOnly.verification.verifier_id, NPM_VERIFIER_ID)
+
+  const env = { ...process.env }
+  delete env.NODE_TEST_CONTEXT
+  const execution = spawnSync('npm', ['test'], {
+    cwd: root, encoding: 'utf8', timeout: 20_000, env,
+  })
+  assert.ifError(execution.error)
+  assert.equal(execution.status, 0, execution.stderr)
+  assert.match(`${execution.stdout}\n${execution.stderr}`, /(?:ℹ|#) tests 1/)
+  const receipt0 = await bindChatVerifierReceipt({
+    projectRoot: root, command: 'npm test', exit_code: 0, summary: '1 unrelated test passed',
+    mutationPaths: ['src/page.js'],
+    structured: {
+      verifierId: NPM_VERIFIER_ID, authoritySource: 'built_in_runner', executable: 'npm', args: ['test'],
+    },
+    execution: GOVERNED_EXECUTION,
+  })
+  const receipt = { ...receipt0, tests_total: 1, tests_passed: 1, tests_failed: 0, tests_skipped: 0 }
+  const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+  const candidate = RevisionManager.computeRevisionSync(root, ['src/page.js']).compositeTreeHash
+  const runId = 'unrelated-preservation-finalization'
+  const service = createCriterionCompletionServiceV1(() => ({ contract, runId, projectRoot: root }))
+  service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
+  const result = evaluateCriterionCompletionV1(service.currentRequest())
+
+  assert.equal(result.verified, false, JSON.stringify(result))
+  assert.equal(result.status, 'PARTIAL')
+  assert.deepEqual(result.satisfied_requirements, [commandOnly.id])
+  assert.deepEqual(result.missing_requirements, [semantic.id])
+})
+
 test('independently dispatched evidence remains reportable while aggregate proof lacks another criterion', async t => {
   const behavior = {
     id: 'acceptance:behavior',
@@ -265,7 +328,7 @@ test('argv matching preserves quoted verifier arguments containing spaces', asyn
   const argv = ['--test', 'test files/parser.test.mjs']
   const requirement = {
     id: 'acceptance:spaced-node-test',
-    description: 'the parser behavior passes its targeted test',
+    description: '`node --test "test files/parser.test.mjs"` must pass.',
     type: 'unit_test' as const,
     required: true,
     verification_strategy: 'Run the exact targeted Node test.',
