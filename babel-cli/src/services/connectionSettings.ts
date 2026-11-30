@@ -150,7 +150,12 @@ export function selectModel(model: string, session: SelectionSession, options: {
   const effective = resolveEffectiveSettings({ session, ...(options.projectRoot ? { projectRoot: options.projectRoot } : {}) })
   if (!effective.connection.value) throw new Error('Select a connection with provider use before selecting a model.')
   if (!model.trim() || model.length > 500 || /[\u0000-\u001f]/.test(model)) throw new Error('An exact model ID is required.')
-  const selection = { connection: effective.connection.value.id, model: model.trim(), modelsByConnection: { ...session.modelsByConnection, [effective.connection.value.id]: model.trim() } }
+  const requestedModel = model.trim()
+  const policyModel = effective.connection.value.provider === 'openrouter'
+    ? getAvailableModels().find(({ key, entry }) => key === requestedModel && entry.provider === 'openrouter')?.entry.model_id
+    : undefined
+  const exactModel = policyModel ?? requestedModel
+  const selection = { connection: effective.connection.value.id, model: exactModel, modelsByConnection: { ...session.modelsByConnection, [effective.connection.value.id]: exactModel } }
   if (options.save) savePreferences({ connection: selection.connection, model: selection.model, modelsByConnection: { [selection.connection]: selection.model } }, options.save, options.projectRoot)
   return selection
 }

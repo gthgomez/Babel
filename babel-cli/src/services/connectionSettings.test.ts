@@ -109,6 +109,38 @@ test('saved model choices are remembered per connection and project scope', asyn
   }
 })
 
+test('OpenRouter policy selectors save and load as exact provider model IDs', async () => {
+  const { selectModel } = await import('./connectionSettings.js')
+  const { resolveConnectionModelPolicy } = await import('../config/connectionModelPolicy.js')
+  const { resolveModelByKey } = await import('../modelPolicy.js')
+  const { readUserSettings } = await import('../config/userSettings.js')
+  const { rmSync } = await import('node:fs')
+  const previous = process.env['BABEL_STATE_DIR']
+  const state = mkdtempSync(join(tmpdir(), 'babel-openrouter-model-alias-'))
+  process.env['BABEL_STATE_DIR'] = state
+  try {
+    updateUserSettings({ connections: { openrouter: { id: 'openrouter', provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1017' } }, defaults: { connection: 'openrouter' } })
+
+    const selected = selectModel('deepseek-v4.1-flash-openrouter', { connection: 'openrouter' }, { save: 'user' })
+    assert.equal(selected.model, 'deepseek/deepseek-v4.1-flash-1017')
+    assert.equal(readUserSettings().defaults?.model, 'deepseek/deepseek-v4.1-flash-1017')
+
+    // Also repair an existing profile that already persisted the internal key.
+    updateUserSettings({ defaults: { connection: 'openrouter', model: 'deepseek-v4.1-flash-openrouter' } })
+    const legacy = resolveModelByKey({ key: 'connection/openrouter/deepseek-v4.1-flash-openrouter' })
+    assert.equal(legacy.provider, 'openrouter')
+    assert.equal(legacy.providerModelId, 'deepseek/deepseek-v4.1-flash-1017')
+
+    // Unknown custom provider IDs remain exact, with no provider substitution.
+    updateUserSettings({ defaults: { connection: 'openrouter', model: 'vendor/custom-model' } })
+    const custom = resolveConnectionModelPolicy(undefined, { models: { 'deepseek-v4.1-flash-openrouter': { provider: 'openrouter', model_id: 'deepseek/deepseek-v4.1-flash-1017', tier: 'standard' } } })
+    assert.equal(custom?.providerModelId, 'vendor/custom-model')
+  } finally {
+    if (previous === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = previous
+    rmSync(state, { recursive: true, force: true })
+  }
+})
+
 test('session-only model choices survive switching without changing saved preferences', async () => {
   const { selectConnection, selectModel } = await import('./connectionSettings.js')
   const { readUserSettings } = await import('../config/userSettings.js')

@@ -23,8 +23,15 @@ export function resolveConnectionModelPolicy(
   } else if (selector) return null
   else effective = resolveEffectiveSettings({ settings, ...(options.projectRoot ? { projectRoot: options.projectRoot } : {}) })
   const connection = effective.connection.value
-  const model = effective.model.value
-  if (!connection || !model) return null
+  const requestedModel = effective.model.value
+  if (!connection || !requestedModel) return null
+  // Profiles written through older/manual selector paths can contain a
+  // policy key instead of the provider's exact model ID. Normalize only a
+  // key explicitly present in this provider's pinned policy; preserve custom
+  // model IDs verbatim.
+  const model = options.models?.[requestedModel]?.provider === connection.provider
+    ? options.models[requestedModel]!.model_id
+    : requestedModel
   const spec = getProviderSpec(connection.provider)
   if (spec.authorityConformance !== 'certified' || !providerSupportsOperation(connection.provider, 'native_tool_stream')) {
     throw new Error(`UNSUPPORTED_OPERATION: ${connection.provider} coding tools are not qualified. Your connection is saved; use provider status for its capabilities.`)
