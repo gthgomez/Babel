@@ -1,6 +1,6 @@
 /** Shared CLI/TUI application operations for non-secret connection preferences. */
 import { resolve } from 'node:path'
-import { getAvailableModels, loadModelPolicyConfig, resolveModelByKey, type ModelPolicyModelEntry } from '../modelPolicy.js'
+import { getAvailableModels, loadModelPolicyConfig, readModelPolicyModels, resolveModelByKey, type ModelPolicyModelEntry } from '../modelPolicy.js'
 import { buildProviderRouteReport } from '../runners/providerRouteReport.js'
 import { getProviderSpec, isProviderId, listProviderSpecs } from '../runners/providerRegistry.js'
 import { mergeUserPreferences, readUserSettings, resolveEffectiveSettings, updateUserSettings, type Connection, type UserPreferences } from '../config/userSettings.js'
@@ -11,13 +11,7 @@ export interface SelectionSession { [key: string]: unknown; connection?: string;
 export type SaveScope = 'user' | 'project'
 
 function readConnectionModelEntries(): Record<string, ModelPolicyModelEntry> {
-  const config = loadModelPolicyConfig().config
-  const models: unknown = config.models
-  if (models === undefined) return {}
-  if (models === null || typeof models !== 'object' || Array.isArray(models)) {
-    throw new Error('Model policy config field "models" must be an object.')
-  }
-  return models as Record<string, ModelPolicyModelEntry>
+  return readModelPolicyModels(loadModelPolicyConfig().config)
 }
 
 /** Store only an explicit user choice; project scope remains in the private user profile. */

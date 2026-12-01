@@ -517,6 +517,16 @@ export function loadModelPolicyConfig(babelRoot = resolveRuntimePaths().resource
   return { path: policyPath, config: parsed as ModelPolicyConfig };
 }
 
+/** Return the optional model catalog, rejecting malformed containers consistently. */
+export function readModelPolicyModels(config: { models?: unknown }): Record<string, ModelPolicyModelEntry> {
+  const models = config.models;
+  if (models === undefined) return {};
+  if (models === null || typeof models !== 'object' || Array.isArray(models)) {
+    throw new Error('Model policy config field "models" must be an object.');
+  }
+  return models as Record<string, ModelPolicyModelEntry>;
+}
+
 /** Resolve a backend key from either its configured key or exact model id. */
 /**
  * Resolve a bare provider model ID to exactly one backend key. Multiple
@@ -839,7 +849,9 @@ export function resolveModelByKey(options: {
   bindStagesToSelectedModel?: boolean;
 }): ResolvedModelPolicy {
   if (options.key.startsWith('connection/')) {
-    const connection = resolveConnectionModelPolicy(options.key, { models: loadModelPolicyConfig(options.babelRoot).config.models ?? {} });
+    const connection = resolveConnectionModelPolicy(options.key, {
+      models: readModelPolicyModels(loadModelPolicyConfig(options.babelRoot).config),
+    });
     if (!connection) throw new Error('Selected connection is unavailable. Use babel-harness setup.');
     return connection;
   }

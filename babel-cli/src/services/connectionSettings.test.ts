@@ -109,7 +109,7 @@ test('saved model choices are remembered per connection and project scope', asyn
   }
 })
 
-test('OpenRouter policy selectors save and load as exact provider model IDs', async () => {
+test('OpenRouter saved alias is preserved while dispatch resolves exact provider model IDs', async () => {
   const { selectModel } = await import('./connectionSettings.js')
   const { resolveConnectionModelPolicy } = await import('../config/connectionModelPolicy.js')
   const { resolveModelByKey } = await import('../modelPolicy.js')
@@ -281,6 +281,45 @@ test('malformed model-policy entry with no string model ID stays unresolved', as
     assert.equal(status.resolvedModel, null)
     assert.match(status.modelPolicy.reason ?? '', /non-empty model_id/)
     assert.throws(() => selectModel('broken', { connection: 'saved' }), /non-empty model_id/)
+  } finally {
+    if (previous.state === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = previous.state
+    if (previous.policy === undefined) delete process.env['BABEL_MODEL_POLICY_PATH']; else process.env['BABEL_MODEL_POLICY_PATH'] = previous.policy
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Work and status reject malformed model catalog containers but preserve an absent optional catalog', async () => {
+  const { connectionStatus } = await import('./connectionSettings.js')
+  const { resolveModelByKey } = await import('../modelPolicy.js')
+  const previous = {
+    state: process.env['BABEL_STATE_DIR'],
+    policy: process.env['BABEL_MODEL_POLICY_PATH'],
+  }
+  const root = mkdtempSync(join(tmpdir(), 'babel-model-catalog-container-'))
+  const state = join(root, 'state')
+  const policyPath = join(root, 'model-policy.json')
+  process.env['BABEL_STATE_DIR'] = state
+  process.env['BABEL_MODEL_POLICY_PATH'] = policyPath
+  updateUserSettings({
+    connections: { saved: { id: 'saved', provider: 'openrouter', model: 'vendor/manual-model' } },
+    defaults: { connection: 'saved', model: 'vendor/manual-model' },
+  })
+  try {
+    writeFileSync(policyPath, JSON.stringify({ version: 2 }), 'utf8')
+    assert.equal(resolveModelByKey({ key: 'connection/saved/vendor/manual-model' }).providerModelId, 'vendor/manual-model')
+    assert.equal(connectionStatus().modelPolicy.state, 'resolved')
+
+    for (const malformed of [null, [], 'not-an-object']) {
+      writeFileSync(policyPath, JSON.stringify({ version: 2, models: malformed }), 'utf8')
+      assert.throws(
+        () => resolveModelByKey({ key: 'connection/saved/vendor/manual-model' }),
+        /model policy config field "models" must be an object/i,
+      )
+      const status = connectionStatus()
+      assert.equal(status.modelPolicy.state, 'unavailable')
+      assert.equal(status.reason, 'model_policy_unavailable')
+      assert.equal(status.resolvedModel, null)
+    }
   } finally {
     if (previous.state === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = previous.state
     if (previous.policy === undefined) delete process.env['BABEL_MODEL_POLICY_PATH']; else process.env['BABEL_MODEL_POLICY_PATH'] = previous.policy
