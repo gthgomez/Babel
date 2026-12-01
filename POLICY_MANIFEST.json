@@ -3,7 +3,7 @@
   "algorithm": "sha256",
   "purpose": "drift_detection_not_authorization",
   "normalization": "utf8_crlf_to_lf",
-  "policy_bundle_id": "6ef49ca6f9a81c43e7670caac34486d24ec0844c0a8796a42ffb5cb368e8f59b",
+  "policy_bundle_id": "7a6c0998f841f0a9ccde59fff68f3f594fee1d31d2c148b5d449d1350085f9c5",
   "files": {
     ".github/workflows/public-pr-metadata.yml": "67e630d700055533ee77157ed05fc347161c7c041e35151f2652ffd9b9973023",
     ".github/workflows/publish-npm.yml": "54036b704d59e513cbbb981efa00e82121e40871d6dfe789c8636bd0159f8c9e",
@@ -147,14 +147,15 @@
     "docs/architecture/MERGE_CONTROL_PLANE_V1.md": "7f7b0261bc2b8ace3541e34129e42d29057cd4400c144ebcf3373766b72fce91",
     "docs/guides/AGENT_GIT_OPERATIONS.md": "54b88fae313a618655ad664da2bc9b057e9c7022c461e75becdecfc9b7eac2ce",
     "scripts/agent-git-common.psm1": "6dff256a6f7ef3bdd25ef75c9e9f4096f89ce8eecaf12a73e3eac858c80bbc22",
+    "scripts/agent-main-ruleset.psm1": "e17875d404cb75c7bab764027c70643ccb5bfa04d968558b62ebfe8e06942fc0",
     "scripts/agent-pr-gate-common.psm1": "9db58d817fa2589098737719c8411485fa462d8bf10a5c55c342f9a48b974e9d",
     "scripts/agent-pr-gate-evidence.psm1": "962181ac9136e428025554ceb53e35eababc9b3ee74963f3979ca2ec2f5cd4fd",
-    "scripts/agent-pr-gate.ps1": "b9df3da200da078ce0e7318bf2eae30af69b323fb6a4067f98d2dfce7641fd79",
-    "scripts/agent-pr-merge.ps1": "77763439b12c878333c86f555345621ee091e61bd85a3bd62e7a67f29fc06048",
+    "scripts/agent-pr-gate.ps1": "6e783fdcae137cf21bb83b58af30437e3e51dbc75fd26748bae1bd473f8ba48d",
+    "scripts/agent-pr-merge.ps1": "8cd2b77841fb9e409bd11bedf98e974963e5079d72c5a9d91cbbef3adca1fadf",
     "scripts/agent-review-evidence.ps1": "de3ba52ffb6d1307d40f41727c8ed86c40d10dbd4bcb7b6441ff244c18210e8b",
     "scripts/materialize-independent-review-receipt.ps1": "0f7def159b62359ccc44d4392635b56c854d3c57fea60d440b21fe9e5277dcb6",
     "scripts/merge-audit-eligibility.psm1": "66739fe26a14f4ad03b64e60197f466fc9f8f296db52f2aa0223512068ee081e",
-    "scripts/trusted-merge-gate.ps1": "14cb60632b3e77bcd7e2f152a17b16784252a29ad20f2f8fc5ee5102e8c4dd85",
+    "scripts/trusted-merge-gate.ps1": "eb90549ba810e87baaa7d188c47b4d8173d28e010565fc8277576f31d12a3ca3",
     "scripts/verify-independent-review.mjs": "388e4a011c33b3f1d9cdbb7645f4b6420d783e583f81db5d96468f338e631c37",
     "scripts/verify-trust-root-upgrade.mjs": "6cabd63955de69874c66a689662760284c96d3769a861737a960990b6ad4ca8c",
     "tools/agent-host-review.ps1": "67cac9f89a3d05983679a3f4f63e2ba35cf99352250dd5bfa03a84217092a3a4",
@@ -163,7 +164,7 @@
     "tools/ci-merge-lane.mjs": "824108dc7921b47f5fd71aff831f62a94134e632b644fbd419d3cc7d4b201b88",
     "tools/ci-workflow-coverage.mjs": "6ed1af23243207ffc70f9ac4cac2299e67764841bb98a32222b8821f56ac7ae5",
     "tools/host-review-worker.mts": "751b80e69888ec098ff2e190bf487f1962bbb104ea87d7494b68e654009b336a",
-    "tools/policy-integrity-manifest.mjs": "41f554bc32f7cdf754055dfdfd5e26bfaa5c14932600eb8a233085bfa400cc7d",
+    "tools/policy-integrity-manifest.mjs": "d2513295309f9a2193dff102e07cc438bc2c16ec9b2efeaaa9a62491b32585e0",
     "tools/resolve-release-tag.mjs": "6d43e1ef832bd1cf7308672151e873c1dee474ecf3b28801ca50dd959aa9d288"
   }
 }

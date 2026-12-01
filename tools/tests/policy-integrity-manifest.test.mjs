@@ -91,6 +91,9 @@ test('merge-audit registration hash matches verifier CRLF normalization', () => 
     }
   }
 });
+test('trusted main-ruleset resolver is registered for manifest integrity', () => {
+  assert.ok(coveredPaths.includes('scripts/agent-main-ruleset.psm1'));
+});
 const paths = [
   ".github/workflows/public-pr-metadata.yml",
   ".github/workflows/publish-npm.yml",
@@ -234,6 +237,7 @@ const paths = [
   "docs/architecture/MERGE_CONTROL_PLANE_V1.md",
   "docs/guides/AGENT_GIT_OPERATIONS.md",
   "scripts/agent-git-common.psm1",
+  "scripts/agent-main-ruleset.psm1",
   "scripts/agent-pr-gate-common.psm1",
   "scripts/agent-pr-gate-evidence.psm1",
   "scripts/agent-pr-gate.ps1",
