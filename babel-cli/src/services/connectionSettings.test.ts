@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { updateUserSettings } from '../config/userSettings.js'
@@ -122,8 +122,8 @@ test('OpenRouter policy selectors save and load as exact provider model IDs', as
     updateUserSettings({ connections: { openrouter: { id: 'openrouter', provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1017' } }, defaults: { connection: 'openrouter' } })
 
     const selected = selectModel('deepseek-v4.1-flash-openrouter', { connection: 'openrouter' }, { save: 'user' })
-    assert.equal(selected.model, 'deepseek/deepseek-v4.1-flash-1017')
-    assert.equal(readUserSettings().defaults?.model, 'deepseek/deepseek-v4.1-flash-1017')
+    assert.equal(selected.model, 'deepseek-v4.1-flash-openrouter')
+    assert.equal(readUserSettings().defaults?.model, 'deepseek-v4.1-flash-openrouter')
 
     // Also repair an existing profile that already persisted the internal key.
     updateUserSettings({ defaults: { connection: 'openrouter', model: 'deepseek-v4.1-flash-openrouter' } })
@@ -138,6 +138,153 @@ test('OpenRouter policy selectors save and load as exact provider model IDs', as
   } finally {
     if (previous === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = previous
     rmSync(state, { recursive: true, force: true })
+  }
+})
+
+test('manual exact-ID selection and status remain available while model policy is missing or corrupt', async () => {
+  const { selectModel, connectionStatus } = await import('./connectionSettings.js')
+  const { getSetupStatus, runProviderSetup } = await import('./providerSetup.js')
+  const { resolveModelByKey } = await import('../modelPolicy.js')
+  const previous = {
+    state: process.env['BABEL_STATE_DIR'],
+    policy: process.env['BABEL_MODEL_POLICY_PATH'],
+  }
+  const root = mkdtempSync(join(tmpdir(), 'babel-unavailable-model-policy-'))
+  const state = join(root, 'state')
+  const missing = join(root, 'missing-model-policy.json')
+  const corrupt = join(root, 'corrupt-model-policy.json')
+  process.env['BABEL_STATE_DIR'] = state
+  process.env['BABEL_MODEL_POLICY_PATH'] = missing
+  updateUserSettings({
+    connections: { saved: { id: 'saved', provider: 'openrouter', model: 'vendor/manual-model' } },
+    defaults: { connection: 'saved', model: 'vendor/manual-model' },
+  })
+  try {
+    for (const policyPath of [missing, corrupt]) {
+      process.env['BABEL_MODEL_POLICY_PATH'] = policyPath
+      if (policyPath === corrupt) writeFileSync(corrupt, '{ malformed', 'utf8')
+
+      const status = connectionStatus()
+      assert.equal(status.state, 'action_required')
+      assert.equal(status.reason, 'model_policy_unavailable')
+      assert.equal(status.requestedModel, 'vendor/manual-model')
+      assert.equal(status.resolvedModel, null)
+      assert.equal(status.modelPolicy.state, 'unavailable')
+      assert.match(status.modelPolicy.reason ?? '', /model policy config/i)
+
+      const selected = selectModel('vendor/manual-model', { connection: 'saved' })
+      assert.equal(selected.model, 'vendor/manual-model')
+      assert.throws(() => resolveModelByKey({ key: 'connection/saved/vendor/manual-model' }), /model policy config/i)
+    }
+
+    process.env['BABEL_MODEL_POLICY_PATH'] = missing
+    assert.doesNotThrow(() => getSetupStatus())
+    const setup = await runProviderSetup({
+      interactive: true,
+      question: async () => '0',
+      write: () => {},
+    })
+    assert.equal(setup.cancelled, true)
+    assert.equal(setup.state, 'action_required')
+  } finally {
+    if (previous.state === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = previous.state
+    if (previous.policy === undefined) delete process.env['BABEL_MODEL_POLICY_PATH']; else process.env['BABEL_MODEL_POLICY_PATH'] = previous.policy
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('enterprise policy applies to alias and canonical identity before connection selection or resolution', async () => {
+  const { selectModel, connectionStatus } = await import('./connectionSettings.js')
+  const { resolveModelByKey } = await import('../modelPolicy.js')
+  const previous = {
+    state: process.env['BABEL_STATE_DIR'],
+    policy: process.env['BABEL_MODEL_POLICY_PATH'],
+    enterprise: process.env['BABEL_ENTERPRISE_POLICY_PATH'],
+    enterpriseUser: process.env['BABEL_ENTERPRISE_POLICY_USER_PATH'],
+    enterpriseAdmin: process.env['BABEL_ENTERPRISE_POLICY_ADMIN_PATH'],
+    optIn: process.env['BABEL_ENTERPRISE_MODEL_OPT_IN'],
+  }
+  const root = mkdtempSync(join(tmpdir(), 'babel-connection-enterprise-model-'))
+  const policyPath = join(root, 'model-policy.json')
+  const enterprisePath = join(root, 'enterprise-policy.json')
+  const state = join(root, 'state')
+  const alias = 'flash-alias'
+  const canonical = 'vendor/flash-1'
+  const modelPolicy = {
+    version: 2,
+    default_tier: 'standard',
+    models: {
+      [alias]: { provider: 'openrouter', model_id: canonical, tier: 'standard' },
+      [canonical]: { provider: 'openrouter', model_id: canonical, tier: 'standard' },
+    },
+  }
+  writeFileSync(policyPath, JSON.stringify(modelPolicy), 'utf8')
+  process.env['BABEL_STATE_DIR'] = state
+  process.env['BABEL_MODEL_POLICY_PATH'] = policyPath
+  process.env['BABEL_ENTERPRISE_POLICY_PATH'] = enterprisePath
+  process.env['BABEL_ENTERPRISE_POLICY_USER_PATH'] = join(root, 'missing-user-policy.json')
+  delete process.env['BABEL_ENTERPRISE_POLICY_ADMIN_PATH']
+  delete process.env['BABEL_ENTERPRISE_MODEL_OPT_IN']
+  updateUserSettings({
+    connections: { saved: { id: 'saved', provider: 'openrouter', model: canonical } },
+    defaults: { connection: 'saved', model: canonical },
+  })
+  let providerCalls = 0
+  const oldFetch = globalThis.fetch
+  globalThis.fetch = async () => { providerCalls++; throw new Error('unexpected provider call') }
+  try {
+    writeFileSync(enterprisePath, JSON.stringify({ schema_version: 1, model_policy: { disallowed_backends: [alias] } }), 'utf8')
+    assert.throws(() => selectModel(alias, { connection: 'saved' }), /ENTERPRISE_POLICY.*disallowed/)
+    assert.throws(() => resolveModelByKey({ key: `connection/saved/${alias}` }), /ENTERPRISE_POLICY.*disallowed/)
+    const aliasBlocked = connectionStatus({ connection: 'saved', model: alias })
+    assert.equal(aliasBlocked.resolvedModel, canonical)
+    assert.equal(aliasBlocked.modelPolicy.state, 'blocked')
+
+    writeFileSync(enterprisePath, JSON.stringify({ schema_version: 1, model_policy: { disallowed_backends: [canonical] } }), 'utf8')
+    assert.throws(() => selectModel(alias, { connection: 'saved' }), /ENTERPRISE_POLICY.*disallowed/)
+    assert.throws(() => resolveModelByKey({ key: `connection/saved/${alias}` }), /ENTERPRISE_POLICY.*disallowed/)
+
+    writeFileSync(enterprisePath, JSON.stringify({ schema_version: 1, model_policy: { require_explicit_opt_in: [alias] } }), 'utf8')
+    assert.throws(() => selectModel(alias, { connection: 'saved' }), /requires enterprise explicit opt-in/)
+    process.env['BABEL_ENTERPRISE_MODEL_OPT_IN'] = canonical
+    assert.equal(selectModel(alias, { connection: 'saved' }).model, alias)
+    assert.equal(resolveModelByKey({ key: `connection/saved/${alias}` }).providerModelId, canonical)
+    assert.equal(providerCalls, 0)
+  } finally {
+    globalThis.fetch = oldFetch
+    if (previous.state === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = previous.state
+    if (previous.policy === undefined) delete process.env['BABEL_MODEL_POLICY_PATH']; else process.env['BABEL_MODEL_POLICY_PATH'] = previous.policy
+    if (previous.enterprise === undefined) delete process.env['BABEL_ENTERPRISE_POLICY_PATH']; else process.env['BABEL_ENTERPRISE_POLICY_PATH'] = previous.enterprise
+    if (previous.enterpriseUser === undefined) delete process.env['BABEL_ENTERPRISE_POLICY_USER_PATH']; else process.env['BABEL_ENTERPRISE_POLICY_USER_PATH'] = previous.enterpriseUser
+    if (previous.enterpriseAdmin === undefined) delete process.env['BABEL_ENTERPRISE_POLICY_ADMIN_PATH']; else process.env['BABEL_ENTERPRISE_POLICY_ADMIN_PATH'] = previous.enterpriseAdmin
+    if (previous.optIn === undefined) delete process.env['BABEL_ENTERPRISE_MODEL_OPT_IN']; else process.env['BABEL_ENTERPRISE_MODEL_OPT_IN'] = previous.optIn
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('malformed model-policy entry with no string model ID stays unresolved', async () => {
+  const { connectionStatus, selectModel } = await import('./connectionSettings.js')
+  const previous = { state: process.env['BABEL_STATE_DIR'], policy: process.env['BABEL_MODEL_POLICY_PATH'] }
+  const root = mkdtempSync(join(tmpdir(), 'babel-malformed-model-entry-'))
+  const state = join(root, 'state')
+  const policyPath = join(root, 'model-policy.json')
+  writeFileSync(policyPath, JSON.stringify({ models: { broken: { provider: 'openrouter' } } }), 'utf8')
+  process.env['BABEL_STATE_DIR'] = state
+  process.env['BABEL_MODEL_POLICY_PATH'] = policyPath
+  updateUserSettings({
+    connections: { saved: { id: 'saved', provider: 'openrouter', model: 'broken' } },
+    defaults: { connection: 'saved', model: 'broken' },
+  })
+  try {
+    const status = connectionStatus()
+    assert.equal(status.modelPolicy.state, 'unavailable')
+    assert.equal(status.resolvedModel, null)
+    assert.match(status.modelPolicy.reason ?? '', /non-empty model_id/)
+    assert.throws(() => selectModel('broken', { connection: 'saved' }), /non-empty model_id/)
+  } finally {
+    if (previous.state === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = previous.state
+    if (previous.policy === undefined) delete process.env['BABEL_MODEL_POLICY_PATH']; else process.env['BABEL_MODEL_POLICY_PATH'] = previous.policy
+    rmSync(root, { recursive: true, force: true })
   }
 })
 
