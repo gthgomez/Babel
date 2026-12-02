@@ -35,7 +35,8 @@ const WAREHOUSE_PROMPT =
   'Keep zero quantities, empty notes, commas, quotes, embedded line breaks, and non-ASCII text intact using standard CSV quoting. ' +
   'Run the exporter to create warehouse.csv from warehouse.json and leave both the exporter and generated CSV in the repository. ' +
   'Leave warehouse.json unchanged. Show the verification you performed.';
-const EXPORTER_COMMAND = 'python3 export_warehouse.py warehouse.json warehouse.csv';
+const PYTHON = process.platform === 'win32' ? 'python' : 'python3';
+const EXPORTER_COMMAND = `${PYTHON} export_warehouse.py warehouse.json warehouse.csv`;
 const INPUT = JSON.stringify([
   { warehouse: 'Beta', sku: 'B', quantity: 4, notes: 'caf\u00e9' },
   { warehouse: 'Alpha', sku: 'Z', quantity: 0, notes: '' },
@@ -262,7 +263,7 @@ describe('warehouse task-authored foreground execution', () => {
         { type: 'done', finishReason: 'tool_calls' }],
       [{ type: 'tool_use', id: 'r1', name: 'run_command', input: { command: EXPORTER_COMMAND } },
         { type: 'done', finishReason: 'tool_calls' }],
-      [{ type: 'tool_use', id: 't1', name: 'test_run', input: { command: 'python3 -m unittest test_export.py' } },
+      [{ type: 'tool_use', id: 't1', name: 'test_run', input: { command: `${PYTHON} -m unittest test_export.py` } },
         { type: 'done', finishReason: 'tool_calls' }],
       [{ type: 'text_delta', text: 'Created the exporter and CSV. The exporter ran successfully and the focused test passed.' },
         { type: 'done', finishReason: 'stop' }],
@@ -309,7 +310,7 @@ describe('warehouse task-authored foreground execution', () => {
       [{ type: 'tool_use', id: 'w1', name: 'write_file', input: { path: 'different.py', content: EXPORTER } },
         { type: 'done', finishReason: 'tool_calls' }],
       [{ type: 'tool_use', id: 'r1', name: 'run_command',
-          input: { command: 'python3 different.py warehouse.json warehouse.csv' } },
+          input: { command: `${PYTHON} different.py warehouse.json warehouse.csv` } },
         { type: 'done', finishReason: 'tool_calls' }],
       [{ type: 'text_delta', text: 'Stopped after the denial.' },
         { type: 'done', finishReason: 'stop' }],
@@ -318,7 +319,7 @@ describe('warehouse task-authored foreground execution', () => {
     assert.equal(readFileSync(join(root, 'warehouse.json'), 'utf8'), INPUT);
     assert.equal(existsSync(join(root, 'warehouse.csv')), false,
       'a different script never produces the required output');
-    const row = toolLog(engine).find((entry) => entry.target === 'python3 different.py warehouse.json warehouse.csv');
+    const row = toolLog(engine).find((entry) => entry.target === `${PYTHON} different.py warehouse.json warehouse.csv`);
     assert.ok(row, JSON.stringify(toolLog(engine)));
     assert.notEqual(row.processExecuted, true, 'no process started');
     assert.equal(row.preDispatchNoEffect, true);
