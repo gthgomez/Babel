@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { runBabelPipeline } from "../pipeline.js";
 import { type ValidMode } from "../cli/constants.js";
 import { parsePositiveIntOption } from './coreCommandSupport.js';
+import { normalizeReasoningEffort } from '../runners/reasoningEffort.js';
 
 
 
@@ -112,8 +113,9 @@ export function registerCoreExecutionCommands(program: Command): void {
     .option("--budget <tokens>", "Compiled instruction-stack token ceiling (not cumulative model usage)")
     .option(
       "--reasoning-effort <level>",
-      "Model reasoning effort: low | medium | high",
+      "Model reasoning effort: default | low | medium | high | xhigh | max | none",
     )
+    .option("--effort <level>", "Alias for --reasoning-effort")
     .option("--json", "Emit structured JSON only")
     .action(
       async (
@@ -124,6 +126,7 @@ export function registerCoreExecutionCommands(program: Command): void {
           background?: boolean;
           budget?: string;
           reasoningEffort?: string;
+          effort?: string;
           json?: boolean;
         },
       ) => {
@@ -184,11 +187,16 @@ export function registerCoreExecutionCommands(program: Command): void {
           if (options.budget)
             process.env["BABEL_TOKEN_BUDGET"] = options.budget;
 
-          if (options.reasoningEffort !== undefined) {
-            const effort = options.reasoningEffort.toLowerCase();
-            if (effort === "low" || effort === "medium" || effort === "high") {
-              process.env["BABEL_REASONING_EFFORT"] = effort;
+          const requestedEffort = options.effort ?? options.reasoningEffort;
+          if (requestedEffort !== undefined) {
+            const effort = normalizeReasoningEffort(requestedEffort);
+            if (effort === null) {
+              throw new Error(
+                `Invalid reasoning effort "${requestedEffort}". Use default, low, medium, high, xhigh, max, or none.`,
+              );
             }
+            if (effort === "default") delete process.env["BABEL_REASONING_EFFORT"];
+            else process.env["BABEL_REASONING_EFFORT"] = effort;
           }
 
           const result = await runBabelPipeline(task, {

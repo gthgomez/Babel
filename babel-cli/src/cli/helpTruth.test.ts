@@ -24,6 +24,7 @@ test('work help describes the work verb instead of the advanced run lane', () =>
   assert.match(text, /^Usage: babel work \[options\] <task>/);
   assert.doesNotMatch(text, /Usage: babel run/);
   assert.match(text, /--review <depth>/);
+  assert.match(text, /--effort <level>/);
 });
 
 test('the published manifest exposes every documented executable name', () => {

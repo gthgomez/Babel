@@ -30,6 +30,21 @@ describe('rewriteArgv', () => {
     const args=['node','babel','run','--mode','chat','--execution-scope','conversation','--resume-chat','session-123','--','Hello again'];
     assert.deepEqual(rewriteArgv(args),args);
   });
+  it('keeps effort flag values out of the task text', () => {
+    assert.deepEqual(
+      rewriteArgv(['node', 'babel', 'work', '--effort', 'high', 'explain the build']),
+      ['node', 'babel', 'run', '--mode', 'chat', '--effort', 'high', 'explain the build'],
+    );
+    assert.deepEqual(
+      rewriteArgv(['node', 'babel', 'work', '--reasoning-effort', 'xhigh', 'fix the test']),
+      ['node', 'babel', 'run', '--mode', 'chat', '--reasoning-effort', 'xhigh', 'fix the test'],
+    );
+    assert.deepEqual(
+      rewriteArgv(['node', 'babel', '--effort', 'high', 'fix the test']),
+      ['node', 'babel', 'run', '--effort', 'high', 'fix the test'],
+    );
+  });
+
   it('preserves execution profile values for run commands', () => {
     assert.deepEqual(
       rewriteArgv([

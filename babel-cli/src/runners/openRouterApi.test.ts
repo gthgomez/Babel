@@ -301,3 +301,70 @@ test('OpenRouter exact DeepSeek route rejects observed model substitution', asyn
     /refusing model substitution/,
   )
 })
+
+test('OpenRouter sends a capability-resolved effort and records requested/sent distinctly', async () => {
+  let observedBody: Record<string, unknown> = {}
+  globalThis.fetch = (async (_input, init) => {
+    observedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    return new Response(JSON.stringify({
+      model: 'deepseek/deepseek-v4.1-flash',
+      choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    }), { status: 200 })
+  }) as typeof fetch
+
+  const runner = new OpenRouterApiRunner(
+    'deepseek/deepseek-v4.1-flash',
+    {},
+    { env: { OPENROUTER_API_KEY: 'synthetic-router-key' }, reasoningEffort: 'medium' },
+  )
+  await runner.execute('respond', z.object({ ok: z.literal(true) }))
+  assert.equal(observedBody.reasoning_effort, 'high', 'medium must translate to the advertised high tier')
+  const metadata = runner.getLastInvocationMetadata()
+  assert.equal(metadata?.requested_reasoning_effort, 'medium')
+  assert.equal(metadata?.normalized_reasoning_effort, 'high')
+  assert.equal(metadata?.sent_reasoning_effort, 'high')
+  assert.equal(metadata?.observed_reasoning_effort, null)
+})
+
+test('OpenRouter omits effort when capability metadata is unknown', async () => {
+  let observedBody: Record<string, unknown> = {}
+  globalThis.fetch = (async (_input, init) => {
+    observedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    return new Response(JSON.stringify({
+      model: 'unknown/route',
+      choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }],
+    }), { status: 200 })
+  }) as typeof fetch
+
+  const runner = new OpenRouterApiRunner(
+    'unknown/route',
+    {},
+    { env: { OPENROUTER_API_KEY: 'synthetic-router-key' }, reasoningEffort: 'high' },
+  )
+  await runner.execute('respond', z.object({ ok: z.literal(true) }))
+  assert.equal('reasoning_effort' in observedBody, false)
+  const metadata = runner.getLastInvocationMetadata()
+  assert.equal(metadata?.requested_reasoning_effort, 'high')
+  assert.equal(metadata?.sent_reasoning_effort, null)
+})
+
+test('OpenRouter omits effort for the provider default', async () => {
+  let observedBody: Record<string, unknown> = {}
+  globalThis.fetch = (async (_input, init) => {
+    observedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    return new Response(JSON.stringify({
+      model: 'deepseek/deepseek-v4.1-flash',
+      choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }],
+    }), { status: 200 })
+  }) as typeof fetch
+
+  const runner = new OpenRouterApiRunner(
+    'deepseek/deepseek-v4.1-flash',
+    {},
+    { env: { OPENROUTER_API_KEY: 'synthetic-router-key' }, reasoningEffort: 'default' },
+  )
+  await runner.execute('respond', z.object({ ok: z.literal(true) }))
+  assert.equal('reasoning_effort' in observedBody, false)
+  assert.equal(runner.getLastInvocationMetadata()?.sent_reasoning_effort, null)
+})

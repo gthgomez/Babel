@@ -21,6 +21,7 @@ export interface SessionState {
   router: 'v9';
   compactMode?: 'on' | 'off';
   thinkingCollapsed?: boolean;
+  reasoningEffort?: string;
   lastRunUserStatus?: 'ready' | 'complete' | 'not_verified' | 'blocked' | 'failed' | 'cancelled' | 'budget_exhausted';
   lastRunTargetRoot?: string | null;
   projectRoot?: string;
