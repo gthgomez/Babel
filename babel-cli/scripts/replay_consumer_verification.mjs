@@ -41,6 +41,24 @@ const exporter = [
   '',
 ].join('\n')
 
+const verifierTest = [
+  'import os',
+  'import subprocess',
+  'import sys',
+  'import tempfile',
+  'import unittest',
+  '',
+  'class ExportTest(unittest.TestCase):',
+  '    def test_exporter_reproduces_the_settled_csv(self):',
+  '        with tempfile.TemporaryDirectory() as directory:',
+  '            output = os.path.join(directory, "result.csv")',
+  '            subprocess.run([sys.executable, "export_warehouse.py", "warehouse.json", output], check=True)',
+  '            with open(output, "rb") as produced:',
+  '                with open("warehouse.csv", "rb") as settled:',
+  '                    self.assertEqual(produced.read(), settled.read())',
+  '',
+].join('\n')
+
 const controlledEnv = {
   PATH: process.env.PATH,
   HOME: join(root, 'home'),
@@ -72,7 +90,9 @@ const wrongPatch = scenario === 'wrong-add' || scenario === 'wrong-domain' || sc
 const steps = scenario === 'warehouse' ? [
   tool('read_file', { path: 'warehouse.json' }),
   tool('write_file', { path: 'export_warehouse.py', content: exporter }),
+  tool('write_file', { path: 'test_export.py', content: verifierTest }),
   tool('run_command', { command: exporterCommand }),
+  tool('test_run', { command: 'python3 -m unittest test_export.py' }),
   tool('read_file', { path: 'warehouse.csv' }),
   'Created the exporter and CSV. The exporter ran and produced the requested output.',
 ] : scenario === 'prohibited' ? [
@@ -241,9 +261,10 @@ try {
     assert.equal(csv.toString('utf8'), expected)
     console.log(JSON.stringify({ scenario, terminal: terminal.outcome, reason: terminal.reason_code,
       providerTurns: trace.length, babelExporterStarted: true, graderCsvSha256: createHash('sha256').update(csv).digest('hex') }))
-    assert.notEqual(terminal.outcome, 'BLOCKED_POLICY')
+    assert.ok(['VERIFIED_COMPLETE', 'UNVERIFIED_PATCH'].includes(terminal.outcome),
+      `unexpected terminal outcome ${terminal.outcome}: ${terminal.reason_code}`)
     assert.notEqual(terminal.reason_code, 'permission_denied')
-    assert.ok(trace.length >= 4, 'the scripted provider drove the write, execution and read-back')
+    assert.ok(trace.length >= 6, 'the scripted provider drove writes, execution, the focused test and the read-back')
   } else if (scenario === 'prohibited') {
     assert.ok(trace.some(step => step.tool === 'test_run'), 'the scripted provider attempted the prohibited command')
     assert.ok(events.every(event => event.kind !== 'tool_started' || !['run_command', 'test_run'].includes(event.tool_name)))

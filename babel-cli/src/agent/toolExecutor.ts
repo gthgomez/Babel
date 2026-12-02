@@ -816,8 +816,9 @@ export async function executeActionWithPolicy(
     requestedForegroundEffect?: true;
     /**
      * The frozen user request names this exact foreground operation. It is
-     * user-authored authority for the command itself; it never grants other
-     * arbitrary code or any other capability.
+     * only honored together with `requestedForegroundEffect`, which the caller
+     * sets after the frozen task contract and exact argv are verified. This
+     * seam cannot mint authority on its own.
      */
     taskAuthoredForegroundExecution?: { argv: readonly string[] };
     foregroundOutput?: ForegroundOutputCapture;
@@ -904,7 +905,9 @@ export async function executeActionWithPolicy(
     ...(deps.hostFallbackAllowed !== undefined
       ? { hostFallbackAllowed: deps.hostFallbackAllowed }
       : {}),
-    ...(deps.taskAuthoredForegroundExecution !== undefined
+    // A task-authored argv is only meaningful as part of the exact frozen
+    // foreground effect; a caller that sets this alone cannot mint authority.
+    ...(deps.requestedForegroundEffect === true && deps.taskAuthoredForegroundExecution !== undefined
       ? { taskAuthoredForegroundExecution: deps.taskAuthoredForegroundExecution }
       : {}),
   };

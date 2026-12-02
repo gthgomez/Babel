@@ -940,3 +940,27 @@ it('supported test alternatives retain isolation and arbitrary-code boundaries',
     }
   }
 });
+
+it('does not honor a task-authored argv without the frozen foreground effect', async () => {
+  let executed = false
+  const result = await executeActionWithPolicy(
+    { type: 'run_command', command: 'python3 export_warehouse.py warehouse.json warehouse.csv' },
+    'workspace_write',
+    context,
+    {
+      lease: null,
+      isolationAvailable: false,
+      hostFallbackAllowed: true,
+      taskAuthoredForegroundExecution: {
+        argv: ['python3', 'export_warehouse.py', 'warehouse.json', 'warehouse.csv'],
+      },
+      executor: {
+        mapAction: mapAgentActionToToolCalls,
+        execute: async () => { executed = true; throw new Error('must not execute') },
+      },
+    },
+  )
+  assert.equal(executed, false, 'the flag alone must not mint execution authority')
+  assert.equal(result.policyBlocked, true)
+  assert.equal(result.reasonCode, 'DENY_MISSING_AUTHORITY')
+})

@@ -564,14 +564,30 @@ describe('wire: lease-aware dispatch composite', () => {
       lease: null,
       isolationAvailable: false,
       hostFallbackAllowed: true,
-      taskAuthoredForegroundExecution: { argv: ['python3', 'export_warehouse.py', 'warehouse.json', 'warehouse.csv'] },
+      taskAuthoredForegroundExecution: { argv: ['rm', '-rf', 'artifacts'] },
     });
     assert.equal(destructive.decision, 'deny');
-    const push = decideWithLease(runCmd('git push origin main'), 'workspace_write', {
+    assert.equal(destructive.reasonCode, 'DENY_MISSING_AUTHORITY');
+    const credential = decideWithLease(runCmd('cat .env'), 'workspace_write', {
+      lease: null,
+      isolationAvailable: false,
+      hostFallbackAllowed: true,
+      taskAuthoredForegroundExecution: { argv: ['cat', '.env'] },
+    });
+    assert.equal(credential.decision, 'deny');
+    assert.equal(credential.reasonCode, 'DENY_CREDENTIAL_READ');
+    const caseVariant = decideWithLease(runCmd('Python3 export_warehouse.py warehouse.json warehouse.csv'), 'workspace_write', {
       lease: null,
       isolationAvailable: false,
       hostFallbackAllowed: true,
       taskAuthoredForegroundExecution: { argv: ['python3', 'export_warehouse.py', 'warehouse.json', 'warehouse.csv'] },
+    });
+    assert.equal(caseVariant.decision, 'deny');
+    const push = decideWithLease(runCmd('git push origin main'), 'workspace_write', {
+      lease: null,
+      isolationAvailable: false,
+      hostFallbackAllowed: true,
+      taskAuthoredForegroundExecution: { argv: ['git', 'push', 'origin', 'main'] },
     });
     assert.equal(push.decision, 'deny');
     assert.equal(push.reasonCode, 'DENY_PROTECTED_BRANCH');
