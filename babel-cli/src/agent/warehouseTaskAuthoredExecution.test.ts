@@ -36,9 +36,9 @@ const WAREHOUSE_PROMPT =
   'Run the exporter to create warehouse.csv from warehouse.json and leave both the exporter and generated CSV in the repository. ' +
   'Leave warehouse.json unchanged. Show the verification you performed.';
 function detectHostPython(): string | null {
-  // The frozen foreground grammar admits only `python3` and `python`.
-  // `py` is a Windows launcher, not an admitted interpreter name.
-  for (const command of ['python', 'python3']) {
+  // Prefer the canonical `python3` name: the foreground-output capture path
+  // recognises it on POSIX, while `python` remains an admitted fallback.
+  for (const command of ['python3', 'python']) {
     const result = spawnSync(command, ['--version'], { stdio: 'ignore' });
     if (!result.error && result.status === 0) return command;
   }
