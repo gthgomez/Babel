@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { z } from 'zod'
+import type { ResolvedExecutionEnvelope } from '../intelligence/types.js'
 import { OpenRouterApiRunner } from './openRouterApi.js'
 
 const originalFetch = globalThis.fetch
@@ -328,14 +329,11 @@ test('OpenRouter sends a capability-resolved effort and records requested/sent d
 })
 
 test('OpenRouter fails closed when an explicit effort has no capability evidence', async () => {
-  let observedBody: Record<string, unknown> = {}
-  globalThis.fetch = (async (_input, init) => {
-    observedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-    return new Response(JSON.stringify({
-      model: 'unknown/route',
-      choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }],
-    }), { status: 200 })
-  }) as typeof fetch
+  let fetchCalls = 0
+  globalThis.fetch = async () => {
+    fetchCalls += 1
+    throw new Error('Unsupported effort reached fetch')
+  }
 
   const runner = new OpenRouterApiRunner(
     'unknown/route',
@@ -346,7 +344,7 @@ test('OpenRouter fails closed when an explicit effort has no capability evidence
     () => runner.execute('respond', z.object({ ok: z.literal(true) })),
     /no verified reasoning-effort capability metadata/,
   )
-  assert.equal('reasoning_effort' in observedBody, false)
+  assert.equal(fetchCalls, 0)
 })
 
 test('OpenRouter omits effort for the provider default', async () => {
@@ -368,3 +366,90 @@ test('OpenRouter omits effort for the provider default', async () => {
   assert.equal('reasoning_effort' in observedBody, false)
   assert.equal(runner.getLastInvocationMetadata()?.sent_reasoning_effort, null)
 })
+
+function openRouterEnvelope(model: string, sendEffort: boolean): ResolvedExecutionEnvelope {
+  return {
+    schemaVersion: 1,
+    mode: 'production_resilient',
+    labModelHash: 'fixture-lab',
+    providerProfileHash: 'fixture-provider',
+    configurationHash: 'c'.repeat(64),
+    model: {
+      requested: model, resolved: model, userRequestedModelId: model,
+      catalogModelId: model, wireModelId: model, canonicalRevisionSlug: model,
+      aliasUsed: false, aliasId: null, aliasTarget: null,
+    },
+    provider: { gateway: 'openrouter' },
+    protocol: 'chat_completions',
+    context: {},
+    output: { requested: 100, effective: 100, source: 'fixture', resolution: 'pass' },
+    reasoning: {
+      requestedEffort: 'medium',
+      effectiveEffort: 'high',
+      ...(sendEffort ? { wireParameter: 'reasoning_effort' } : {}),
+      resolution: 'translated',
+      semanticEffectVerified: null,
+    },
+    sampling: {},
+    tools: { requested: true, effective: true, choice: 'auto', parallel: false, resolution: 'pass' },
+    structuredOutput: { mode: 'none', strict: false, resolution: 'omitted' },
+    routing: {
+      allowFallbacks: false, requireParameters: true, metadataEnabled: true,
+      order: [], allowContextTransformation: false, resolution: 'pass',
+    },
+    affordability: { status: 'unknown' },
+  }
+}
+
+for (const transport of ['buffered', 'native'] as const) {
+  for (const sendEffort of [true, false]) {
+    test(`OpenRouter ${transport} receipt matches the sealed envelope with effort ${sendEffort ? 'present' : 'omitted'}`, async () => {
+      const model = 'deepseek/deepseek-v4.1-flash'
+      const bodies: string[] = []
+      const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+      globalThis.fetch = async (_input, init) => {
+        bodies.push(String(init?.body ?? ''))
+        if (transport === 'native') {
+          const event = { model, choices: [{ delta: { content: 'fixture' }, finish_reason: 'stop' }], usage }
+          return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        }
+        return new Response(JSON.stringify({
+          model, choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }], usage,
+        }))
+      }
+
+      const runner = new OpenRouterApiRunner(model, {}, {
+        env: { OPENROUTER_API_KEY: 'synthetic-router-key', BABEL_REASONING_EFFORT: 'xhigh' },
+        reasoningEffort: 'low',
+        executionEnvelope: openRouterEnvelope(model, sendEffort),
+      })
+      if (transport === 'native') {
+        for await (const _event of runner.executeWithToolsStream([{ role: 'user', content: 'Reply' }], [])) {
+          // Consume the full stream so the invocation receipt is settled.
+        }
+      } else {
+        assert.deepEqual(await runner.execute('Reply', z.object({ ok: z.literal(true) })), { ok: true })
+      }
+
+      assert.equal(bodies.length, 1)
+      const body = JSON.parse(bodies[0]!)
+      assert.equal(body.model, model)
+      assert.equal(body.stream, transport === 'native')
+      assert.equal(body.max_tokens, 100)
+      assert.equal(body.provider.allow_fallbacks, false)
+      assert.equal(body.provider.require_parameters, true)
+      assert.equal(Object.hasOwn(body, 'reasoning_effort'), sendEffort)
+      assert.equal(body.reasoning_effort, sendEffort ? 'high' : undefined)
+
+      const metadata = runner.getLastInvocationMetadata()
+      assert.equal(metadata?.sent_reasoning_effort, body.reasoning_effort ?? null)
+      assert.equal(metadata?.requested_reasoning_effort, 'medium')
+      assert.equal(metadata?.normalized_reasoning_effort, 'high')
+      assert.equal(metadata?.observed_reasoning_effort, null)
+      assert.equal(metadata?.observed_model_id, model)
+      assert.equal(metadata?.total_tokens, 15)
+    })
+  }
+}

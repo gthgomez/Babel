@@ -158,9 +158,10 @@ export function resolveReasoningEffort(
   };
 }
 
-/** Copy the values the provider-neutral receipt schema already understands. */
+/** Record the resolved values and the effort present in the sealed provider body. */
 export function reasoningEffortReceiptFields(
-  resolved: ResolvedReasoningEffort,
+  resolved: { requested: string | null; normalized: string | null },
+  sent: string | null,
 ): {
   requested_reasoning_effort: string | null;
   normalized_reasoning_effort: string | null;
@@ -170,7 +171,7 @@ export function reasoningEffortReceiptFields(
   return {
     requested_reasoning_effort: resolved.requested,
     normalized_reasoning_effort: resolved.normalized,
-    sent_reasoning_effort: resolved.wireValue ?? null,
+    sent_reasoning_effort: sent,
     observed_reasoning_effort: null,
   };
 }

@@ -24,7 +24,6 @@ import {
 import type { ProviderRoutingPolicy, ResolvedExecutionEnvelope } from '../intelligence/types.js';
 import { normalizeOpenRouterExecutionObservation, validateOpenRouterExecutionObservation } from '../intelligence/routing.js';
 import {
-  normalizeReasoningEffort,
   reasoningEffortCapability,
   reasoningEffortReceiptFields,
   resolveReasoningEffort,
@@ -37,7 +36,8 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
   private readonly environment: NodeJS.ProcessEnv;
   private readonly requireExactModelId: boolean;
   private readonly explicitReasoningEffort: string | undefined;
-  private lastReasoningEffort: ResolvedReasoningEffort | null = null;
+  private legacyReasoningEffort: ResolvedReasoningEffort | null = null;
+  private lastReasoningEffortReceipt: ReturnType<typeof reasoningEffortReceiptFields> | null = null;
 
   protected override get apiUrl(): string {
     return `${OPENROUTER_BASE_URL}/chat/completions`;
@@ -72,37 +72,34 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
   }
 
   protected override sealCampaignWireBody(body: Record<string, unknown>, callbacks?: RunnerCallbacks): Record<string, unknown> {
-    if (!callbacks?.campaignMeter) return body
-    if (!isCampaignQualifiedModelRoute('openrouter', this.model)) throw new CampaignRouteUnsupportedError()
-    return applyCampaignOpenRouterWireBody(body, this.model)
+    if (callbacks?.campaignMeter && !isCampaignQualifiedModelRoute('openrouter', this.model)) {
+      throw new CampaignRouteUnsupportedError()
+    }
+    const sealedBody = callbacks?.campaignMeter ? applyCampaignOpenRouterWireBody(body, this.model) : body
+    const reasoning = this.executionEnvelope?.reasoning
+    const resolved = reasoning
+      ? { requested: reasoning.requestedEffort ?? null, normalized: reasoning.effectiveEffort ?? null }
+      : this.legacyReasoningEffort
+    const sent = typeof sealedBody.reasoning_effort === 'string' ? sealedBody.reasoning_effort : null
+    this.lastReasoningEffortReceipt = resolved ? reasoningEffortReceiptFields(resolved, sent) : null
+    this.legacyReasoningEffort = null
+    return sealedBody
   }
 
   protected override getRequestBodyExtras(): Record<string, unknown> {
+    if (this.executionEnvelope) return {};
     const requested = this.explicitReasoningEffort ?? this.environment['BABEL_REASONING_EFFORT'];
-    if (this.executionEnvelope) {
-      const effective = this.executionEnvelope.reasoning.effectiveEffort;
-      const envelopeResolution = this.executionEnvelope.reasoning.resolution;
-      this.lastReasoningEffort = {
-        requested: requested === undefined ? null : normalizeReasoningEffort(requested),
-        normalized: effective ?? null,
-        resolution: envelopeResolution === 'pass' ? 'pass'
-          : envelopeResolution === 'translated' || envelopeResolution === 'clamped' ? 'translated'
-            : envelopeResolution === 'omitted' ? 'omitted' : 'unsupported',
-        ...(effective === undefined ? {} : { wireValue: effective }),
-      };
-      return {};
-    }
-    this.lastReasoningEffort = resolveReasoningEffort(
+    const effort = resolveReasoningEffort(
       requested,
       reasoningEffortCapability('openrouter', this.model),
     );
-    if (this.lastReasoningEffort.resolution === 'unknown' ||
-        this.lastReasoningEffort.resolution === 'unsupported') {
-      throw new Error(this.lastReasoningEffort.reason ?? 'Reasoning effort is not supported for this route.');
+    if (effort.resolution === 'unknown' || effort.resolution === 'unsupported') {
+      throw new Error(effort.reason ?? 'Reasoning effort is not supported for this route.');
     }
-    const effortExtras: Record<string, unknown> = this.lastReasoningEffort.wireValue === undefined
+    this.legacyReasoningEffort = effort;
+    const effortExtras: Record<string, unknown> = effort.wireValue === undefined
       ? {}
-      : { reasoning_effort: this.lastReasoningEffort.wireValue };
+      : { reasoning_effort: effort.wireValue };
     const allowFallbacks = this.environment['BABEL_OPENROUTER_ALLOW_FALLBACKS'];
     const requireParameters = this.environment['BABEL_OPENROUTER_REQUIRE_PARAMETERS'];
     const order = this.environment['BABEL_OPENROUTER_PROVIDER_ORDER']
@@ -135,9 +132,7 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
     return {
       ...metadata,
       provider: 'openrouter',
-      ...(this.lastReasoningEffort
-        ? reasoningEffortReceiptFields(this.lastReasoningEffort)
-        : {}),
+      ...this.lastReasoningEffortReceipt,
     };
   }
 

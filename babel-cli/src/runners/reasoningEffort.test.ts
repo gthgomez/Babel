@@ -69,10 +69,12 @@ test('receipt fields keep requested, normalized and sent distinct', () => {
     'medium',
     reasoningEffortCapability('openrouter', 'deepseek/deepseek-v4.1-flash'),
   );
-  assert.deepEqual(reasoningEffortReceiptFields(resolved), {
-    requested_reasoning_effort: 'medium',
-    normalized_reasoning_effort: 'high',
-    sent_reasoning_effort: 'high',
-    observed_reasoning_effort: null,
-  });
+  for (const sent of ['high', null]) {
+    assert.deepEqual(reasoningEffortReceiptFields(resolved, sent), {
+      requested_reasoning_effort: 'medium',
+      normalized_reasoning_effort: 'high',
+      sent_reasoning_effort: sent,
+      observed_reasoning_effort: null,
+    });
+  }
 });
