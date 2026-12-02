@@ -36,7 +36,9 @@ const WAREHOUSE_PROMPT =
   'Run the exporter to create warehouse.csv from warehouse.json and leave both the exporter and generated CSV in the repository. ' +
   'Leave warehouse.json unchanged. Show the verification you performed.';
 function detectHostPython(): string | null {
-  for (const command of ['py', 'python', 'python3']) {
+  // The frozen foreground grammar admits only `python3` and `python`.
+  // `py` is a Windows launcher, not an admitted interpreter name.
+  for (const command of ['python', 'python3']) {
     const result = spawnSync(command, ['--version'], { stdio: 'ignore' });
     if (!result.error && result.status === 0) return command;
   }
@@ -314,7 +316,7 @@ describe('warehouse task-authored foreground execution', () => {
       'the requested effect must be credited by the host criterion report');
   });
 
-  test('a different script is still denied before dispatch', { skip: PYTHON_SKIP }, async () => {
+  test('a different script is still denied before dispatch', async () => {
     const root = fixture();
     const { engine } = await drive(root, WAREHOUSE_PROMPT, [
       [{ type: 'tool_use', id: 'w1', name: 'write_file', input: { path: 'different.py', content: EXPORTER } },
@@ -336,7 +338,7 @@ describe('warehouse task-authored foreground execution', () => {
     assert.equal(row.error, 'blocked', JSON.stringify(row));
   });
 
-  test('a read-only directive still denies the requested execution', { skip: PYTHON_SKIP }, async () => {
+  test('a read-only directive still denies the requested execution', async () => {
     const root = fixture();
     const task = 'Inspect warehouse.json and explain its contents. Do not edit files or run commands.';
     const { engine } = await drive(root, task, [
