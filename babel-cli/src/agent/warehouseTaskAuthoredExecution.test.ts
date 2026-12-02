@@ -27,7 +27,7 @@ import type { ProviderMessage, ToolDefinition, ToolStreamEvent } from '../runner
 import { chatSessionDir } from '../cli/runsLayout.js';
 import { inspectSessionEventLogFromDir, type SessionEvent } from './sessionEvents.js';
 
-const MODEL = 'warehouse-fixture-model';
+const MODEL = 'deepseek-v4-flash';
 const WAREHOUSE_PROMPT =
   'Add export_warehouse.py, a Python 3 standard-library CLI taking an input JSON file and an output CSV path. ' +
   'It should export every record in warehouse.json, sorted by warehouse and then sku (ascending exact string order), ' +
