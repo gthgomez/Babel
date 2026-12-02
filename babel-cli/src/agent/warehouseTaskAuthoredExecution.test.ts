@@ -358,4 +358,3 @@ describe('warehouse task-authored foreground execution', () => {
     assert.equal(existsSync(join(root, 'export_warehouse.py')), false, 'read-only task never wrote the script');
   });
 });
-
