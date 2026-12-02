@@ -814,6 +814,12 @@ export async function executeActionWithPolicy(
     hasRecoveredMutationWitness?: () => boolean;
     /** Exact frozen foreground effect, already subject to all tool policy and lease checks. */
     requestedForegroundEffect?: true;
+    /**
+     * The frozen user request names this exact foreground operation. It is
+     * user-authored authority for the command itself; it never grants other
+     * arbitrary code or any other capability.
+     */
+    taskAuthoredForegroundExecution?: { argv: readonly string[] };
     foregroundOutput?: ForegroundOutputCapture;
     readonlyRuntimeQuery?: true;
     /** H4: task / plan-step linkage for effect transaction records. */
@@ -897,6 +903,9 @@ export async function executeActionWithPolicy(
       : {}),
     ...(deps.hostFallbackAllowed !== undefined
       ? { hostFallbackAllowed: deps.hostFallbackAllowed }
+      : {}),
+    ...(deps.taskAuthoredForegroundExecution !== undefined
+      ? { taskAuthoredForegroundExecution: deps.taskAuthoredForegroundExecution }
       : {}),
   };
   let lastReasonCode: ReasonCode | '' = '';
