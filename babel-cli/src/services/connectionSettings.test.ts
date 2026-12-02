@@ -111,6 +111,7 @@ test('saved model choices are remembered per connection and project scope', asyn
 
 test('OpenRouter saved alias is preserved while dispatch resolves exact provider model IDs', async () => {
   const { selectModel } = await import('./connectionSettings.js')
+  const { resolveChatModelPolicy } = await import('../agent/chatModelPolicy.js')
   const { resolveConnectionModelPolicy } = await import('../config/connectionModelPolicy.js')
   const { resolveModelByKey } = await import('../modelPolicy.js')
   const { readUserSettings } = await import('../config/userSettings.js')
@@ -130,6 +131,7 @@ test('OpenRouter saved alias is preserved while dispatch resolves exact provider
     const legacy = resolveModelByKey({ key: 'connection/openrouter/deepseek-v4.1-flash-openrouter' })
     assert.equal(legacy.provider, 'openrouter')
     assert.equal(legacy.providerModelId, 'deepseek/deepseek-v4.1-flash-1017')
+    assert.equal(resolveChatModelPolicy({}).policy.providerModelId, legacy.providerModelId)
 
     // Unknown custom provider IDs remain exact, with no provider substitution.
     updateUserSettings({ defaults: { connection: 'openrouter', model: 'vendor/custom-model' } })
@@ -195,6 +197,7 @@ test('manual exact-ID selection and status remain available while model policy i
 
 test('enterprise policy applies to alias and canonical identity before connection selection or resolution', async () => {
   const { selectModel, connectionStatus } = await import('./connectionSettings.js')
+  const { resolveChatModelPolicy } = await import('../agent/chatModelPolicy.js')
   const { resolveModelByKey } = await import('../modelPolicy.js')
   const previous = {
     state: process.env['BABEL_STATE_DIR'],
@@ -236,6 +239,7 @@ test('enterprise policy applies to alias and canonical identity before connectio
     writeFileSync(enterprisePath, JSON.stringify({ schema_version: 1, model_policy: { disallowed_backends: [alias] } }), 'utf8')
     assert.throws(() => selectModel(alias, { connection: 'saved' }), /ENTERPRISE_POLICY.*disallowed/)
     assert.throws(() => resolveModelByKey({ key: `connection/saved/${alias}` }), /ENTERPRISE_POLICY.*disallowed/)
+    assert.throws(() => resolveChatModelPolicy({ model: `connection/saved/${alias}` }), /ENTERPRISE_POLICY.*disallowed/)
     const aliasBlocked = connectionStatus({ connection: 'saved', model: alias })
     assert.equal(aliasBlocked.resolvedModel, canonical)
     assert.equal(aliasBlocked.modelPolicy.state, 'blocked')
@@ -243,6 +247,7 @@ test('enterprise policy applies to alias and canonical identity before connectio
     writeFileSync(enterprisePath, JSON.stringify({ schema_version: 1, model_policy: { disallowed_backends: [canonical] } }), 'utf8')
     assert.throws(() => selectModel(alias, { connection: 'saved' }), /ENTERPRISE_POLICY.*disallowed/)
     assert.throws(() => resolveModelByKey({ key: `connection/saved/${alias}` }), /ENTERPRISE_POLICY.*disallowed/)
+    assert.throws(() => resolveChatModelPolicy({ model: `connection/saved/${alias}` }), /ENTERPRISE_POLICY.*disallowed/)
 
     writeFileSync(enterprisePath, JSON.stringify({ schema_version: 1, model_policy: { require_explicit_opt_in: [alias] } }), 'utf8')
     assert.throws(() => selectModel(alias, { connection: 'saved' }), /requires enterprise explicit opt-in/)
@@ -288,9 +293,10 @@ test('malformed model-policy entry with no string model ID stays unresolved', as
   }
 })
 
-test('Work and status reject malformed model catalog containers but preserve an absent optional catalog', async () => {
-  const { connectionStatus } = await import('./connectionSettings.js')
-  const { resolveModelByKey } = await import('../modelPolicy.js')
+test('Chat, connection resolution and status share catalog validation', async (t) => {
+  const { connectionStatus, selectModel } = await import('./connectionSettings.js')
+  const { resolveChatModelPolicy } = await import('../agent/chatModelPolicy.js')
+  const { resolveModelByKey, resolveModelPolicyBackendKey } = await import('../modelPolicy.js')
   const previous = {
     state: process.env['BABEL_STATE_DIR'],
     policy: process.env['BABEL_MODEL_POLICY_PATH'],
@@ -298,28 +304,63 @@ test('Work and status reject malformed model catalog containers but preserve an 
   const root = mkdtempSync(join(tmpdir(), 'babel-model-catalog-container-'))
   const state = join(root, 'state')
   const policyPath = join(root, 'model-policy.json')
+  const model = 'vendor/manual-model'
+  const key = `connection/saved/${model}`
+  const fetch = t.mock.method(globalThis, 'fetch', () => {
+    throw new Error('unexpected provider call')
+  })
   process.env['BABEL_STATE_DIR'] = state
   process.env['BABEL_MODEL_POLICY_PATH'] = policyPath
   updateUserSettings({
-    connections: { saved: { id: 'saved', provider: 'openrouter', model: 'vendor/manual-model' } },
-    defaults: { connection: 'saved', model: 'vendor/manual-model' },
+    connections: { saved: { id: 'saved', provider: 'openrouter', model } },
+    defaults: { connection: 'saved', model },
   })
   try {
-    writeFileSync(policyPath, JSON.stringify({ version: 2 }), 'utf8')
-    assert.equal(resolveModelByKey({ key: 'connection/saved/vendor/manual-model' }).providerModelId, 'vendor/manual-model')
-    assert.equal(connectionStatus().modelPolicy.state, 'resolved')
+    await t.test('the optional catalog can be omitted', () => {
+      writeFileSync(policyPath, JSON.stringify({ version: 2 }), 'utf8')
+      assert.equal(resolveModelByKey({ key }).providerModelId, model)
+      assert.equal(resolveChatModelPolicy({}).policy.providerModelId, model)
+      assert.equal(connectionStatus().modelPolicy.state, 'resolved')
+    })
 
-    for (const malformed of [null, [], 'not-an-object']) {
-      writeFileSync(policyPath, JSON.stringify({ version: 2, models: malformed }), 'utf8')
-      assert.throws(
-        () => resolveModelByKey({ key: 'connection/saved/vendor/manual-model' }),
-        /model policy config field "models" must be an object/i,
-      )
-      const status = connectionStatus()
-      assert.equal(status.modelPolicy.state, 'unavailable')
-      assert.equal(status.reason, 'model_policy_unavailable')
-      assert.equal(status.resolvedModel, null)
+    const malformedCases = [
+      { label: 'array document', config: [], error: /model policy config .* must be a JSON object/i },
+      ...[null, [], 'not-an-object'].map(models => ({
+        label: `models: ${JSON.stringify(models)}`,
+        config: { version: 2, models },
+        error: /model policy config field "models" must be an object/i,
+      })),
+    ]
+    for (const { label, config, error } of malformedCases) {
+      await t.test(label, () => {
+        writeFileSync(policyPath, JSON.stringify(config), 'utf8')
+        assert.throws(() => resolveModelByKey({ key }), error)
+        const status = connectionStatus()
+        assert.equal(status.modelPolicy.state, 'unavailable')
+        assert.equal(status.reason, 'model_policy_unavailable')
+        assert.equal(status.resolvedModel, null)
+        assert.throws(() => resolveChatModelPolicy({}), error)
+        assert.equal(selectModel(model, { connection: 'saved' }).model, model)
+      })
     }
+
+    await t.test('an inherited property name is a custom ID unless the catalog defines it', () => {
+      const custom = 'constructor'
+      const customKey = `connection/saved/${custom}`
+      writeFileSync(policyPath, JSON.stringify({ version: 2, models: {} }), 'utf8')
+      assert.equal(selectModel(custom, { connection: 'saved' }).model, custom)
+      assert.equal(connectionStatus({ connection: 'saved', model: custom }).resolvedModel, custom)
+      assert.equal(resolveModelByKey({ key: customKey }).providerModelId, custom)
+      assert.equal(resolveChatModelPolicy({ model: customKey }).policy.providerModelId, custom)
+      assert.equal(resolveModelPolicyBackendKey(custom), undefined)
+
+      const models = { [custom]: { provider: 'openrouter', model_id: model, tier: 'standard' } }
+      writeFileSync(policyPath, JSON.stringify({ version: 2, models }), 'utf8')
+      assert.equal(resolveChatModelPolicy({ model: customKey }).policy.providerModelId, model)
+      assert.equal(resolveModelPolicyBackendKey(custom), custom)
+    })
+
+    assert.equal(fetch.mock.callCount(), 0)
   } finally {
     if (previous.state === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = previous.state
     if (previous.policy === undefined) delete process.env['BABEL_MODEL_POLICY_PATH']; else process.env['BABEL_MODEL_POLICY_PATH'] = previous.policy

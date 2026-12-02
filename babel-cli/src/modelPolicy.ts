@@ -510,7 +510,7 @@ export function loadModelPolicyConfig(babelRoot = resolveRuntimePaths().resource
     );
   }
 
-  if (parsed === null || typeof parsed !== 'object') {
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Model policy config at ${policyPath} must be a JSON object.`);
   }
 
@@ -557,10 +557,10 @@ export function resolveModelPolicyBackendKey(
   babelRoot?: string,
 ): string | undefined {
   if (modelOrBackendKey.startsWith('connection/')) return modelOrBackendKey;
-  const { config } = loadModelPolicyConfig(babelRoot);
+  const models = readModelPolicyModels(loadModelPolicyConfig(babelRoot).config);
   const normalized = modelOrBackendKey.trim().toLowerCase();
-  if (config.models?.[normalized]) return normalized;
-  return resolveBareModelIdBackendKey(config.models ?? {}, normalized);
+  if (Object.hasOwn(models, normalized)) return normalized;
+  return resolveBareModelIdBackendKey(models, normalized);
 }
 
 function getCostEstimationDefaults(config: ModelPolicyConfig): {

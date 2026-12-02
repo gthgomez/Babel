@@ -162,8 +162,9 @@ export function resolveConnectionReference(reference: string): string {
 export function resolveScopedModelReference(reference: string, session: SelectionSession, projectRoot = process.cwd()): string {
   const value = reference.trim()
   if (!value) throw new Error('Choose a model from /model list or enter an exact model ID.')
+  if (value.includes('/')) return value
   const ids = [...new Set(listConnectionModels(session, projectRoot).models.map(model => model.id))]
-  if (ids.includes(value) || value.includes('/')) return value
+  if (ids.includes(value)) return value
   const provider = resolveEffectiveSettings({ session, projectRoot }).connection.value?.provider
   // Preserve Babel's existing deepseek-pro -> deepseek-v4-pro alias, scoped to
   // the OpenRouter catalog and reported as the exact selected API ID.

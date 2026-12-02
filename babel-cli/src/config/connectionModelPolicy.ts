@@ -16,7 +16,7 @@ export function resolveConnectionModelAlias(
   requestedModel: string,
   models: Record<string, ModelPolicyModelEntry> = {},
 ): { providerModelId: string; alias: { from: string; to: string } | null } {
-  const entry = models[requestedModel]
+  const entry = Object.hasOwn(models, requestedModel) ? models[requestedModel] : undefined
   if (entry !== undefined && (typeof entry !== 'object' || entry === null ||
     typeof entry.provider !== 'string' || !entry.provider.trim() ||
     typeof entry.model_id !== 'string' || !entry.model_id.trim())) {
