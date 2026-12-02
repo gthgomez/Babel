@@ -31,7 +31,7 @@ Options:
   --project-root <path>         Explicit project root for an approved workspace repo
   -m, --model <model>           Override the model for this run
   --model-tier <tier>           Model policy tier
-  --effort <level>              Reasoning effort: default | low | medium | high | xhigh
+  --effort <level>              Reasoning effort: default | low | medium | high | xhigh | max | none
   --allow-expensive             Approve an expensive or policy-blocked model for this run
   --show-model-policy           Print the resolved backend model and cost metadata
   --headless                    Plain output; workflow, review and permission settings still apply

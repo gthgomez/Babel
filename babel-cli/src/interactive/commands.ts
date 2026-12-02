@@ -20,7 +20,6 @@ import {
   handleProject,
   handleRetarget,
   handleModel,
-  handleEffort,
   handleThinking,
   handleRuns,
   handleInspect,
@@ -324,9 +323,6 @@ export async function handleCommand(ctx: ReplContext, input: string): Promise<vo
       break;
 
     // ── Thinking ─────────────────────────────────────────────────────
-    case 'effort':
-      handleEffort(ctx, args);
-      break;
     case 'thinking':
     case 'think':
       handleThinking(ctx, args);

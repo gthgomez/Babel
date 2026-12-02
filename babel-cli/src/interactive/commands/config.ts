@@ -20,7 +20,6 @@ import {
   resolveOpenRouterDeepSeekBackendKey,
 } from '../../modelPolicy.js';
 import { isOfflineChatMode } from '../../agent/chatModelPolicy.js';
-import { normalizeReasoningEffort, REASONING_EFFORT_LEVELS } from '../../runners/reasoningEffort.js';
 import { globalCostTracker } from '../../services/costTracker.js';
 import { formatUsageCost } from '../../cli/usageCost.js';
 import { VALID_MODES } from '../../cli/constants.js';
@@ -380,34 +379,6 @@ export function handleModel(ctx: ReplContext, args: string[]): void {
 }
 
 // ── Thinking ─────────────────────────────────────────────────────────────────
-
-export function handleEffort(ctx: ReplContext, args: string[]): void {
-  const requested = args[0]?.toLowerCase();
-  if (!requested || requested === 'show' || requested === 'status') {
-    const current = ctx.state.reasoningEffort ?? process.env['BABEL_REASONING_EFFORT'] ?? 'default';
-    console.log(primary(`\n  Reasoning effort: ${current}`));
-    console.log(muted(`  Use '/effort ${REASONING_EFFORT_LEVELS.join('|')}'.`));
-    console.log(muted('  The next provider request records requested, normalized and sent values.'));
-    console.log(muted('  A provider/model without verified support omits the wire field rather than guessing.'));
-    return;
-  }
-  const normalized = normalizeReasoningEffort(requested);
-  if (normalized === null) {
-    console.log(muted(`\n  Invalid effort "${requested}". Use ${REASONING_EFFORT_LEVELS.join(', ')}.`));
-    return;
-  }
-  if (normalized === 'default') {
-    delete process.env['BABEL_REASONING_EFFORT'];
-    delete ctx.state.reasoningEffort;
-    console.log(primary('\n  Reasoning effort: provider default (wire field omitted)'));
-  } else {
-    process.env['BABEL_REASONING_EFFORT'] = normalized;
-    ctx.state.reasoningEffort = normalized;
-    console.log(primary(`\n  Reasoning effort requested: ${normalized}`));
-    console.log(muted('  Transmission is capability-gated; the turn receipt records what was sent.'));
-  }
-  ctx.saveSessionState();
-}
 
 export function handleThinking(ctx: ReplContext, args: string[]): void {
   const sub = args[0]?.toLowerCase();

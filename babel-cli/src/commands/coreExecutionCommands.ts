@@ -132,6 +132,20 @@ export function registerCoreExecutionCommands(program: Command): void {
       ) => {
         try {
           const task = taskParts.join(" ");
+          const requestedEffort = options.effort ?? options.reasoningEffort;
+          const normalizedEffort = requestedEffort === undefined
+            ? undefined
+            : normalizeReasoningEffort(requestedEffort);
+          if (normalizedEffort === null) {
+            throw new Error(
+              `Invalid reasoning effort "${requestedEffort}". Use default, low, medium, high, xhigh, max, or none.`,
+            );
+          }
+          if (options.background && normalizedEffort !== undefined && normalizedEffort !== "default") {
+            throw new Error(
+              "--effort is not supported with --background; enqueue the provider-default task or run it in the foreground.",
+            );
+          }
 
           if (options.background) {
             const { daemonPipelineEnqueueRejection } = await import(
@@ -187,16 +201,9 @@ export function registerCoreExecutionCommands(program: Command): void {
           if (options.budget)
             process.env["BABEL_TOKEN_BUDGET"] = options.budget;
 
-          const requestedEffort = options.effort ?? options.reasoningEffort;
-          if (requestedEffort !== undefined) {
-            const effort = normalizeReasoningEffort(requestedEffort);
-            if (effort === null) {
-              throw new Error(
-                `Invalid reasoning effort "${requestedEffort}". Use default, low, medium, high, xhigh, max, or none.`,
-              );
-            }
-            if (effort === "default") delete process.env["BABEL_REASONING_EFFORT"];
-            else process.env["BABEL_REASONING_EFFORT"] = effort;
+          if (normalizedEffort !== undefined) {
+            if (normalizedEffort === "default") delete process.env["BABEL_REASONING_EFFORT"];
+            else process.env["BABEL_REASONING_EFFORT"] = normalizedEffort;
           }
 
           const result = await runBabelPipeline(task, {

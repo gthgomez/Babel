@@ -96,6 +96,10 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
       requested,
       reasoningEffortCapability('openrouter', this.model),
     );
+    if (this.lastReasoningEffort.resolution === 'unknown' ||
+        this.lastReasoningEffort.resolution === 'unsupported') {
+      throw new Error(this.lastReasoningEffort.reason ?? 'Reasoning effort is not supported for this route.');
+    }
     const effortExtras: Record<string, unknown> = this.lastReasoningEffort.wireValue === undefined
       ? {}
       : { reasoning_effort: this.lastReasoningEffort.wireValue };

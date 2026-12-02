@@ -98,9 +98,6 @@ export function restoreSessionState(ctx: ReplContext, saved: SessionState): void
   ctx.lastResolvedTask = saved.lastTask ?? null;
   ctx.lastRunDir = saved.lastRunDir ?? null;
   ctx.turnCounter = saved.turnCount ?? 0;
-  if (saved.reasoningEffort && process.env['BABEL_REASONING_EFFORT'] === undefined) {
-    process.env['BABEL_REASONING_EFFORT'] = saved.reasoningEffort;
-  }
   if (saved.costTotals) {
     globalCostTracker.restoreSessionCost(saved.costTotals);
   }

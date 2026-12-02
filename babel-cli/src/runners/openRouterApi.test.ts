@@ -327,7 +327,7 @@ test('OpenRouter sends a capability-resolved effort and records requested/sent d
   assert.equal(metadata?.observed_reasoning_effort, null)
 })
 
-test('OpenRouter omits effort when capability metadata is unknown', async () => {
+test('OpenRouter fails closed when an explicit effort has no capability evidence', async () => {
   let observedBody: Record<string, unknown> = {}
   globalThis.fetch = (async (_input, init) => {
     observedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
@@ -342,11 +342,11 @@ test('OpenRouter omits effort when capability metadata is unknown', async () => 
     {},
     { env: { OPENROUTER_API_KEY: 'synthetic-router-key' }, reasoningEffort: 'high' },
   )
-  await runner.execute('respond', z.object({ ok: z.literal(true) }))
+  await assert.rejects(
+    () => runner.execute('respond', z.object({ ok: z.literal(true) })),
+    /no verified reasoning-effort capability metadata/,
+  )
   assert.equal('reasoning_effort' in observedBody, false)
-  const metadata = runner.getLastInvocationMetadata()
-  assert.equal(metadata?.requested_reasoning_effort, 'high')
-  assert.equal(metadata?.sent_reasoning_effort, null)
 })
 
 test('OpenRouter omits effort for the provider default', async () => {
