@@ -210,8 +210,14 @@ try {
   $view = @{ state = 'OPEN'; baseRefOid = $base; baseRefName = 'main'; headRefOid = $head; isDraft = $false;
     mergeable = 'MERGEABLE'; mergeStateStatus = 'CLEAN'; potentialMergeCommit = @{ oid = 'c' * 40 } } | ConvertTo-Json -Compress
 
-  $happy = Invoke-MergeFixture -GateJson $ready -ViewJson $view -SuppliedBase $base
-  Assert-MergeTest ($happy.exitCode -eq 0 -and $happy.json.status -eq 'MERGED') "exact-head merge must succeed: $($happy.text); gh: $($happy.gh)"
+  $priorScrubPolicy = [Environment]::GetEnvironmentVariable('BABEL_PRIVATE_SCRUB_POLICY_PATH', 'Process')
+  try {
+    [Environment]::SetEnvironmentVariable('BABEL_PRIVATE_SCRUB_POLICY_PATH', $null, 'Process')
+    $happy = Invoke-MergeFixture -GateJson $ready -ViewJson $view -SuppliedBase $base
+  } finally {
+    [Environment]::SetEnvironmentVariable('BABEL_PRIVATE_SCRUB_POLICY_PATH', $priorScrubPolicy, 'Process')
+  }
+  Assert-MergeTest ($happy.exitCode -eq 0 -and $happy.json.status -eq 'MERGED') "qualified routine exact-head merge must succeed without local supplemental scrub configuration: $($happy.text); gh: $($happy.gh)"
   Assert-MergeTest (($happy.json.PSObject.Properties.Name -contains 'merge_commit_sha') -and $happy.json.merge_commit_sha -eq ('d' * 40) -and $happy.json.tree_sha -eq ('e' * 40)) 'success must report the authenticated merge commit and verified integration tree'
   Assert-MergeTest ($happy.launcher.Contains("trusted_base=$base")) 'gate launcher must come from trusted base commit'
   Assert-MergeTest ($happy.gh.Contains("pr merge 42 --repo gthgomez/Babel --match-head-commit $head --squash")) 'merge must bind repository and exact head'

@@ -17,10 +17,10 @@ examples here do not grant authorization. The scripts own executable behavior.
 2. `git fetch origin main` and confirm no conflicting open PR or duplicate writer on your branch.
 3. Run Git preflight (below) with explicit `-GitPath` / `-GhPath` on non-Windows hosts.
 4. Classify the batch (product / test / environment / authority) before editing.
-5. Run stage-appropriate qualification (implementation vs maintainer pre-merge); see [Batch dispatch reference](#batch-dispatch-reference) for canonical CLI commands and known early failures.
-6. One qualified publication per coherent batch; merge only through `scripts/trusted-merge-gate.ps1` then `scripts/agent-pr-merge.ps1` when authorized.
+5. Run stage-appropriate qualification. See [Batch dispatch reference](#batch-dispatch-reference) for canonical CLI commands and [Merge-time supplemental scrub](#merge-time-supplemental-scrub) for its applicable scope.
+6. Publish one qualified candidate per coherent batch. When authorized, merge through `scripts/agent-pr-merge.ps1`, which invokes the trusted-base gate.
 
-Optional V3 or signed review publication is not mandatory setup for contributors. Actual independent exact-head review remains required; the live gate treats custom review evidence as advisory unless separately governed.
+Routine independent review is advisory. Protected changes require substantive independent exact-base and exact-head review and explicit owner authorization. Publish V3 certification only when its evidence requirements are met.
 
 ## Batch dispatch reference
 
@@ -28,7 +28,7 @@ Copy the [batch handoff template](./AGENT_BATCH_HANDOFF.md) table into your priv
 
 **Product proof:** `npm --prefix babel-cli run typecheck` covers source and `tsconfig.scripts.json` (scripts-only drift). `qualify:build` runs both in one maintainer-oriented pass; ordinary `typecheck` remains the default while editing.
 
-**Maintainer supplemental scrub:** validate JSON with `tools/check-public-scrub.ps1 -RequireSupplementalPolicy`. Optional readable-path preflight only: `-CheckSupplementalScrubPolicyPath` on `scripts/agent-preflight.ps1` (default preflight unchanged; path check does not replace scrub validation).
+**Supplemental scrub configuration:** when the supplemental policy is required, provide it from outside the repository and validate it with `tools/check-public-scrub.ps1 -RequireSupplementalPolicy`. Use `-CheckSupplementalScrubPolicyPath` on `scripts/agent-preflight.ps1` for an optional readable-path diagnostic.
 
 **Execution vs planning:** `agent-preflight.ps1` is planning/readiness only. Cheap execution reuses `validate-push-candidates.mjs` (`--staged-manifest`, push preflight); budget there is the **single root `AGENTS.md` blob** only—not nested instruction compilation. Instruction edits still need `chatStackCompile` canonical LF/CRLF tests. `verify-changed-publication-surface.mjs` reports configured hook ownership with execution unverified, runs cheap checks, and (for `--candidate` equal to current `HEAD`) branch frontier before success; `unknown` ancestry fails closed. Full publication scans stay in [REVIEW_MARKERS.md](./REVIEW_MARKERS.md). Do not swap host hook dispatchers; install `.githooks` only when authorized.
 
@@ -42,7 +42,7 @@ Copy the [batch handoff template](./AGENT_BATCH_HANDOFF.md) table into your priv
 | Missing Node/PowerShell/Gitleaks at dispatch | `node --version`, `pwsh -NoProfile -Command '$PSVersionTable.PSVersion'`, `gitleaks version` (or hosted job pending) |
 | Packaged worker/asset drift | `babel-cli/package.json` `files` / worker entries; consumer or package jobs when packaging changes |
 
-**Before dispatch (existing commands only):** `node --version`, `pwsh -NoProfile -Command '$PSVersionTable.PSVersion'`, `gh auth status` — no new installer framework. Search authorized branches/remotes for referenced paths before asking the user; configure `BABEL_PRIVATE_SCRUB_POLICY_PATH` off-repo; validate content with `tools/check-public-scrub.ps1 -RequireSupplementalPolicy`, not preflight alone. `git fetch origin <branch>` and compare `origin/<branch>` to local HEAD before amending or rewriting.
+**Before dispatch (existing commands only):** `node --version`, `pwsh -NoProfile -Command '$PSVersionTable.PSVersion'`, `gh auth status` — no new installer framework. Search authorized branches/remotes for referenced paths before asking the user. `git fetch origin <branch>` and compare `origin/<branch>` to local HEAD before amending or rewriting.
 
 **Publication (truthful procedure):** local commits are checkpoints, not proof of a single remote publication. After any remote branch exists, prefer additive commits and a normal `git push`; do not amend or force-push without explicit owner authority. `--force-with-lease` binds to an expected remote SHA; it is not merge authority and does not erase prior remote heads from history. When a branch advanced through more than one remote tip, record the sequence in your private task record, not in public docs.
 
@@ -107,7 +107,7 @@ Readiness diagnostic:
 .\scripts\agent-preflight.ps1
 ```
 
-Optional maintainer pre-merge path diagnostic (default unchanged; does not validate policy JSON—use `tools/check-public-scrub.ps1 -RequireSupplementalPolicy` for that):
+Optional path diagnostic when supplemental scrub is required. Use `tools/check-public-scrub.ps1 -RequireSupplementalPolicy` to validate the policy itself.
 
 ```powershell
 $env:BABEL_PRIVATE_SCRUB_POLICY_PATH = 'C:\path\outside\repo\policy.json'
@@ -225,6 +225,31 @@ Controller V3 publication uses the canonical serializer and the real consumer
 validator. Legacy V2 payloads are not promoted into certification by changing
 their marker or schema number. Runtime-owned proof and exact-candidate review
 requirements still apply.
+
+### Merge-time supplemental scrub
+
+For a routine merge, use the gate's trusted `reviewPolicy.baseDerivedRiskLane`
+and exact diff paths to confirm GREEN or YELLOW scope. The exact reviewed,
+qualified public PR head must contain the current public base, so the
+integration uses the already-public head tree. Use the repository's merge
+settings to verify that the subject and body GitHub will generate use safe
+public text, including any PR title, body or commit text carried into the
+merge commit. Qualifying routine merges do not require a private pre-merge
+scan. The existing public push scans, hooks and hosted `public-pr-metadata`
+check still apply.
+
+GREEN and YELLOW describe risk inferred from paths. For protected scope,
+known sensitive material or uncertain scope, require the clean
+`pwsh tools/validate-public-release.ps1 -Strict -RequireSupplementalPolicy`
+run with the real `BABEL_PRIVATE_SCRUB_POLICY_PATH` or approved
+`-SupplementalPolicyPath`. Missing, empty or invalid policy blocks validation.
+Keep configured policy in effect. Resolve scope and exposure concerns before
+merge and qualify any new material through the normal publication checks.
+
+Use the expected-head merge executor. It re-evaluates check producers and
+protected-review evidence from the authenticated base and requires strict
+freshness. A GitHub-native cutover requires a separate change that preserves
+those controls and prevents a candidate from certifying its own merge.
 
 ### Integrate a stack
 
