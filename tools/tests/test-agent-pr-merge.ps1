@@ -19,6 +19,7 @@ $ghBin = Join-Path $tempRoot 'bin'
 $ghExecutable = Join-Path $ghBin $(if ($IsWindows) { 'gh.cmd' } else { 'gh' })
 $priorPath = $env:PATH
 $ghLog = Join-Path $tempRoot 'gh.log'
+$mergeArgvLog = Join-Path $tempRoot 'merge-argv.json'
 $launcherLog = Join-Path $tempRoot 'launcher.log'
 $cleanupDriver = Join-Path $tempRoot 'cleanup-driver.ps1'
 $head = 'a' * 40
@@ -61,7 +62,7 @@ if ($GhArguments[0] -eq 'api' -and $GhArguments[1] -like 'repos/gthgomez/Babel/g
   $tree = if ($oid -eq $actual -and $env:BABEL_MERGE_TEST_WRONG_MERGE_TREE -eq '1') { 'f' * 40 } else { 'e' * 40 }
   $baseParent = if ($oid -eq $expected -and $env:BABEL_MERGE_TEST_WRONG_EXPECTED_BASE -eq '1') { 'b' * 40 } else { $env:BABEL_MERGE_TEST_LIVE_TIP }
   $parents = @(@{ sha = $baseParent })
-  if ($oid -eq $expected -or (Get-Content -Raw -LiteralPath $env:BABEL_MERGE_TEST_GH_LOG) -match '(?m)^pr merge .+ --merge\r?$') {
+  if ($oid -eq $expected -or (Get-Content -Raw -LiteralPath $env:BABEL_MERGE_TEST_GH_LOG) -match '(?m)^pr merge .+ --merge(?: |\r?$)') {
     $parents += @{ sha = $env:BABEL_MERGE_TEST_HEAD }
   }
   @{ sha = $oid; url = "https://api.github.com/repos/gthgomez/Babel/git/commits/$oid"; tree = @{ sha = $tree }; parents = $parents } | ConvertTo-Json -Compress -Depth 5
@@ -99,6 +100,7 @@ if ($GhArguments[0] -eq 'pr' -and $GhArguments[1] -eq 'view') {
   exit 0
 }
 if ($GhArguments[0] -eq 'pr' -and $GhArguments[1] -eq 'merge') {
+  ConvertTo-Json -InputObject $GhArguments -Compress | Set-Content -LiteralPath $env:BABEL_MERGE_TEST_ARGV_LOG -Encoding utf8NoBOM
   exit ([int]$env:BABEL_MERGE_TEST_MERGE_EXIT)
 }
 exit 9
@@ -124,9 +126,11 @@ function Invoke-MergeFixture {
     [string]$NextLiveTip = '',
     [string]$RefFailure = '',
     [int]$WaitSeconds = 0,
-    [switch]$CleanupFailure
+    [switch]$CleanupFailure,
+    [switch]$PublicMergeMessage
   )
   Set-Content -LiteralPath $ghLog -Value '' -Encoding utf8NoBOM
+  Set-Content -LiteralPath $mergeArgvLog -Value '' -Encoding utf8NoBOM
   Set-Content -LiteralPath $launcherLog -Value '' -Encoding utf8NoBOM
   $env:BABEL_MERGE_TEST_BASE = $base
   $env:BABEL_MERGE_TEST_RECORDED = if ($RecordedBase) { $RecordedBase } else { $base }
@@ -144,10 +148,12 @@ function Invoke-MergeFixture {
   $env:BABEL_MERGE_TEST_GATE_EXIT = [string]$GateExit
   $env:BABEL_MERGE_TEST_MERGE_EXIT = [string]$MergeExit
   $env:BABEL_MERGE_TEST_GH_LOG = $ghLog
+  $env:BABEL_MERGE_TEST_ARGV_LOG = $mergeArgvLog
   $env:BABEL_MERGE_TEST_LAUNCHER_LOG = $launcherLog
   $arguments = @('-NoProfile', '-NonInteractive', '-File', $mergeScript, '-PR', '42',
     '-ReviewedHeadSha', $ReviewedHead, '-RepoRoot', $repoRoot)
   if ($PSBoundParameters.ContainsKey('MergeMethod')) { $arguments += @('-MergeMethod', $MergeMethod) }
+  if ($PublicMergeMessage) { $arguments += '-PublicMergeMessage' }
   if ($Constituents.Count -gt 0) { $arguments += @('-ConstituentHeadSha', ($Constituents -join ',')) }
   if ($SuppliedBase) { $arguments += @('-BaseSha', $SuppliedBase) }
   if ($PSBoundParameters.ContainsKey('WaitSeconds')) { $arguments += @('-CheckWaitSeconds', [string]$WaitSeconds) }
@@ -180,6 +186,7 @@ exit $LASTEXITCODE
   return [pscustomobject]@{
     exitCode = $exitCode; json = $json; text = $text
     gh = (Get-Content -Raw -LiteralPath $ghLog)
+    mergeArgv = (Get-Content -Raw -LiteralPath $mergeArgvLog).Trim()
     launcher = (Get-Content -Raw -LiteralPath $launcherLog)
   }
 }
@@ -210,17 +217,39 @@ try {
   $view = @{ state = 'OPEN'; baseRefOid = $base; baseRefName = 'main'; headRefOid = $head; isDraft = $false;
     mergeable = 'MERGEABLE'; mergeStateStatus = 'CLEAN'; potentialMergeCommit = @{ oid = 'c' * 40 } } | ConvertTo-Json -Compress
 
+  $mutableView = $view | ConvertFrom-Json
+  $mutableView | Add-Member -NotePropertyMembers @{
+    title = 'Untrusted fixture title'; body = 'Untrusted fixture body'
+  }
+  $mutableView = $mutableView | ConvertTo-Json -Compress
+  $expectedMergePrefix = @('pr', 'merge', '42', '--repo', 'gthgomez/Babel', '--match-head-commit', $head)
+  $expectedPublicMessage = @('--subject', 'Merge Babel pull request #42',
+    '--body', 'Integrates the changes from Babel pull request #42.')
+
   $priorScrubPolicy = [Environment]::GetEnvironmentVariable('BABEL_PRIVATE_SCRUB_POLICY_PATH', 'Process')
   try {
     [Environment]::SetEnvironmentVariable('BABEL_PRIVATE_SCRUB_POLICY_PATH', $null, 'Process')
-    $happy = Invoke-MergeFixture -GateJson $ready -ViewJson $view -SuppliedBase $base
+    $happy = Invoke-MergeFixture -GateJson $ready -ViewJson $mutableView -SuppliedBase $base -PublicMergeMessage
   } finally {
     [Environment]::SetEnvironmentVariable('BABEL_PRIVATE_SCRUB_POLICY_PATH', $priorScrubPolicy, 'Process')
   }
   Assert-MergeTest ($happy.exitCode -eq 0 -and $happy.json.status -eq 'MERGED') "qualified routine exact-head merge must succeed without local supplemental scrub configuration: $($happy.text); gh: $($happy.gh)"
   Assert-MergeTest (($happy.json.PSObject.Properties.Name -contains 'merge_commit_sha') -and $happy.json.merge_commit_sha -eq ('d' * 40) -and $happy.json.tree_sha -eq ('e' * 40)) 'success must report the authenticated merge commit and verified integration tree'
   Assert-MergeTest ($happy.launcher.Contains("trusted_base=$base")) 'gate launcher must come from trusted base commit'
-  Assert-MergeTest ($happy.gh.Contains("pr merge 42 --repo gthgomez/Babel --match-head-commit $head --squash")) 'merge must bind repository and exact head'
+  $squashArgv = ConvertTo-Json -InputObject ($expectedMergePrefix + '--squash' + $expectedPublicMessage) -Compress
+  Assert-MergeTest ($happy.mergeArgv -ceq $squashArgv) 'routine squash must bind the exact head and pass a fixed subject and body as literal arguments'
+  $metadataFields = @($happy.gh -split "`n" | Where-Object { $_ -match '^pr view .* --json ' } | ForEach-Object {
+    ($_ -split ' --json ', 2)[1].Trim() -split ','
+  } | Where-Object { $_ -in @('title', 'body') })
+  Assert-MergeTest ($metadataFields.Count -eq 0) 'the executor must not request mutable PR text for the fixed message'
+
+  $publicMergeCommit = Invoke-MergeFixture -GateJson $ready -ViewJson $mutableView -MergeMethod 'merge' -PublicMergeMessage
+  $mergeCommitArgv = ConvertTo-Json -InputObject ($expectedMergePrefix + '--merge' + $expectedPublicMessage) -Compress
+  Assert-MergeTest ($publicMergeCommit.exitCode -eq 0 -and $publicMergeCommit.mergeArgv -ceq $mergeCommitArgv) 'routine merge commits must bind the exact head and the same fixed message'
+
+  $default = Invoke-MergeFixture -GateJson $ready -ViewJson $view
+  $defaultArgv = ConvertTo-Json -InputObject ($expectedMergePrefix + '--squash') -Compress
+  Assert-MergeTest ($default.exitCode -eq 0 -and $default.mergeArgv -ceq $defaultArgv) 'the default caller must retain GitHub message selection'
 
   Assert-MergeTest ($happy.launcher.Contains('check_wait_seconds=0')) 'omitted wait must preserve zero default'
   $standaloneRebase = Invoke-MergeFixture -GateJson $ready -ViewJson $view -MergeMethod 'rebase'
@@ -378,8 +407,8 @@ try {
     Assert-MergeTest (-not $result.gh.Contains('pr merge')) "$($scenario.Name) must not reach GitHub merge"
   }
 
-  $gateCrashed = Invoke-MergeFixture -GateJson $ready -ViewJson $view -GateExit 1
-  Assert-MergeTest ($gateCrashed.exitCode -ne 0 -and -not $gateCrashed.gh.Contains('pr merge')) 'gate failure must block'
+  $gateCrashed = Invoke-MergeFixture -GateJson $ready -ViewJson $view -GateExit 1 -PublicMergeMessage
+  Assert-MergeTest ($gateCrashed.exitCode -ne 0 -and -not $gateCrashed.gh.Contains('pr merge')) 'fixed message selection cannot bypass gate failure'
 
   $mergeFailed = Invoke-MergeFixture -GateJson $ready -ViewJson $view -MergeExit 1
   Assert-MergeTest ($mergeFailed.exitCode -ne 0 -and ([regex]::Matches($mergeFailed.gh, 'pr merge')).Count -eq 1) 'merge failure must never retry'
@@ -409,7 +438,7 @@ try {
 } finally {
   $env:PATH = $priorPath
   foreach ($name in @('BABEL_MERGE_TEST_BASE', 'BABEL_MERGE_TEST_GATE_JSON', 'BABEL_MERGE_TEST_PR_VIEW',
-      'BABEL_MERGE_TEST_GATE_EXIT', 'BABEL_MERGE_TEST_MERGE_EXIT', 'BABEL_MERGE_TEST_GH_LOG',
+      'BABEL_MERGE_TEST_GATE_EXIT', 'BABEL_MERGE_TEST_MERGE_EXIT', 'BABEL_MERGE_TEST_GH_LOG', 'BABEL_MERGE_TEST_ARGV_LOG',
       'BABEL_MERGE_TEST_LAUNCHER_LOG', 'BABEL_MERGE_TEST_SCRIPT', 'BABEL_MERGE_TEST_RECORDED',
       'BABEL_MERGE_TEST_LIVE_TIP', 'BABEL_MERGE_TEST_NEXT_TIP', 'BABEL_MERGE_TEST_REF_FAILURE', 'BABEL_MERGE_TEST_HEAD',
       'BABEL_MERGE_TEST_POST_STATE', 'BABEL_MERGE_TEST_WRONG_EXPECTED_BASE', 'BABEL_MERGE_TEST_WRONG_MERGE_TREE',

@@ -231,12 +231,13 @@ requirements still apply.
 For a routine merge, use the gate's trusted `reviewPolicy.baseDerivedRiskLane`
 and exact diff paths to confirm GREEN or YELLOW scope. The exact reviewed,
 qualified public PR head must contain the current public base, so the
-integration uses the already-public head tree. Use the repository's merge
-settings to verify that the subject and body GitHub will generate use safe
-public text, including any PR title, body or commit text carried into the
-merge commit. Qualifying routine merges do not require a private pre-merge
-scan. The existing public push scans, hooks and hosted `public-pr-metadata`
-check still apply.
+integration uses the already-public head tree. Pass `-PublicMergeMessage` to
+the expected-head merge executor. It sends a fixed subject and body based on
+the public PR number in the same merge request as the expected head, even if
+the PR title, body or repository message defaults change. The switch selects
+the commit message. Qualifying routine merges do not require a private
+pre-merge scan. The existing public push scans, hooks and hosted
+`public-pr-metadata` check still apply.
 
 GREEN and YELLOW describe risk inferred from paths. For protected scope,
 known sensitive material or uncertain scope, require the clean
