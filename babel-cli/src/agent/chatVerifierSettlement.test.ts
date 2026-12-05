@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -94,6 +94,12 @@ const ASSERTION_TEST = [
   '',
 ].join('\n')
 
+function createAssertionFixtureRoot(prefix: string): string {
+  // Verifier owners use the physical workspace path. A temporary directory may
+  // be reached through an alias (for example, a Windows short path).
+  return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
+}
+
 function initializeAssertionFixtureGit(projectRoot: string): void {
   execFileSync('git', ['init', '-q'], { cwd: projectRoot })
   execFileSync('git', ['config', 'user.name', 'Babel test fixture'], { cwd: projectRoot })
@@ -103,7 +109,7 @@ function initializeAssertionFixtureGit(projectRoot: string): void {
 }
 
 test('aggregate runner success proves the test command but not a particular semantic assertion', async t => {
-  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-assertion-settlement-positive-'))
+  const projectRoot = createAssertionFixtureRoot('babel-assertion-settlement-positive-')
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
   mkdirSync(join(projectRoot, 'src'), { recursive: true })
   mkdirSync(join(projectRoot, 'test'), { recursive: true })
@@ -157,7 +163,7 @@ test('aggregate runner success proves the test command but not a particular sema
 })
 
 test('production receipt finalization gives no semantic credit to an unrelated green test substituted after freeze', async t => {
-  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-assertion-settlement-negative-'))
+  const projectRoot = createAssertionFixtureRoot('babel-assertion-settlement-negative-')
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
   mkdirSync(join(projectRoot, 'src'), { recursive: true })
   mkdirSync(join(projectRoot, 'test'), { recursive: true })
@@ -198,7 +204,7 @@ test('production receipt finalization gives no semantic credit to an unrelated g
 })
 
 test('a matching but skipped assertion earns no semantic receipt even when another test passes', async t => {
-  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-assertion-settlement-skipped-'))
+  const projectRoot = createAssertionFixtureRoot('babel-assertion-settlement-skipped-')
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
   mkdirSync(join(projectRoot, 'src'), { recursive: true })
   mkdirSync(join(projectRoot, 'test'), { recursive: true })
@@ -234,7 +240,7 @@ test('a matching but skipped assertion earns no semantic receipt even when anoth
 })
 
 test('a successful npm wrapper that does not execute the matching test earns no semantic receipt', async t => {
-  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-assertion-settlement-no-runner-'))
+  const projectRoot = createAssertionFixtureRoot('babel-assertion-settlement-no-runner-')
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
   mkdirSync(join(projectRoot, 'src'), { recursive: true })
   mkdirSync(join(projectRoot, 'test'), { recursive: true })
