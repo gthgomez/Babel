@@ -539,6 +539,12 @@ async function verifyConsumer() {
   rmSync(evidence.fixtureRoot, { recursive: true, maxRetries: 5, retryDelay: 100 })
   assert.ok(!readdirSync(project).some(entry => entry.startsWith('mechanics-')), JSON.stringify({ phase: 'immediate fixture cleanup', fixtureBeforeCleanup, remaining: fixtureSnapshot() }))
   records.push({ check: 'scripted installed mechanics', status: 'pass', evidence })
+  const installedCoding = command(process.execPath, [
+    join(packageRoot, 'scripts/replay_consumer_verification.mjs'), bin, 'headless-add',
+  ], { env: guardedEnv, timeout: 90_000 })
+  records.push({ check: 'mocked coding task through installed CLI', status: 'pass',
+    evidence: JSON.parse(installedCoding.stdout.trim()) })
+
   if (isWin) {
     const ownershipRoot = join(scratch, 'Windows ownership controls')
     mkdirSync(ownershipRoot)

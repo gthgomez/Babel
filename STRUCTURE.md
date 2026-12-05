@@ -51,7 +51,7 @@ is optional and must not become a repository prerequisite.
 - `CONTRIBUTING.md` - contribution guide
 - `CODE_OF_CONDUCT.md` - community standards
 - `LICENSE` - Apache-2.0
-- `.github/workflows/` - CI (`typecheck`, `trusted-control-plane`, `public-pr-metadata`)
+- `.github/workflows/` - Babel CI (`typecheck`) and package release workflows
 
 Most new users should read these first:
 

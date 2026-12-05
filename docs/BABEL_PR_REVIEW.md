@@ -11,41 +11,11 @@ startup checklist or authorization. The optional command surface is documented i
 
 ## GitHub enforcement
 
-The base-rooted gate reads the live ruleset, checks exact-head CI and its producer,
-base freshness, PR state, and resolved threads. It reports custom review evidence
-separately: absent or invalid advisory evidence remains absent or invalid.
-It does not manufacture approval or grant permission. GitHub's merge endpoint
-performs the final authorization and applies branch protection.
+Use [Git operations](guides/AGENT_GIT_OPERATIONS.md) for repository delivery. GitHub's effective rules and required checks decide whether a PR can merge. Review evidence is advisory unless GitHub or an applicable change-specific instruction requires it. Babel's product review service does not authorize repository merges.
 
-These are separate observations: contributor instructions expect independent
-review; the gate reports evidence actually observed; the live GitHub ruleset
-determines required approvals and checks. Missing advisory evidence never means
-that an independent review happened. Optional Babel certification does not replace
-ordinary independent review, and an unavailable certification capability must
-remain unavailable rather than being reported as successful.
+## Optional product review
 
-Base freshness is measured by ancestry, independently of whether strict freshness
-is required. A nonstrict stale candidate may proceed only when integration evidence
-is readable and sensitive exact-path overlap is clear. This heuristic cannot detect
-semantic conflicts across different files. Strict policy still rejects stale
-ancestry. The merge wrapper rereads the live head and base after the audit; a base
-advance requires qualification again, including under nonstrict policy. GitHub's
-expected-head merge protects the head; this is not an atomic compare-and-swap of
-the base between the final read and merge.
-
-## Optional orchestrated certification
-
-The existing V3 producers and validators remain available for testing Babel's
-review orchestration, fresh execution tracking, coverage, custody and stronger
-isolation claims. Their capability requirements apply to their own evidence
-contract; they are not prerequisites for the ordinary GitHub review workflow.
-Legacy V2 and V3 implementation details remain in prior Git revisions.
-
-## Trusted execution
-
-The immutable base's evaluator supplies the merge decision. Candidate changes
-cannot authorize their own promotion; the gate and merge wrapper retain that
-boundary. Historical migration details are available in prior revisions.
+Babel's existing review tooling remains available for test and review orchestration. Its provenance, evidence, and isolation checks still apply to its own claims; none is a routine repository delivery prerequisite.
 
 ## Finding evidence and revision history
 
@@ -101,8 +71,3 @@ and future evaluator fields stay evaluator-only. Reviewer failures are failures,
 not clean approvals. The ten deterministic fixtures exercise wiring; they do not
 establish production precision, recall, or parity with another review product.
 Unlabeled real defects remain unknown until evidence supports an adjudication.
-
-A clean Node 22.19.0/npm 10.9.3 dependency preflight runs before the full CI fanout.
-The existing matrices and protected aggregators remain mandatory for that lane;
-security and policy jobs still run if the preflight fails. Documentation-only
-changes retain the existing fast lane.

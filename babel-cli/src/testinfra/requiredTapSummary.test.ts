@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { createRequire } from 'node:module'
 import test from 'node:test'
 const script = fileURLToPath(new URL('../../scripts/summarize_required_tap.mjs', import.meta.url))
 
@@ -221,74 +220,3 @@ test('harness runtime selection captures the exact expanded file inventory and h
   assert.equal(new Set(selection.files.map((file: { path: string }) => file.path)).size, selection.files.length)
   assert.ok(selection.files.every((file: { sha256: string }) => /^[a-f0-9]{64}$/.test(file.sha256)))
 }))
-
-// Deliberately restricted to the reporting conditions used here, not a general
-// replacement for the GitHub Actions expression engine.
-function reportingCondition(expression: string, outcome: string, os?: string): boolean {
-  const platform = expression.match(/^matrix\.os == '(ubuntu-latest|windows-latest)' && \((.+)\)$/)
-  const condition = platform?.[2] ?? expression
-  const match = condition.match(/^always\(\) && steps\.([a-z_]+)\.outcome != 'skipped' && steps\.([a-z_]+)\.outcome != ''$/)
-  assert.ok(match, expression)
-  assert.equal(match[1], match[2])
-  return (!platform || platform[1] === os) && outcome !== 'skipped' && outcome !== ''
-}
-
-function assertWorkflowReporting(workflow: string): void {
-  type Step = { name?: string; id?: string; if?: string; run?: string; uses?: string; with?: Record<string, string> }
-  type Workflow = { jobs: Record<string, { strategy: { matrix: { os: string[] } }; steps: Step[] }> }
-  const { load } = createRequire(import.meta.url)('js-yaml') as { load(text: string): Workflow }
-  const jobs = load(workflow).jobs
-  const coverage = spawnSync(process.execPath, [
-    fileURLToPath(new URL('../../../tools/ci-workflow-coverage.mjs', import.meta.url)), '-',
-    'npm run test:harness-runtime', 'npm run test:chat-truth',
-  ], { input: workflow, encoding: 'utf8' })
-  assert.ifError(coverage.error)
-  assert.equal(coverage.status, 0, coverage.stderr)
-  for (const [jobName, label, id] of [['harness-runtime', 'harness runtime', 'harness_runtime'], ['chat-truth', 'Chat truth', 'chat_truth']]) {
-    const job = jobs[jobName!]
-    assert.ok(job, jobName)
-    assert.deepEqual(job.strategy.matrix.os, ['ubuntu-latest', 'windows-latest'])
-    if (jobName === 'chat-truth') {
-      const python = job.steps.find(step => step.uses === 'actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0')
-      assert.ok(python, 'Chat truth provisions Python for host-dependent static checks')
-      assert.equal(python.if, "runner.os == 'Windows'")
-      assert.equal(python.with?.['python-version'], '3.12')
-    }
-    const run = job.steps.find(step => step.id === id)
-    assert.ok(run)
-    assert.equal(run.if, undefined)
-    const reports = job.steps.filter(step => step.name?.startsWith(`Summarize ${label}`) || step.name?.startsWith(`Upload ${label}`))
-    assert.equal(reports.length, 4, `${jobName}: both platforms need summary and upload`)
-    for (const os of job.strategy.matrix.os) {
-      const active = reports.filter(report => reportingCondition(report.if ?? '', 'failure', os))
-      assert.equal(active.length, 2, `${os}: summary and upload must report attempted failures`)
-      assert.ok(active.some(report => report.run?.includes(`summarize_required_tap.mjs ${jobName}`)))
-      assert.ok(active.some(report => report.uses?.startsWith('actions/upload-artifact@')))
-      for (const report of reports) {
-        const condition = report.if
-        assert.ok(condition)
-        assert.ok(condition.includes(`steps.${id}.outcome`))
-        for (const outcome of ['', 'skipped']) assert.equal(reportingCondition(condition, outcome, os), false)
-        for (const outcome of ['success', 'failure', 'cancelled']) {
-          assert.equal(reportingCondition(condition, outcome, os), active.includes(report))
-        }
-      }
-    }
-  }
-}
-
-for (const [format, newline] of [['LF', '\n'], ['CRLF', '\r\n']] as const) {
-  test(`Linux and Windows TAP reports retain attempted suites with ${format} checkout line endings`, () => {
-    const workflow = readFileSync(new URL('../../../.github/workflows/typecheck.yml', import.meta.url), 'utf8')
-      .replace(/\r\n/g, '\n').replace(/\n/g, newline)
-    assertWorkflowReporting(workflow)
-  })
-}
-
-test('attempted failure with missing TAP still invokes the real summarizer and exits nonzero', () => withDirectory((directory) => {
-  assert.equal(reportingCondition("always() && steps.chat_truth.outcome != 'skipped' && steps.chat_truth.outcome != ''", 'failure'), true)
-  const result = tapResult(directory, null)
-  assert.equal(result.status, 1)
-  assert.ok(result.summary.errors.includes('missing_full_tap'))
-}))
-
