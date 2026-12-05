@@ -69,7 +69,7 @@ export function printVersionProbe(argv: readonly string[]): boolean {
   const manifest = JSON.parse(
     readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
   ) as { version?: unknown }
-  process.stdout.write(`${String(process.platform === 'linux' ? 'delivery-negative-control' : (manifest.version ?? 'unknown'))}\n`)
+  process.stdout.write(`${String(manifest.version ?? 'unknown')}\n`)
   return true
 }
 
