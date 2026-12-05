@@ -1981,7 +1981,8 @@ Notes:
     .option('--read-only', 'Auto-deny all mutating file writes (read-only audit mode)')
     .option('--strict-env', 'Fail when .env keys stay inactive after bootstrap')
     .option('--budget <tokens>', 'Compiled instruction-stack token ceiling (not cumulative model usage)')
-    .option('--reasoning-effort <level>', 'Model reasoning effort: low | medium | high')
+    .option('--reasoning-effort <level>', 'Model reasoning effort: default | low | medium | high | xhigh | max | none')
+    .option('--effort <level>', 'Alias for --reasoning-effort')
     .option('--cost-optimize', 'Enable automated cost-aware model selection')
     .option('--offline', 'Use local models only (requires Ollama on localhost:11434)')
     .option(
@@ -2049,6 +2050,7 @@ Notes:
           strictEnv?: boolean;
           budget?: string;
           reasoningEffort?: string;
+          effort?: string;
           costOptimize?: boolean;
           offline?: boolean;
           useChatPipeline?: boolean;

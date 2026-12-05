@@ -131,11 +131,11 @@ function hasSoundReceiptBasis(requirement: TaskContractV1['acceptance'][number])
 
 function commandOnlySuccessCriterion(description: string, command: string): boolean {
   const text = description.trim()
-  const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const commandText = `(?:${escaped}|\\x60${escaped}\\x60)`
   const successTail =
-    '(?:must\\s+|shall\\s+)?(?:pass|passes|succeed|succeeds|exit(?:s)?(?:\\s+with)?(?:\\s+code)?\\s*0)\\.?'
-  return new RegExp(`^${commandText}\\s+${successTail}$`, 'i').test(text)
+    /^\s+(?:must\s+|shall\s+)?(?:pass|passes|succeed|succeeds|exit(?:s)?(?:\s+with)?(?:\s+code)?\s*0)\.?$/i
+  return [command, `\`${command}\``].some(prefix =>
+    text.startsWith(prefix) && successTail.test(text.slice(prefix.length)),
+  )
 }
 
 function hasAdmissibleCriterionResult(

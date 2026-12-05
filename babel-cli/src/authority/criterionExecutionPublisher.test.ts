@@ -45,6 +45,22 @@ const GOVERNED_EXECUTION = {
   environment_policy: 'host-process',
 } as const
 
+test('command-only fallback compares command case exactly without requiring lowercase prose', async t => {
+  const { root, service, receipt, request } = await fixtureWithAcceptance(t, [
+    npmTestRequirement('acceptance:wrong-case', '`npm Test` must PASS.'),
+    npmTestRequirement('acceptance:exact-case', '`npm test` must PASS.'),
+  ])
+  const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+  const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+  service.refreshPrivateEvidence({
+    proof: { compliant: false }, allowPartialEvidence: true,
+    receipt, candidate_sha: candidate, has_mutation: true,
+  })
+  const result = evaluateCriterionCompletionV1(request)
+  assert.deepEqual(result.satisfied_requirements, ['acceptance:exact-case'])
+  assert.deepEqual(result.missing_requirements, ['acceptance:wrong-case'])
+})
+
 async function npmTestReceipt(root: string, mutationPaths: string[], exitCode = 0, target?: string) {
   const boundReceipt = await bindChatVerifierReceipt({
     projectRoot: root,
@@ -329,7 +345,9 @@ test('an unrelated green suite cannot certify the designated preservation behavi
 
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT
-  const execution = spawnSync('npm', ['test'], {
+  const npmCli = process.env.npm_execpath
+  const execution = spawnSync(npmCli ? process.execPath : (process.platform === 'win32' ? 'cmd.exe' : 'npm'),
+    npmCli ? [npmCli, 'test'] : (process.platform === 'win32' ? ['/d', '/s', '/c', 'npm test'] : ['test']), {
     cwd: root, encoding: 'utf8', timeout: 20_000, env,
   })
   assert.ifError(execution.error)

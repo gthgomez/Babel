@@ -85,11 +85,20 @@ const HOST_EXECUTABLE_ALIASES: Readonly<Record<string, ReadonlySet<string>>> = {
   npx: new Set(['npx-cli.js']),
 };
 
-function hostExecutableNameMatches(invokedBase: string, canonicalBase: string, platform: NodeJS.Platform): boolean {
+function hostExecutableNameMatches(invokedBase: string, candidate: string, canonicalPath: string, platform: NodeJS.Platform): boolean {
+  const api = pathApi(platform);
+  const canonicalBase = api.basename(canonicalPath);
   const invoked = normalizeExecutionBase(invokedBase);
   const canonical = normalizeExecutionBase(canonicalBase);
   // POSIX distributions commonly point python3 at a versioned CPython binary.
   if (platform !== 'win32' && invoked === 'python3' && /^python3\.\d+$/.test(canonicalBase)) return true;
+  // The Windows Actions CPython installer links python3.exe to the sibling
+  // python.exe. Accept that exact native alias shape, not a shell wrapper or
+  // a link to another installation. Provenance checks still apply below.
+  if (platform === 'win32' && invoked === 'python3' &&
+      api.basename(candidate).toLowerCase() === 'python3.exe' &&
+      canonicalBase.toLowerCase() === 'python.exe' &&
+      api.relative(api.dirname(candidate), api.dirname(canonicalPath)) === '') return true;
   return canonical === invoked || HOST_EXECUTABLE_ALIASES[invoked]?.has(canonical) === true;
 }
 
@@ -392,7 +401,7 @@ export function resolveCommandExecutable(
     const rootOwnedSystemPath = platform !== 'win32' && (options.effectiveUid ?? process.geteuid?.()) === 0 &&
       trustedRoot !== undefined && isPathChainOwnedByUid(canonical, platform, 0, ownerUid) && !sharedWritablePath;
     const invokedBase = normalizeExecutionBase(command);
-    const compatibleHostIdentity = hostExecutableNameMatches(invokedBase, api.basename(canonical), platform);
+    const compatibleHostIdentity = hostExecutableNameMatches(invokedBase, candidate, canonical, platform);
     // The already-running interpreter has a stronger identity source than a
     // PATH name: its canonical process.execPath is captured by this process.
     // It remains project-code risk, so this only lets semantic parsing retain

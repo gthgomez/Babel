@@ -36,8 +36,15 @@ function withoutIntentionalCommandExtensions(contract: CommandContract): Command
     children: contract.children
       .filter(child => !['research', 'provider', 'model', 'settings', 'conversation', 'sandbox'].includes(child.name))
       .map(child => ['exec', 'goal'].includes(child.name)
-        ? { ...child, options: child.options.map(option => option.flags === '--budget <tokens>'
-          ? { ...option, description: 'Token budget ceiling' } : option) }
+        ? { ...child, options: child.options
+          .filter(option => child.name !== 'exec' || option.flags !== '--effort <level>')
+          .map(option => {
+            if (option.flags === '--budget <tokens>') return { ...option, description: 'Token budget ceiling' };
+            if (child.name === 'exec' && option.flags === '--reasoning-effort <level>') {
+              return { ...option, description: 'Model reasoning effort: low | medium | high' };
+            }
+            return option;
+          }) }
         : child.name === 'setup'
         ? { ...child, description: 'Show the read-only first-five-minutes setup checklist' }
         : child.name === 'doctor'
@@ -76,6 +83,16 @@ test('core registration preserves the complete existing command contract', () =>
   assert.deepEqual(contract.children.find(child => child.name === 'exec')?.options.find(option => option.flags === '--budget <tokens>'), {
     flags: '--budget <tokens>', description: 'Compiled instruction-stack token ceiling (not cumulative model usage)', mandatory: false,
   }, 'exec budget help describes instruction admission');
+  const exec = contract.children.find(child => child.name === 'exec');
+  assert.ok(exec);
+  assert.deepEqual(exec.options.filter(option => ['--reasoning-effort <level>', '--effort <level>'].includes(option.flags)), [
+    {
+      flags: '--reasoning-effort <level>',
+      description: 'Model reasoning effort: default | low | medium | high | xhigh | max | none',
+      mandatory: false,
+    },
+    { flags: '--effort <level>', description: 'Alias for --reasoning-effort', mandatory: false },
+  ]);
   assert.deepEqual(contract.children.find(child => child.name === 'goal')?.options.find(option => option.flags === '--budget <tokens>'), {
     flags: '--budget <tokens>', description: 'Cumulative model-token budget shared across goal iterations', mandatory: false,
   }, 'goal budget help describes cumulative usage');

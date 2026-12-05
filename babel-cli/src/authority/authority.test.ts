@@ -511,6 +511,88 @@ describe('wire: lease-aware dispatch composite', () => {
     assert.equal(allowed.reasonCode, '');
   });
 
+  test('no lease: a task-authored foreground command is admitted only under host fallback', () => {
+    const command = 'python3 export_warehouse.py warehouse.json warehouse.csv';
+    assert.equal(
+      decideWithLease(runCmd(command), 'workspace_write', { lease: null }).reasonCode,
+      'DENY_MISSING_AUTHORITY',
+    );
+    assert.equal(
+      decideWithLease(runCmd(command), 'workspace_write', {
+        lease: null,
+        hostFallbackAllowed: true,
+      }).reasonCode,
+      'DENY_MISSING_AUTHORITY',
+      'host fallback alone does not authorize arbitrary code',
+    );
+    const allowed = decideWithLease(runCmd(command), 'workspace_write', {
+      lease: null,
+      isolationAvailable: false,
+      hostFallbackAllowed: true,
+      taskAuthoredForegroundExecution: { argv: ['python3', 'export_warehouse.py', 'warehouse.json', 'warehouse.csv'] },
+    });
+    assert.equal(allowed.decision, 'allow');
+    assert.equal(allowed.reasonCode, '');
+    const plan = decideWithLease(runCmd(command), 'read_only', {
+      lease: null,
+      isolationAvailable: false,
+      hostFallbackAllowed: true,
+      taskAuthoredForegroundExecution: { argv: ['python3', 'export_warehouse.py', 'warehouse.json', 'warehouse.csv'] },
+    });
+    assert.equal(plan.decision, 'deny', 'a read-only preset still wins');
+  });
+
+  test('no lease: task-authored admission requires the exact parsed command', () => {
+    const authorized = { argv: ['python3', 'export_warehouse.py', 'warehouse.json', 'warehouse.csv'] } as const;
+    for (const command of [
+      'python3 other.py warehouse.json warehouse.csv',
+      'python3 export_warehouse.py warehouse.json warehouse.csv && rm -rf artifacts',
+      'python3 export_warehouse.py warehouse.json',
+    ]) {
+      const denied = decideWithLease(runCmd(command), 'workspace_write', {
+        lease: null,
+        isolationAvailable: false,
+        hostFallbackAllowed: true,
+        taskAuthoredForegroundExecution: authorized,
+      });
+      assert.equal(denied.decision, 'deny', command);
+    }
+  });
+
+  test('no lease: task-authored admission never widens other command semantics', () => {
+    const destructive = decideWithLease(runCmd('rm -rf artifacts'), 'workspace_write', {
+      lease: null,
+      isolationAvailable: false,
+      hostFallbackAllowed: true,
+      taskAuthoredForegroundExecution: { argv: ['rm', '-rf', 'artifacts'] },
+    });
+    assert.equal(destructive.decision, 'deny');
+    assert.equal(destructive.reasonCode, 'DENY_MISSING_AUTHORITY');
+    const credential = decideWithLease(runCmd('cat .env'), 'workspace_write', {
+      lease: null,
+      isolationAvailable: false,
+      hostFallbackAllowed: true,
+      taskAuthoredForegroundExecution: { argv: ['cat', '.env'] },
+    });
+    assert.equal(credential.decision, 'deny');
+    assert.equal(credential.reasonCode, 'DENY_CREDENTIAL_READ');
+    const caseVariant = decideWithLease(runCmd('Python3 export_warehouse.py warehouse.json warehouse.csv'), 'workspace_write', {
+      lease: null,
+      isolationAvailable: false,
+      hostFallbackAllowed: true,
+      taskAuthoredForegroundExecution: { argv: ['python3', 'export_warehouse.py', 'warehouse.json', 'warehouse.csv'] },
+    });
+    assert.equal(caseVariant.decision, 'deny');
+    const push = decideWithLease(runCmd('git push origin main'), 'workspace_write', {
+      lease: null,
+      isolationAvailable: false,
+      hostFallbackAllowed: true,
+      taskAuthoredForegroundExecution: { argv: ['git', 'push', 'origin', 'main'] },
+    });
+    assert.equal(push.decision, 'deny');
+    assert.equal(push.reasonCode, 'DENY_PROTECTED_BRANCH');
+  });
+
   test('no lease: protected-branch push is denied', () => {
     const r = decideWithLease(runCmd('git push origin main'), 'workspace_write', { lease: null });
     assert.equal(r.decision, 'deny');

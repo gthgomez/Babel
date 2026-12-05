@@ -1630,29 +1630,37 @@ export class SafeExecutor {
     if (signal?.aborted) return cancelledBeforeSpawnShellResult();
     const prepared = this.prepareShellExecution(command, cwd, toolName, readonlyRuntimeQuery);
     if ('exit_code' in prepared) return prepared;
-    let hostCapture: ForegroundOutputCapture | undefined;
-    if (capture && prepared.commandArgv && prepared.canonicalHostCwd !== undefined &&
-        !prepared.ownedContainerName && !this.shadowRoot && prepared.cwd === this.projectRoot &&
-        toolName === 'shell_exec') {
-      try {
-        if (relative(prepared.canonicalHostCwd, realpathSync.native(this.projectRoot)) === '') hostCapture = capture;
-      } catch {
-        // The ordinary command can still run; capture needs both cwd identities.
-      }
-    }
-
-    const stageEligible = hostCapture && prepared.commandArgv?.length === 4 &&
-      prepared.commandArgv[3] === hostCapture.path && prepared.nativeHostExecutable &&
-      (process.platform !== 'win32' || /\.exe$/i.test(prepared.nativeHostExecutable));
     let stage: ReturnType<typeof stageForegroundFile> | undefined;
     if (capture) {
-      if (!stageEligible || !capture.canStage()) return policyDeniedResult('foreground_output_unavailable',
-        '[sandbox] The declared output requires a supported native invocation and an absent destination.', toolName, []);
+      // Report the first failed precondition without disclosing host paths or
+      // changing which executions are eligible for foreground capture.
+      const unavailable = (detail: string, message: string): ToolResult =>
+        policyDeniedResult('foreground_output_unavailable', `[sandbox] ${message}`, toolName, [detail]);
+      if (prepared.ownedContainerName || this.shadowRoot || toolName !== 'shell_exec') {
+        return unavailable('foreground_output_backend_unsupported', 'The current execution backend does not support declared foreground output.');
+      }
+      let workspaceVerified = false;
+      if (prepared.canonicalHostCwd !== undefined && prepared.cwd === this.projectRoot) {
+        try { workspaceVerified = relative(prepared.canonicalHostCwd, realpathSync.native(this.projectRoot)) === ''; }
+        catch { /* no capture without a verified native workspace */ }
+      }
+      if (!workspaceVerified) {
+        return unavailable('foreground_output_cwd_unverified', 'Unable to verify the native working directory for the declared output.');
+      }
+      if (prepared.commandArgv?.length !== 4 || prepared.commandArgv[3] !== capture.path) {
+        return unavailable('foreground_output_invocation_mismatch', 'The native invocation does not match the declared output.');
+      }
+      if (!prepared.nativeHostExecutable || (process.platform === 'win32' && !/\.exe$/i.test(prepared.nativeHostExecutable))) {
+        return unavailable('foreground_output_native_executable_unverified', 'Unable to verify a supported native executable for the declared output.');
+      }
+      if (!capture.canStage()) {
+        return unavailable('foreground_output_custody_unavailable', 'The declared output requires an absent destination and a current execution owner with unchanged inputs.');
+      }
       try { stage = stageForegroundFile(capture.path); }
       catch { return policyDeniedResult('foreground_output_unavailable', '[sandbox] Unable to prepare a private process output.', toolName, []); }
     }
     try {
-      return await this.executePreparedShellAsync(prepared, toolName, timeoutMs, signal, processContext, hostCapture, stage);
+      return await this.executePreparedShellAsync(prepared, toolName, timeoutMs, signal, processContext, capture, stage);
     } finally { stage?.remove(); }
   }
 

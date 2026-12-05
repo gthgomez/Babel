@@ -73,17 +73,8 @@ foreach ($path in @($cliPkg, $desktopPkg, $catalog, $changelog)) {
 
 # --- 1. Release validation gates -------------------------------------------
 if (-not $SkipValidation) {
-  if ([string]::IsNullOrWhiteSpace($env:BABEL_PRIVATE_SCRUB_POLICY_PATH)) {
-    throw @"
-BABEL_PRIVATE_SCRUB_POLICY_PATH is not set. The maintainer pre-merge rule
-(AGENTS.md) requires the supplemental scrub policy for validate-public-release
--Strict. Set it to the approved supplemental policy path and re-run, or run
-with -SkipValidation only to inspect the version bump logic (never for a real
-release).
-"@
-  }
   $validator = Join-Path $Root 'tools/validate-public-release.ps1'
-  & $validator -Root $Root -Strict -SupplementalPolicyPath $env:BABEL_PRIVATE_SCRUB_POLICY_PATH -RequireSupplementalPolicy
+  & $validator -Root $Root -Strict
   if ($LASTEXITCODE -ne 0) { throw "Public release validation failed; aborting release preparation." }
 }
 

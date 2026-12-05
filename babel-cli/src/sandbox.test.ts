@@ -1368,6 +1368,8 @@ test('declared foreground output never starts when native cwd custody cannot be 
     );
     assert.notEqual(result.process_started, true);
     assert.equal(result.denial?.reason_code, 'foreground_output_unavailable');
+    assert.deepEqual(result.denial?.evidence, ['foreground_output_cwd_unverified']);
+    assert.match(result.stderr, /verify the native working directory/i);
     assert.equal(result.stdout, '');
     assert.equal(getTrustedShellExecutionBackend(result), undefined);
     assert.equal(getTrustedHostShellInvocation(result), undefined);
@@ -1377,6 +1379,32 @@ test('declared foreground output never starts when native cwd custody cannot be 
     syncBuiltinESMExports();
     fixture.cleanup();
   }
+});
+
+test('declared foreground output reports unavailable custody without running or replacing existing bytes', async t => {
+  const fixture = makeFixture();
+  t.after(fixture.cleanup);
+  writeFileSync(join(fixture.projectRoot, 'emit-foreground.mjs'), 'process.exit(0);');
+  writeFileSync(join(fixture.projectRoot, 'input.txt'), 'unchanged');
+  const destination = join(fixture.projectRoot, 'declared-output.txt');
+  writeFileSync(destination, 'existing bytes');
+
+  const executor = new SafeExecutor(fixture.projectRoot);
+  const result = await executor.shellExecAsync(
+    'node emit-foreground.mjs input.txt declared-output.txt', '.', 5_000, undefined, undefined, undefined, {
+      path: 'declared-output.txt',
+      canStage: () => !existsSync(destination),
+      release: () => assert.fail('unavailable custody must not release a process'),
+      publish: () => assert.fail('unavailable custody must not publish output'),
+      settle: () => assert.fail('unavailable custody must not settle output'),
+    },
+  );
+
+  assert.equal(result.denial?.reason_code, 'foreground_output_unavailable');
+  assert.deepEqual(result.denial?.evidence, ['foreground_output_custody_unavailable']);
+  assert.match(result.stderr, /absent destination and a current execution owner/i);
+  assert.notEqual(result.process_started, true);
+  assert.equal(readFileSync(destination, 'utf8'), 'existing bytes');
 });
 
 const SUPERVISOR_LAUNCHED_MARKER = 'BABEL_SUPERVISOR_LAUNCHED';

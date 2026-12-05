@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { updateUserSettings, resolveEffectiveSettings } from '../config/userSettings.js'
@@ -127,6 +127,77 @@ test('interactive review preference works independently and setup follows the re
     await handleCommand(ctx as never, '/setup')
     assert.equal(ctx.state.model, 'connection/b/b-model'); assert.equal(ctx.state.connectionId, 'b')
   } finally { if (previous === undefined) delete process.env['BABEL_INTERACTIVE']; else process.env['BABEL_INTERACTIVE'] = previous }
+}))
+
+test('slash model recovery accepts exact IDs and retains connection disambiguation', async t => fixture(async () => {
+  const { handleCommand } = await import('../interactive/commands.js')
+  const { preflightRequestedModelPolicy } = await import('./workflowModelPolicy.js')
+  const root = process.env['BABEL_STATE_DIR']!
+  const policyPath = join(root, 'model-policy.json')
+  const enterprisePath = join(root, 'enterprise-policy.json')
+  const before = {
+    model: process.env['BABEL_MODEL_POLICY_PATH'],
+    enterprise: process.env['BABEL_ENTERPRISE_POLICY_PATH'],
+  }
+  process.env['BABEL_MODEL_POLICY_PATH'] = policyPath
+  process.env['BABEL_ENTERPRISE_POLICY_PATH'] = enterprisePath
+  const errors = t.mock.method(console, 'error', () => {})
+  t.mock.method(console, 'log', () => {})
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected provider call') })
+  const makeCtx = () => ({
+    state: { model: 'connection/a/a-model', connectionId: 'a', modelSource: 'session' },
+    resolveCurrentTarget: () => ({ targetRoot: root }),
+    saveSessionState: () => {},
+  })
+  try {
+    writeFileSync(policyPath, '[]')
+    writeFileSync(enterprisePath, JSON.stringify({ schema_version: 1, model_policy: { disallowed_backends: ['vendor/blocked'] } }))
+    updateUserSettings({ connections: {
+      saved: { id: 'saved', provider: 'openrouter', model: 'vendor/old-model' },
+      backup: { id: 'backup', provider: 'openrouter', model: 'vendor/other-model' },
+      unqualified: { id: 'unqualified', provider: 'groq', model: 'vendor/old-model' },
+    } })
+
+    for (const [command, connection] of [
+      ['/model vendor/manual-model', 'a'],
+      ['/model saved:vendor/manual-model', 'saved'],
+    ] as const) {
+      await t.test(command, async () => {
+        const ctx = makeCtx()
+        await handleCommand(ctx as never, command)
+        assert.equal(ctx.state.connectionId, connection)
+        const key = `connection/${connection}/vendor/manual-model`
+        assert.equal(ctx.state.model, key)
+        assert.throws(() => preflightRequestedModelPolicy(key, { chatController: true }), /must be a JSON object/)
+        assert.throws(() => preflightRequestedModelPolicy(key, {}), /must be a JSON object/)
+      })
+    }
+
+    const ctx = makeCtx()
+    await handleCommand(ctx as never, '/model openrouter:vendor/manual-model')
+    assert.equal(ctx.state.connectionId, 'a')
+    assert.equal(ctx.state.model, 'connection/a/a-model')
+    assert.match(String(errors.mock.calls.at(-1)?.arguments[0]), /Multiple openrouter connections/)
+    await handleCommand(ctx as never, '/model unknown-short-name')
+    assert.equal(ctx.state.model, 'connection/a/a-model')
+    assert.match(String(errors.mock.calls.at(-1)?.arguments[0]), /must be a JSON object/)
+
+    await handleCommand(ctx as never, '/model saved:vendor/blocked')
+    assert.equal(ctx.state.model, 'connection/a/a-model')
+    assert.match(String(errors.mock.calls.at(-1)?.arguments[0]), /ENTERPRISE_POLICY.*disallowed/)
+
+    writeFileSync(policyPath, '{}')
+    assert.throws(
+      () => preflightRequestedModelPolicy('connection/unqualified/vendor/manual-model', { chatController: true }),
+      /UNSUPPORTED_OPERATION/,
+    )
+    assert.equal(fetch.mock.callCount(), 0)
+  } finally {
+    if (before.model === undefined) delete process.env['BABEL_MODEL_POLICY_PATH']
+    else process.env['BABEL_MODEL_POLICY_PATH'] = before.model
+    if (before.enterprise === undefined) delete process.env['BABEL_ENTERPRISE_POLICY_PATH']
+    else process.env['BABEL_ENTERPRISE_POLICY_PATH'] = before.enterprise
+  }
 }))
 
 test('plain presentation does not change approval flags or select an animated renderer', async () => {
