@@ -141,6 +141,11 @@ export interface RunnerInvocationMetadata {
   effective_output_budget?: number | null;
   /** Output limit in the exact serialized request body. */
   sent_output_budget?: number | null;
+  /** Reasoning effort across the request boundary; observed stays null unless the provider echoes a label. */
+  requested_reasoning_effort?: string | null;
+  normalized_reasoning_effort?: string | null;
+  sent_reasoning_effort?: string | null;
+  observed_reasoning_effort?: string | null;
   provider_effective_output_budget?: number | null;
   provider_finish_reason?: string | null;
   actual_reasoning_tokens?: number | null;

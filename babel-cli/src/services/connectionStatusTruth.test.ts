@@ -62,3 +62,48 @@ test('a loopback Ollama connection is reported usable offline with local capabil
   assert.equal(status.credential.required, false)
   assert.equal(status.capabilities.native_tools_qualified, true)
 })
+
+test('connection status preserves requested aliases and reports the actual OpenRouter model', () => {
+  const scoped = env({ OPENROUTER_API_KEY: 'synthetic-inert-value' })
+  const requestedAlias = 'deepseek-v4.1-flash-openrouter'
+  const canonicalModel = 'deepseek/deepseek-v4.1-flash-1017'
+  updateUserSettings({
+    connections: { saved: { id: 'saved', provider: 'openrouter', model: canonicalModel } },
+    defaults: { connection: 'saved', model: requestedAlias },
+  }, { env: scoped })
+
+  const stale = connectionStatus({}, process.cwd(), scoped)
+  assert.equal(stale.requestedModel, requestedAlias)
+  assert.equal(stale.model, requestedAlias)
+  assert.equal(stale.resolvedProvider, 'openrouter')
+  assert.equal(stale.resolvedModel, canonicalModel)
+  assert.deepEqual(stale.alias, { from: requestedAlias, to: canonicalModel, notice: null })
+
+  updateUserSettings({ defaults: { connection: 'saved', model: canonicalModel } }, { env: scoped })
+  const canonical = connectionStatus({}, process.cwd(), scoped)
+  assert.equal(canonical.requestedModel, canonicalModel)
+  assert.equal(canonical.resolvedModel, canonicalModel)
+  assert.equal(canonical.alias, null)
+
+  updateUserSettings({ defaults: { connection: 'saved', model: 'vendor/custom-model' } }, { env: scoped })
+  const custom = connectionStatus({}, process.cwd(), scoped)
+  assert.equal(custom.requestedModel, 'vendor/custom-model')
+  assert.equal(custom.resolvedModel, 'vendor/custom-model')
+  assert.equal(custom.alias, null)
+})
+
+test('connection status keeps an unqualified provider visible without inventing a model route', () => {
+  const scoped = env({ GROQ_API_KEY: 'synthetic-inert-value' })
+  updateUserSettings({
+    connections: { saved: { id: 'saved', provider: 'groq', model: 'groq/example' } },
+    defaults: { connection: 'saved', model: 'groq/example' },
+  }, { env: scoped })
+
+  const status = connectionStatus({}, process.cwd(), scoped)
+  assert.equal(status.provider, 'groq')
+  assert.equal(status.requestedModel, 'groq/example')
+  assert.equal(status.resolvedProvider, 'groq')
+  assert.equal(status.resolvedModel, 'groq/example')
+  assert.notEqual(status.capabilities.authority_conformance, 'certified')
+  assert.equal(status.capabilities.native_tools_qualified, false)
+})

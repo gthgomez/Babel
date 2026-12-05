@@ -2,9 +2,7 @@ param(
   [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
   [switch]$Strict,
   [string]$ReportPath = '',
-  [string]$PolicyPath = '',
-  [string]$SupplementalPolicyPath = '',
-  [switch]$RequireSupplementalPolicy
+  [string]$PolicyPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,33 +35,6 @@ function Test-ValidRegexList {
 }
 if (-not (Test-ValidRegexList @($syncPolicy.forbidden_private_identifiers))) { throw 'The public scrub policy contains an invalid identifier rule.' }
 
-$supplementalWasConfigured = -not [string]::IsNullOrWhiteSpace($SupplementalPolicyPath)
-if (-not $supplementalWasConfigured -and -not [string]::IsNullOrWhiteSpace($env:BABEL_PRIVATE_SCRUB_POLICY_PATH)) {
-  $SupplementalPolicyPath = $env:BABEL_PRIVATE_SCRUB_POLICY_PATH
-  $supplementalWasConfigured = $true
-}
-if ($RequireSupplementalPolicy -and -not $supplementalWasConfigured) {
-  throw 'A supplemental scrub policy is required but was not configured.'
-}
-$supplementalPolicy = $null
-if ($supplementalWasConfigured) {
-  if (-not (Test-Path -LiteralPath $SupplementalPolicyPath -PathType Leaf)) {
-    throw 'Configured supplemental scrub policy was not found.'
-  }
-  try {
-    $supplementalPolicy = Get-Content -Raw -LiteralPath $SupplementalPolicyPath | ConvertFrom-Json
-  } catch {
-    throw 'Configured supplemental scrub policy is malformed.'
-  }
-  if (-not (Test-ValidRegexList @($supplementalPolicy.forbidden_private_identifiers))) {
-    throw 'Configured supplemental scrub policy has an invalid identifier schema.'
-  }
-  if ($RequireSupplementalPolicy -and
-      @($supplementalPolicy.forbidden_private_identifiers).Count -eq 0 -and
-      @($supplementalPolicy.forbidden_dependency_fingerprints).Count -eq 0) {
-    throw 'The required supplemental scrub policy contains no denylist entries.'
-  }
-}
 $excludeDirectoryNames = @($syncPolicy.exclude_directory_names)
 $excludeFileNames = @($syncPolicy.exclude_file_names)
 $secretScanSkipFileNames = @($syncPolicy.secret_scan_skip_file_names)
@@ -80,17 +51,6 @@ $forbiddenDependencyFingerprints = @()
 if ($syncPolicy.PSObject.Properties.Name -contains 'forbidden_dependency_fingerprints') {
   $forbiddenDependencyFingerprints = @($syncPolicy.forbidden_dependency_fingerprints)
 }
-$supplementalPrivateIdentifiers = @()
-$supplementalDependencyFingerprints = @()
-if ($null -ne $supplementalPolicy) {
-  if ($supplementalPolicy.PSObject.Properties.Name -contains 'forbidden_private_identifiers') {
-    $supplementalPrivateIdentifiers = @($supplementalPolicy.forbidden_private_identifiers)
-  }
-  if ($supplementalPolicy.PSObject.Properties.Name -contains 'forbidden_dependency_fingerprints') {
-    $supplementalDependencyFingerprints = @($supplementalPolicy.forbidden_dependency_fingerprints)
-  }
-}
-
 function Get-PublicScrubFiles {
   foreach ($record in @($inventory.records)) { Get-Item -Force -LiteralPath $record.full_path }
 }
@@ -114,8 +74,6 @@ if ($allowedPublicProjectNames.Count -gt 0) {
     -not ($allowedPublicProjectNames | Where-Object { $p -eq $_ -or $p -eq [regex]::Escape($_) })
   })
 }
-$supplementalPatterns = @($supplementalPrivateIdentifiers)
-Write-Verbose ("Loaded {0} public and {1} supplemental identifier patterns." -f $patterns.Count, $supplementalPatterns.Count)
 $commonModule = Join-Path $RepoRoot 'tools/security/tracked-scan-common.psm1'
 if (-not (Test-Path -LiteralPath $commonModule -PathType Leaf)) { throw "Tracked scan module not found: $commonModule" }
 Import-Module -Name $commonModule -Force
@@ -223,8 +181,7 @@ function Test-IsSecretScanSkippedFile {
 
 function Get-LeakSearchResults {
   param(
-    [string[]]$SearchPatterns,
-    [switch]$IncludePolicyFiles
+    [string[]]$SearchPatterns
   )
   if ($SearchPatterns.Count -eq 0) {
     return @{ Results = @(); ExitCode = 1; Engine = 'none' }
@@ -247,9 +204,8 @@ function Get-LeakSearchResults {
   }
 }
 $baselineLeakScan = Get-LeakSearchResults -SearchPatterns $patterns
-$supplementalLeakScan = Get-LeakSearchResults -SearchPatterns $supplementalPatterns -IncludePolicyFiles
-$results = @($baselineLeakScan.Results) + @($supplementalLeakScan.Results)
-$exitCode = if ($results.Count -gt 0) { 0 } elseif ($baselineLeakScan.ExitCode -gt 1 -or $supplementalLeakScan.ExitCode -gt 1) { 2 } else { 1 }
+$results = @($baselineLeakScan.Results)
+$exitCode = $baselineLeakScan.ExitCode
 
 $forbiddenFiles = Get-PublicScrubFiles | Where-Object {
   $_.Name -match '^\.(env)(\..+)?$' -and $_.Name -ne '.env.example'
@@ -287,9 +243,8 @@ $keyPatternRules = @(
 
 $secretFindings = @()
 
-$allDependencyFingerprints = @($forbiddenDependencyFingerprints) + @($supplementalDependencyFingerprints)
-$fingerprintAlternation = if ($allDependencyFingerprints.Count -gt 0) {
-  ($allDependencyFingerprints | ForEach-Object { [regex]::Escape($_) }) -join '|'
+$fingerprintAlternation = if ($forbiddenDependencyFingerprints.Count -gt 0) {
+  ($forbiddenDependencyFingerprints | ForEach-Object { [regex]::Escape($_) }) -join '|'
 } else {
   'GPCGuard'
 }

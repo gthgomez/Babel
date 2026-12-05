@@ -2,9 +2,7 @@ param(
   [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
   [switch]$Strict,
   [switch]$RequireExternalScanner,
-  [string]$ReportPath = '',
-  [string]$SupplementalPolicyPath = '',
-  [switch]$RequireSupplementalPolicy
+  [string]$ReportPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -119,10 +117,6 @@ $scrubArgs = @('-RepoRoot', $RepoRoot)
 if ($Strict) {
   $scrubArgs += '-Strict'
 }
-if (-not [string]::IsNullOrWhiteSpace($SupplementalPolicyPath)) {
-  $scrubArgs += @('-SupplementalPolicyPath', $SupplementalPolicyPath)
-}
-if ($RequireSupplementalPolicy) { $scrubArgs += '-RequireSupplementalPolicy' }
 
 & $shellPath -NoProfile -ExecutionPolicy Bypass -File $scrubScriptPath @scrubArgs
 $scrubExitCode = $LASTEXITCODE

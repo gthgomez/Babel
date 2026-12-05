@@ -403,8 +403,12 @@ export const SPECIALIZED_LANES = {
     loader: 'tsx',
     environment: 'node',
     osCoverage: ['ubuntu-latest', 'windows-latest'],
-    requiredJob: 'platform-core',
-    exclusion: null,
+    requiredJob: null,
+    exclusion: {
+      reason: 'The legacy acceptance-v0 suite remains runnable locally; Babel CI runs the current harness acceptance.',
+      owner: 'Babel maintainers',
+      restorationCriteria: 'Add hosted coverage if a current shipping behavior still depends on this legacy suite.',
+    },
   },
   'interactive-harness-specialized': {
     files: [
@@ -418,7 +422,7 @@ export const SPECIALIZED_LANES = {
     loader: 'tsx',
     environment: 'node',
     osCoverage: ['ubuntu-latest', 'windows-latest'],
-    requiredJob: 'harness-runtime',
+    requiredJob: 'harness',
     exclusion: null,
   },
   'daemon-integration': {
@@ -523,7 +527,11 @@ export function validateTestClassification(allTests, unitInventorySet, specializ
     const needs = [];
     for (const rawLine of lines) {
       if (!inNeeds) {
-        if (/^\s*needs:/.test(rawLine)) inNeeds = true;
+        if (/^\s*needs:/.test(rawLine)) {
+          const inline = rawLine.match(/^\s*needs:\s*\[([^\]]*)\]\s*$/);
+          if (inline) return inline[1].split(',').map(value => value.trim()).filter(Boolean);
+          inNeeds = true;
+        }
       } else {
         const itemMatch = /^\s*-\s*([a-zA-Z0-9_-]+)/.exec(rawLine);
         if (itemMatch) {
@@ -536,8 +544,7 @@ export function validateTestClassification(allTests, unitInventorySet, specializ
     return needs;
   }
 
-  const linuxValidationNeeds = getJobNeeds('linux-validation');
-  const windowsPortabilityNeeds = getJobNeeds('windows-portability');
+  const aggregateChecks = getJobBlock('babel-ci') ? ['babel-ci'] : ['linux-validation', 'windows-portability'];
 
   function globToRegex(globStr) {
     let reStr = '^';
@@ -680,11 +687,10 @@ export function validateTestClassification(allTests, unitInventorySet, specializ
           }
         }
 
-        if (!linuxValidationNeeds.includes(entry.requiredJob)) {
-          errors.push(`Required job '${entry.requiredJob}' for lane '${lane}' is not in 'needs:' list of linux-validation`);
-        }
-        if (!windowsPortabilityNeeds.includes(entry.requiredJob)) {
-          errors.push(`Required job '${entry.requiredJob}' for lane '${lane}' is not in 'needs:' list of windows-portability`);
+        for (const gate of aggregateChecks) {
+          if (!getJobNeeds(gate).includes(entry.requiredJob)) {
+            errors.push(`Required job '${entry.requiredJob}' for lane '${lane}' is not in 'needs:' list of ${gate}`);
+          }
         }
       }
     } else {

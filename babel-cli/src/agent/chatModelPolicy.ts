@@ -1,6 +1,7 @@
 import {
   LIVE_OPENROUTER_DEEPSEEK_BACKEND_KEYS,
   loadModelPolicyConfig,
+  readModelPolicyModels,
   resolveFamilyModelPolicy,
   resolveModelByKey,
   resolveOpenRouterDeepSeekBackendKey,
@@ -55,14 +56,16 @@ export function resolveChatModelPolicy(options: ChatModelPolicyOptions): {
 } {
   const offline = isOfflineChatMode();
   const policyRootOptions = options.babelRoot ? { babelRoot: options.babelRoot } : {};
-  const configuredModels = loadModelPolicyConfig(options.babelRoot).config.models ?? {};
+  const configuredModels = readModelPolicyModels(loadModelPolicyConfig(options.babelRoot).config);
   const desktopProvider = process.env['BABEL_DESKTOP_PROVIDER'];
   const desktopModel = process.env['BABEL_DESKTOP_MODEL_ROUTE'];
   const explicitModel = options.model ?? desktopModel;
   // Exact legacy backend keys already identify direct DeepSeek. Do not bind
   // them to whichever connection happens to be selected now.
-  const directLegacyKey = !desktopProvider && explicitModel && configuredModels[explicitModel]?.provider === 'deepseek'
-    && configuredModels[explicitModel]?.model_id === explicitModel ? explicitModel : undefined;
+  const explicitEntry = explicitModel && Object.hasOwn(configuredModels, explicitModel)
+    ? configuredModels[explicitModel] : undefined;
+  const directLegacyKey = !desktopProvider && explicitEntry?.provider === 'deepseek'
+    && explicitEntry.model_id === explicitModel ? explicitModel : undefined;
   const directConnection = directLegacyKey ? resolveEffectiveSettings({ session: { model: directLegacyKey } }).connection.value : null;
   const canBindConnection = !directLegacyKey || directConnection?.provider === 'deepseek';
   const connectionSelector = explicitModel && !explicitModel.startsWith('connection/') && !desktopProvider && canBindConnection
@@ -90,7 +93,7 @@ export function resolveChatModelPolicy(options: ChatModelPolicyOptions): {
 
   const requestedBackendKey = selectedModel === undefined
     ? undefined
-    : configuredModels[selectedModel]
+    : Object.hasOwn(configuredModels, selectedModel)
       ? selectedModel
       : resolveBareModelIdBackendKey(configuredModels, selectedModel);
   const requestedBackendEntry = requestedBackendKey

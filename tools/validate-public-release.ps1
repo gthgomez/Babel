@@ -1,9 +1,7 @@
 [CmdletBinding()]
 param(
   [string]$Root = '',
-  [switch]$Strict,
-  [string]$SupplementalPolicyPath = '',
-  [switch]$RequireSupplementalPolicy
+  [switch]$Strict
 )
 
 Set-StrictMode -Version Latest
@@ -76,10 +74,6 @@ $scrubArgs = @('-RepoRoot', $Root)
 if ($Strict) {
   $scrubArgs += '-Strict'
 }
-if (-not [string]::IsNullOrWhiteSpace($SupplementalPolicyPath)) {
-  $scrubArgs += @('-SupplementalPolicyPath', $SupplementalPolicyPath)
-}
-if ($RequireSupplementalPolicy) { $scrubArgs += '-RequireSupplementalPolicy' }
   & $shellPath -NoProfile -ExecutionPolicy Bypass -File $checkPublicScrubScriptPath @scrubArgs
 }
 

@@ -46,7 +46,6 @@ function detectHostPython(): string | null {
 }
 
 const PYTHON = detectHostPython();
-const PYTHON_SKIP = PYTHON === null ? 'host Python interpreter unavailable' : false;
 const PYTHON_COMMAND = PYTHON ?? 'python';
 const EXPORTER_COMMAND = `${PYTHON_COMMAND} export_warehouse.py warehouse.json warehouse.csv`;
 const INPUT = JSON.stringify([
@@ -266,7 +265,8 @@ async function drive(root: string, task: string, script: ToolStreamEvent[][]): P
 }
 
 describe('warehouse task-authored foreground execution', () => {
-  test('runs the exact user-requested exporter without an autonomy lease', { skip: PYTHON_SKIP }, async () => {
+  test('runs the exact user-requested exporter without an autonomy lease', async () => {
+    assert.ok(PYTHON, 'Python 3 is required to qualify the warehouse exporter');
     const root = fixture();
     const { engine, events, terminal, eventsLog } = await drive(root, WAREHOUSE_PROMPT, [
       [{ type: 'tool_use', id: 'w1', name: 'write_file', input: { path: 'export_warehouse.py', content: EXPORTER } },
