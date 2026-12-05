@@ -15,7 +15,10 @@ import { invalidateVerifierLedger } from './chatEngineSupport.js'
 import { isFatalWindowsProcessExit } from './verifierFailFast.js'
 import { makeFailureCapsule } from './taskContract.js'
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
-import { acceptanceCriterionPoint, frozenVerificationMatchesTrustedCommand } from './taskAcceptanceExecutableBinding.js'
+import {
+  acceptanceCriterionPoint,
+  frozenVerificationMatchesTrustedCommand,
+} from './taskAcceptanceExecutableBinding.js'
 import { POINT_TARGET_PREFIX, pointVerifierWitness, type PointVerifierWitness } from './pointVerifierWitness.js'
 
 /** One receipt and repair-state settlement path for foreground and completed background verifiers. */
@@ -82,9 +85,11 @@ export async function settleChatVerifierResult(input: {
     : input.executionBackend ?? resultBackend
   const projectRoot = requireProjectRoot(host.options)
   const pointWitnesses = new Map<string, PointVerifierWitness>()
+  const authority = host.parity.liveAuthority
+  const requirements = authority?.taskContract.acceptance ?? []
   if (started && dispatch?.owner && dispatch.identity.cwd === dispatch.owner.workspaceRoot &&
     executionBackend === 'host-process' && lastResult.process_termination === 'exited' && lastResult.exit_code === 0) {
-    for (const requirement of host.parity.liveAuthority?.taskContract.acceptance ?? []) {
+    for (const requirement of requirements) {
       const boundTarget = requirement.verification.target
       if (!boundTarget?.startsWith(POINT_TARGET_PREFIX) ||
         !frozenVerificationMatchesTrustedCommand(requirement.verification, target)) continue
@@ -93,6 +98,12 @@ export async function settleChatVerifierResult(input: {
       const witness = pointVerifierWitness(projectRoot, target, point, {})
       if (witness?.target === boundTarget) pointWitnesses.set(boundTarget, witness)
     }
+    // Generic source matching proves only that a test file contains a relevant
+    // assertion. The native aggregate footer proves that some tests ran, but
+    // does not identify which registered case ran. Until a runner receipt can
+    // bind the frozen assertion to an executed passing case, do not publish an
+    // assertion-witness target. Exact point witnesses below carry that case-
+    // level evidence and remain supported.
   }
   try {
     receipt = await captureAndRecordVerifierReceipt({

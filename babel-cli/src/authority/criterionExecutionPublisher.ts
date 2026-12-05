@@ -5,6 +5,12 @@ import { REQUESTED_LOCAL_EXECUTION_KIND } from '../agent/requestedLocalExecution
 import type { SessionEventLog } from '../agent/sessionEvents.js'
 import { loadEffectLedgerWithDiagnostics } from '../executor/effectLedger.js'
 import { buildAgentEndpointV1 } from '../agent/agentEndpoint.js'
+import {
+  canonicalCommandFromFrozenVerification,
+  criterionExplicitlyNamesTrustedCommand,
+  ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
+} from '../agent/taskAcceptanceExecutableBinding.js'
+import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
 import type { TaskContractV1 } from '../agent/taskContract.js'
 import type { TaskModeHistoryV2 } from '../agent/taskAcceptanceRevision.js'
 import {
@@ -76,6 +82,7 @@ function buildCriterionReceiptNode(input: {
   contract: TaskContractV1
   candidateSha: string
 }): EvidenceNode | null {
+  if (!hasSoundReceiptBasis(input.requirement)) return null
   if (!input.bound) return null
   const data = buildCriterionReceiptEvidenceData(
     input.requirement,
@@ -105,6 +112,30 @@ function buildCriterionReceiptNode(input: {
       execution_domain: 'isolated-verifier',
     },
   }
+}
+
+/**
+ * A passing command receipt proves a criterion only when the criterion itself
+ * asks for that command to pass, or admission froze an assertion-specific
+ * relevance witness. A generic suite receipt cannot certify semantic prose
+ * merely because the resolver reused the same command for both.
+ */
+function hasSoundReceiptBasis(requirement: TaskContractV1['acceptance'][number]): boolean {
+  const command = canonicalCommandFromFrozenVerification(requirement.verification)
+  if (command && (criterionExplicitlyNamesTrustedCommand(requirement.description, command) ||
+      commandOnlySuccessCriterion(requirement.description, command))) return true
+  const target = requirement.verification.target
+  return target?.startsWith(POINT_TARGET_PREFIX) === true ||
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true
+}
+
+function commandOnlySuccessCriterion(description: string, command: string): boolean {
+  const text = description.trim()
+  const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const commandText = `(?:${escaped}|\\x60${escaped}\\x60)`
+  const successTail =
+    '(?:must\\s+|shall\\s+)?(?:pass|passes|succeed|succeeds|exit(?:s)?(?:\\s+with)?(?:\\s+code)?\\s*0)\\.?'
+  return new RegExp(`^${commandText}\\s+${successTail}$`, 'i').test(text)
 }
 
 function hasAdmissibleCriterionResult(
