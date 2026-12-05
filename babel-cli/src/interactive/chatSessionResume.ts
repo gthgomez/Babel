@@ -20,8 +20,7 @@ import {
 } from '../services/threadStore/conversationSync.js';
 import { loadThreadEventLogFromDir, validateRepoIdentityOnResume } from '../agent/threadEventLog.js';
 import { recoverCheckpointArtifacts } from '../agent/liveSessionBridge.js';
-import { SessionEventLogRestoreError } from '../agent/sessionEvents.js';
-import { inspectSessionEventLogFromDir } from '../agent/sessionEvents.js';
+import { inspectSessionEventLogFromDir, SessionEventLogRestoreError } from '../agent/sessionEvents.js';
 import type { SessionEventLog } from '../agent/sessionEvents.js';
 import type { ReplContext } from './context.js';
 import { acquireSessionPolicyLease, type SessionPolicyLease } from '../config/sessionPolicyLease.js';
@@ -33,6 +32,8 @@ import {
   recoveredTerminalFromTruth,
 } from './chatTranscriptHydration.js';
 import { readDurableTerminalTruth, type DurableTerminalTruth } from '../services/durableTerminalTruth.js';
+import type { CriterionEvidenceResultV1 } from '../evidence/evidenceGraph.js';
+import { redactSecrets } from '../utils/redaction.js';
 
 export interface ResumeChatSessionResult {
   ok: true;
@@ -41,6 +42,8 @@ export interface ResumeChatSessionResult {
   exchangeCount: number;
   source: 'thread_store' | 'transcript';
   terminal: DurableTerminalTruth;
+  /** Missing acceptance criteria admitted from one matching durable decision. */
+  missingAcceptanceCriteria?: ResumedAcceptanceCriteria;
   /**
    * D04: set when the session's physical repository identity could not be
    * verified (no durable identity, or neither root resolvable). The session is
@@ -79,15 +82,104 @@ function savedRepoRootFromSessionEvents(log: SessionEventLog | null): string | n
 
 export type ResumeChatSessionOutcome = ResumeChatSessionResult | ResumeChatSessionFailure;
 
+export interface ResumedAcceptanceCriteria {
+  items: string[];
+  remaining: number;
+}
+
 /** Display the archived latest turn consistently across resume entry points. */
-export function formatResumedTerminalNotice(terminal: DurableTerminalTruth): string {
+export function formatResumedTerminalNotice(
+  terminal: DurableTerminalTruth,
+  missingAcceptanceCriteria: ResumedAcceptanceCriteria | null = null,
+): string {
   if (terminal.outcome === 'CANCELLED') return 'Latest turn was cancelled. Task completion is unverified.';
   if (terminal.turn_state === 'active') return 'Latest turn was interrupted. Task completion is unverified.';
   if (terminal.turn_state === 'submitted') return 'Latest submission has no admitted terminal outcome.';
   const outcome = terminal.outcome ?? terminal.status;
   const reason = terminal.reason_code ? ` (${terminal.reason_code})` : '';
   const verification = terminal.user_status === 'not_verified' ? ' Task completion is unverified.' : '';
-  return outcome ? `Latest turn: ${outcome}${reason}.${verification}` : 'No durable outcome recorded for the latest turn.';
+  const criteria = terminal.outcome === 'UNVERIFIED_PATCH' && missingAcceptanceCriteria?.items.length
+    ? ` Missing acceptance evidence: ${formatMissingCriteria(missingAcceptanceCriteria)}.`
+    : '';
+  return outcome ? `Latest turn: ${outcome}${reason}.${verification}${criteria}` : 'No durable outcome recorded for the latest turn.';
+}
+
+const CRITERION_STATUSES = new Set(['satisfied', 'missing', 'unknown', 'failed', 'not_required']);
+const CRITERION_PROOF_PLANS = new Set([
+  'none', 'run_frozen_verifier', 'propose_focused_check', 'repair_failing_verifier', 'resolve_evidence_integrity',
+]);
+
+function safeEvidenceText(value: unknown, maxLength: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxLength &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+}
+
+function safeMissingCriterionDescription(value: string): string | null {
+  // Apply the repository's configured redaction before any display truncation.
+  const redacted = redactSecrets(value);
+  // Some installations disable optional redaction or use providers whose
+  // credential labels are not in the default list. Fail closed for recognizable
+  // credential assignments and token-shaped values rather than echoing them.
+  const credentialLike = /(?:\b[A-Z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|SECRET|PASSWORD|CREDENTIAL)\b\s*[:=]\s*\S+|\bBearer\s+\S+|\b(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_-]{20,})\b)/iu;
+  if (credentialLike.test(redacted) || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(redacted)) return null;
+  const normalized = redacted.replace(/\s+/gu, ' ').trim();
+  return normalized ? normalized.slice(0, 160) : null;
+}
+
+function isCriterionEvidence(value: unknown): value is CriterionEvidenceResultV1 {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return typeof item['requirement_id'] === 'string' && /^[A-Za-z0-9._:-]{1,120}$/u.test(item['requirement_id']) &&
+    safeEvidenceText(item['description'], 1000) && typeof item['required'] === 'boolean' &&
+    typeof item['status'] === 'string' && CRITERION_STATUSES.has(item['status']) &&
+    Array.isArray(item['evidence_refs']) && item['evidence_refs'].length <= 100 &&
+    item['evidence_refs'].every((ref) => safeEvidenceText(ref, 512)) &&
+    typeof item['proof_plan'] === 'string' && CRITERION_PROOF_PLANS.has(item['proof_plan']);
+}
+
+function formatMissingCriteria(criteria: ResumedAcceptanceCriteria): string {
+  return criteria.remaining > 0
+    ? `${criteria.items.join('; ')}; and ${criteria.remaining} more`
+    : criteria.items.join('; ');
+}
+
+/**
+ * Project only the selected turn's unique, validated completion decision.
+ * This reads after resume recovery, so a decision durably appended after the
+ * terminal event is visible. Any ambiguity falls back to the generic notice.
+ */
+export function resumedMissingAcceptanceCriteria(
+  sessionDir: string,
+  sessionId: string,
+  terminal: DurableTerminalTruth,
+): ResumedAcceptanceCriteria | null {
+  if (!terminal.finished || terminal.corrupt || terminal.disagreement ||
+      terminal.outcome !== 'UNVERIFIED_PATCH' || !terminal.turn_id) return null;
+  const loaded = inspectSessionEventLogFromDir(sessionDir, sessionId);
+  if (loaded.kind !== 'valid' || loaded.log.session_id !== sessionId) return null;
+  const decisions = loaded.log.events.filter(
+    (event) => event.kind === 'completion_decision' && event.turn_id === terminal.turn_id,
+  );
+  const terminalEvents = loaded.log.events.filter(
+    (event) => event.kind === 'turn_ended' && event.turn_id === terminal.turn_id,
+  );
+  if (terminalEvents.length !== 1 || terminalEvents[0]?.kind !== 'turn_ended' ||
+      terminalEvents[0].session_id !== sessionId || terminalEvents[0].outcome !== terminal.outcome) return null;
+  if (decisions.length !== 1) return null;
+  const decision = decisions[0];
+  if (!decision || decision.kind !== 'completion_decision' || decision.session_id !== sessionId ||
+      decision.final_outcome !== terminal.outcome || !Array.isArray(decision.acceptance_evidence) ||
+      decision.acceptance_evidence.length > 1000 ||
+      (decision.acceptance_evidence_omitted !== undefined &&
+        (!Number.isSafeInteger(decision.acceptance_evidence_omitted) || decision.acceptance_evidence_omitted !== 0))) return null;
+  if (!decision.acceptance_evidence.every(isCriterionEvidence)) return null;
+  const ids = decision.acceptance_evidence.map((item) => item.requirement_id);
+  if (new Set(ids).size !== ids.length) return null;
+  const missing = decision.acceptance_evidence
+    .filter((item) => item.required && ['missing', 'unknown', 'failed'].includes(item.status))
+    .map((item) => safeMissingCriterionDescription(item.description))
+    .filter((description): description is string => description !== null);
+  return missing.length ? { items: missing.slice(0, 3), remaining: Math.max(0, missing.length - 3) } : null;
 }
 
 export async function resumeChatSession(
@@ -244,6 +336,7 @@ async function resumeChatSessionOwned(
       // Select the newest turn after recovery has settled any interrupted
       // operations, so all resume surfaces see the finalized durable prefix.
       const terminal = readDurableTerminalTruth(sessionDir, sessionId);
+      const missingAcceptanceCriteria = resumedMissingAcceptanceCriteria(sessionDir, sessionId, terminal);
       const hydration = {
         targetRoot: target.targetRoot,
         workspaceRoot: target.workspaceRoot ?? null,
@@ -263,7 +356,11 @@ async function resumeChatSessionOwned(
       ctx.lastWorkspaceRoot = target.workspaceRoot ?? null;
       ctx.lastSessionRunDir = sessionDir;
       ctx.saveSessionState();
-      return { ok: true, sessionId, source, terminal, ...turns, ...degraded };
+      return {
+        ok: true, sessionId, source, terminal,
+        ...(missingAcceptanceCriteria ? { missingAcceptanceCriteria } : {}),
+        ...turns, ...degraded,
+      };
     };
 
     if (eventLog && eventLog.events.length > 0) {

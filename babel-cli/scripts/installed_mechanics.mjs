@@ -177,10 +177,83 @@ export async function runInstalledMechanics(packageRoot, projectRoot) {
       read('repair-source'), tool('repair-assertion', 'read_file', { path: 'verify.mjs' }),
       repairScript, verify('green', 'test_run'), answer('Fixed the parser; npm test passed.'),
     ]
+    const diagnosticEnums = {
+      type: new Set(['done', 'failed', 'cancelled']),
+      status: new Set(['completed', 'failed', 'cancelled', 'blocked', 'budget_exhausted']),
+      outcome: new Set(['VERIFIED_COMPLETE', 'UNVERIFIED_PATCH', 'BLOCKED_EXTERNAL', 'BLOCKED_POLICY',
+        'BUDGET_EXHAUSTED', 'CANCELLED', 'INFRA_FAILURE', 'AGENT_FAILURE', 'NO_CHANGE_REQUIRED',
+        'INVALID_TASK', 'NEEDS_HUMAN_DECISION']),
+      code: new Set(['recovery_exhausted', 'localization_exhausted', 'permission_denied',
+        'external_dependency', 'provider_failure', 'verification_failed', 'unsupported_operation',
+        'cancelled', 'budget_exhausted', 'cost_accounting_incomplete', 'native_tool_protocol_invalid',
+        'response_evidence_invalid', 'context_preparation_failed', 'physical_settlement_unknown', 'unknown']),
+    }
+    const safeEnum = (value, field) => value === undefined ? 'absent' : diagnosticEnums[field].has(value) ? value : 'other'
+    const safeExitCode = (value) => Number.isSafeInteger(value) ? value : null
+    const summarizeImplicitOutcome = (result) => {
+      const currentTurn = result.durable.filter((event) => event.kind === 'user_submitted')
+        .map((event) => event.turn_id).filter((turnId) => typeof turnId === 'string').at(-1)
+      const selected = currentTurn
+        ? result.durable.filter((event) => event.turn_id === currentTurn)
+        : []
+      const turnEnds = selected.filter((event) => event.kind === 'turn_ended')
+      const decisions = selected.filter((event) => event.kind === 'completion_decision')
+      const verifiers = selected.filter((event) => event.kind === 'verifier_attempt')
+      const turnEnd = turnEnds.at(-1)
+      const decision = decisions.at(-1)
+      return {
+        failure_code: 'IMPLICIT_OUTCOME_EXPECTATION_MISMATCH',
+        terminal: {
+          type: safeEnum(result.terminal?.type, 'type'),
+          status: safeEnum(result.terminal?.status, 'status'),
+          outcome: safeEnum(result.terminal?.outcome, 'outcome'),
+        },
+        durable_turn_end_count: turnEnds.length,
+        durable_turn_end: turnEnd ? {
+          status: safeEnum(turnEnd.status, 'status'),
+          outcome: safeEnum(turnEnd.outcome, 'outcome'),
+          reason_code: safeEnum(turnEnd.reason_code, 'code'),
+        } : null,
+        completion_decision_count: decisions.length,
+        completion_decision: decision ? {
+          final_outcome: safeEnum(decision.final_outcome, 'outcome'),
+          allowed: typeof decision.allowed === 'boolean' ? decision.allowed : null,
+          reason_code: safeEnum(decision.reason_code, 'code'),
+        } : null,
+        provider_rounds: safeExitCode(result.calls),
+        verifier_attempts: verifiers.length,
+        verifier_exit_codes: verifiers.map((event) => safeExitCode(event.exit_code)),
+      }
+    }
+    const diagnosticCanary = 'PRIVATE_DIAGNOSTIC_CANARY_DO_NOT_EMIT'
+    const syntheticDiagnostic = summarizeImplicitOutcome({
+      terminal: { type: diagnosticCanary, status: diagnosticCanary, outcome: diagnosticCanary },
+      calls: 4,
+      durable: [
+        { kind: 'user_submitted', turn_id: 'fixture-turn' },
+        { kind: 'turn_ended', turn_id: 'fixture-turn', status: diagnosticCanary,
+          outcome: diagnosticCanary, reason_code: diagnosticCanary, cause_class: diagnosticCanary,
+          reason_detail: diagnosticCanary },
+        { kind: 'completion_decision', turn_id: 'fixture-turn', final_outcome: diagnosticCanary,
+          allowed: false, reason_code: diagnosticCanary, cause_class: diagnosticCanary,
+          reason: diagnosticCanary },
+        { kind: 'verifier_attempt', turn_id: 'fixture-turn', exit_code: 1, command_preview: diagnosticCanary },
+      ],
+    })
+    assert.equal(syntheticDiagnostic.failure_code, 'IMPLICIT_OUTCOME_EXPECTATION_MISMATCH')
+    assert.ok(!JSON.stringify(syntheticDiagnostic).includes(diagnosticCanary),
+      'failure diagnostics suppress untrusted strings from terminal and durable events')
+    assert.throws(() => assert.equal(syntheticDiagnostic.terminal.outcome, 'UNVERIFIED_PATCH',
+      JSON.stringify(syntheticDiagnostic)), (error) => {
+      assert.match(error.message, /IMPLICIT_OUTCOME_EXPECTATION_MISMATCH/)
+      assert.doesNotMatch(error.message, /PRIVATE_DIAGNOSTIC_CANARY_DO_NOT_EMIT/)
+      return true
+    }, 'a synthetic failed assertion carries only bounded sanitized diagnostics')
+
     const implicitOnly = create(implicitFixTask)
     const implicitRepair = await drive(implicitOnly, implicitFixTask, redGreenRepairScript)
     assert.equal(implicitRepair.terminal.outcome, 'UNVERIFIED_PATCH',
-      'implicit acceptance meaning stays fail-closed despite a green verifier')
+      JSON.stringify(summarizeImplicitOutcome(implicitRepair)))
     writeFileSync(join(fixture, 'parser.mjs'), buggy)
 
     const fixing = create(explicitFixTask)
