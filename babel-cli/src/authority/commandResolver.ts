@@ -436,6 +436,16 @@ export function resolveCommandExecutable(
   return null;
 }
 
+/** Resolve the distribution's Python 3 independently of PATH for Linux foreground output. */
+export function resolveLinuxSystemPython3(options: CommandResolverOptions): ResolvedCommandExecutable | null {
+  if ((options.platform ?? process.platform) !== 'linux') return null
+  const systemBin = '/usr/bin'
+  const executable = resolveCommandExecutable(`${systemBin}/python3`, { ...options, trustedRoots: [systemBin] })
+  if (!executable?.trusted || posix.dirname(executable.path) !== systemBin) return null
+  const isSharedWritable = options.isWritableByOtherPrincipal ?? ((path: string) => isWritableByOtherPrincipal(path, 'linux'))
+  return isPathChainWritableByOtherPrincipal(executable.path, 'linux', isSharedWritable) ? null : executable
+}
+
 /** Recheck canonical path and file identity immediately before process creation. */
 export function isResolvedCommandCurrent(
   executable: ResolvedCommandExecutable,

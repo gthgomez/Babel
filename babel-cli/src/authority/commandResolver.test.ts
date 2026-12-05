@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { classifyResolvedCommand, commandControlledRoots, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable } from './commandResolver.js';
+import { classifyResolvedCommand, commandControlledRoots, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, resolveLinuxSystemPython3, type CommandResolverOptions } from './commandResolver.js';
 
 test('controlled roots include configured repository and shadow paths only', () => {
   assert.deepEqual(commandControlledRoots('/workspace/repo', '/tmp/shadow'), ['/workspace/repo', '/tmp/shadow']);
@@ -61,6 +61,39 @@ test('protected Python 3 aliases retain project-code policy with a versioned int
   assert.equal(python('/usr/bin/python3.12-wrapper')?.trusted, false);
   assert.equal(python('/usr/bin/python3.12.cmd')?.trusted, false);
   assert.equal(python('/workspace/repo/python3.12')?.trusted, false);
+});
+
+test('Linux foreground Python fallback pins the protected system interpreter independently of PATH', () => {
+  const systemAlias = '/usr/bin/python3'
+  const systemTarget = '/usr/bin/python3.13'
+  const pathPython = '/opt/toolchain/bin/python3'
+  const options: CommandResolverOptions = {
+    platform: 'linux', cwd: '/workspace/repo', env: { PATH: '/opt/toolchain/bin:/usr/bin' },
+    hostPath: '/opt/toolchain/bin:/usr/bin', controlledRoots: ['/workspace/repo'],
+    isFile: path => path === systemAlias || path === pathPython,
+    realpath: path => path === systemAlias ? systemTarget : path,
+    fileIdentity: () => 'pinned-test-interpreter',
+    isWritableByCurrentUser: () => false,
+    isOwnedByCurrentUser: () => false,
+    isWritableByOtherPrincipal: () => false,
+    effectiveUid: 1000,
+    ownerUid: path => path.startsWith('/opt/toolchain') ? 65534 : 0,
+  }
+  assert.equal(resolveCommandExecutable('python3', options)?.trusted, false)
+  const executable = resolveLinuxSystemPython3(options)
+  assert.equal(executable?.path, systemTarget)
+  assert.equal(classifyResolvedCommand(executable!, ['export.py'], { invokedBase: 'python3' }).executionRisk, 'project_code')
+  assert.equal(resolveLinuxSystemPython3({ ...options, isFile: path => path === pathPython }), null)
+  assert.equal(resolveLinuxSystemPython3({ ...options, isWritableByCurrentUser: path => path === '/usr/bin' }), null)
+  assert.equal(resolveLinuxSystemPython3({ ...options, isWritableByOtherPrincipal: path => path === '/usr/bin' }), null)
+  assert.equal(resolveLinuxSystemPython3({ ...options, controlledRoots: ['/usr/bin'] }), null)
+  assert.equal(resolveLinuxSystemPython3({ ...options, fileIdentity: () => undefined }), null)
+  assert.equal(resolveLinuxSystemPython3({ ...options, platform: 'darwin' }), null)
+  for (const target of ['/usr/bin/python3.13-wrapper', '/opt/toolchain/bin/python3', '/workspace/repo/python3.13']) {
+    assert.equal(resolveLinuxSystemPython3({
+      ...options, realpath: path => path === systemAlias ? target : path,
+    }), null)
+  }
 });
 
 test('Windows CPython sibling alias retains pinned executable identity and project-code policy', () => {

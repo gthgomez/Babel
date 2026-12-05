@@ -21,6 +21,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { resolveLinuxSystemPython3 } from '../authority/commandResolver.js';
 import { ChatEngine, type ChatEvent } from './chatEngine.js';
 import { attachSessionAdmissionStore } from '../interactive/execution/chatTransport.js';
 import type { ProviderMessage, ToolDefinition, ToolStreamEvent } from '../runners/base.js';
@@ -337,6 +338,50 @@ describe('warehouse task-authored foreground execution', () => {
     assert.equal(row.preDispatchNoEffect, true);
     assert.equal(row.error, 'blocked', JSON.stringify(row));
   });
+
+  test('foreground output falls back only to an available Linux system Python',
+    async (context) => {
+      const resolverOptions = { cwd: process.cwd(), env: process.env }
+      if (process.platform !== 'linux') {
+        assert.equal(resolveLinuxSystemPython3({
+          ...resolverOptions,
+          isFile: () => assert.fail('System Python lookup must not run outside Linux'),
+        }), null)
+        return
+      }
+      if (!existsSync('/usr/bin/python3')) {
+        assert.equal(resolveLinuxSystemPython3(resolverOptions), null)
+        return
+      }
+
+      const root = fixture()
+      writeFileSync(join(root, 'python3'), [
+        '#!/bin/sh',
+        'case "$1" in export_warehouse.py|*/export_warehouse.py) printf launched > shadow-ran;; esac',
+        'exit 53',
+        '',
+      ].join('\n'), { mode: 0o755 })
+      const previousPath = process.env['PATH']
+      process.env['PATH'] = `${root}:${previousPath ?? ''}`
+      context.after(() => {
+        if (previousPath === undefined) delete process.env['PATH']
+        else process.env['PATH'] = previousPath
+      })
+      const { engine, eventsLog } = await drive(root, WAREHOUSE_PROMPT, [
+        [{ type: 'tool_use', id: 'w1', name: 'write_file', input: { path: 'export_warehouse.py', content: EXPORTER } },
+          { type: 'done', finishReason: 'tool_calls' }],
+        [{ type: 'tool_use', id: 'r1', name: 'run_command', input: { command: EXPORTER_COMMAND } },
+          { type: 'done', finishReason: 'tool_calls' }],
+      ])
+
+      const invocation = toolLog(engine).find(row => row.target === EXPORTER_COMMAND)
+      assert.equal(invocation?.processExecuted, true, JSON.stringify(invocation))
+      assert.equal(invocation.exit_code, 0)
+      assert.equal(existsSync(join(root, 'shadow-ran')), false)
+      assert.equal(readFileSync(join(root, 'warehouse.json'), 'utf8'), INPUT)
+      assert.equal(readFileSync(join(root, 'warehouse.csv'), 'utf8'), EXPECTED_CSV)
+      assert.ok(eventsLog.some(event => event.kind === 'tool_completed' && event.foreground_effect))
+    })
 
   test('a read-only directive still denies the requested execution', async () => {
     const root = fixture();
