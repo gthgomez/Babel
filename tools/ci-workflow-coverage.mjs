@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { consumerMatrix } from './ci-merge-lane.mjs';
 
 const { load } = createRequire(new URL('../babel-cli/package.json', import.meta.url))('js-yaml');
 export const parseWorkflow = text => load(text);
@@ -41,57 +40,29 @@ function directlyRuns(script, command) {
 // Deliberately support explicit hosted labels and the reviewed OS matrix only.
 // Unknown conditions or matrix exclusions do not establish required coverage.
 export function commandCoverage(workflow, command) {
+  const gate = workflow.jobs?.['babel-ci'];
+  assert.equal(gate?.name, 'Babel CI');
+  assert.ok(['always()', '$' + '{{ always() }}'].includes(gate.if));
+  assert.equal(gate['continue-on-error'], undefined);
+  assert.ok(Array.isArray(gate.needs) && gate.needs.includes('harness'));
+  const harness = workflow.jobs.harness;
+  assert.equal(harness.if, undefined);
+  assert.equal(harness['continue-on-error'], undefined);
+  assert.equal(harness['runs-on'], '${{ matrix.os }}');
+  const matrix = harness.strategy?.matrix;
+  assert.deepEqual(matrix?.os, ['ubuntu-latest', 'windows-latest']);
+  assert.equal(matrix.include, undefined);
+  assert.equal(matrix.exclude, undefined);
   const result = {};
-  for (const [gateName, os] of [['linux-validation', 'ubuntu-latest'], ['windows-portability', 'windows-latest']]) {
-    const gate = workflow.jobs?.[gateName];
-    assert.ok(gate, `Missing required gate ${gateName}`);
-    assert.equal(gate.if, 'always()', `${gateName} must reject skipped dependencies`);
-    assert.equal(gate['continue-on-error'], undefined);
-    const needs = typeof gate.needs === 'string' ? [gate.needs] : gate.needs;
-    assert.ok(Array.isArray(needs) && needs.length > 0, `${gateName}: missing dependencies`);
-    const guard = gate.steps?.[0];
-    assert.equal(guard?.env?.NEEDS_JSON, '${{ toJSON(needs) }}');
-    assert.match(guard?.run ?? '', /\$dependencies\.Count -eq 0/);
-    assert.match(guard?.run ?? '', /\$dependency\.Value\.result -ne 'success'/);
-    assert.match(guard?.run ?? '', /throw/);
-    const providers = [];
-    const fullLaneIf = "needs.detect-scope.outputs.full == 'true'";
-    for (const name of needs) {
-      const job = workflow.jobs[name];
-      // The fast lane skips heavy jobs. On the full lane they still run, and a
-      // skipped full-lane job fails the aggregate, so they remain coverage.
-      if (!job || job['continue-on-error'] !== undefined) continue;
-      if (job.if !== undefined && job.if !== fullLaneIf) continue;
-      const matrix = job.strategy?.matrix;
-      const scope = workflow.jobs['detect-scope']?.steps?.find(step => step.id === 'scope');
-      const isPlannedConsumer = name === 'consumer-artifact' &&
-        matrix === '${{ fromJSON(needs.detect-scope.outputs.consumer_matrix) }}' &&
-        workflow.jobs['detect-scope']?.outputs?.consumer_matrix === '${{ steps.scope.outputs.consumer_matrix }}' &&
-        scope?.if === undefined && scope?.['continue-on-error'] === undefined &&
-        scope?.run === 'node tools/ci-merge-lane.mjs >> "$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)';
-      const platforms = job['runs-on'] === '${{ matrix.os }}'
-        ? (isPlannedConsumer ? consumerMatrix('release').os
-          : !matrix?.include && !matrix?.exclude && Array.isArray(matrix?.os) ? matrix.os : [])
-        : [job['runs-on']];
-      if (!platforms.includes(os)) continue;
-      for (const step of job.steps ?? []) {
-        if (step['continue-on-error'] !== undefined) continue;
-        const shell = step.shell ?? job.defaults?.run?.shell ?? workflow.defaults?.run?.shell
-          ?? (os === 'windows-latest' ? 'pwsh' : 'bash');
-        // Only built-in runner shells execute this closed command grammar.
-        // Custom templates can merely print the script and still succeed.
-        if (shell !== 'pwsh' && shell !== 'bash') continue;
-        if (step.if !== undefined && step.if !== `matrix.os == '${os}'`) {
-          const report = step.if.match(/^matrix\.os == '(ubuntu-latest|windows-latest)' && \(always\(\) && steps\.([a-z_]+)\.outcome != 'skipped' && steps\.([a-z_]+)\.outcome != ''\)$/);
-          if (!report || report[1] !== os || report[2] !== report[3]) continue;
-          const attempted = job.steps.find(s => s.id === report[2]);
-          if (!attempted?.run || attempted.if !== undefined || attempted['continue-on-error'] !== undefined) continue;
-        }
-        if (directlyRuns(step.run, command)) providers.push(name);
-      }
-    }
-    assert.ok(providers.length > 0, `${gateName}: ${command} has no unconditional ${os} execution dependency`);
-    result[os] = [...new Set(providers)];
+  for (const os of matrix.os) {
+    const applies = harness.steps.some(step => {
+      const shell = step.shell ?? harness.defaults?.run?.shell ?? workflow.defaults?.run?.shell
+        ?? (os === 'windows-latest' ? 'pwsh' : 'bash');
+      return (shell === 'pwsh' || shell === 'bash') &&
+        step.if === undefined && step['continue-on-error'] === undefined && directlyRuns(step.run, command);
+    });
+    assert.ok(applies, `Babel CI: ${command} has no unconditional ${os} execution dependency`);
+    result[os] = ['harness'];
   }
   return result;
 }

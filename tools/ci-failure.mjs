@@ -44,6 +44,7 @@ const SHARED_COVERAGE = new Set([
   'detect-scope', 'dependency-preflight', 'fast-validation', 'security', 'public-content-policy',
   'public-release-validation', 'architecture-regressions', 'package-components', 'desktop-tests',
   'native-rg', 'policy-integrity', 'public-pr-metadata-tests', 'consumer-artifact',
+  'babel ci', 'harness', 'consumer-candidate',
   'consumer-candidate', 'consumer-build-toolchains', 'unit-shards', 'docker-smoke', 'platform-core', 'harness-runtime', 'chat-truth',
 ])
 const PLATFORM_COVERAGE = new Map([

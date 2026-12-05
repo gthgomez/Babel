@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Drift detection only. Runtime enforcement and the base-rooted merge gate
+// Drift detection only. Runtime enforcement and GitHub branch protection
 // remain authoritative; this manifest grants no authorization.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -11,10 +11,8 @@ const manifestPath = join(repoRoot, "POLICY_MANIFEST.json");
 // Explicit snapshot reconciled with the promoted host-protected prefixes.
 // New protected files require a reviewed registration and regeneration.
 export const coveredPaths = [
-  ".github/workflows/public-pr-metadata.yml",
   ".github/workflows/publish-npm.yml",
   ".github/workflows/release.yml",
-  ".github/workflows/trusted-control-plane.yml",
   ".github/workflows/typecheck.yml",
   "AGENTS.md",
   "babel-cli/src/agent/autonomyEnforcement.ts",
@@ -153,20 +151,8 @@ export const coveredPaths = [
   "docs/architecture/MERGE_CONTROL_PLANE_V1.md",
   "docs/guides/AGENT_GIT_OPERATIONS.md",
   "scripts/agent-git-common.psm1",
-  "scripts/agent-pr-gate-common.psm1",
-  "scripts/agent-pr-gate-evidence.psm1",
-  "scripts/agent-pr-gate.ps1",
-  "scripts/agent-pr-merge.ps1",
-  "scripts/agent-review-evidence.ps1",
-  "scripts/materialize-independent-review-receipt.ps1",
-  "scripts/merge-audit-eligibility.psm1",
-  "scripts/trusted-merge-gate.ps1",
-  "scripts/verify-independent-review.mjs",
-  "scripts/verify-trust-root-upgrade.mjs",
-  "tools/agent-host-review.ps1",
   "tools/babel-pr-orchestrate-opencode.mts",
   "tools/babel-pr-orchestrate.mts",
-  "tools/ci-merge-lane.mjs",
   "tools/ci-workflow-coverage.mjs",
   "tools/resolve-release-tag.mjs",
   "tools/host-review-worker.mts",

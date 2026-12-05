@@ -1,5 +1,8 @@
 # Merge Control Plane V1
 
+> Historical repository delivery design. Its wrappers, private delivery policy, and review publication are not prerequisites for GitHub delivery. See [Git operations](../guides/AGENT_GIT_OPERATIONS.md). Product-runtime security contracts remain separate.
+
+
 Status: authorization simplification migration in progress. The base-rooted gate is authoritative; custom owner signing is no longer part of normal merges.
 
 This document defines the boundary between repository policy, technical evidence,
