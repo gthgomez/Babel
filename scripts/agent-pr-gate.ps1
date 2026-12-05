@@ -26,6 +26,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'agent-git-common.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'agent-pr-gate-common.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'agent-pr-gate-evidence.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'agent-main-ruleset.psm1') -Force
 
 $resolvedRepoRoot = $null
 $ghResolvedPath = $GhPath
@@ -83,26 +84,40 @@ function Get-AgentJsonFromGh {
   if ($remaining -lt 1) { return [pscustomobject]@{ available = $false; value = $null; error = 'github_api_timeout' } }
   $result = Invoke-AgentGh -GhPath $ghResolvedPath -RepoRoot $resolvedRepoRoot -Arguments $Arguments -TimeoutSeconds ([Math]::Min(15, $remaining))
   if ($result.exitCode -ne 0) { return [pscustomobject]@{ available = $false; value = $null; error = $(if ($result.exitCode -eq 124) { 'github_api_timeout' } elseif ($result.text -match 'HTTP 403') { 'github_api_forbidden' } elseif ($result.text -match 'HTTP 429|rate limit') { 'github_api_rate_limited' } elseif ($result.text -match 'HTTP 5\d\d') { 'github_api_server_error' } else { 'github_api_unavailable' }) } }
-  try { return [pscustomobject]@{ available = $true; value = ($result.stdout | ConvertFrom-Json); error = '' } }
+  try { return [pscustomobject]@{ available = $true; value = ($result.stdout | ConvertFrom-Json); raw = [string]$result.stdout; error = '' } }
   catch { return [pscustomobject]@{ available = $false; value = $null; error = 'github_json_malformed' } }
 }
 
 function Get-AgentRulesetPolicy {
   $listResult = Get-AgentJsonFromGh -Arguments @('api', "repos/$ExpectedRepository/rulesets?per_page=100")
   if (-not $listResult.available) { return [pscustomobject]@{ available = $false; error = 'active_ruleset_unreadable' } }
-  $candidates = @($listResult.value | Where-Object { [string]$_.name -eq 'protect-main' -and [string]$_.enforcement -eq 'active' })
-  if ($candidates.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$candidates[0].id)) { return [pscustomobject]@{ available = $false; error = if ($candidates.Count -eq 0) { 'active_protect_main_ruleset_missing' } else { 'active_protect_main_ruleset_ambiguous' } } }
+  $candidates = @($listResult.value | Where-Object { [string](Get-AgentLocalValue -Object $_ -Name 'name') -eq 'protect-main' -and [string](Get-AgentLocalValue -Object $_ -Name 'enforcement') -eq 'active' })
+  $candidateId = if ($candidates.Count -eq 1) { [string](Get-AgentLocalValue -Object $candidates[0] -Name 'id') } else { '' }
+  if ($candidates.Count -ne 1 -or [string]::IsNullOrWhiteSpace($candidateId)) { return [pscustomobject]@{ available = $false; error = if ($candidates.Count -eq 0) { 'active_protect_main_ruleset_missing' } else { 'active_protect_main_ruleset_ambiguous' } } }
   $candidate = $candidates[0]
-  $detailResult = Get-AgentJsonFromGh -Arguments @('api', "repos/$ExpectedRepository/rulesets/$($candidate.id)")
-  if (-not $detailResult.available) { return [pscustomobject]@{ available = $false; error = 'active_ruleset_detail_unreadable'; id = [string]$candidate.id } }
+  $detailResult = Get-AgentJsonFromGh -Arguments @('api', "repos/$ExpectedRepository/rulesets/$candidateId")
+  if (-not $detailResult.available) { return [pscustomobject]@{ available = $false; error = 'active_ruleset_detail_unreadable'; id = $candidateId } }
   $detail = $detailResult.value
-  $pullRules = @($detail.rules | Where-Object { [string]$_.type -eq 'pull_request' })
-  $statusRules = @($detail.rules | Where-Object { [string]$_.type -eq 'required_status_checks' })
+  if ([string](Get-AgentLocalValue -Object $detail -Name 'id') -cne $candidateId -or [string](Get-AgentLocalValue -Object $detail -Name 'name') -cne 'protect-main' -or
+      [string](Get-AgentLocalValue -Object $detail -Name 'enforcement') -cne 'active' -or [string](Get-AgentLocalValue -Object $detail -Name 'source') -cne $ExpectedRepository -or
+      [string](Get-AgentLocalValue -Object $detail -Name 'source_type') -cne 'Repository') {
+    return [pscustomobject]@{ available = $false; error = 'active_ruleset_identity_mismatch'; id = $candidateId }
+  }
+  $detailRules = Get-AgentLocalValue -Object $detail -Name 'rules'
+  $pullRules = @($detailRules | Where-Object { [string](Get-AgentLocalValue -Object $_ -Name 'type') -eq 'pull_request' })
+  $statusRules = @($detailRules | Where-Object { [string](Get-AgentLocalValue -Object $_ -Name 'type') -eq 'required_status_checks' })
   if ($pullRules.Count -ne 1 -or $statusRules.Count -ne 1) { return [pscustomobject]@{ available = $false; error = 'active_ruleset_required_rules_ambiguous_or_missing'; id = [string]$candidate.id } }
   $pullRule = $pullRules[0]
   $statusRule = $statusRules[0]
   $statusParameters = Get-AgentLocalValue -Object $statusRule -Name 'parameters'
   $strictStatusChecks = Get-AgentLocalValue -Object $statusParameters -Name 'strict_required_status_checks_policy'
+  $effectiveResult = Get-AgentJsonFromGh -Arguments @('api', "repos/$ExpectedRepository/rules/branches/$ExpectedBaseBranch")
+  $effectiveRules = $null
+  if ($effectiveResult.available) {
+    try { $effectiveRules = ConvertFrom-Json -InputObject $effectiveResult.raw -NoEnumerate -ErrorAction Stop }
+    catch { $effectiveResult.available = $false; $effectiveResult.error = 'github_json_malformed' }
+  }
+  $effectiveBinding = Resolve-AgentEffectiveMainRuleset -Rules $effectiveRules -ExpectedRepository $ExpectedRepository -ConfiguredRulesetId $candidateId -ConfiguredStrict ($strictStatusChecks -is [bool] -and $strictStatusChecks)
   $statusEntries = Get-AgentLocalValue -Object $statusParameters -Name 'required_status_checks'
   $requiredStatusCheckPolicies = @($statusEntries | ForEach-Object {
       $context = Get-AgentLocalValue -Object $_ -Name 'context'
@@ -118,6 +133,12 @@ function Get-AgentRulesetPolicy {
     require_code_owner_review = [bool]$pullRule.parameters.require_code_owner_review
     allowed_merge_methods = @($pullRule.parameters.allowed_merge_methods | ForEach-Object { [string]$_ })
     strict_required_status_checks_policy = if ($strictStatusChecks -is [bool]) { $strictStatusChecks } else { $null }
+    effective_main_ruleset_state = if (-not $effectiveResult.available -and $effectiveResult.error -eq 'github_json_malformed') { 'effective_main_rules_malformed' } elseif (-not $effectiveResult.available) { 'effective_main_rules_unavailable' } else { [string]$effectiveBinding.state }
+    effective_main_rules_error = if (-not $effectiveResult.available) { [string]$effectiveResult.error } else { '' }
+    effective_main_ruleset_id = $effectiveBinding.ruleset_id
+    effective_main_ruleset_applied = [bool]$effectiveBinding.applied
+    effective_main_strict_required_status_checks_policy = $effectiveBinding.strict
+    effective_main_merge_eligible = [bool]$effectiveBinding.merge_eligible
     required_status_checks = @($requiredStatusCheckPolicies | ForEach-Object { [string]$_.context })
     required_status_check_policies = @($requiredStatusCheckPolicies)
     # GitHub may omit bypass_actors for a token that can read the ruleset
@@ -353,7 +374,10 @@ try {
   $rulesetPolicy = if ($ghAvailable -and $authOk) { Get-AgentRulesetPolicy } else {
     [pscustomobject]@{ available = $false; error = 'active_ruleset_unreadable'; required_review_thread_resolution = $false; required_approving_review_count = -1; required_status_checks = @(); required_status_check_policies = @(); strict_required_status_checks_policy = $null; id = $null; name = $null; enforcement = $null }
   }
-  $strictBaseFreshness = $rulesetPolicy.available -and [bool]$rulesetPolicy.strict_required_status_checks_policy
+  $strictBaseFreshness = $rulesetPolicy.available -and [bool]$rulesetPolicy.strict_required_status_checks_policy -and [bool]$rulesetPolicy.effective_main_merge_eligible
+  if ($rulesetPolicy.available -and $rulesetPolicy.effective_main_ruleset_state -ne 'effective_main_strict_enabled') {
+    $blockers += [string]$rulesetPolicy.effective_main_ruleset_state
+  }
   $executionBaseValid = (Test-AgentShaValue $executionBase)
   # P is the actual materialized evaluator source, never the recorded PR base.
   $trustedExecutionBaseBound = $executionBaseValid -and $liveTarget.valid -and $executionBase -ceq $liveBaseSha
@@ -508,10 +532,10 @@ try {
       Add-AgentCheck -Name 'MERGE_STATE_CLEAN' -Passed $freshMergeStateAcceptable -Blocker 'pr_merge_state_not_clean'
     }
     $freshRules = Get-AgentRulesetPolicy
-    $ruleFields = @('id', 'enforcement', 'required_review_thread_resolution', 'required_approving_review_count', 'required_status_check_policies', 'strict_required_status_checks_policy')
+    $ruleFields = @('id', 'enforcement', 'required_review_thread_resolution', 'required_approving_review_count', 'required_status_check_policies', 'strict_required_status_checks_policy', 'effective_main_ruleset_state', 'effective_main_rules_error', 'effective_main_ruleset_id', 'effective_main_ruleset_applied', 'effective_main_strict_required_status_checks_policy', 'effective_main_merge_eligible')
     $oldRuleIdentity = $rulesetPolicy | Select-Object $ruleFields | ConvertTo-Json -Depth 10 -Compress
     $newRuleIdentity = $freshRules | Select-Object $ruleFields | ConvertTo-Json -Depth 10 -Compress
-    Add-AgentCheck -Name 'POST_WAIT_RULES_CURRENT' -Passed ($freshRules.available -and $oldRuleIdentity -ceq $newRuleIdentity) -Blocker 'rules_changed_or_unavailable_during_wait'
+    Add-AgentCheck -Name 'POST_WAIT_RULES_CURRENT' -Passed ($freshRules.available -and $freshRules.effective_main_ruleset_state -ceq 'effective_main_strict_enabled' -and $freshRules.effective_main_merge_eligible -and $oldRuleIdentity -ceq $newRuleIdentity) -Blocker 'rules_changed_or_unavailable_during_wait'
     $freshThreads = if ($rulesetPolicy.required_review_thread_resolution) { Get-AgentReviewThreadStatus } else { [pscustomobject]@{ available = $true; resolved = $true } }
     Add-AgentCheck -Name 'POST_WAIT_THREADS_RESOLVED' -Passed ($freshThreads.available -and $freshThreads.resolved) -Blocker 'review_threads_changed_during_wait'
     $freshApprovals = if ($freshPR.available) { Get-AgentLatestApprovalCount -PRData $freshPR.value } else { -1 }
@@ -610,7 +634,7 @@ try {
     sha = [ordered]@{ reviewedHead = $reviewedHead; prHead = $prHead; remoteHead = $remotePrHead; ciHead = if ($ciHeadMatch) { $prHead } else { $null }; baseHead = $prBase; liveTargetHead = $liveBaseSha; fetchedTargetHead = $originMain; currentOriginMain = $originMain; trustedPolicySha = $executionBase }
     branch = [ordered]@{ local = $localBranch; prHead = $prHeadBranch; prBase = $prBaseBranch }
     worktree = [ordered]@{ clean = $status.clean; dirtyPaths = @($status.dirtyPaths); isolated = $topology.isolated }
-    repositoryPolicy = [ordered]@{ source = 'github_ruleset'; rulesetId = if ($rulesetPolicy.available) { $rulesetPolicy.id } else { $null }; name = if ($rulesetPolicy.available) { $rulesetPolicy.name } else { $null }; enforcement = if ($rulesetPolicy.available) { $rulesetPolicy.enforcement } else { $null }; githubRequiredApprovalCount = $githubApprovalCount; requiredReviewThreadResolution = if ($rulesetPolicy.available) { $rulesetPolicy.required_review_thread_resolution } else { $null }; requiredStatusChecks = @($requiredChecks); requiredStatusCheckProducers = @($requiredCheckPolicies); requiredStatusCheckProducersBound = [bool]$producerBindingsComplete; strictRequiredStatusChecksPolicy = if ($rulesetPolicy.available) { $rulesetPolicy.strict_required_status_checks_policy } else { $null }; staleBaseIntegrationOverlap = if ($integrationOverlap.available) { @($integrationOverlap.overlap) } else { @() }; staleBaseIntegrationOverlapEvaluated = [bool]$integrationOverlap.available; staleBaseIntegrationOverlapError = if ($integrationOverlap.available) { '' } else { [string]$integrationOverlap.error } }
+    repositoryPolicy = [ordered]@{ source = 'github_ruleset'; rulesetId = if ($rulesetPolicy.available) { $rulesetPolicy.id } else { $null }; name = if ($rulesetPolicy.available) { $rulesetPolicy.name } else { $null }; enforcement = if ($rulesetPolicy.available) { $rulesetPolicy.enforcement } else { $null }; githubRequiredApprovalCount = $githubApprovalCount; requiredReviewThreadResolution = if ($rulesetPolicy.available) { $rulesetPolicy.required_review_thread_resolution } else { $null }; requiredStatusChecks = @($requiredChecks); requiredStatusCheckProducers = @($requiredCheckPolicies); requiredStatusCheckProducersBound = [bool]$producerBindingsComplete; strictRequiredStatusChecksPolicy = if ($rulesetPolicy.available) { $rulesetPolicy.strict_required_status_checks_policy } else { $null }; effectiveMainRulesetState = if ($rulesetPolicy.available) { $rulesetPolicy.effective_main_ruleset_state } else { 'active_ruleset_unreadable' }; effectiveMainRulesetError = if ($rulesetPolicy.available) { $rulesetPolicy.effective_main_rules_error } else { '' }; effectiveMainRulesetId = if ($rulesetPolicy.available) { $rulesetPolicy.effective_main_ruleset_id } else { $null }; effectiveMainRulesetApplied = if ($rulesetPolicy.available) { [bool]$rulesetPolicy.effective_main_ruleset_applied } else { $false }; effectiveMainStrictRequiredStatusChecksPolicy = if ($rulesetPolicy.available) { $rulesetPolicy.effective_main_strict_required_status_checks_policy } else { $null }; effectiveMainMergeEligible = if ($rulesetPolicy.available) { [bool]$rulesetPolicy.effective_main_merge_eligible } else { $false }; staleBaseIntegrationOverlap = if ($integrationOverlap.available) { @($integrationOverlap.overlap) } else { @() }; staleBaseIntegrationOverlapEvaluated = [bool]$integrationOverlap.available; staleBaseIntegrationOverlapError = if ($integrationOverlap.available) { '' } else { [string]$integrationOverlap.error } }
     reviewPolicy = [ordered]@{ requestedRiskLane = $requestedLane; baseDerivedRiskLane = $baseDerivedLane; effectiveRiskLane = $effectiveLane; githubApprovalSatisfied = [bool]$reviewPolicy.github_approval_satisfied; observedApprovalCount = $observedApprovalCount; reviewThreadsRequired = if ($rulesetPolicy.available) { [bool]$rulesetPolicy.required_review_thread_resolution } else { $null }; reviewThreadsSatisfied = [bool]$reviewPolicy.review_threads_satisfied; independentReviewRequired = $independentRequired; independentReviewMode = if ($independentRequired) { 'PROTECTED_REQUIRED' } else { 'ADVISORY' }; mergeAuthorizationSource = 'GITHUB_SERVER'; minimumIndependentReviewCount = $minimumReviewCount; independentReviewSatisfied = $independentReviewSatisfied; independentReviewTier = $independentReviewTier; independentReviewEvidence = $autonomousEvidenceResult.path; independentReviewEvidenceErrors = @($autonomousEvidenceResult.errors); observedIndependentReviewCount = $autonomousEvidenceResult.reviewCount; taskAuthorization = if ($independentRequired) { 'explicit_owner_scope' } else { 'dispatch_scope' }; auditOnly = [bool]$AuditOnly }
     checks = $checks; requiredChecks = @($requiredResults); diff = [ordered]@{ scopeBasis = 'reviewed_head_exact'; paths = @($diffPaths) }; environment = $envState; blockers = @($blockers | Select-Object -Unique); warnings = @($warnings | Select-Object -Unique)
   }

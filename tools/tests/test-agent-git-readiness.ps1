@@ -210,7 +210,8 @@ try {
 
   $prJson = '{"number":42,"url":"https://github.com/gthgomez/Babel/pull/42","state":"OPEN","isDraft":false,"baseRefName":"main","baseRefOid":"' + $mainSha + '","headRefName":"agent/fixture","headRefOid":"' + $headSha + '","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","reviews":[],"isCrossRepository":false,"headRepositoryOwner":{"login":"gthgomez"},"headRepository":{"nameWithOwner":"gthgomez/Babel"}}'
   $rulesetList = '[{"id":19597161,"name":"protect-main","enforcement":"active"}]'
-  $rulesetDetail = '{"id":19597161,"name":"protect-main","enforcement":"active","rules":[{"type":"pull_request","parameters":{"required_approving_review_count":0,"required_review_thread_resolution":true,"require_code_owner_review":false,"allowed_merge_methods":["merge","squash","rebase"]}},{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"security","integration_id":15368},{"context":"public-content-policy","integration_id":15368},{"context":"linux-validation","integration_id":15368},{"context":"public-pr-metadata","integration_id":15368},{"context":"windows-portability","integration_id":15368}]}}],"bypass_actors":[]}'
+  $rulesetDetail = '{"id":19597161,"name":"protect-main","enforcement":"active","source":"gthgomez/Babel","source_type":"Repository","rules":[{"type":"pull_request","parameters":{"required_approving_review_count":0,"required_review_thread_resolution":true,"require_code_owner_review":false,"allowed_merge_methods":["merge","squash","rebase"]}},{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"security","integration_id":15368},{"context":"public-content-policy","integration_id":15368},{"context":"linux-validation","integration_id":15368},{"context":"public-pr-metadata","integration_id":15368},{"context":"windows-portability","integration_id":15368}]}}],"bypass_actors":[]}'
+  $effectiveMainRules = '[{"type":"required_status_checks","ruleset_id":19597161,"ruleset_source":"gthgomez/Babel","ruleset_source_type":"Repository","parameters":{"strict_required_status_checks_policy":true}}]'
   $graphqlJson = '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
   $checkItems = @()
   $checkItems += '{"app":{"id":15368,"slug":"github-actions","name":"GitHub Actions"},"id":101,"name":"security","status":"completed","conclusion":"success","head_sha":"' + $headSha + '","event":"pull_request","workflow_name":"Public Release Gate","workflow_id":"workflow-1","workflow_run_id":"101","started_at":"2026-08-28T10:00:00Z","completed_at":"2026-08-28T10:01:00Z"}'
@@ -291,6 +292,7 @@ try {
     "if (`$Arguments.Count -gt 1 -and `$Arguments[0] -eq 'api' -and `$Arguments[1] -like 'repos/gthgomez/Babel/issues/42/comments?per_page=*') { Get-Content -Raw -LiteralPath '$($commentsPath -replace "'", "''")'; exit 0 }",
     "if (`$Arguments.Count -gt 1 -and `$Arguments[0] -eq 'pr' -and `$Arguments[1] -eq 'view') { Write-Output '$prJson'; exit 0 }",
     "if (`$Arguments.Count -gt 1 -and `$Arguments[0] -eq 'api' -and `$Arguments[1] -eq 'repos/gthgomez/Babel/git/ref/heads/main') { Write-Output '$mainRefJson'; exit 0 }",
+    "if (`$Arguments.Count -gt 1 -and `$Arguments[0] -eq 'api' -and `$Arguments[1] -eq 'repos/gthgomez/Babel/rules/branches/main') { Write-Output '$effectiveMainRules'; exit 0 }",
     "if (`$Arguments.Count -gt 1 -and `$Arguments[0] -eq 'api' -and `$Arguments[1] -eq 'graphql') { Write-Output '$graphqlJson'; exit 0 }",
     "if (`$Arguments.Count -gt 1 -and `$Arguments[0] -eq 'api' -and `$Arguments[1] -like 'repos/gthgomez/Babel/actions/runs?head_sha=*') { Write-Output '$workflowJson'; exit 0 }",
     "if (`$Arguments.Count -gt 1 -and `$Arguments[0] -eq 'api' -and `$Arguments[1] -like '*rulesets/19597161') { Write-Output '$rulesetDetail'; exit 0 }",
@@ -319,8 +321,65 @@ try {
   Assert-AgentTest ([bool]$gate.checks.CI_HEAD_MATCH) 'PR gate should bind CI to PR head'
   Assert-AgentTest ([bool]$gate.checks.REQUIRED_CHECKS_GREEN) 'PR gate should require all configured checks'
   Assert-AgentTest ([bool]$gate.checks.BASE_NOT_INVALIDATED) 'PR gate should verify the base SHA'
+  Assert-AgentTest ($gate.repositoryPolicy.effectiveMainRulesetState -eq 'effective_main_strict_enabled' -and $gate.repositoryPolicy.effectiveMainRulesetId -eq 19597161) 'gate must bind effective freshness to the configured ruleset identity'
   Assert-AgentTest (-not [bool]$gate.reviewPolicy.independentReviewRequired -and $gate.reviewPolicy.minimumIndependentReviewCount -eq 1) 'custom review evidence is advisory; its validator retains one-review floor'
   Assert-AgentTest ([bool]$gate.reviewPolicy.independentReviewSatisfied -and $gate.reviewPolicy.observedIndependentReviewCount -eq 1) 'PR gate should accept the owner-provenance chat fixture'
+
+  $effectiveHealthyGh = Get-Content -Raw -LiteralPath $fakeGh
+  # A ruleset may be valid at admission and then stop applying while the gate
+  # waits for peer CI. The post-wait check must re-read the effective binding,
+  # not just compare the configured ruleset object.
+  $effectiveCounterPath = Join-Path $tempRoot 'effective-rules-reads.txt'
+  foreach ($case in @(
+    @{ name = 'unchanged'; response = "Write-Output '$effectiveMainRules'; exit 0"; expectedPostWait = $true },
+    @{ name = 'removed'; response = "Write-Output '[]'; exit 0"; expectedPostWait = $false },
+    @{ name = 'strict-disabled'; response = "Write-Output '[{`"type`":`"required_status_checks`",`"ruleset_id`":19597161,`"ruleset_source`":`"gthgomez/Babel`",`"ruleset_source_type`":`"Repository`",`"parameters`":{`"strict_required_status_checks_policy`":false}}]'; exit 0"; expectedPostWait = $false },
+    @{ name = 'unavailable'; response = 'exit 9'; expectedPostWait = $false }
+  )) {
+    $counterLiteral = $effectiveCounterPath.Replace("'", "''")
+    $response = [string]$case.response
+    $dynamicEffective = @"
+`$effectiveReadCount = 0
+if (Test-Path -LiteralPath '$counterLiteral') { [void][int]::TryParse((Get-Content -Raw -LiteralPath '$counterLiteral'), [ref]`$effectiveReadCount) }
+`$effectiveReadCount++
+Set-Content -LiteralPath '$counterLiteral' -Value `$effectiveReadCount -NoNewline
+if (`$effectiveReadCount -eq 1) { Write-Output '$effectiveMainRules'; exit 0 }
+$response
+"@
+    $dynamicGh = $effectiveHealthyGh.Replace("Write-Output '$effectiveMainRules'; exit 0", $dynamicEffective.Trim())
+    $dynamicGh | Set-Content -LiteralPath $fakeGh -Encoding utf8
+    Remove-Item -LiteralPath $effectiveCounterPath -Force -ErrorAction SilentlyContinue
+    $waitRun = Invoke-TestScript -Script $prGateScript -Arguments ($gateArguments + @('-CheckWaitSeconds', '5'))
+    $waitResult = $waitRun.text | ConvertFrom-Json
+    Assert-AgentTest (Test-Path -LiteralPath $effectiveCounterPath) "post-wait case '$($case.name)' must query effective rules"
+    Assert-AgentTest ([int](Get-Content -Raw -LiteralPath $effectiveCounterPath) -ge 2) "post-wait case '$($case.name)' must perform a fresh effective-rules read"
+    Assert-AgentTest ([int]$waitResult.ciEvidence.wait.attempts -gt 0) "post-wait case '$($case.name)' must exercise the wait path"
+    Assert-AgentTest ($waitResult.checks.POST_WAIT_RULES_CURRENT -eq [bool]$case.expectedPostWait) "post-wait case '$($case.name)' must reflect fresh effective-rule validity"
+    if ($case.expectedPostWait) {
+      Assert-AgentTest ($waitRun.exitCode -eq 0 -and $waitResult.mergeReady) 'unchanged configured and effective rules may pass the post-wait gate'
+    } else {
+      Assert-AgentTest ($waitRun.exitCode -eq 1 -and -not $waitResult.mergeReady) "post-wait case '$($case.name)' must fail closed"
+      Assert-AgentTest (@($waitResult.blockers) -contains 'rules_changed_or_unavailable_during_wait') "post-wait case '$($case.name)' must report the rules drift blocker"
+    }
+  }
+  $effectiveHealthyGh | Set-Content -LiteralPath $fakeGh -Encoding utf8
+
+  try {
+    foreach ($case in @(
+      @{ json = '[]'; blocker = 'configured_ruleset_not_applied_to_main' },
+      @{ json = '[{"type":"required_status_checks","ruleset_id":19597161,"ruleset_source":"other/repo","ruleset_source_type":"Repository","parameters":{"strict_required_status_checks_policy":true}}]'; blocker = 'effective_main_ruleset_identity_mismatch' },
+      @{ json = '[{"type":"required_status_checks","ruleset_id":19597161,"ruleset_source":"gthgomez/Babel","ruleset_source_type":"Repository","parameters":{"strict_required_status_checks_policy":false}}]'; blocker = 'effective_main_strict_disabled' },
+      @{ json = '{malformed'; blocker = 'effective_main_rules_malformed' },
+      @{ json = ''; unavailable = $true; blocker = 'effective_main_rules_unavailable' }
+    )) {
+      $fakeGhText = if ($case.ContainsKey('unavailable') -and $case.unavailable) { $effectiveHealthyGh.Replace("Write-Output '$effectiveMainRules'; exit 0", 'exit 9') } else { $effectiveHealthyGh.Replace("Write-Output '$effectiveMainRules'", "Write-Output '$($case.json)'") }
+      $fakeGhText | Set-Content -LiteralPath $fakeGh -Encoding utf8
+      $caseRun = Invoke-TestScript -Script $prGateScript -Arguments $gateArguments
+      $caseResult = $caseRun.text | ConvertFrom-Json
+      Assert-AgentTest ($caseRun.exitCode -eq 1 -and -not $caseResult.mergeReady) "effective policy case '$($case.blocker)' must fail closed"
+      Assert-AgentTest (@($caseResult.blockers) -contains $case.blocker) "effective policy case must name '$($case.blocker)'"
+    }
+  } finally { $effectiveHealthyGh | Set-Content -LiteralPath $fakeGh -Encoding utf8 }
 
   $missingEvidenceRun = Invoke-TestScript -Script $prGateScript -Arguments $gateArguments
   Assert-AgentTest ($missingEvidenceRun.exitCode -eq 0) 'a green exact-head PR without custom evidence must be ready'

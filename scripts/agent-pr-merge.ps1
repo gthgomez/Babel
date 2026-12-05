@@ -20,6 +20,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ghCommand = (Get-Command gh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+Import-Module (Join-Path $PSScriptRoot 'agent-main-ruleset.psm1') -Force
 
 function Get-BabelJsonProperty {
   param([AllowNull()][object]$Object, [Parameter(Mandatory = $true)][string]$Name)
@@ -74,22 +75,43 @@ function Get-BabelLastExitCode {
 
 # Read the effective rule for main. A missing or invalid value cannot prove
 # that GitHub will atomically reject a merge if its qualified base moves.
-function Get-BabelStrictFreshness {
+function Get-BabelJsonFromGh {
+  param([Parameter(Mandatory = $true)][string]$Endpoint)
   try {
-    $captured = & $ghCommand api 'repos/gthgomez/Babel/rules/branches/main' 2>&1
-    if ((Get-BabelLastExitCode) -ne 0) { return $null }
-    $rules = ($captured -join "`n") | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
-  } catch { return $null }
-  if ($rules -isnot [array]) { return $null }
-  $checks = @($rules | Where-Object {
-    (Get-BabelJsonProperty -Object $_ -Name 'type') -ceq 'required_status_checks' -and
-    (Get-BabelJsonProperty -Object $_ -Name 'ruleset_source_type') -ceq 'Repository' -and
-    (Get-BabelJsonProperty -Object $_ -Name 'ruleset_source') -ceq 'gthgomez/Babel'
-  })
-  if ($checks.Count -ne 1) { return $null }
-  $strict = Get-BabelJsonProperty -Object (Get-BabelJsonProperty -Object $checks[0] -Name 'parameters') -Name 'strict_required_status_checks_policy'
-  if ($strict -isnot [bool]) { return $null }
-  return $strict
+    $captured = & $ghCommand api $Endpoint 2>&1
+    if ((Get-BabelLastExitCode) -ne 0) { return [pscustomobject]@{ available = $false; value = $null } }
+    $value = ($captured -join "`n") | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+    return [pscustomobject]@{ available = $true; value = $value }
+  } catch { return [pscustomobject]@{ available = $false; value = $null } }
+}
+
+function Get-BabelConfiguredMainRuleset {
+  $list = Get-BabelJsonFromGh -Endpoint 'repos/gthgomez/Babel/rulesets?per_page=100'
+  if (-not $list.available -or $list.value -isnot [array]) { return [pscustomobject]@{ available = $false; reason = 'active_ruleset_unreadable'; id = '' ; strict = $null } }
+  $candidates = @($list.value | Where-Object { [string](Get-BabelJsonProperty -Object $_ -Name 'name') -ceq 'protect-main' -and [string](Get-BabelJsonProperty -Object $_ -Name 'enforcement') -ceq 'active' })
+  $id = if ($candidates.Count -eq 1) { [string](Get-BabelJsonProperty -Object $candidates[0] -Name 'id') } else { '' }
+  if ($candidates.Count -ne 1 -or [string]::IsNullOrWhiteSpace($id)) { return [pscustomobject]@{ available = $false; reason = 'active_protect_main_ruleset_missing_or_ambiguous'; id = ''; strict = $null } }
+  $detail = Get-BabelJsonFromGh -Endpoint "repos/gthgomez/Babel/rulesets/$id"
+  if (-not $detail.available) { return [pscustomobject]@{ available = $false; reason = 'active_ruleset_detail_unreadable'; id = $id; strict = $null } }
+  $value = $detail.value
+  if ([string](Get-BabelJsonProperty -Object $value -Name 'id') -cne $id -or [string](Get-BabelJsonProperty -Object $value -Name 'name') -cne 'protect-main' -or [string](Get-BabelJsonProperty -Object $value -Name 'enforcement') -cne 'active' -or
+      [string](Get-BabelJsonProperty -Object $value -Name 'source') -cne 'gthgomez/Babel' -or [string](Get-BabelJsonProperty -Object $value -Name 'source_type') -cne 'Repository') {
+    return [pscustomobject]@{ available = $false; reason = 'active_ruleset_identity_mismatch'; id = $id; strict = $null }
+  }
+  $rules = Get-BabelJsonProperty -Object $value -Name 'rules'
+  $statusRules = @($rules | Where-Object { [string](Get-BabelJsonProperty -Object $_ -Name 'type') -ceq 'required_status_checks' })
+  if ($statusRules.Count -ne 1) { return [pscustomobject]@{ available = $false; reason = 'active_ruleset_required_status_rule_missing_or_ambiguous'; id = $id; strict = $null } }
+  $strict = Get-BabelJsonProperty -Object (Get-BabelJsonProperty -Object $statusRules[0] -Name 'parameters') -Name 'strict_required_status_checks_policy'
+  if ($strict -isnot [bool]) { return [pscustomobject]@{ available = $false; reason = 'configured_main_strict_unavailable'; id = $id; strict = $null } }
+  return [pscustomobject]@{ available = $true; reason = ''; id = $id; strict = $strict }
+}
+
+function Get-BabelStrictFreshness {
+  param([Parameter(Mandatory = $true)][string]$ExpectedRulesetId, [Parameter(Mandatory = $true)][bool]$ConfiguredStrict)
+  $effective = Get-BabelJsonFromGh -Endpoint 'repos/gthgomez/Babel/rules/branches/main'
+  if (-not $effective.available) { return [pscustomobject]@{ available = $false; state = 'effective_main_rules_unavailable'; strict = $null; eligible = $false; ruleset_id = $null } }
+  $binding = Resolve-AgentEffectiveMainRuleset -Rules $effective.value -ExpectedRepository 'gthgomez/Babel' -ConfiguredRulesetId $ExpectedRulesetId -ConfiguredStrict $ConfiguredStrict
+  return [pscustomobject]@{ available = $true; state = [string]$binding.state; strict = $binding.strict; eligible = [bool]$binding.merge_eligible; ruleset_id = $binding.ruleset_id }
 }
 
 function Write-BabelBlocked {
@@ -214,6 +236,16 @@ try {
   $resolvedBaseSha = Get-BabelLiveTarget
   if (-not [string]::IsNullOrWhiteSpace($BaseSha) -and -not [string]::Equals($BaseSha, $resolvedBaseSha, [StringComparison]::OrdinalIgnoreCase)) { Write-BabelBlocked @('merge_base_sha_mismatch') }
 
+  # Reject a known non-mergeable repository policy before launching the full
+  # trusted gate. This is diagnostic only: the same policy is re-read after the
+  # gate immediately before the single expected-head merge request.
+  $earlyConfiguredRuleset = Get-BabelConfiguredMainRuleset
+  if (-not $earlyConfiguredRuleset.available) { Write-BabelBlocked @([string]$earlyConfiguredRuleset.reason) }
+  $earlyFreshness = Get-BabelStrictFreshness -ExpectedRulesetId $earlyConfiguredRuleset.id -ConfiguredStrict $earlyConfiguredRuleset.strict
+  if (-not $earlyFreshness.eligible) { Write-BabelBlocked @([string]$earlyFreshness.state) }
+  if (-not $earlyConfiguredRuleset.strict) { Write-BabelBlocked @('configured_main_strict_disabled') }
+  $preflightRulesetId = [string]$earlyConfiguredRuleset.id
+
   # The launcher itself must come from the authenticated trusted target. Never run
   # a candidate checkout's launcher or a caller-selected script.
   $gitPath = (Get-Command git -ErrorAction Stop).Source
@@ -333,12 +365,21 @@ try {
   # GitHub's merge API compares the head only. Require server-side freshness to
   # guard the gap between the final target read and the request. A post-merge
   # tree comparison can detect a bad integration only after it has landed.
-  $strictFreshness = Get-BabelStrictFreshness
-  if ($null -eq $strictFreshness) { Write-BabelBlocked @('merge_native_strict_unavailable') }
-  if (-not $strictFreshness) { Write-BabelBlocked @('merge_native_strict_required') }
+  $finalConfiguredRuleset = Get-BabelConfiguredMainRuleset
+  if (-not $finalConfiguredRuleset.available -or $finalConfiguredRuleset.id -cne $preflightRulesetId -or -not $finalConfiguredRuleset.strict) {
+    Write-BabelBlocked @('merge_gate_freshness_policy_changed')
+  }
+  $strictFreshness = Get-BabelStrictFreshness -ExpectedRulesetId $finalConfiguredRuleset.id -ConfiguredStrict $finalConfiguredRuleset.strict
+  if (-not $strictFreshness.eligible) { Write-BabelBlocked @([string]$strictFreshness.state) }
   $gatePolicy = Get-BabelJsonProperty -Object $gate -Name 'repositoryPolicy'
   $gateStrict = Get-BabelJsonProperty -Object $gatePolicy -Name 'strictRequiredStatusChecksPolicy'
-  if ($gateStrict -isnot [bool] -or -not $gateStrict) { Write-BabelBlocked @('merge_gate_freshness_policy_changed') }
+  $gateRulesetId = [string](Get-BabelJsonProperty -Object $gatePolicy -Name 'rulesetId')
+  $gateEffectiveState = [string](Get-BabelJsonProperty -Object $gatePolicy -Name 'effectiveMainRulesetState')
+  $gateEffectiveId = [string](Get-BabelJsonProperty -Object $gatePolicy -Name 'effectiveMainRulesetId')
+  $gateEffectiveStrict = Get-BabelJsonProperty -Object $gatePolicy -Name 'effectiveMainStrictRequiredStatusChecksPolicy'
+  if ($gateStrict -isnot [bool] -or -not $gateStrict -or $gateRulesetId -cne $preflightRulesetId -or
+      $gateEffectiveState -cne 'effective_main_strict_enabled' -or $gateEffectiveId -cne $preflightRulesetId -or
+      $gateEffectiveStrict -isnot [bool] -or -not $gateEffectiveStrict) { Write-BabelBlocked @('merge_gate_freshness_policy_changed') }
   # The receipt binds exactly the qualified base even when a remote update
   # would produce the same integration tree.
   if ((Get-BabelLiveTarget) -cne $resolvedBaseSha) { Write-BabelBlocked @('live_target_changed') }

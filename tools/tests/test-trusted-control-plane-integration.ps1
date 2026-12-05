@@ -72,7 +72,7 @@ try {
   & $git -C $seedPath remote add origin $barePath
   & $git -C $seedPath commit --allow-empty -m 'previously merged installation' 2>&1 | Out-Null
   $previousInstallationSha = (& $git -C $seedPath rev-parse HEAD).Trim()
-  foreach ($relative in @('scripts/agent-pr-gate.ps1', 'scripts/agent-pr-gate-common.psm1', 'scripts/agent-pr-gate-evidence.psm1', 'scripts/agent-review-evidence.ps1', 'scripts/agent-git-common.psm1', 'scripts/trusted-merge-gate.ps1', 'scripts/materialize-independent-review-receipt.ps1', 'config/review-risk-policy.json')) {
+  foreach ($relative in @('scripts/agent-pr-gate.ps1', 'scripts/agent-pr-gate-common.psm1', 'scripts/agent-pr-gate-evidence.psm1', 'scripts/agent-main-ruleset.psm1', 'scripts/agent-review-evidence.ps1', 'scripts/agent-git-common.psm1', 'scripts/trusted-merge-gate.ps1', 'scripts/materialize-independent-review-receipt.ps1', 'config/review-risk-policy.json')) {
     $target = Join-Path $seedPath $relative
     New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $RepoRoot $relative) -Destination $target -Force
@@ -164,7 +164,7 @@ try {
   $shimDir = Join-Path $root 'shim'
   New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
   $rulesetDetail = [ordered]@{
-    id = 19597161; name = 'protect-main'; enforcement = 'active'; bypass_actors = @()
+    id = 19597161; name = 'protect-main'; enforcement = 'active'; source = 'gthgomez/Babel'; source_type = 'Repository'; bypass_actors = @()
     rules = @(
       [ordered]@{ type = 'pull_request'; parameters = [ordered]@{ required_approving_review_count = 0; required_review_thread_resolution = $true; require_code_owner_review = $false; allowed_merge_methods = @('merge'); } },
       [ordered]@{ type = 'required_status_checks'; parameters = [ordered]@{ strict_required_status_checks_policy = $true; required_status_checks = @([ordered]@{ context = 'security'; integration_id = 15368 }, [ordered]@{ context = 'public-content-policy'; integration_id = 15368 }, [ordered]@{ context = 'linux-validation'; integration_id = 15368 }, [ordered]@{ context = 'public-pr-metadata'; integration_id = 15368 }, [ordered]@{ context = 'windows-portability'; integration_id = 15368 }, [ordered]@{ context = 'trusted-control-plane'; integration_id = 15368 }) } }
@@ -206,6 +206,7 @@ if ($text -match '^repo view') { Emit '{"nameWithOwner":"gthgomez/Babel","defaul
 if ($text -match '^pr view') { Emit (Get-Content -Raw (Join-Path $root 'pr-view.json')) }
 if ($text -match 'rulesets\?per_page') { Emit '[{"name":"protect-main","enforcement":"active","id":19597161}]' }
 if ($text -match 'rulesets/19597161') { Emit (Get-Content -Raw (Join-Path $root 'ruleset.json')) }
+if ($text -match 'rules/branches/main') { Emit '[{"type":"required_status_checks","ruleset_id":19597161,"ruleset_source":"gthgomez/Babel","ruleset_source_type":"Repository","parameters":{"strict_required_status_checks_policy":true}}]' }
 if ($text -match 'check-runs\?filter=all&per_page') { Emit (Get-Content -Raw (Join-Path $root 'check-runs.json')) }
 if ($text -match 'actions/runs\?head_sha') { Emit '{"total_count":0,"workflow_runs":[]}' }
 if ($text -match 'git/ref/heads/main') { Emit ('{"ref":"refs/heads/main","url":"https://api.github.com/repos/gthgomez/Babel/git/refs/heads/main","object":{"type":"commit","sha":"' + $env:TCP_TEST_LIVE_TARGET + '"}}') }

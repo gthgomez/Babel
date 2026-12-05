@@ -54,7 +54,7 @@ try {
   & $git -C $repo config user.name 'Babel test'
   & $git -C $repo config user.email 'babel-test@example.invalid'
   Set-Content -LiteralPath (Join-Path $repo 'scripts/agent-pr-gate.ps1') -Value $stub -Encoding utf8NoBOM
-  foreach ($path in @('scripts/agent-pr-gate-common.psm1', 'scripts/agent-pr-gate-evidence.psm1', 'scripts/agent-git-common.psm1', 'scripts/agent-review-evidence.ps1', 'config/review-risk-policy.json')) {
+  foreach ($path in @('scripts/agent-pr-gate-common.psm1', 'scripts/agent-pr-gate-evidence.psm1', 'scripts/agent-main-ruleset.psm1', 'scripts/agent-git-common.psm1', 'scripts/agent-review-evidence.ps1', 'config/review-risk-policy.json')) {
     Set-Content -LiteralPath (Join-Path $repo $path) -Value '# owned fixture dependency' -Encoding utf8NoBOM
   }
   & $git -C $repo add scripts config

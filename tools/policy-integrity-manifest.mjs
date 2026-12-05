@@ -153,6 +153,7 @@ export const coveredPaths = [
   "docs/architecture/MERGE_CONTROL_PLANE_V1.md",
   "docs/guides/AGENT_GIT_OPERATIONS.md",
   "scripts/agent-git-common.psm1",
+  "scripts/agent-main-ruleset.psm1",
   "scripts/agent-pr-gate-common.psm1",
   "scripts/agent-pr-gate-evidence.psm1",
   "scripts/agent-pr-gate.ps1",
