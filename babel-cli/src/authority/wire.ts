@@ -55,6 +55,7 @@ const NO_LEASE_DENIED_SEMANTICS = new Set<CommandSemanticClass>([
 ]);
 import { extractPatchRawTargets } from './patchTargets.js';
 import { markSessionInvalidated, type AuthoritySessionContext } from './sessionContext.js';
+import { parseSingleProcessArgv } from '../utils/commandArgv.js';
 
 export interface LeaseContext {
   lease: AutonomyLease | null;
@@ -72,6 +73,14 @@ export interface LeaseContext {
   isolationAvailable?: boolean;
   /** Explicit host-profile/escalation fallback when Docker is unavailable. */
   hostFallbackAllowed?: boolean;
+  /**
+   * True only for the exact foreground process the frozen user request
+   * required (declared script + input/output, or an exact command clause).
+   * The user authored this operation in the task text, so it carries the
+   * user's authorization without a separate autonomy lease. Every other
+   * arbitrary-code invocation remains denied.
+   */
+  taskAuthoredForegroundExecution?: { argv: readonly string[] };
 }
 
 export { actionRequestFromAction } from './actionRequest.js';
@@ -110,6 +119,13 @@ export function decideWithLease(
   ctx: LeaseContext,
 ): { decision: PermissionDecision; reasonCode: ReasonCode | '' } {
   const legacy = decideAction(action, preset);
+
+  const taskAuthoredArgv = ctx.taskAuthoredForegroundExecution?.argv;
+  const requestedArgv = action.type === 'run_command' ? parseSingleProcessArgv(action.command) : null;
+  const taskAuthoredExact =
+    taskAuthoredArgv !== undefined && requestedArgv !== null &&
+    taskAuthoredArgv.length === requestedArgv.length &&
+    taskAuthoredArgv.every((value, index) => value === requestedArgv[index]);
 
   const now = ctx.now ?? Date.now();
 
@@ -215,7 +231,12 @@ export function decideWithLease(
     const privilegedReq = actionRequestFromAction(action);
     if (privilegedReq) {
       const kind = CAPABILITY_KINDS[privilegedReq.capability];
-      if (kind === 'forbidden' || isPrivilegedCapability(privilegedReq.capability)) {
+      // The exact foreground operation the user wrote in the frozen task is
+      // admitted by user authorship, not by an autonomy lease. It is still
+      // subject to the isolation/host-fallback check below.
+      const taskAuthoredForeground =
+        taskAuthoredExact && privilegedReq.capability === 'run_arbitrary_code';
+      if (!taskAuthoredForeground && (kind === 'forbidden' || isPrivilegedCapability(privilegedReq.capability))) {
         return {
           decision: 'deny',
           reasonCode:
@@ -234,7 +255,7 @@ export function decideWithLease(
         return { decision: 'deny', reasonCode: 'DENY_MISSING_AUTHORITY' };
       }
       const decoded = decodeCommand(action.command);
-      if (decoded.capability === 'run_arbitrary_code') {
+      if (decoded.capability === 'run_arbitrary_code' && !taskAuthoredExact) {
         return { decision: 'deny', reasonCode: 'DENY_MISSING_AUTHORITY' };
       }
       if (

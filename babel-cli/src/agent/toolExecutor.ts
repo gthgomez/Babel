@@ -814,6 +814,13 @@ export async function executeActionWithPolicy(
     hasRecoveredMutationWitness?: () => boolean;
     /** Exact frozen foreground effect, already subject to all tool policy and lease checks. */
     requestedForegroundEffect?: true;
+    /**
+     * The frozen user request names this exact foreground operation. It is
+     * only honored together with `requestedForegroundEffect`, which the caller
+     * sets after the frozen task contract and exact argv are verified. This
+     * seam cannot mint authority on its own.
+     */
+    taskAuthoredForegroundExecution?: { argv: readonly string[] };
     foregroundOutput?: ForegroundOutputCapture;
     readonlyRuntimeQuery?: true;
     /** H4: task / plan-step linkage for effect transaction records. */
@@ -897,6 +904,11 @@ export async function executeActionWithPolicy(
       : {}),
     ...(deps.hostFallbackAllowed !== undefined
       ? { hostFallbackAllowed: deps.hostFallbackAllowed }
+      : {}),
+    // A task-authored argv is only meaningful as part of the exact frozen
+    // foreground effect; a caller that sets this alone cannot mint authority.
+    ...(deps.requestedForegroundEffect === true && deps.taskAuthoredForegroundExecution !== undefined
+      ? { taskAuthoredForegroundExecution: deps.taskAuthoredForegroundExecution }
       : {}),
   };
   let lastReasonCode: ReasonCode | '' = '';

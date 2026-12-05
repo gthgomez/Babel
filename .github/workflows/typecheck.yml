@@ -107,9 +107,10 @@ jobs:
           node-version: '22.19.0'
           cache: npm
           cache-dependency-path: babel-cli/package-lock.json
-      # The real Python post-edit and foreground checks need an interpreter on
-      # both hosted platforms, rather than relying on runner image defaults.
+      # Use Ubuntu's system Python for native executable custody. Windows
+      # needs a CPython install rather than the app execution alias.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: runner.os == 'Windows'
         with:
           python-version: '3.12'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093

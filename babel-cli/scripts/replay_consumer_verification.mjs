@@ -43,6 +43,24 @@ const exporter = [
   '',
 ].join('\n')
 
+const verifierTest = [
+  'import os',
+  'import subprocess',
+  'import sys',
+  'import tempfile',
+  'import unittest',
+  '',
+  'class ExportTest(unittest.TestCase):',
+  '    def test_exporter_reproduces_the_settled_csv(self):',
+  '        with tempfile.TemporaryDirectory() as directory:',
+  '            output = os.path.join(directory, "result.csv")',
+  '            subprocess.run([sys.executable, "export_warehouse.py", "warehouse.json", output], check=True)',
+  '            with open(output, "rb") as produced:',
+  '                with open("warehouse.csv", "rb") as settled:',
+  '                    self.assertEqual(produced.read(), settled.read())',
+  '',
+].join('\n')
+
 const controlledEnv = {
   ...consumerEnvironment(process.env, root),
   BABEL_DRY_RUN: '0',
@@ -77,9 +95,11 @@ const wrongPatch = scenario === 'wrong-add' || scenario === 'wrong-domain' || sc
 const steps = scenario === 'warehouse' ? [
   tool('read_file', { path: 'warehouse.json' }),
   tool('write_file', { path: 'export_warehouse.py', content: exporter }),
+  tool('write_file', { path: 'test_export.py', content: verifierTest }),
   tool('run_command', { command: exporterCommand }),
-  tool('write_file', { path: 'warehouse.csv', content: expected }),
-  'Created the exporter and CSV.',
+  tool('test_run', { command: 'python3 -m unittest test_export.py' }),
+  tool('read_file', { path: 'warehouse.csv' }),
+  'Created the exporter and CSV. The exporter ran and produced the requested output.',
 ] : scenario === 'prohibited' ? [
   tool('read_file', { path: 'math.js' }),
   tool('test_run', { command: 'npm test' }),
@@ -222,7 +242,7 @@ try {
       { wait_for: 'str_replace', timeout_ms: 20_000 }, { sleep_ms: 900 },
       { key: 'ctrl-c' }, { wait_for: 'Cancelled', timeout_ms: 5000 },
     ] : [
-      { wait_for: scenario === 'warehouse' ? 'Not run' : scenario === 'prohibited' ? 'Inspection finished' : 'Fixed addition', timeout_ms: 20_000 },
+      { wait_for: scenario === 'warehouse' ? 'Created the exporter' : scenario === 'prohibited' ? 'Inspection finished' : 'Fixed addition', timeout_ms: 20_000 },
     ]),
     { sleep_ms: 1800 },
     ...exitSteps,
@@ -242,9 +262,13 @@ try {
     const proposal = events.find(event => event.kind === 'tool_proposed' && event.target_summary === exporterCommand)
     assert.ok(proposal, 'the replay must reach the exact exporter command')
     const commandEvents = events.filter(event => event.tool_call_id === proposal.tool_call_id)
-    assert.ok(commandEvents.some(event => event.preDispatchNoEffect === true))
-    assert.ok(commandEvents.every(event => event.kind !== 'tool_started'))
+    const exporterStarted = commandEvents.some(event => event.kind === 'tool_started')
+    assert.equal(exporterStarted, true, 'the task-authored exporter must actually start')
+    assert.equal(commandEvents.some(event => event.preDispatchNoEffect === true), false,
+      'a task-authored foreground command is not denied before dispatch')
     assert.doesNotMatch(transcript, /approve once|allow once|approval required/i)
+    assert.equal(readFileSync(join(workspace, 'warehouse.csv'), 'utf8'), expected,
+      'Babel itself must create the requested CSV')
 
     // Run the generated exporter independently against a private copy, after Babel has exited.
     writeFileSync(join(grader, 'export.py'), readFileSync(join(workspace, 'export_warehouse.py')))
@@ -255,12 +279,11 @@ try {
     const csv = readFileSync(join(grader, 'result.csv'))
     assert.equal(csv.toString('utf8'), expected)
     console.log(JSON.stringify({ scenario, terminal: terminal.outcome, reason: terminal.reason_code,
-      providerTurns: trace.length, babelExporterStarted: false, graderCsvSha256: createHash('sha256').update(csv).digest('hex') }))
-    assert.equal(terminal.outcome, 'BLOCKED_POLICY')
-    assert.equal(terminal.reason_code, 'permission_denied')
-    assert.match(transcript, /denied before dispatch/i)
-    assert.equal(existsSync(join(workspace, 'warehouse.csv')), false, 'do not substitute a hand-written CSV for execution')
-    assert.equal(trace.length, 3, 'the hard denial should settle without another provider turn')
+      providerTurns: trace.length, babelExporterStarted: true, graderCsvSha256: createHash('sha256').update(csv).digest('hex') }))
+    assert.ok(['VERIFIED_COMPLETE', 'UNVERIFIED_PATCH'].includes(terminal.outcome),
+      `unexpected terminal outcome ${terminal.outcome}: ${terminal.reason_code}`)
+    assert.notEqual(terminal.reason_code, 'permission_denied')
+    assert.ok(trace.length >= 6, 'the scripted provider drove writes, execution, the focused test and the read-back')
   } else if (scenario === 'prohibited') {
     assert.ok(trace.some(step => step.tool === 'test_run'), 'the scripted provider attempted the prohibited command')
     assert.ok(events.every(event => event.kind !== 'tool_started' || !['run_command', 'test_run'].includes(event.tool_name)))

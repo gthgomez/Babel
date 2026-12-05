@@ -26,7 +26,8 @@ test('Babel CI is the sole uniquely named, always evaluated result', () => {
     if (id !== 'babel-ci') assert.equal(job.if, undefined)
     assert.equal(job['continue-on-error'], undefined)
     for (const step of job.steps) {
-      assert.equal(step.if, undefined)
+      const windowsPython = id === 'harness' && step.uses?.startsWith('actions/setup-python@')
+      assert.equal(step.if, windowsPython ? "runner.os == 'Windows'" : undefined)
       assert.equal(step['continue-on-error'], undefined)
     }
   }
