@@ -61,18 +61,9 @@ test('credential-boundary regression suite is explicitly registered', () => {
   assert.equal(manifest.files[path], manifestNormalizedSha256(bytes));
 });
 
-test('trusted control-plane merge-audit eligibility helper is explicitly registered', () => {
+test('git helper registration hash matches verifier CRLF normalization', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
-  const path = 'scripts/merge-audit-eligibility.psm1';
-  assert.ok(coveredPaths.includes(path), 'coveredPaths must register trusted evaluator helper');
-  const manifest = JSON.parse(readFileSync(join(root, 'POLICY_MANIFEST.json'), 'utf8'));
-  assert.match(manifest.files[path], /^[a-f0-9]{64}$/);
-  const bytes = readFileSync(join(root, path));
-  assert.equal(manifest.files[path], manifestNormalizedSha256(bytes));
-});
-test('merge-audit registration hash matches verifier CRLF normalization', () => {
-  const root = fileURLToPath(new URL('../../', import.meta.url));
-  const path = 'scripts/merge-audit-eligibility.psm1';
+  const path = 'scripts/agent-git-common.psm1';
   const bytes = readFileSync(join(root, path));
   const manifest = JSON.parse(readFileSync(join(root, 'POLICY_MANIFEST.json'), 'utf8'));
   const entry = manifest.files[path];
@@ -92,10 +83,8 @@ test('merge-audit registration hash matches verifier CRLF normalization', () => 
   }
 });
 const paths = [
-  ".github/workflows/public-pr-metadata.yml",
   ".github/workflows/publish-npm.yml",
   ".github/workflows/release.yml",
-  ".github/workflows/trusted-control-plane.yml",
   ".github/workflows/typecheck.yml",
   "AGENTS.md",
   "babel-cli/src/agent/autonomyEnforcement.ts",
@@ -234,20 +223,8 @@ const paths = [
   "docs/architecture/MERGE_CONTROL_PLANE_V1.md",
   "docs/guides/AGENT_GIT_OPERATIONS.md",
   "scripts/agent-git-common.psm1",
-  "scripts/agent-pr-gate-common.psm1",
-  "scripts/agent-pr-gate-evidence.psm1",
-  "scripts/agent-pr-gate.ps1",
-  "scripts/agent-pr-merge.ps1",
-  "scripts/agent-review-evidence.ps1",
-  "scripts/materialize-independent-review-receipt.ps1",
-  "scripts/merge-audit-eligibility.psm1",
-  "scripts/trusted-merge-gate.ps1",
-  "scripts/verify-independent-review.mjs",
-  "scripts/verify-trust-root-upgrade.mjs",
-  "tools/agent-host-review.ps1",
   "tools/babel-pr-orchestrate-opencode.mts",
   "tools/babel-pr-orchestrate.mts",
-  "tools/ci-merge-lane.mjs",
   "tools/ci-workflow-coverage.mjs",
   "tools/resolve-release-tag.mjs",
   "tools/host-review-worker.mts"

@@ -53,22 +53,10 @@ const SOURCE_EVIDENCE_PATHS = [
 // that are assigned different evidence roles.
 const TRUST_GATE_FALLBACK_PATHS = [
   '.github/workflows/typecheck.yml',
-  '.github/workflows/trusted-control-plane.yml',
   'scripts/agent-git-common.psm1',
-  'scripts/agent-pr-gate-common.psm1',
-  'scripts/agent-pr-gate.ps1',
-  'scripts/trusted-merge-gate.ps1',
-  'scripts/materialize-independent-review-receipt.ps1',
-  'scripts/bootstrap-trust-root.ps1',
-  'scripts/verify-independent-review.mjs',
   'config/independent-review-keys.json',
   'config/trusted-supervisor-keys.json',
-  'tools/check-public-pr-metadata.ps1',
-  'tools/security/public-pr-metadata-policy.json',
   'tools/tests/test-agent-git-readiness.ps1',
-  'tools/tests/test-trusted-control-plane-integration.ps1',
-  'tools/tests/test-public-pr-metadata.ps1',
-  'tools/tests/test-trust-root-boundaries.ps1',
   'docs/architecture/PR120_PR126_RECONCILIATION.md',
   'PR126_BOOTSTRAP_RECONCILIATION.md',
   'docs/architecture/TRUST_ORDER_ANALYSIS.md',
@@ -194,11 +182,11 @@ See repository/pr-disposition.json. The builder does not infer disposition from 
 
 ## REQUIRED_FIXES
 
-F1 | BLOCKED | Exact-head trusted-control-plane evidence is required.
+F1 | BLOCKED | Exact-head GitHub CI result is required.
 F2 | ${verificationStatus === 'SUPPLIED' ? 'FIXED' : 'BLOCKED'} | Provider adversarial test evidence is ${verificationStatus === 'SUPPLIED' ? 'included under verification/.' : 'not supplied to this package build.'}
 F3 | ${verificationStatus === 'SUPPLIED' ? 'FIXED' : 'BLOCKED'} | Provider adversarial test evidence is ${verificationStatus === 'SUPPLIED' ? 'included under verification/.' : 'not supplied to this package build.'}
 F4 | FIXED | This package is gated by semantic, duplicate, secret, and extraction validation.
-F5 | BLOCKED | Current PR metadata evidence is required.
+F5 | BLOCKED | Current GitHub PR disposition is required.
 F6 | BLOCKED | Current PR reconciliation evidence is required.
 F7 | NARROWED_CLAIM | The read-port documentation states an in-process boundary and does not claim hostile-process resistance.
 

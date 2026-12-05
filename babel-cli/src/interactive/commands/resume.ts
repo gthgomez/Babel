@@ -80,7 +80,7 @@ async function resumeSession(
     return;
   }
 
-  const notice = formatResumedTerminalNotice(outcome.terminal);
+  const notice = formatResumedTerminalNotice(outcome.terminal, outcome.missingAcceptanceCriteria);
   if (ctx.shellRuntime) {
     ctx.shellRuntime.hydrateTurns(ctx.turns, outcome.sessionId);
     ctx.shellRuntime.appendNotice(`Resumed session ${outcome.sessionId} — ${outcome.turnCount} turns loaded\n${notice}`);

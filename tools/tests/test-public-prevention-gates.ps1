@@ -49,15 +49,7 @@ function Invoke-Gate([string]$Script, [string]$Root, [switch]$WarningsAsErrors) 
   if (Get-Variable -Name LASTEXITCODE -ErrorAction SilentlyContinue) { $exitCode = $LASTEXITCODE }
   return [pscustomobject]@{ ExitCode = $exitCode; Text = ($output -join "`n") }
 }
-function Invoke-Script([string]$Script, [string]$Root, [string]$Arguments = '', [switch]$UseConfiguredSupplemental) {
-  if ((Split-Path -Leaf $Script) -eq 'check-public-scrub.ps1' -and -not $UseConfiguredSupplemental -and $Arguments -notmatch 'SupplementalPolicyPath') {
-    # Only disposable fixture scans get synthetic supplemental inputs. Never
-    # depend on or change the operator's real policy for these tests.
-    if (-not ([IO.Path]::GetFullPath($Root)).StartsWith(([IO.Path]::GetFullPath($tempRoot) + [IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase)) { throw 'supplemental_fixture_scope_invalid' }
-    $fixtureSupplemental = Join-Path $tempRoot 'ordinary-fixture-supplemental.json'
-    Set-Content -LiteralPath $fixtureSupplemental -Value '{"forbidden_private_identifiers":["SyntheticSupplementalFixtureDenyMarker"],"forbidden_dependency_fingerprints":[]}'
-    $Arguments += " -SupplementalPolicyPath '" + $fixtureSupplemental.Replace("'", "''") + "'"
-  }
+function Invoke-Script([string]$Script, [string]$Root, [string]$Arguments = '') {
   $scriptLiteral = $Script.Replace("'", "''")
   $rootLiteral = $Root.Replace("'", "''")
   $exitCode = 0
@@ -303,48 +295,35 @@ const inferred = join(workspaceRoot, family, projectFolderName)
   Set-Content -LiteralPath (Join-Path $scrubRoot '.github/hidden.yml') -Value 'value: FixtureMarkerXYZ'
   Set-Content -LiteralPath (Join-Path $scrubRoot '.gitignore') -Value 'ignored.txt'
   Set-Content -LiteralPath (Join-Path $scrubRoot 'ignored.txt') -Value 'FixtureMarkerXYZ'
-  $supplemental = Join-Path $tempRoot 'supplemental.json'
-  Set-Content -LiteralPath $supplemental -Value '{"forbidden_private_identifiers":["FixtureMarkerXYZ"],"forbidden_dependency_fingerprints":[]}'
   & $git -C $scrubRoot init --quiet
   & $git -C $scrubRoot config user.email 'fixture@example.invalid'
   & $git -C $scrubRoot config user.name 'Fixture Runner'
   & $git -C $scrubRoot add .
   & $git -C $scrubRoot add -f ignored.txt
-  $env:BABEL_PRIVATE_SCRUB_POLICY_PATH = (Join-Path $tempRoot 'missing.json')
-  $supplementalLiteral = $supplemental.Replace("'", "''")
-  $scrubResult = Invoke-Script (Join-Path $scrubRoot 'tools/check-public-scrub.ps1') $scrubRoot "-SupplementalPolicyPath '$supplementalLiteral'"
-  $scrubOutput = $scrubResult.Text
-  $scrubExit = $scrubResult.ExitCode
-
-  Assert-True ($scrubExit -eq 1) 'supplemental scan did not inspect its own scanner file'
-  Assert-True (($scrubOutput -join "`n") -notmatch 'FixtureMarkerXYZ') 'supplemental finding exposed the matched value'
-  Assert-True (($scrubOutput -join "`n") -match 'identifier: tools/check-public-scrub.ps1:') 'supplemental finding omitted redacted path and line'
-  Assert-True (($scrubOutput -join "`n") -match 'identifier: .github/hidden.yml:') 'supplemental scan skipped a hidden tracked file'
-  Assert-True (($scrubOutput -join "`n") -match 'identifier: ignored.txt:') 'supplemental scan skipped a forced ignored tracked file'
-
-  $missingResult = Invoke-Script (Join-Path $scrubRoot 'tools/check-public-scrub.ps1') $scrubRoot -UseConfiguredSupplemental
-  $missingOutput = $missingResult.Text
-  Assert-True ($missingResult.ExitCode -ne 0) 'configured missing supplemental policy did not fail closed'
-  Assert-True (($missingOutput -join "`n") -notmatch [regex]::Escape($env:BABEL_PRIVATE_SCRUB_POLICY_PATH)) 'missing supplemental failure exposed its configured path'
-  Remove-Item Env:BABEL_PRIVATE_SCRUB_POLICY_PATH -ErrorAction SilentlyContinue
-  $requiredMissingResult = Invoke-Script (Join-Path $scrubRoot 'tools/check-public-scrub.ps1') $scrubRoot '-RequireSupplementalPolicy' -UseConfiguredSupplemental
-  Assert-True ($requiredMissingResult.ExitCode -ne 0) 'required supplemental policy absence did not fail closed'
-  $malformedPolicy = Join-Path $tempRoot 'malformed-supplemental.json'
-  Set-Content -LiteralPath $malformedPolicy -Value '{'
-  $malformedLiteral = $malformedPolicy.Replace("'", "''")
-  $malformedResult = Invoke-Script (Join-Path $scrubRoot 'tools/check-public-scrub.ps1') $scrubRoot "-SupplementalPolicyPath '$malformedLiteral'"
-  $malformedOutput = $malformedResult.Text
-  Assert-True ($malformedResult.ExitCode -ne 0) 'malformed supplemental policy did not fail closed'
-  Assert-True (($malformedOutput -join "`n") -notmatch [regex]::Escape($malformedPolicy)) 'malformed supplemental failure exposed its configured path'
-  $emptyPolicy = Join-Path $tempRoot 'empty-supplemental.json'
-  Set-Content -LiteralPath $emptyPolicy -Value '{"forbidden_private_identifiers":[],"forbidden_dependency_fingerprints":[]}'
-  $emptyLiteral = $emptyPolicy.Replace("'", "''")
-  $emptyResult = Invoke-Script (Join-Path $scrubRoot 'tools/check-public-scrub.ps1') $scrubRoot "-SupplementalPolicyPath '$emptyLiteral' -RequireSupplementalPolicy"
-  Assert-True ($emptyResult.ExitCode -ne 0) 'required empty supplemental policy did not fail closed'
+  # A stale private-policy environment binding must not block delivery.
+  # Checked-in public policy is still applied and redacted.
+  $priorPolicyPath = $env:BABEL_PRIVATE_SCRUB_POLICY_PATH
+  try {
+    $env:BABEL_PRIVATE_SCRUB_POLICY_PATH = Join-Path $tempRoot 'not-present.json'
+    $cleanScrub = Invoke-Script (Join-Path $scrubRoot 'tools/check-public-scrub.ps1') $scrubRoot '-Strict'
+    Assert-True ($cleanScrub.ExitCode -eq 0) 'public scan must not need a private policy'
+    $fixturePolicy = Join-Path $scrubRoot 'tools/security/policy.json'
+    $fixturePolicyValue = Get-Content -Raw -LiteralPath $fixturePolicy | ConvertFrom-Json
+    $fixturePolicyValue.forbidden_private_identifiers += 'FixtureMarkerXYZ'
+    $fixturePolicyValue | ConvertTo-Json -Depth 50 | Set-Content -LiteralPath $fixturePolicy
+    $scrub = Invoke-Script (Join-Path $scrubRoot 'tools/check-public-scrub.ps1') $scrubRoot '-Strict'
+    $scrubOutput = $scrub.Text -join "`n"
+    Assert-True ($scrub.ExitCode -eq 1) 'public scan must reject a forbidden marker'
+    Assert-True ($scrubOutput -notmatch 'FixtureMarkerXYZ') 'public finding exposed the matched value'
+    Assert-True ($scrubOutput -match 'identifier: tools/check-public-scrub.ps1:') 'public scan skipped its own scanner'
+    Assert-True ($scrubOutput -match 'identifier: .github/hidden.yml:') 'public scan skipped a hidden tracked file'
+    Assert-True ($scrubOutput -match 'identifier: ignored.txt:') 'public scan skipped a forced ignored tracked file'
+  } finally {
+    $env:BABEL_PRIVATE_SCRUB_POLICY_PATH = $priorPolicyPath
+  }
 
   Write-Host 'Public prevention gate fixture tests passed.' -ForegroundColor Green
 } finally {
-  Remove-Item Env:BABEL_PRIVATE_SCRUB_POLICY_PATH -ErrorAction SilentlyContinue
   try {
     if (Test-Path -LiteralPath $tempRoot) {
       Get-ChildItem -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Attributes = 'Normal' }

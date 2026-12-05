@@ -61,7 +61,7 @@ User authority is required before:
 - intentionally weakening a security, provenance, sandbox, or evidence boundary;
 - choosing between materially different product behaviors that repository evidence cannot distinguish.
 
-A bounded, gate-green, exact-head merge on the managed repository is agent-executable without a separate human approval prompt. The required checks are green, and `scripts/agent-pr-merge.ps1` merges only after the base-rooted gate reports `MERGE_READY` for the exact reviewed head and binds `gh pr merge --match-head-commit` to that head. The decision is machine-gated rather than an unreviewed remote mutation, and the runtime Class A–D taxonomy (including its protected-branch merge gate and lease authority) remains the authoritative enforcement. The trust-root and organizational-approval carve-outs above still require user authority.
+Ordinary repository delivery uses GitHub's native required checks and exact-head merge. This does not change Babel's runtime Class A–D authority, lease requirements, protected-branch authorization, or restriction on executing privileged operations.
 
 If authority is required, ask one consolidated question after completing all safe evidence gathering. Do not ask for permission to inspect, test, retry, resume, or make ordinary scoped engineering decisions.
 

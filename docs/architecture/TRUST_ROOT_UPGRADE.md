@@ -5,6 +5,9 @@ last_verified: 2026-10-03
 
 # TrustRootUpgradeV1 — safe post-bootstrap trust-root upgrades
 
+> Historical repository delivery design. Its wrappers, private delivery policy, and review publication are not prerequisites for GitHub delivery. See [Git operations](../guides/AGENT_GIT_OPERATIONS.md). Product-runtime security contracts remain separate.
+
+
 ## Reference scope and current behavior
 
 This is a historical design reference for the retained signed-ceremony subsystem,

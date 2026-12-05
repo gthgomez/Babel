@@ -18,7 +18,7 @@ test('publisher toolchain guards OIDC after frozen source verification and befor
   assert.equal(steps[guard].run, 'node tools/check-npm-trusted-publishing.mjs')
   const candidate = producer.jobs['consumer-candidate']
   assert.equal(candidate.steps.find(step => step.uses?.startsWith('actions/setup-node@')).with['node-version'], '22.19.0')
-  const tools = producer.jobs['architecture-regressions'].steps.map(step => step.run ?? '').join('\n')
+  const tools = candidate.steps.map(step => step.run ?? '').join('\n')
   for (const name of ['qualified-consumer-promotion', 'package-metadata-drift']) {
     assert.ok(tools.includes(`tools/tests/${name}.test.mjs`))
   }
