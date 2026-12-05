@@ -21,6 +21,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { resolveLinuxSystemPython3 } from '../authority/commandResolver.js';
 import { ChatEngine, type ChatEvent } from './chatEngine.js';
 import { attachSessionAdmissionStore } from '../interactive/execution/chatTransport.js';
 import type { ProviderMessage, ToolDefinition, ToolStreamEvent } from '../runners/base.js';
@@ -338,8 +339,21 @@ describe('warehouse task-authored foreground execution', () => {
     assert.equal(row.error, 'blocked', JSON.stringify(row));
   });
 
-  test('Linux foreground output uses system Python when a project executable shadows it',
-    { skip: process.platform !== 'linux' || !existsSync('/usr/bin/python3') }, async (context) => {
+  test('foreground output falls back only to an available Linux system Python',
+    async (context) => {
+      const resolverOptions = { cwd: process.cwd(), env: process.env }
+      if (process.platform !== 'linux') {
+        assert.equal(resolveLinuxSystemPython3({
+          ...resolverOptions,
+          isFile: () => assert.fail('System Python lookup must not run outside Linux'),
+        }), null)
+        return
+      }
+      if (!existsSync('/usr/bin/python3')) {
+        assert.equal(resolveLinuxSystemPython3(resolverOptions), null)
+        return
+      }
+
       const root = fixture()
       writeFileSync(join(root, 'python3'), [
         '#!/bin/sh',
