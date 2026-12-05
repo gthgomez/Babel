@@ -9,7 +9,8 @@ param(
   [string]$AutonomousReviewEvidencePath = '',
   [string]$BuilderIdentity = '',
   [ValidateRange(0, 1800)][int]$CheckWaitSeconds = 0,
-  [string[]]$ConstituentHeadSha = @()
+  [string[]]$ConstituentHeadSha = @(),
+  [switch]$PublicMergeMessage
 )
 
 # Bounded exact-head merge executor. It never decides merge readiness itself:
@@ -343,10 +344,15 @@ try {
   # would produce the same integration tree.
   if ((Get-BabelLiveTarget) -cne $resolvedBaseSha) { Write-BabelBlocked @('live_target_changed') }
 
+  $mergeArguments = @('pr', 'merge', [string]$PR, '--repo', 'gthgomez/Babel', '--match-head-commit', $ReviewedHeadSha, "--$MergeMethod")
+  if ($PublicMergeMessage) {
+    $mergeArguments += @('--subject', "Merge Babel pull request #$PR",
+      '--body', "Integrates the changes from Babel pull request #$PR.")
+  }
   $mergeInvoked = $true
   $mergeExit = 1
   try {
-    & $ghCommand pr merge ([string]$PR) --repo 'gthgomez/Babel' --match-head-commit $ReviewedHeadSha "--$MergeMethod" | Out-Null
+    & $ghCommand @mergeArguments | Out-Null
     $mergeExit = Get-BabelLastExitCode
   } catch { # A command error can lose the response after GitHub commits the merge.
   }

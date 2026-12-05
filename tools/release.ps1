@@ -6,7 +6,8 @@ Release preparation for Babel (docs/guides/RELEASE.md "Release Process", item 1)
 .DESCRIPTION
 Implements the release-preparation half of the documented release policy:
 
-  1. Runs the full public release validation gates (tools/validate-public-release.ps1 -Strict).
+  1. Runs the full public release validation gates with the required supplemental policy
+     (tools/validate-public-release.ps1 -Strict -RequireSupplementalPolicy).
   2. Bumps the version in babel-cli/package.json and babel-desktop/package.json
      (and optionally prompt_catalog.yaml with -CatalogVersion).
   3. Folds the CHANGELOG.md [Unreleased] section into [x.y.z] - <date> when present.
@@ -75,11 +76,9 @@ foreach ($path in @($cliPkg, $desktopPkg, $catalog, $changelog)) {
 if (-not $SkipValidation) {
   if ([string]::IsNullOrWhiteSpace($env:BABEL_PRIVATE_SCRUB_POLICY_PATH)) {
     throw @"
-BABEL_PRIVATE_SCRUB_POLICY_PATH is not set. The maintainer pre-merge rule
-(AGENTS.md) requires the supplemental scrub policy for validate-public-release
--Strict. Set it to the approved supplemental policy path and re-run, or run
-with -SkipValidation only to inspect the version bump logic (never for a real
-release).
+BABEL_PRIVATE_SCRUB_POLICY_PATH is not set. Release preparation requires the
+approved supplemental scrub policy. Set it to the approved policy path and
+re-run. Use -SkipValidation only to inspect the version bump logic.
 "@
   }
   $validator = Join-Path $Root 'tools/validate-public-release.ps1'
