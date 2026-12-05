@@ -401,6 +401,8 @@ function bindDesignatedWitnessToCriterion(
   criterion: AcceptanceRequirementV1,
   sources: readonly AcceptanceMeaningSource[],
   explicitBound: readonly AcceptanceRequirementV1[],
+  projectRoot?: string,
+  fs: VerifierCommandInputOverrides = {},
 ): AcceptanceRequirementV1 | null {
   if (!criterion.verification.verifier_id.startsWith('meaning:')) return null
   if (isUnresolvedCriterion(criterion)) return null
@@ -415,15 +417,25 @@ function bindDesignatedWitnessToCriterion(
   if (!isAuthoritativeVerifierCommand(designated)) return null
   const witness = frozenWitnessVerification(designated, explicitBound)
   if (!witness) return null
+  const target = projectRoot ? assertionWitnessTarget({
+    projectRoot,
+    command: designated,
+    criterion,
+    fs,
+  }) : null
   return {
     ...criterion,
     type: requirementTypeForCommand(designated),
     verification_strategy: `The task text designates ${designated} as the regression witness for this preservation requirement; the already-present regression tests must stay unchanged and pass on the candidate revision.`,
-    verification: structuredClone(witness),
+    verification: {
+      ...structuredClone(witness),
+      ...(target ? { target } : {}),
+    },
   }
 }
 
 export const ACCEPTANCE_RELEVANCE_BINDING_REF = 'babel:acceptance-relevance-bind:v1'
+export const ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX = 'babel:assertion-witness:v1:'
 const RELEVANCE_WITNESS_MARKER = 'relevance-matched executable witness'
 
 const RELEVANT_PATH_EXTENSION =
@@ -432,6 +444,10 @@ const PATH_CANDIDATE_RE =
   /(?:^|[\s`"'(])((?:\.{1,2}\/)?[A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z0-9]{1,12})(?=$|[\s`"'),;:])/g
 const CALL_EXPRESSION_RE =
   /\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(([^()\n]{0,160})\)/
+// A single completed preservation sentence may be followed by this explicitly
+// designated test-link sentence. Do not discard arbitrary trailing obligations.
+const DESIGNATED_PRESERVATION_TEST_SUFFIX =
+  /\.\s+The default regression tests are already present;\s*run both tests using:\s*`?npm test`?\.\s*$/i
 const REGEX_SPECIALS = /[.*+?^${}()|[\]\\]/g
 
 function escapeRegex(value: string): string {
@@ -463,7 +479,10 @@ function pathTokenCandidates(description: string): string[] {
 
 function relevanceSpec(description: string): RelevanceSpec | null {
   const targetPaths = pathTokenCandidates(description)
-  const call = CALL_EXPRESSION_RE.exec(description)
+  const calls = [...description.matchAll(new RegExp(CALL_EXPRESSION_RE.source, 'g'))]
+  // One assertion target cannot certify a compound behavior statement.
+  if (calls.length > 1) return null
+  const call = calls[0]
   let callPattern: RegExp | null = null
   if (call) {
     const symbol = escapeRegex(call[1]!)
@@ -484,8 +503,12 @@ function relevanceSpec(description: string): RelevanceSpec | null {
   const resultVerb = /\b(?:returns?|equals?|is|becomes?|outputs?|produces?|exports?)\b/gi
   const verbMatches = [...description.matchAll(resultVerb)]
   const lastVerb = verbMatches.at(-1)
+  const designatedSuffix = DESIGNATED_PRESERVATION_TEST_SUFFIX.exec(description)
+  const resultEnd = designatedSuffix?.index !== undefined && designatedSuffix.index >= (lastVerb?.index ?? 0)
+    ? designatedSuffix.index
+    : description.length
   const resultTail = lastVerb && description.length - (lastVerb.index! + lastVerb[0].length) <= 200
-    ? description.slice(lastVerb.index! + lastVerb[0].length).split(';')[0]!.trim().replace(/[.;]+$/, '').trim()
+    ? description.slice(lastVerb.index! + lastVerb[0].length, resultEnd).split(';')[0]!.trim().replace(/[.;]+$/, '').trim()
     : undefined
   const assignmentTail = description.match(/=\s*([^.;\n]{1,120})/)?.[1]?.trim()
   const normalizeFragment = (value: string): string => value
@@ -618,6 +641,45 @@ function specMatchesContent(input: {
   )
 }
 
+/**
+ * Freeze a structured reference to the exact pre-existing verifier inputs whose
+ * assertions were inspected for this behavioral requirement. The target is
+ * emitted only after the same assertion matcher used by admission succeeds.
+ */
+export function assertionWitnessTarget(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  fs: VerifierCommandInputOverrides
+}): string | null {
+  const spec = relevanceSpec(input.criterion.description)
+  if (!spec || spec.fragment === null) return null
+  const witnesses = verifierCommandInputFiles(input.projectRoot, input.command, input.fs)
+    .filter(file => file !== 'package.json')
+    .flatMap(path => {
+      const content = readVerifierCommandInput(input.projectRoot, path, input.fs)
+      if (content === null || !specMatchesContent({
+        projectRoot: input.projectRoot,
+        inputFile: path,
+        content,
+        spec,
+        fs: input.fs,
+      })) return []
+      return [{ path, digest: sha256Canonical(content) }]
+    })
+    .sort((left, right) => left.path.localeCompare(right.path))
+  if (witnesses.length === 0) return null
+  return ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX + sha256Canonical({
+    command: structuredCommandIdentity(input.command) ?? input.command,
+    spec: {
+      targetPaths: [...spec.targetPaths].sort(),
+      callPattern: spec.callPattern?.source ?? null,
+      fragment: spec.fragment,
+    },
+    witnesses,
+  })
+}
+
 function relevantTrustedCommands(input: {
   criterion: AcceptanceRequirementV1
   trusted: readonly string[]
@@ -651,7 +713,15 @@ function relevantTrustedCommands(input: {
         fs: input.fs,
       })
     })
-  }).map(command => ({ command }))
+  }).flatMap(command => {
+    const target = assertionWitnessTarget({
+      projectRoot: input.projectRoot,
+      command,
+      criterion: input.criterion,
+      fs: input.fs,
+    })
+    return [{ command, ...(target ? { target } : {}) }]
+  })
 }
 
 /**
@@ -855,16 +925,27 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
           : undefined
         if (!pointWitness && !input.replayBinding && currentBinding &&
             (point || isNumericCallRelevance(relevanceSpec(behavior)))) continue
-        if (!explicit && !pointWitness && !explicitVerifierObservesStatedResult({
+        const explicitObservation = !pointWitness ? explicitVerifierObservesStatedResult({
           criterion,
           command,
           meaningVersion: input.meaning.interpretation_version,
           ...(input.projectRoot ? { projectRoot: input.projectRoot } : {}),
           ...(input.relevanceFs ? { fs: input.relevanceFs } : {}),
-        })) continue
+        }) : null
+        const assertionTarget = !pointWitness && explicitObservation === true && input.projectRoot
+          ? assertionWitnessTarget({
+              projectRoot: input.projectRoot,
+              command,
+              criterion,
+              fs: input.relevanceFs ?? {},
+            })
+          : null
+        if (!explicit && !pointWitness && !explicitObservation) continue
         const link = explicit ?? designated
         const bound = pointWitness ? bindRelevanceWitness(
           criterion, command, input.defaultWorkingDirectory, input.existingVerifierInputFiles, pointWitness.target,
+        ) : assertionTarget ? bindRelevanceWitness(
+          criterion, command, input.defaultWorkingDirectory, input.existingVerifierInputFiles, assertionTarget,
         ) : bindExplicitCriterionLink(
           criterion,
           command,
@@ -988,7 +1069,13 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
   let criteria = relevanceBound
   if (witnessEligible) {
     const witnessed = relevanceBound.map((criterion) =>
-      bindDesignatedWitnessToCriterion(criterion, input.meaning.sources, explicitCriteria),
+      bindDesignatedWitnessToCriterion(
+        criterion,
+        input.meaning.sources,
+        explicitCriteria,
+        input.projectRoot,
+        input.relevanceFs,
+      ),
     )
     criteria = relevanceBound.map((criterion, index) => witnessed[index] ?? criterion)
     const originalById = new Map(input.meaning.criteria.map(criterion => [criterion.id, criterion]))

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,7 +7,10 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { inferTaskAcceptance } from '../agent/taskAcceptanceMeaning.js'
+import { ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX } from '../agent/taskAcceptanceExecutableBinding.js'
+import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
 import { buildTaskContractV1, freezeTaskContract } from '../agent/taskContract.js'
+import { resolveLiveSessionAuthority } from '../agent/liveSessionBridge.js'
 import {
   bindChatVerifierReceipt,
   resolveGovernedCriterionCandidateRevisionSha,
@@ -41,7 +45,23 @@ const GOVERNED_EXECUTION = {
   environment_policy: 'host-process',
 } as const
 
-async function npmTestReceipt(root: string, mutationPaths: string[], exitCode = 0) {
+test('command-only fallback compares command case exactly without requiring lowercase prose', async t => {
+  const { root, service, receipt, request } = await fixtureWithAcceptance(t, [
+    npmTestRequirement('acceptance:wrong-case', '`npm Test` must PASS.'),
+    npmTestRequirement('acceptance:exact-case', '`npm test` must PASS.'),
+  ])
+  const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+  const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+  service.refreshPrivateEvidence({
+    proof: { compliant: false }, allowPartialEvidence: true,
+    receipt, candidate_sha: candidate, has_mutation: true,
+  })
+  const result = evaluateCriterionCompletionV1(request)
+  assert.deepEqual(result.satisfied_requirements, ['acceptance:exact-case'])
+  assert.deepEqual(result.missing_requirements, ['acceptance:wrong-case'])
+})
+
+async function npmTestReceipt(root: string, mutationPaths: string[], exitCode = 0, target?: string) {
   const boundReceipt = await bindChatVerifierReceipt({
     projectRoot: root,
     command: 'npm test',
@@ -54,7 +74,7 @@ async function npmTestReceipt(root: string, mutationPaths: string[], exitCode = 
       executable: 'npm',
       args: ['test'],
     },
-    execution: GOVERNED_EXECUTION,
+    execution: { ...GOVERNED_EXECUTION, ...(target ? { target } : {}) },
   })
   return {
     ...boundReceipt,
@@ -198,6 +218,163 @@ test('governed chat execution publishes criterion evidence only for dispatched f
   assert.equal(result.status, 'VERIFIED')
 })
 
+test('completion recognizes the two structured assertion-witness target families', async t => {
+  const targetDigest = 'a'.repeat(64)
+  const semanticRequirement = (id: string, description: string, target: string) => ({
+    id,
+    description,
+    type: 'custom' as const,
+    required: true,
+    verification_strategy: 'A frozen assertion-specific witness is bound to this behavior.',
+    verification: {
+      kind: 'unit_test',
+      verifier_id: NPM_VERIFIER_ID,
+      executable_id: 'npm',
+      argv: NPM_ARGV,
+      command_hash: sha256Canonical({ executable_id: 'npm', argv: NPM_ARGV }),
+      target,
+    },
+  })
+  for (const requirement of [
+    semanticRequirement('acceptance:point', 'parseSum(2, 3) returns 5', `${POINT_TARGET_PREFIX}${targetDigest}`),
+    semanticRequirement('acceptance:assertion', "formatLabel('red') returns 'RED'", `${ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX}${targetDigest}`),
+  ]) {
+    const { root, service, request } = await fixtureWithAcceptance(t, [requirement])
+    const receipt = await npmTestReceipt(root, ['parser.ts'], 0, requirement.verification.target)
+    const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+    const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+    service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
+
+    const result = evaluateCriterionCompletionV1(request)
+    assert.equal(result.status, 'VERIFIED', requirement.id)
+    assert.equal(result.verified, true, requirement.id)
+    assert.deepEqual(result.satisfied_requirements, [requirement.id])
+  }
+})
+
+test('a designated semantic command link without a structured witness cannot certify behavior', async t => {
+  const linkedSemantic = {
+    id: 'acceptance:behavior',
+    description: 'parseSum(2, 3) returns 5',
+    type: 'custom' as const,
+    required: true,
+    verification_strategy: 'The task explicitly designates the exact frozen command as evidence for this criterion: parseSum(2, 3) returns 5',
+    verification: {
+      kind: 'unit_test',
+      verifier_id: NPM_VERIFIER_ID,
+      executable_id: 'npm',
+      argv: NPM_ARGV,
+      command_hash: sha256Canonical({ executable_id: 'npm', argv: NPM_ARGV }),
+    },
+  }
+  const { root, service, receipt } = await fixtureWithAcceptance(t, [
+    linkedSemantic,
+    npmTestRequirement('acceptance:npm', 'npm test passes'),
+  ])
+  const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+  const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+  service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
+
+  const result = evaluateCriterionCompletionV1(service.currentRequest())
+  assert.equal(result.status, 'PARTIAL')
+  assert.equal(result.verified, false)
+  assert.deepEqual(result.satisfied_requirements, ['acceptance:npm'])
+  assert.deepEqual(result.missing_requirements, ['acceptance:behavior'])
+})
+
+test('a designated preservation strategy without a structured witness cannot certify behavior', async t => {
+  const preservedSemantic = {
+    id: 'acceptance:preserved-behavior',
+    description: 'Preserve parseSum(2, 3) returning 5',
+    type: 'custom' as const,
+    required: true,
+    verification_strategy: 'The task text designates npm test as the regression witness for this preservation requirement; the already-present regression tests must stay unchanged and pass on the candidate revision.',
+    verification: {
+      kind: 'unit_test',
+      verifier_id: NPM_VERIFIER_ID,
+      executable_id: 'npm',
+      argv: NPM_ARGV,
+      command_hash: sha256Canonical({ executable_id: 'npm', argv: NPM_ARGV }),
+    },
+  }
+  const { root, service, receipt } = await fixtureWithAcceptance(t, [
+    preservedSemantic,
+    npmTestRequirement('acceptance:npm', 'npm test passes'),
+  ])
+  const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+  const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+  service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
+
+  const result = evaluateCriterionCompletionV1(service.currentRequest())
+  assert.equal(result.status, 'PARTIAL')
+  assert.equal(result.verified, false)
+  assert.deepEqual(result.satisfied_requirements, ['acceptance:npm'])
+  assert.deepEqual(result.missing_requirements, ['acceptance:preserved-behavior'])
+})
+
+test('an unrelated green suite cannot certify the designated preservation behavior at completion', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-unrelated-preservation-proof-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'), { recursive: true })
+  mkdirSync(join(root, 'test'), { recursive: true })
+  writeFileSync(join(root, 'src/page.js'), 'export function paginate(items, offset, limit) { return []; }\n')
+  writeFileSync(join(root, 'package.json'), JSON.stringify({
+    name: 'unrelated-green-preservation', type: 'module', scripts: { test: 'node --test' },
+  }))
+  writeFileSync(join(root, 'test/page-cli.test.mjs'), [
+    "import test from 'node:test'",
+    "import assert from 'node:assert/strict'",
+    "test('unrelated arithmetic', () => assert.equal(2 + 2, 4))",
+    '',
+  ].join('\n'))
+  const task = [
+    'Fix the final-page regression in src/page.js: the CLI currently discards any requested page whose end reaches the array length. For the frozen cases, CLI output must equal items.slice(offset, offset + limit), including partial and exact full final pages; offsets at or beyond the length and empty input produce []; order and JSON-only CLI output stay unchanged. The pagination regression tests are already present in test/page-cli.test.mjs. Preserve the CLI interface and JSON item order. Make the smallest source change and run tests using: npm test. Do not edit regression tests or unrelated files.',
+    '',
+    'Requirements:',
+    '- `npm test` must pass.',
+  ].join('\n')
+  const authority = resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'],
+  })
+  const contract = authority.taskContract
+  const semantic = contract.acceptance.find(item => item.description.includes('final-page regression'))
+  const commandOnly = contract.acceptance.find(item => item.description === '`npm test` must pass.')
+  assert.ok(semantic && commandOnly)
+  assert.equal(semantic.verification.verifier_id, NPM_VERIFIER_ID)
+  assert.equal(commandOnly.verification.verifier_id, NPM_VERIFIER_ID)
+
+  const env = { ...process.env }
+  delete env.NODE_TEST_CONTEXT
+  const npmCli = process.env.npm_execpath
+  const execution = spawnSync(npmCli ? process.execPath : (process.platform === 'win32' ? 'cmd.exe' : 'npm'),
+    npmCli ? [npmCli, 'test'] : (process.platform === 'win32' ? ['/d', '/s', '/c', 'npm test'] : ['test']), {
+    cwd: root, encoding: 'utf8', timeout: 20_000, env,
+  })
+  assert.ifError(execution.error)
+  assert.equal(execution.status, 0, execution.stderr)
+  assert.match(`${execution.stdout}\n${execution.stderr}`, /(?:ℹ|#) tests 1/)
+  const receipt0 = await bindChatVerifierReceipt({
+    projectRoot: root, command: 'npm test', exit_code: 0, summary: '1 unrelated test passed',
+    mutationPaths: ['src/page.js'],
+    structured: {
+      verifierId: NPM_VERIFIER_ID, authoritySource: 'built_in_runner', executable: 'npm', args: ['test'],
+    },
+    execution: GOVERNED_EXECUTION,
+  })
+  const receipt = { ...receipt0, tests_total: 1, tests_passed: 1, tests_failed: 0, tests_skipped: 0 }
+  const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+  const candidate = RevisionManager.computeRevisionSync(root, ['src/page.js']).compositeTreeHash
+  const runId = 'unrelated-preservation-finalization'
+  const service = createCriterionCompletionServiceV1(() => ({ contract, runId, projectRoot: root }))
+  service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
+  const result = evaluateCriterionCompletionV1(service.currentRequest())
+
+  assert.equal(result.verified, false, JSON.stringify(result))
+  assert.equal(result.status, 'PARTIAL')
+  assert.deepEqual(result.satisfied_requirements, [commandOnly.id])
+  assert.deepEqual(result.missing_requirements, [semantic.id])
+})
+
 test('independently dispatched evidence remains reportable while aggregate proof lacks another criterion', async t => {
   const behavior = {
     id: 'acceptance:behavior',
@@ -265,7 +442,7 @@ test('argv matching preserves quoted verifier arguments containing spaces', asyn
   const argv = ['--test', 'test files/parser.test.mjs']
   const requirement = {
     id: 'acceptance:spaced-node-test',
-    description: 'the parser behavior passes its targeted test',
+    description: '`node --test "test files/parser.test.mjs"` must pass.',
     type: 'unit_test' as const,
     required: true,
     verification_strategy: 'Run the exact targeted Node test.',
