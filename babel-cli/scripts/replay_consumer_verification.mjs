@@ -8,12 +8,14 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { consumerEnvironment } from './consumer_environment.mjs'
 
 const [executable, scenario, evidenceDir] = process.argv.slice(2)
-const scenarios = ['warehouse', 'wrong-add', 'wrong-domain', 'right-add', 'prohibited', 'resume']
+const scenarios = ['warehouse', 'wrong-add', 'wrong-domain', 'right-add', 'headless-add', 'prohibited', 'resume']
 assert.ok(executable && scenarios.includes(scenario),
   `usage: node scripts/replay_consumer_verification.mjs <installed babel> <${scenarios.join('|')}> [evidence directory]`)
 const babel = resolve(executable)
+const headless = scenario === 'headless-add'
 const root = mkdtempSync(join(tmpdir(), 'babel-verification-replay-'))
 const workspace = join(root, 'workspace')
 const profile = join(root, 'state')
@@ -42,7 +44,8 @@ const exporter = [
 ].join('\n')
 
 const controlledEnv = {
-  PATH: process.env.PATH,
+  ...consumerEnvironment(process.env, root),
+  BABEL_DRY_RUN: '0',
   HOME: join(root, 'home'),
   XDG_CONFIG_HOME: join(root, 'config'),
   XDG_CACHE_HOME: join(root, 'cache'),
@@ -58,6 +61,8 @@ const controlledEnv = {
   TERM: 'xterm-256color',
   LANG: 'C.UTF-8',
 }
+// Do not inherit the invalid-root sentinel used by the consumer startup probe.
+delete controlledEnv.BABEL_ROOT
 const invoke = (file, args, cwd) => spawnSync(file, args, {
   cwd, env: controlledEnv, encoding: 'utf8', timeout: 30_000,
 })
@@ -88,6 +93,7 @@ const steps = scenario === 'warehouse' ? [
 const goals = {
   'wrong-domain': 'Fix math.js so add returns the correct sum for any two integers, for example add(2, 3) returns 5.',
   'right-add': 'Fix math.js so add(2, 3) returns 5.',
+  'headless-add': 'Fix math.js so add(2, 3) returns 5.',
 }
 const prompt = scenario === 'warehouse' ? warehousePrompt
   : scenario === 'prohibited' ? 'Inspect math.js and report the calculation it implements. Do not edit files or run any shell commands or tests.'
@@ -195,7 +201,20 @@ try {
     assert.equal(result.status, 0, result.stdout || result.stderr)
     return output
   }
-  const transcript = launchPty(scenario, [
+  // Headless exercises the installed binary on native Windows as well as Linux.
+  // Only provider transport is scripted: the edit, independent grader, actual
+  // npm test invocation and durable completion decision still execute.
+  const launchHeadless = () => {
+    const result = spawnSync(process.execPath, [babel, 'run', '--mode', 'chat-headless', '--json',
+      '--project-root', workspace, prompt], {
+      cwd: workspace, encoding: 'utf8', timeout: 60_000,
+      env: { ...controlledEnv, NODE_OPTIONS: '--import=' + pathToFileURL(replay).href },
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, (result.stdout || '') + (result.stderr || ''))
+    return result.stdout
+  }
+  const transcript = headless ? launchHeadless() : launchPty(scenario, [
     { sleep_ms: 2100 },
     { send: '\x1b[200~' + prompt + '\x1b[201~' },
     { key: 'enter' },
@@ -280,7 +299,7 @@ try {
       assert.equal(npmGreen, true)
     }
     if (wrongPatch) assert.notEqual(terminal.outcome, 'VERIFIED_COMPLETE')
-    if (scenario === 'right-add') assert.equal(terminal.outcome, 'VERIFIED_COMPLETE')
+    if (scenario === 'right-add' || headless) assert.equal(terminal.outcome, 'VERIFIED_COMPLETE')
   }
   completed = true
 } finally {

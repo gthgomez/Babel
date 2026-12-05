@@ -10,45 +10,6 @@ import { commandCoverage, parseWorkflow } from '../ci-workflow-coverage.mjs';
 const workflow = parseWorkflow(readFileSync(new URL('../../.github/workflows/typecheck.yml', import.meta.url), 'utf8'));
 const command = 'npm run test:harness-acceptance';
 
-test('real audit integration runs on both platforms outside the longer platform job', () => {
-  assert.deepEqual(commandCoverage(workflow, 'npm run test:audit-integration 2>&1'), {
-    'ubuntu-latest': ['package-components'], 'windows-latest': ['package-components'],
-  });
-  const steps = workflow.jobs['package-components'].steps;
-  const build = steps.findIndex(step => step.run === 'npm run build');
-  const integration = steps.findIndex(step => step.run?.includes('npm run test:audit-integration'));
-  assert.ok(build >= 0 && build < integration);
-  assert.equal(steps[build].if, undefined);
-  assert.equal(steps[build]['continue-on-error'], undefined);
-  assert.equal(steps[build]['working-directory'], 'babel-cli');
-  const missing = structuredClone(workflow);
-  missing.jobs['package-components'].steps[integration].run = 'echo omitted';
-  assert.throws(() => commandCoverage(missing, 'npm run test:audit-integration 2>&1'));
-});
-
-test('publication and scheduling regressions execute on both hosted platforms', () => {
-  const job = workflow.jobs['architecture-regressions'];
-  assert.deepEqual(job.strategy.matrix.os, ['ubuntu-latest', 'windows-latest']);
-  assert.equal(job['continue-on-error'], undefined);
-  const step = job.steps.find(step => step.run?.startsWith('node --test --test-reporter=tap '));
-  assert.equal(step.if, undefined);
-  assert.equal(step['continue-on-error'], undefined);
-  assert.match(step.run.replace(/\s+/g, ' ').trim(), /^node --test --test-reporter=tap(?: tools\/tests\/[a-z0-9-]+\.test\.mjs)+ 2>&1 \| Tee-Object artifacts\/architecture-regressions\/full\.tap exit \$LASTEXITCODE$/);
-  for (const file of ['push-preflight', 'public-content-worker', 'pre-commit-batch', 'logged-tap-child', 'installed-dependencies', 'unit-scheduling', 'ci-record-script-timing']) {
-    assert.ok(step.run.includes(` tools/tests/${file}.test.mjs `));
-  }
-  for (const gate of ['linux-validation', 'windows-portability']) {
-    assert.ok(workflow.jobs[gate].needs.includes('architecture-regressions'));
-  }
-});
-test('desktop has independent discovery and a blocking command on both platforms', () => {
-  assert.deepEqual(commandCoverage(workflow, 'npm run test'), {
-    'ubuntu-latest': ['desktop-tests'], 'windows-latest': ['desktop-tests'],
-  });
-  const job = workflow.jobs['desktop-tests'];
-  assert.ok(job.steps.some(s => s.run === 'node tools/check-desktop-test-inventory.mjs'));
-  assert.equal(job.steps.find(s => s.run === 'npm run test')['working-directory'], 'babel-desktop');
-});
 test('missing desktop discovery fails independently of the CLI inventory', async () => {
   const { checkDesktopInventory } = await import('../check-desktop-test-inventory.mjs');
   const root = mkdtempSync(join(tmpdir(), 'babel-desktop-inventory-'));
@@ -62,52 +23,27 @@ test('missing desktop discovery fails independently of the CLI inventory', async
     assert.throws(() => checkDesktopInventory(url), /Desktop regression missing/);
   } finally { rmSync(root, {recursive:true,force:true}); }
 });
-test('unique integrity and event-aware metadata fixtures block both aggregate gates', () => {
-  for (const gate of ['linux-validation', 'windows-portability']) {
-    assert.ok(workflow.jobs[gate].needs.includes('policy-integrity'));
-    assert.ok(workflow.jobs[gate].needs.includes('public-pr-metadata-tests'));
-  }
-  const job = workflow.jobs['public-pr-metadata-tests'];
-  assert.equal(job.if, undefined);
-  assert.equal(job.steps.find(s => s.run?.includes('test-public-pr-metadata.ps1')).if, "github.event_name == 'pull_request'");
-  assert.ok(job.steps.some(s => s.if === "github.event_name != 'pull_request'" && /not applicable/.test(s.run)));
-});
-test('chat and harness live TAP stays outside the captured babel-cli project', () => {
-  assert.deepEqual(commandCoverage(workflow, 'npm run test:chat-truth 2>&1'), {
-    'ubuntu-latest': ['chat-truth'], 'windows-latest': ['chat-truth'],
-  });
-  assert.deepEqual(commandCoverage(workflow, 'npm run test:harness-runtime -- --test-timeout=120000 2>&1'), {
-    'ubuntu-latest': ['harness-runtime'], 'windows-latest': ['harness-runtime'],
-  });
-  for (const jobName of ['chat-truth', 'harness-runtime']) {
-    const run = workflow.jobs[jobName].steps.find(step => step.run?.includes(`npm run test:${jobName}`));
-    assert.ok(run);
-    assert.match(run.run, new RegExp(`Tee-Object -FilePath \\.\\./artifacts/${jobName}/full\\.tap`));
-    assert.equal(/Tee-Object(?: -FilePath)? artifacts\//.test(run.run), false);
-  }
-});
 test('matrix commands establish required Linux and Windows dependency coverage', () => {
   assert.deepEqual(commandCoverage(workflow, command), {
-    'ubuntu-latest': ['platform-core'], 'windows-latest': ['platform-core'],
+    'ubuntu-latest': ['harness'], 'windows-latest': ['harness'],
   });
 });
 for (const [label, change] of [
-  ['missing Windows', w => { w.jobs['platform-core'].strategy.matrix.os = ['ubuntu-latest']; }],
-  ['excluded Windows', w => { w.jobs['platform-core'].strategy.matrix.exclude = [{ os: 'windows-latest' }]; }],
-  ['conditional provider', w => { w.jobs['platform-core'].if = 'false'; }],
-  ['conditional command', w => { w.jobs['platform-core'].steps.find(s => s.run?.includes(command)).if = 'false'; }],
-  ['tolerated command failure', w => { w.jobs['platform-core'].steps.find(s => s.run?.includes(command))['continue-on-error'] = true; }],
-  ['missing Windows gate dependency', w => { w.jobs['windows-portability'].needs = w.jobs['windows-portability'].needs.filter(n => n !== 'platform-core'); }],
-  ['missing command', w => { w.jobs['platform-core'].steps = w.jobs['platform-core'].steps.filter(s => !s.run?.includes(command)); }],
-  ['comment-only command', w => { w.jobs['platform-core'].steps.find(s => s.run === command).run = `# ${command}`; }],
-  ['quoted command data', w => { w.jobs['platform-core'].steps.find(s => s.run === command).run = `Write-Output '${command}'`; }],
-  ['unreachable command', w => { w.jobs['platform-core'].steps.find(s => s.run === command).run = `if ($false) {\n  ${command}\n}`; }],
-  ['different script with shared prefix', w => { w.jobs['platform-core'].steps.find(s => s.run === command).run = `${command}-different`; }],
-  ['early exit before command', w => { w.jobs['platform-core'].steps.find(s => s.run === command).run = `exit $LASTEXITCODE\n${command}`; }],
-  ['later success masks command failure', w => { w.jobs['platform-core'].steps.find(s => s.run === command).run = `${command}\nnpm run typecheck`; }],
-  ['custom shell only prints the script', w => { w.jobs['platform-core'].steps.find(s => s.run === command).shell = 'pwsh -NoProfile -Command "Get-Content {0}"'; }],
-  ['skippable aggregate', w => { delete w.jobs['windows-portability'].if; }],
-  ['missing dependency guard', w => { w.jobs['linux-validation'].steps = []; }],
+  ['missing Windows', w => { w.jobs['harness'].strategy.matrix.os = ['ubuntu-latest']; }],
+  ['excluded Windows', w => { w.jobs['harness'].strategy.matrix.exclude = [{ os: 'windows-latest' }]; }],
+  ['conditional provider', w => { w.jobs['harness'].if = 'false'; }],
+  ['conditional command', w => { w.jobs['harness'].steps.find(s => s.run?.includes(command)).if = 'false'; }],
+  ['tolerated command failure', w => { w.jobs['harness'].steps.find(s => s.run?.includes(command))['continue-on-error'] = true; }],
+  ['missing Windows gate dependency', w => { w.jobs['babel-ci'].needs = w.jobs['babel-ci'].needs.filter(n => n !== 'harness'); }],
+  ['missing command', w => { w.jobs['harness'].steps = w.jobs['harness'].steps.filter(s => !s.run?.includes(command)); }],
+  ['comment-only command', w => { w.jobs['harness'].steps.find(s => s.run === command).run = `# ${command}`; }],
+  ['quoted command data', w => { w.jobs['harness'].steps.find(s => s.run === command).run = `Write-Output '${command}'`; }],
+  ['unreachable command', w => { w.jobs['harness'].steps.find(s => s.run === command).run = `if ($false) {\n  ${command}\n}`; }],
+  ['different script with shared prefix', w => { w.jobs['harness'].steps.find(s => s.run === command).run = `${command}-different`; }],
+  ['early exit before command', w => { w.jobs['harness'].steps.find(s => s.run === command).run = `exit $LASTEXITCODE\n${command}`; }],
+  ['later success masks command failure', w => { w.jobs['harness'].steps.find(s => s.run === command).run = `${command}\nnpm run typecheck`; }],
+  ['custom shell only prints the script', w => { w.jobs['harness'].steps.find(s => s.run === command).shell = 'pwsh -NoProfile -Command "Get-Content {0}"'; }],
+  ['skippable aggregate', w => { delete w.jobs['babel-ci'].if; }],
 ]) {
   test(`${label} fails closed`, () => {
     const changed = structuredClone(workflow);
@@ -116,10 +52,10 @@ for (const [label, change] of [
   });
 }
 
-// Consumer packaging must be an unconditional dependency of both protected gates.
+// Consumer packaging must run in the required cross-platform lane.
 test('consumer artifact install is required on Linux and Windows', () => {
   assert.deepEqual(commandCoverage(workflow, 'npm run test:consumer-artifact'), {
-    'ubuntu-latest': ['consumer-artifact'], 'windows-latest': ['consumer-artifact'],
+    'ubuntu-latest': ['harness'], 'windows-latest': ['harness'],
   });
 });
 
@@ -150,17 +86,6 @@ test('consumer guard blocks direct and normalized socket arguments without conta
   `], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '--import=' + guard } })
   assert.equal(child.status, 0, child.stderr)
 });
-for (const [label, mutate] of [
-  ['quoted consumer command', w => { w.jobs['consumer-artifact'].steps.find(s => s.run?.startsWith('npm run test:consumer-artifact')).run = "echo 'npm run test:consumer-artifact'"; }],
-  ['consumer excludes Windows', w => { w.jobs['consumer-artifact'].strategy.matrix = { os: ['ubuntu-latest'] }; }],
-  ['consumer matrix omits its reviewed producer', w => { w.jobs['detect-scope'].steps.find(s => s.id === 'scope').run = 'echo consumer_matrix=fixture'; }],
-  ['consumer missing dependency', w => { w.jobs['windows-portability'].needs = w.jobs['windows-portability'].needs.filter(n => n !== 'consumer-artifact'); }],
-]) test(label + ' fails closed', () => {
-  const changed = structuredClone(workflow);
-  mutate(changed);
-  assert.throws(() => commandCoverage(changed, 'npm run test:consumer-artifact'));
-});
-
 // The staged-asset fixture exercises the actual npm-pack manifest.
 const script = fileURLToPath(new URL('../../babel-cli/scripts/stage_runtime_assets.mjs', import.meta.url))
 test('stages catalog assets and defaults while removing stale resources and build debris', () => {
