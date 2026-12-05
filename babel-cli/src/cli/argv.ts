@@ -26,6 +26,8 @@ const VALUE_OPTIONS = new Set([
   '--allowed-tools',
   '--disallowed-tools',
   '--budget',
+  '--reasoning-effort',
+  '--effort',
 ]);
 
 function isTopLevelMetaToken(token: string): boolean {
@@ -95,6 +97,15 @@ export function rewriteArgv(argv: string[], registeredCommands: ReadonlySet<stri
   if (prefixLength && tail.length >= prefixLength) {
     const nested = rewriteArgv([...head, ...tail.slice(prefixLength)], registeredCommands);
     return [...head, ...tail.slice(0, prefixLength), ...nested.slice(2)];
+  }
+
+  // The proposed top-level form `babel --effort high "task"` is the normal
+  // run lane with one explicit inference control.
+  if (
+    first === '--effort' || first.startsWith('--effort=') ||
+    first === '--reasoning-effort' || first.startsWith('--reasoning-effort=')
+  ) {
+    return [...head, ...rewriteRunArgs(tail)];
   }
 
   if (first === 'work' || first === 'chat' || first === 'chat-headless') {
