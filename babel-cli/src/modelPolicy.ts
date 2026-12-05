@@ -510,11 +510,21 @@ export function loadModelPolicyConfig(babelRoot = resolveRuntimePaths().resource
     );
   }
 
-  if (parsed === null || typeof parsed !== 'object') {
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Model policy config at ${policyPath} must be a JSON object.`);
   }
 
   return { path: policyPath, config: parsed as ModelPolicyConfig };
+}
+
+/** Return the optional model catalog, rejecting malformed containers consistently. */
+export function readModelPolicyModels(config: { models?: unknown }): Record<string, ModelPolicyModelEntry> {
+  const models = config.models;
+  if (models === undefined) return {};
+  if (models === null || typeof models !== 'object' || Array.isArray(models)) {
+    throw new Error('Model policy config field "models" must be an object.');
+  }
+  return models as Record<string, ModelPolicyModelEntry>;
 }
 
 /** Resolve a backend key from either its configured key or exact model id. */
@@ -547,10 +557,10 @@ export function resolveModelPolicyBackendKey(
   babelRoot?: string,
 ): string | undefined {
   if (modelOrBackendKey.startsWith('connection/')) return modelOrBackendKey;
-  const { config } = loadModelPolicyConfig(babelRoot);
+  const models = readModelPolicyModels(loadModelPolicyConfig(babelRoot).config);
   const normalized = modelOrBackendKey.trim().toLowerCase();
-  if (config.models?.[normalized]) return normalized;
-  return resolveBareModelIdBackendKey(config.models ?? {}, normalized);
+  if (Object.hasOwn(models, normalized)) return normalized;
+  return resolveBareModelIdBackendKey(models, normalized);
 }
 
 function getCostEstimationDefaults(config: ModelPolicyConfig): {
@@ -839,7 +849,9 @@ export function resolveModelByKey(options: {
   bindStagesToSelectedModel?: boolean;
 }): ResolvedModelPolicy {
   if (options.key.startsWith('connection/')) {
-    const connection = resolveConnectionModelPolicy(options.key, { models: loadModelPolicyConfig(options.babelRoot).config.models ?? {} });
+    const connection = resolveConnectionModelPolicy(options.key, {
+      models: readModelPolicyModels(loadModelPolicyConfig(options.babelRoot).config),
+    });
     if (!connection) throw new Error('Selected connection is unavailable. Use babel-harness setup.');
     return connection;
   }
