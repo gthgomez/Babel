@@ -75,8 +75,7 @@ export function applyProgramMetadata(program: Command): void {
     .description(
       "Babel coding agent — inspect, plan and change projects using your chosen provider",
     )
-    // Intentional Linux regression for the native negative-control PR. Revert before merging.
-    .version(process.platform === 'linux' ? 'delivery-negative-control' : (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version)
+    .version((JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version)
     .addHelpText("after", TOP_LEVEL_HELP_TEXT);
 }
 
