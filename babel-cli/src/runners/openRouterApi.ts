@@ -23,12 +23,21 @@ import {
 } from '../modelPolicy.js';
 import type { ProviderRoutingPolicy, ResolvedExecutionEnvelope } from '../intelligence/types.js';
 import { normalizeOpenRouterExecutionObservation, validateOpenRouterExecutionObservation } from '../intelligence/routing.js';
+import {
+  reasoningEffortCapability,
+  reasoningEffortReceiptFields,
+  resolveReasoningEffort,
+  type ResolvedReasoningEffort,
+} from './reasoningEffort.js';
 
 export interface OpenRouterRoutingPolicy extends ProviderRoutingPolicy {}
 
 export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
   private readonly environment: NodeJS.ProcessEnv;
   private readonly requireExactModelId: boolean;
+  private readonly explicitReasoningEffort: string | undefined;
+  private legacyReasoningEffort: ResolvedReasoningEffort | null = null;
+  private lastReasoningEffortReceipt: ReturnType<typeof reasoningEffortReceiptFields> | null = null;
 
   protected override get apiUrl(): string {
     return `${OPENROUTER_BASE_URL}/chat/completions`;
@@ -44,6 +53,8 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
       env?: NodeJS.ProcessEnv;
       executionEnvelope?: ResolvedExecutionEnvelope;
       requireExactModelId?: boolean;
+      /** Explicit per-invocation effort; defaults to BABEL_REASONING_EFFORT. */
+      reasoningEffort?: string;
     } = {},
   ) {
     super(model, credential.apiKeyEnvVar ?? 'OPENROUTER_API_KEY', sampling, {
@@ -57,16 +68,38 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
     });
     this.environment = credential.env ?? process.env;
     this.requireExactModelId = credential.requireExactModelId === true;
+    this.explicitReasoningEffort = credential.reasoningEffort;
   }
 
   protected override sealCampaignWireBody(body: Record<string, unknown>, callbacks?: RunnerCallbacks): Record<string, unknown> {
-    if (!callbacks?.campaignMeter) return body
-    if (!isCampaignQualifiedModelRoute('openrouter', this.model)) throw new CampaignRouteUnsupportedError()
-    return applyCampaignOpenRouterWireBody(body, this.model)
+    if (callbacks?.campaignMeter && !isCampaignQualifiedModelRoute('openrouter', this.model)) {
+      throw new CampaignRouteUnsupportedError()
+    }
+    const sealedBody = callbacks?.campaignMeter ? applyCampaignOpenRouterWireBody(body, this.model) : body
+    const reasoning = this.executionEnvelope?.reasoning
+    const resolved = reasoning
+      ? { requested: reasoning.requestedEffort ?? null, normalized: reasoning.effectiveEffort ?? null }
+      : this.legacyReasoningEffort
+    const sent = typeof sealedBody.reasoning_effort === 'string' ? sealedBody.reasoning_effort : null
+    this.lastReasoningEffortReceipt = resolved ? reasoningEffortReceiptFields(resolved, sent) : null
+    this.legacyReasoningEffort = null
+    return sealedBody
   }
 
   protected override getRequestBodyExtras(): Record<string, unknown> {
     if (this.executionEnvelope) return {};
+    const requested = this.explicitReasoningEffort ?? this.environment['BABEL_REASONING_EFFORT'];
+    const effort = resolveReasoningEffort(
+      requested,
+      reasoningEffortCapability('openrouter', this.model),
+    );
+    if (effort.resolution === 'unknown' || effort.resolution === 'unsupported') {
+      throw new Error(effort.reason ?? 'Reasoning effort is not supported for this route.');
+    }
+    this.legacyReasoningEffort = effort;
+    const effortExtras: Record<string, unknown> = effort.wireValue === undefined
+      ? {}
+      : { reasoning_effort: effort.wireValue };
     const allowFallbacks = this.environment['BABEL_OPENROUTER_ALLOW_FALLBACKS'];
     const requireParameters = this.environment['BABEL_OPENROUTER_REQUIRE_PARAMETERS'];
     const order = this.environment['BABEL_OPENROUTER_PROVIDER_ORDER']
@@ -74,9 +107,10 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
       .map((provider) => provider.trim())
       .filter((provider) => provider.length > 0);
     if (allowFallbacks === undefined && requireParameters === undefined && !order?.length) {
-      return {};
+      return effortExtras;
     }
     return {
+      ...effortExtras,
       provider: {
         ...(allowFallbacks !== undefined ? { allow_fallbacks: allowFallbacks !== '0' } : {}),
         ...(requireParameters !== undefined ? { require_parameters: requireParameters === '1' } : {}),
@@ -94,7 +128,12 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
 
   override getLastInvocationMetadata(): RunnerInvocationMetadata | null {
     const metadata = super.getLastInvocationMetadata();
-    return metadata ? { ...metadata, provider: 'openrouter' } : null;
+    if (!metadata) return metadata;
+    return {
+      ...metadata,
+      provider: 'openrouter',
+      ...this.lastReasoningEffortReceipt,
+    };
   }
 
   getPinnedModelId(): string { return this.model; }

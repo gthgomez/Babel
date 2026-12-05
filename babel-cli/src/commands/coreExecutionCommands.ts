@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { runBabelPipeline } from "../pipeline.js";
 import { type ValidMode } from "../cli/constants.js";
 import { parsePositiveIntOption } from './coreCommandSupport.js';
+import { normalizeReasoningEffort } from '../runners/reasoningEffort.js';
 
 
 
@@ -112,8 +113,9 @@ export function registerCoreExecutionCommands(program: Command): void {
     .option("--budget <tokens>", "Compiled instruction-stack token ceiling (not cumulative model usage)")
     .option(
       "--reasoning-effort <level>",
-      "Model reasoning effort: low | medium | high",
+      "Model reasoning effort: default | low | medium | high | xhigh | max | none",
     )
+    .option("--effort <level>", "Alias for --reasoning-effort")
     .option("--json", "Emit structured JSON only")
     .action(
       async (
@@ -124,11 +126,26 @@ export function registerCoreExecutionCommands(program: Command): void {
           background?: boolean;
           budget?: string;
           reasoningEffort?: string;
+          effort?: string;
           json?: boolean;
         },
       ) => {
         try {
           const task = taskParts.join(" ");
+          const requestedEffort = options.effort ?? options.reasoningEffort;
+          const normalizedEffort = requestedEffort === undefined
+            ? undefined
+            : normalizeReasoningEffort(requestedEffort);
+          if (normalizedEffort === null) {
+            throw new Error(
+              `Invalid reasoning effort "${requestedEffort}". Use default, low, medium, high, xhigh, max, or none.`,
+            );
+          }
+          if (options.background && normalizedEffort !== undefined && normalizedEffort !== "default") {
+            throw new Error(
+              "--effort is not supported with --background; enqueue the provider-default task or run it in the foreground.",
+            );
+          }
 
           if (options.background) {
             const { daemonPipelineEnqueueRejection } = await import(
@@ -184,11 +201,9 @@ export function registerCoreExecutionCommands(program: Command): void {
           if (options.budget)
             process.env["BABEL_TOKEN_BUDGET"] = options.budget;
 
-          if (options.reasoningEffort !== undefined) {
-            const effort = options.reasoningEffort.toLowerCase();
-            if (effort === "low" || effort === "medium" || effort === "high") {
-              process.env["BABEL_REASONING_EFFORT"] = effort;
-            }
+          if (normalizedEffort !== undefined) {
+            if (normalizedEffort === "default") delete process.env["BABEL_REASONING_EFFORT"];
+            else process.env["BABEL_REASONING_EFFORT"] = normalizedEffort;
           }
 
           const result = await runBabelPipeline(task, {
