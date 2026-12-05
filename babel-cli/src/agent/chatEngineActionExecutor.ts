@@ -1473,6 +1473,7 @@ export class ChatEngineActionExecutor {
              ? { allowed: false, message: 'The required foreground operation already crossed dispatch for this task.' }
              : recoveryDispatchAuthorization(),
              ...(requestedEffect ? { requestedForegroundEffect: true as const } : {}),
+             ...(requestedEffect ? { taskAuthoredForegroundExecution: { argv: requestedEffect.argv } as const } : {}),
              ...(acceptedOperation === 'READ_ONLY' && requestedEffect && isReadOnlyForegroundQuery(requestedEffect.argv)
                ? { readonlyRuntimeQuery: true as const } : {}),
              ...(requestedEffect?.outputPath && effectRoot && foregroundFence ? { foregroundOutput: {

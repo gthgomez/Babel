@@ -63,6 +63,39 @@ test('protected Python 3 aliases retain project-code policy with a versioned int
   assert.equal(python('/workspace/repo/python3.12')?.trusted, false);
 });
 
+test('Windows CPython sibling alias retains pinned executable identity and project-code policy', () => {
+  const install = 'C:\\Toolchain\\Python';
+  const alias = `${install}\\python3.exe`;
+  const native = `${install}\\python.exe`;
+  const resolveAlias = (settings: {
+    candidate?: string; target?: string; hostPath?: string; controlledRoots?: string[]; identity?: boolean;
+  } = {}) => resolveCommandExecutable('python3', {
+    platform: 'win32', cwd: 'C:\\repo',
+    env: { Path: install, PathExt: '.EXE;.CMD' },
+    hostPath: settings.hostPath ?? install,
+    hostPathExt: '.EXE;.CMD',
+    controlledRoots: settings.controlledRoots ?? ['C:\\repo'],
+    isFile: path => path.toLowerCase() === (settings.candidate ?? alias).toLowerCase(),
+    realpath: path => path.toLowerCase() === (settings.candidate ?? alias).toLowerCase()
+      ? settings.target ?? native : path,
+    fileIdentity: () => settings.identity === false ? undefined : 'native-cpython-v1',
+  });
+
+  const executable = resolveAlias();
+  assert.equal(executable?.path, native);
+  assert.equal(executable?.trusted, true);
+  assert.equal(classifyResolvedCommand(executable!, ['export.py'], { invokedBase: 'python3' }).executionRisk, 'project_code');
+  assert.equal(isResolvedCommandCurrent(executable!, {
+    platform: 'win32', realpath: path => path, fileIdentity: () => 'native-cpython-v2',
+  }), false);
+  assert.equal(resolveAlias({ hostPath: 'C:\\OtherTools' })?.trusted, false);
+  assert.equal(resolveAlias({ controlledRoots: [install] })?.trusted, false);
+  assert.equal(resolveAlias({ target: 'C:\\OtherTools\\python.exe' })?.trusted, false);
+  assert.equal(resolveAlias({ target: `${install}\\python.cmd` })?.trusted, false);
+  assert.equal(resolveAlias({ candidate: `${install}\\python3.cmd` })?.trusted, false);
+  assert.equal(resolveAlias({ identity: false })?.trusted, false);
+});
+
 test('trusted system roots cannot lend Git semantics to a canonical Node target', () => {
   const resolution = resolveCommandExecutable('git', {
     platform: 'linux', cwd: '/workspace/repo', env: { PATH: '/opt/protected-tools' },
