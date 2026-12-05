@@ -91,7 +91,7 @@ import {
 import { classifyExecutionRisk, requiresDockerIsolation } from './authority/commandSpec.js';
 import { isCredentialTargetPath } from './authority/protectedPath.js';
 import { isPythonTestCommand } from './authority/commandDecoder.js';
-import { classifyResolvedCommand, commandControlledRoots, hostWindowsSystem32Directory, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, type ResolvedCommandExecutable } from './authority/commandResolver.js';
+import { classifyResolvedCommand, commandControlledRoots, hostWindowsSystem32Directory, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, resolveLinuxSystemPython3, type ResolvedCommandExecutable } from './authority/commandResolver.js';
 import { isCanonicalMcpSuccessResult } from './tools/mcpTransport.js';
 import { OutputBuffer } from './ui/outputBuffer.js';
 import { isSandboxReadableTestPath, writeUtf8FileSafely, type TrustedFileCreationEvidence } from './sandboxFileWrites.js';
@@ -1278,6 +1278,7 @@ export class SafeExecutor {
     cwd: string,
     toolName: string,
     readonlyRuntimeQuery?: true,
+    captureDeclaredOutput = false,
   ): PreparedShellInvocation | ToolResult {
     const planDenial = this.checkPlanModeDenial(toolName);
     if (planDenial) return planDenial;
@@ -1368,12 +1369,18 @@ export class SafeExecutor {
       );
     }
     let env = childEnvForSandbox();
-    const resolvedExecutable = useDockerSandbox ? null : resolveCommandExecutable(rawCmd, {
+    const resolverOptions = {
       cwd: resolvedCwd,
       env,
       platform: process.platform,
       controlledRoots: commandControlledRoots(this.projectRoot, process.env['BABEL_SHADOW_ROOT']),
-    });
+    };
+    let resolvedExecutable = useDockerSandbox ? null : resolveCommandExecutable(rawCmd, resolverOptions);
+    if (captureDeclaredOutput && toolName === 'shell_exec' && rawCmd === 'python3' &&
+        isolation.kind === 'host_profile' && isolation.profile === 'host_native' &&
+        resolvedExecutable && !resolvedExecutable.trusted) {
+      resolvedExecutable = resolveLinuxSystemPython3(resolverOptions) ?? resolvedExecutable;
+    }
     if (!useDockerSandbox && !resolvedExecutable) {
       return policyDeniedResult(
         'executable_resolution_failed',
@@ -1628,7 +1635,7 @@ export class SafeExecutor {
   ): Promise<ToolResult> {
     // Settle cancellation before lookup; Windows shell built-ins may be unresolvable.
     if (signal?.aborted) return cancelledBeforeSpawnShellResult();
-    const prepared = this.prepareShellExecution(command, cwd, toolName, readonlyRuntimeQuery);
+    const prepared = this.prepareShellExecution(command, cwd, toolName, readonlyRuntimeQuery, capture !== undefined);
     if ('exit_code' in prepared) return prepared;
     let stage: ReturnType<typeof stageForegroundFile> | undefined;
     if (capture) {

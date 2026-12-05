@@ -338,6 +338,37 @@ describe('warehouse task-authored foreground execution', () => {
     assert.equal(row.error, 'blocked', JSON.stringify(row));
   });
 
+  test('Linux foreground output uses system Python when a project executable shadows it',
+    { skip: process.platform !== 'linux' || !existsSync('/usr/bin/python3') }, async (context) => {
+      const root = fixture()
+      writeFileSync(join(root, 'python3'), [
+        '#!/bin/sh',
+        'case "$1" in export_warehouse.py|*/export_warehouse.py) printf launched > shadow-ran;; esac',
+        'exit 53',
+        '',
+      ].join('\n'), { mode: 0o755 })
+      const previousPath = process.env['PATH']
+      process.env['PATH'] = `${root}:${previousPath ?? ''}`
+      context.after(() => {
+        if (previousPath === undefined) delete process.env['PATH']
+        else process.env['PATH'] = previousPath
+      })
+      const { engine, eventsLog } = await drive(root, WAREHOUSE_PROMPT, [
+        [{ type: 'tool_use', id: 'w1', name: 'write_file', input: { path: 'export_warehouse.py', content: EXPORTER } },
+          { type: 'done', finishReason: 'tool_calls' }],
+        [{ type: 'tool_use', id: 'r1', name: 'run_command', input: { command: EXPORTER_COMMAND } },
+          { type: 'done', finishReason: 'tool_calls' }],
+      ])
+
+      const invocation = toolLog(engine).find(row => row.target === EXPORTER_COMMAND)
+      assert.equal(invocation?.processExecuted, true, JSON.stringify(invocation))
+      assert.equal(invocation.exit_code, 0)
+      assert.equal(existsSync(join(root, 'shadow-ran')), false)
+      assert.equal(readFileSync(join(root, 'warehouse.json'), 'utf8'), INPUT)
+      assert.equal(readFileSync(join(root, 'warehouse.csv'), 'utf8'), EXPECTED_CSV)
+      assert.ok(eventsLog.some(event => event.kind === 'tool_completed' && event.foreground_effect))
+    })
+
   test('a read-only directive still denies the requested execution', async () => {
     const root = fixture();
     const task = 'Inspect warehouse.json and explain its contents. Do not edit files or run commands.';
