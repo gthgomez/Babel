@@ -3,7 +3,7 @@
   "algorithm": "sha256",
   "purpose": "drift_detection_not_authorization",
   "normalization": "utf8_crlf_to_lf",
-  "policy_bundle_id": "6b9a89ca049bf1755d977b06e3672ab20e675c7d4bca4330567bbbf8513579e3",
+  "policy_bundle_id": "0d27ba9a5df424f91e7facea6c42e5cd8a7d3530c2d3756bc22a13d90782739f",
   "files": {
     ".github/workflows/publish-npm.yml": "54036b704d59e513cbbb981efa00e82121e40871d6dfe789c8636bd0159f8c9e",
     ".github/workflows/release.yml": "4a97ef5f453eeb4b0854b90087c497beab2155327088895683dfcd47ef7bacd1",
@@ -26,7 +26,7 @@
     "babel-cli/src/authority/criterionCompletion.test.ts": "0d372f1eb54602b6fb131239783b9005ae6e4fe11a7300e768627d90d2020283",
     "babel-cli/src/authority/criterionCompletion.ts": "5bd0fe1155c224425956dc5c7b50d5ce92fc9cbc96fbdba0ae610f3746c089f4",
     "babel-cli/src/authority/criterionExecutionPublisher.test.ts": "8791b5e075666003a1966b4fbe423ab1cd4a4b7f934e9dd6f97731e9cdd39e75",
-    "babel-cli/src/authority/criterionExecutionPublisher.ts": "96883e69b270110abfbf6d03b31de5daafa96b769fe3e85714054a54b635018d",
+    "babel-cli/src/authority/criterionExecutionPublisher.ts": "af05e338a2b9bedcf3a0f2ded4a1e214ff6ff366e6196088f77fadc18dc95873",
     "babel-cli/src/authority/criterionVerifierDispatch.ts": "5bdafece66c141d3261d6caa8e3b84ad06e35916c19bc382d08f8392e858625e",
     "babel-cli/src/authority/filesystemPathListVerifier.test.ts": "c95e4742002e07c9d2e2c21d74653292a919e45cf0547994d01b03a4f4e06c44",
     "babel-cli/src/authority/filesystemPathListVerifier.ts": "8234d06821e9642fcc84c099dbe4942c822ca5a2c468d8a9bdb258e41d9de3c0",

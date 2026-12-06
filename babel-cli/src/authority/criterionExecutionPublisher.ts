@@ -138,6 +138,16 @@ function commandOnlySuccessCriterion(description: string, command: string): bool
   )
 }
 
+/** Only the projected case target can vary within one physical verifier receipt. */
+function samePhysicalPointReceipt(left: BoundChatVerifierReceipt, right: BoundChatVerifierReceipt): boolean {
+  const { target: leftTarget, ...leftPhysical } = left
+  const { target: rightTarget, ...rightPhysical } = right
+  return Boolean(left.receiptId) && left.receiptId === right.receiptId &&
+    leftTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
+    rightTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
+    JSON.stringify(leftPhysical) === JSON.stringify(rightPhysical)
+}
+
 function hasAdmissibleCriterionResult(
   requirement: TaskContractV1['acceptance'][number],
   receipt: BoundChatVerifierReceipt,
@@ -262,8 +272,12 @@ export function publishCriterionEvidenceFromChatExecution(input: {
     if (matching.some(receipt => !receipt.order || !Number.isSafeInteger(receipt.order.seq) || receipt.order.seq < 0)) return undefined
     const ordered = [...matching].sort((left, right) => left.order!.seq - right.order!.seq)
     for (let index = 1; index < ordered.length; index++) {
-      if (ordered[index - 1]!.order!.seq === ordered[index]!.order!.seq &&
-        JSON.stringify(ordered[index - 1]) !== JSON.stringify(ordered[index])) return undefined
+      const earlier = ordered[index - 1]!
+      const later = ordered[index]!
+      if (earlier.order!.seq !== later.order!.seq || JSON.stringify(earlier) === JSON.stringify(later)) continue
+      // The exact command criterion can credit the physical attempt shared
+      // by its case projections. Any other same-order conflict fails closed.
+      if (requirement.verification.target !== undefined || !samePhysicalPointReceipt(earlier, later)) return undefined
     }
     return ordered.at(-1)
   }
