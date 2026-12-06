@@ -321,6 +321,7 @@ export async function executeChatTask(
     const costOwnerId = ctx.chatEngine?.getTaskAllowanceSnapshot()?.taskOwnerId;
     const taskUsage = costOwnerId ? globalCostTracker.getTaskSummary(costOwnerId) : null;
     const review = renderProjectedReviewCard(projectedState, {
+      foregroundExecutionObserved: result.foregroundExecutionObserved,
       verificationPolicy:
         result.gatePolicy ??
         (activeProfile ? getChatTaskTune(activeProfile).verificationPolicy : undefined),

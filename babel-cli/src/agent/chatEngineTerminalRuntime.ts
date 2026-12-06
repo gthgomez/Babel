@@ -809,9 +809,15 @@ export function completeChatStream(
     })
   effects.storeTelemetry(finalizedTelemetry ?? null)
   const runAllowance = assembleChatRunAllowance(input, terminal.status)
+  const foregroundExecutionObserved = snapshot.evidence.sessionEvents.events.some(event =>
+    event.kind === 'tool_completed' && event.turn_id === snapshot.context.turnId &&
+    event.session_id === snapshot.evidence.sessionEvents.session_id && event.tool_name === 'run_command' &&
+    event.exit_code === 0 && !event.preDispatchNoEffect && event.foreground_effect !== undefined &&
+    event.command_digest === event.foreground_effect.command_digest)
   return buildStreamDone(snapshot.evidence.observability, deliveredAnswer, {
     outcome: terminal.outcome!,
     status: terminal.status,
+    ...(foregroundExecutionObserved ? { foregroundExecutionObserved: true } : {}),
     ...(decision.finalOutcome === 'PLAN_COMPLETE'
       ? { planOutcome: 'PLAN_COMPLETE' as const }
       : {}),

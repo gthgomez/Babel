@@ -175,6 +175,8 @@ export type StreamDoneEvent = {
   /** Authoritative terminal outcome from the engine (P0-D lossless). */
   outcome: TerminalOutcome;
   planOutcome?: 'PLAN_COMPLETE';
+  /** A host-observed effect in this turn, regardless of current acceptance currency. */
+  foregroundExecutionObserved?: true;
   /** True when wall/cost/token budget forced termination. */
   budgetExceeded?: boolean;
   verifierReceipt?: { command: string; exit_code: number; summary: string } | null;
@@ -309,6 +311,7 @@ export function buildStreamDone(
     outcome: TerminalOutcome;
     status?: ChatStatus;
     planOutcome?: 'PLAN_COMPLETE';
+    foregroundExecutionObserved?: true;
     budgetExceeded?: boolean;
     blockedReport?: BlockedReport | null;
     verifierTampered?: boolean;
@@ -338,6 +341,7 @@ export function buildStreamDone(
     toolCallAggregates: computeToolCallAggregates(h.toolCallLog),
     runDir: h.engineRunDir,
     outcome: extra.outcome,
+    ...(extra.foregroundExecutionObserved ? { foregroundExecutionObserved: true } : {}),
     verifierReceipt: h.lastVerifierReceipt ?? null,
     policyEvents: h.policyEventLog.last(50),
     turnRouting: h.routingReceiptLog.toJSON(),

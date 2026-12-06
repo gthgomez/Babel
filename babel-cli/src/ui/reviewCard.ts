@@ -36,6 +36,7 @@ export interface ReviewCardInput {
   status?: string | null | undefined;
   changedFiles?: string[] | undefined;
   verification?: ReviewVerification | null | undefined;
+  foregroundExecutionObserved?: boolean | undefined;
   verificationPolicy?: 'none' | 'required' | 'strict' | 'not_applicable' | undefined;
   verificationApplicability?: 'applicable' | 'not_applicable' | 'optional' | undefined;
   summary?: string | undefined;
@@ -302,6 +303,11 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
     lines.push(muted('  No file list — workspace unchanged or not recorded.'));
   }
 
+  if (input.foregroundExecutionObserved) {
+    lines.push(dim('Execution'));
+    lines.push('  Requested foreground command ran successfully (exit 0).');
+  }
+
   if (!isVerificationNotApplicable) {
     lines.push(dim('Checks'));
     if (v?.ran && v.passed) {
@@ -315,7 +321,9 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
     } else if (v?.status === 'blocked') {
       lines.push(`  ${warning('⊘')} Verification blocked`);
     } else {
-      lines.push(`  ${warning('○')} Not run — not verified`);
+      lines.push(input.foregroundExecutionObserved
+        ? `  ${warning('○')} No verifier result recorded`
+        : `  ${warning('○')} Not run — not verified`);
     }
   }
 

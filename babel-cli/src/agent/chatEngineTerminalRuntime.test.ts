@@ -8,7 +8,7 @@ import { resolveChatEngineLimits } from '../config/chatEngineLimits.js'
 import { BlockedAttemptLedger } from './blockedAttemptLedger.js'
 import { ObservationTailBuffer } from './observationTails.js'
 import { PolicyEventLog } from './policyEventLog.js'
-import { createSessionEventLog } from './sessionEvents.js'
+import { createSessionEventLog, recordToolProposed, recordToolStarted, recordToolTerminal } from './sessionEvents.js'
 import { TurnRoutingReceiptLog } from './turnRoutingReceipt.js'
 import { ChatTurnTelemetryCollector } from './chatTurnTelemetry.js'
 import { buildTaskContractV1, freezeTaskContract } from './taskContract.js'
@@ -119,6 +119,43 @@ test('an implementation narrowed to read-only cannot declare no-change success w
   assert.equal(existsSync(join(input.snapshot.context.engineRunDir, 'transcript.jsonl')), true)
   assert.equal(event.type, 'done')
   if (event.type === 'done') assert.equal(event.outcome, 'AGENT_FAILURE')
+})
+
+test('terminal stream reports only a settled foreground effect in the current turn', async t => {
+  const commandDigest = 'a'.repeat(64)
+  const receipt = {
+    contract_hash: 'contract', task_id: 'task', criterion_id: 'requested-execution',
+    command_digest: commandDigest, argv: ['python3', 'export.py'], cwd: '.' as const,
+    operation_id: 'operation', policy_decision_id: 'decision', input_hashes: {},
+    pre_revision: 'before', post_revision: 'after', stdout_digest: 'b'.repeat(64),
+  }
+  const settled = {
+    turn_id: 'turn-1', tool_call_id: 'call', tool_name: 'run_command', exit_code: 0,
+    command_digest: commandDigest, foreground_effect: receipt,
+  }
+  for (const [name, changes] of [
+    ['settled', {}],
+    ['missing receipt', { foreground_effect: undefined }],
+    ['failed process', { exit_code: 1 }],
+    ['pre-dispatch denial', { cancelled: true, preDispatchNoEffect: true as const, recovery_state: 'TOOL_NOT_STARTED' as const }],
+    ['other turn', { turn_id: 'turn-0' }],
+    ['other tool', { tool_name: 'test_run' }],
+    ['different command', { command_digest: 'c'.repeat(64) }],
+  ] as const) {
+    await t.test(name, nested => {
+      const input = terminalInput(nested)
+      const { foreground_effect, ...effect } = { ...settled, ...changes }
+      const log = input.snapshot.evidence.sessionEvents
+      recordToolProposed(log, effect)
+      if (!('cancelled' in effect)) recordToolStarted(log, effect)
+      recordToolTerminal(log, { ...effect, ...(foreground_effect ? { foreground_effect } : {}) })
+      const event = completeChatStream(input, 'Task report')
+      assert.ok(event.type === 'done')
+      assert.equal(event.foregroundExecutionObserved, name === 'settled' ? true : undefined)
+      assert.equal(event.verifierReceipt, null)
+      assert.notEqual(event.outcome, 'VERIFIED_COMPLETE')
+    })
+  }
 })
 
 test('an accounting stop is not projected as measured budget exhaustion', t => {
