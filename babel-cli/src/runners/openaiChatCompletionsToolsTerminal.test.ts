@@ -287,15 +287,22 @@ test('tool arguments cannot be completed after the provider reports a finish', a
   assert.equal(completions[0]?.partial_model_output, true);
 });
 
-test('a provider length finish below the sent cap keeps the reported cause distinct', async () => {
-  const { completions } = await collect(frame({ content: 'partial' }, 'length') +
-    'data: {"usage":{"prompt_tokens":45,"completion_tokens":2048}}\n\n' + done);
-  assert.equal(completions[0]?.failure_class, 'INCOMPLETE_STREAM');
-  assert.equal(completions[0]?.provider_finish_reason, 'length');
-  assert.equal(completions[0]?.sent_output_budget, 32_000);
-  assert.equal(completions[0]?.provider_effective_output_budget, null);
-  assert.equal(completions[0]?.failure_attribution, 'UNKNOWN');
-  assert.equal(completions[0]?.usage_metadata?.completion_tokens, 2048);
+test('a provider length finish attributes the sent cap only with matching usage', async () => {
+  for (const [completionTokens, attribution] of [
+    [2048, 'UNKNOWN'], [32_000, 'HARNESS_POLICY_CONSTRAINT'], [32_001, 'UNKNOWN'], [null, 'UNKNOWN'],
+  ] as const) {
+    const usage = completionTokens === null ? '' : 'data: ' + JSON.stringify({
+      usage: { prompt_tokens: 45, completion_tokens: completionTokens },
+    }) + '\n\n';
+    const { completions } = await collect(frame({ content: 'partial' }, 'length') + usage + done);
+    assert.equal(completions.length, 1);
+    assert.equal(completions[0]?.failure_class, 'INCOMPLETE_STREAM');
+    assert.equal(completions[0]?.provider_finish_reason, 'length');
+    assert.equal(completions[0]?.sent_output_budget, 32_000);
+    assert.equal(completions[0]?.provider_effective_output_budget, null);
+    assert.equal(completions[0]?.failure_attribution, attribution, `reported completion tokens: ${completionTokens}`);
+    assert.equal(completions[0]?.usage_metadata?.completion_tokens ?? null, completionTokens);
+  }
 });
 
 test('non-streaming empty and truncated responses fail their invocation receipt', async () => {

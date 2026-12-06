@@ -96,18 +96,19 @@ describe('PR185 residual Chat runtime repairs', () => {
       },
     });
     const result = await consumeChatStream(engine.submitMessageStream('continue'), null);
-    assert.equal(result.status, 'budget_exhausted');
-    assert.equal(result.outcome, 'BUDGET_EXHAUSTED');
+    assert.equal(result.status, 'failed');
+    assert.equal(result.outcome, 'INFRA_FAILURE');
+    assert.equal(result.reason_detail, 'output_truncated');
     assert.match(result.answer, /finish_reason: length/);
-    assert.equal(result.runAllowance?.terminatingLimiter, 'tokens');
-    assert.equal(result.runAllowance?.terminalClassification, 'limit_tokens');
-    assert.equal(classifyReviewCard({ status: result.status, outcome: result.outcome }), 'BUDGET_EXHAUSTED');
+    assert.equal(result.runAllowance?.terminatingLimiter, null);
+    assert.equal(result.runAllowance?.terminalClassification, null);
+    assert.equal(classifyReviewCard({ status: result.status, outcome: result.outcome }), 'INFRA_FAILURE');
     const allowance = JSON.parse(readFileSync(join(result.runDir!, 'run-allowance.json'), 'utf8')) as {
-      terminatingLimiter?: string;
-      terminalClassification?: string;
+      terminatingLimiter: string | null;
+      terminalClassification: string | null;
     };
-    assert.equal(allowance.terminatingLimiter, 'tokens');
-    assert.equal(allowance.terminalClassification, 'limit_tokens');
+    assert.equal(allowance.terminatingLimiter, null);
+    assert.equal(allowance.terminalClassification, null);
   });
 
   it('unknown stream failure omits outcome through consumeChatStream', async () => {

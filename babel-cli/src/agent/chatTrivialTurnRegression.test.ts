@@ -370,6 +370,10 @@ describe('per-round budget terminal precedes continuation mechanisms', () => {
       | Extract<ChatEvent, { type: 'done' }>
       | undefined;
     assert.ok(done, 'expected a terminal done event');
+    assert.equal(done.outcome, 'BUDGET_EXHAUSTED');
+    assert.equal(done.reason_code, 'budget_exhausted');
+    assert.equal(done.runAllowance?.terminatingLimiter, 'tokens');
+    assert.equal(done.runAllowance?.terminalClassification, 'limit_tokens');
     const budgetText = `${done.answer ?? ''} ${done.blockedReport?.reason ?? ''}`;
     assert.match(
       budgetText,
