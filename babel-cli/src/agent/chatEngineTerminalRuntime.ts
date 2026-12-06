@@ -31,7 +31,6 @@ import type {
 } from './chatEngineContracts.js'
 import {
   classifyFailureText,
-  isProviderOutputLimitText,
   projectChatTerminal,
 } from './chatFailureClassification.js'
 import {
@@ -851,12 +850,6 @@ export function failChatStream(
     snapshot.outcome.lastVerifierReceipt,
   )
   effects.settleActiveExecution()
-  const providerOutputLimit = isProviderOutputLimitText(error)
-  if (providerOutputLimit && snapshot.outcome.terminatingLimiter == null) {
-    snapshot.outcome.terminatingLimiter = 'tokens'
-    snapshot.outcome.terminalLimiterReason = error
-    effects.setLimiter('tokens', error)
-  }
   const limiterOutcome: TerminalOutcome | undefined =
     snapshot.outcome.terminatingLimiter === 'turns' ||
     snapshot.outcome.terminatingLimiter === 'wall' ||

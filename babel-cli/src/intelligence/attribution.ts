@@ -84,15 +84,14 @@ export function normalizeBabelFinishReason(input: {
       },
     };
   }
+  // The provider's length signal alone cannot establish that it met our cap.
   const budgetExhausted =
     (lower === "length" ||
       lower === "max_tokens" ||
       lower === "max_output_tokens") &&
     input.configuredOutputBudget !== null &&
     input.configuredOutputBudget !== undefined &&
-    (input.actualCompletionTokens === null ||
-      input.actualCompletionTokens === undefined ||
-      input.actualCompletionTokens >= input.configuredOutputBudget);
+    input.actualCompletionTokens === input.configuredOutputBudget;
   if (budgetExhausted) {
     return {
       raw,

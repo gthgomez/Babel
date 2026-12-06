@@ -100,6 +100,13 @@ test(`native schema recovery: ${scenario} preserves whole-batch denial and settl
     assert.equal(summary.costComplete,false,JSON.stringify(summary))
   }
   if(scenario==='unknown_usage')assert.equal(summary.costComplete,false)
+  if(scenario==='truncated'){
+    const failed=events.find(event=>event.type==='failed')
+    assert.ok(failed?.type==='failed')
+    assert.equal(failed.outcome,'INFRA_FAILURE')
+    assert.equal(failed.reason_detail,'output_truncated')
+    assert.equal(failed.runAllowance?.terminatingLimiter,null)
+  }
   if(scenario==='malformed_json'){
     assert.equal(summary.estimateComplete,true)
     assert.equal(summary.unknownChargeCount,0)

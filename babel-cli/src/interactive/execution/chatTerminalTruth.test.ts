@@ -198,9 +198,11 @@ describe('chatTerminalTruth (terminal cause and evidence)', () => {
   });
 
   describe('isInfrastructureErrorText helper', () => {
-    it('classifies provider output truncation as a token budget, not infrastructure', () => {
-      assert.equal(classifyFailureText('Output truncated by provider token limit (finish_reason: length)'), 'BUDGET_EXHAUSTED');
-      assert.equal(classifyFailureText('Incomplete tool call: truncated by provider token limit (finish_reason: length)'), 'BUDGET_EXHAUSTED');
+    it('keeps provider output truncation separate from task allowance exhaustion', () => {
+      assert.equal(classifyFailureText('Output truncated by provider token limit (finish_reason: length)'), 'INFRA_FAILURE');
+      assert.equal(classifyFailureText('Incomplete tool call: truncated by provider token limit (finish_reason: length)'), 'INFRA_FAILURE');
+      assert.equal(classifyFailureText('output token limit'), undefined);
+      assert.equal(classifyFailureText('Token explosion with zero mutations'), 'BUDGET_EXHAUSTED');
       assert.equal(classifyFailureText('finish_reason: stop'), undefined);
       assert.equal(classifyFailureText('finish_reason: error'), 'INFRA_FAILURE');
       assert.equal(classifyFailureText('stream closed before terminal [DONE] marker'), 'INFRA_FAILURE');

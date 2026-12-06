@@ -23,7 +23,6 @@ import {
   isInfrastructureErrorText,
   isLocalEnvironmentErrorText,
   isPolicyErrorText,
-  isProviderOutputLimitText,
   providerFailureDetail,
 } from './chatFailureClassification.js';
 
@@ -128,6 +127,7 @@ export function terminalReasonGuidance(
     quota: { message: 'Provider quota or credit was exhausted', nextActions: ['Review quota with the selected provider', 'Choose another configured connection explicitly if needed'] },
     rate_limit: { message: 'Provider rate limit reached', nextActions: ['Wait for the provider retry window', 'Retry the same selected connection'] },
     model_unavailable: { message: 'Selected model is unavailable', nextActions: ['Use /model list or /model use <exact-id> on this connection'] },
+    output_truncated: { message: 'Provider reported an output length stop before completing the response', nextActions: ['Inspect retained changes and verification evidence'] },
   };
   if (detail && providerGuidance[detail]) return { ...providerGuidance[detail]!, nextActions: [...providerGuidance[detail]!.nextActions] };
   const base = GUIDANCE[code];
@@ -195,7 +195,7 @@ export function terminalReasonFromFailureText(
   if (/NATIVE_TOOL_PROTOCOL_INVALID/.test(error)) {
     return { code: 'native_tool_protocol_invalid', cause_class: null };
   }
-  if (isProviderOutputLimitText(error) || isBudgetErrorText(error)) {
+  if (isBudgetErrorText(error)) {
     return { code: 'budget_exhausted', cause_class: 'harness' };
   }
   // The kernel/adapters produce these themselves for a genuinely unsupported
