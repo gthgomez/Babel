@@ -21,6 +21,10 @@ const CALL_POINT = new RegExp(
   String.raw`\s+(?:to\s+return|returns|equals)\s+(?<expected>${NUMBER})[.!]?$`,
   'i',
 )
+const DIRECT_CALL_EXPECTATION = new RegExp(
+  String.raw`^(?<call>\x60?${SYMBOL}\([^()\r\n]*\)\x60?)[ \t]+should[ \t]+return(?=[ \t])`,
+  'i',
+)
 
 /** Parse a complete point statement. Trailing domain, conditions or examples stay unbound. */
 export function taskBehaviorPoint(text: string): TaskBehaviorPoint | undefined {
@@ -35,7 +39,9 @@ export function taskBehaviorPoint(text: string): TaskBehaviorPoint | undefined {
 
 /** A verifier-only path qualifier does not change the frozen meaning of historical submissions. */
 export function taskBehaviorPointForVerification(text: string): (TaskBehaviorPoint & { modulePath?: string }) | undefined {
-  const normalized = text.trim().replace(/\b(returns|to return|equals)\s+the value\s+(?=-?\d)/i, '$1 ')
+  const normalized = text.trim()
+    .replace(DIRECT_CALL_EXPECTATION, '$<call> returns')
+    .replace(/\b(returns|to return|equals)\s+the value\s+(?=-?\d)/i, '$1 ')
   const qualifier = /^(?<verb>(?:please\s+)?(?:fix|repair|change|update|make|ensure))\s+(?<quote>`?)(?<path>(?:[\w.-]+\/)*[\w.-]+\.[cm]?js)\k<quote>\s+so\s+(?<call>.+)$/i
     .exec(normalized)?.groups
   if (!qualifier) return taskBehaviorPoint(withoutPointImplementationFraming(normalized)) ??

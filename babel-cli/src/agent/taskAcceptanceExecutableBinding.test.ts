@@ -96,6 +96,14 @@ test('a numeric point binds only to an exact assertion in the admitted Node test
     writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: script } }))
     const inputFile = script.includes('discount check.test.mjs') ? 'discount check.test.mjs' : 'discount.test.mjs'
     writeFileSync(join(root, inputFile), testFile(body))
+    const literalExpectation = 'computeDiscount(100) should return 10.'
+    const literalTask = `Fix discount.js.\nRequirements:\n- ${literalExpectation}\n- npm test must pass.`
+    const literal = resolveLiveSessionAuthority({
+      mode: 'chat', task: literalTask, projectRoot: root, projectTestCommands: ['npm test'],
+    }).taskContract.acceptance.find(item => item.description === literalExpectation)
+    assert.ok(literal, label)
+    assert.equal(literal.verification.executable_id, binds ? 'npm' : undefined, label)
+    assert.equal(literal.verification.target?.startsWith(POINT_TARGET_PREFIX) ?? false, binds, label)
     for (const goal of [
       'Fix computeDiscount so it returns 10 for a total of 100.',
       'We need computeDiscount to return 10 for a total of 100.',
@@ -128,6 +136,16 @@ test('a numeric point binds only to an exact assertion in the admitted Node test
   writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test discount.test.mjs' } }))
   writeFileSync(join(root, 'discount.test.mjs'), testFile(`test("point", () => ${assertPoint})`))
   assert.equal(contract(goal).acceptance[0]?.verification.executable_id, 'npm')
+  for (const description of [
+    'computeDiscount(100) should not return 10.',
+    'computeDiscount(100) should return 10 for all amounts.',
+    'computeDiscount(100) should return 10 if the tier is silver.',
+    'computeDiscount(100) should return 10 or report an error.',
+  ]) {
+    const behavior = contract(`Fix discount.js.\nRequirements:\n- ${description}\n- npm test must pass.`)
+      .acceptance.find(item => item.description === description)
+    assert.match(behavior?.verification.verifier_id ?? '', /^meaning:/, description)
+  }
   const linked = 'Requirements:\n- Fix computeDiscount so it returns 10 for a total of 100; verified by: npm test must pass.\n- npm test must pass.'
   assert.ok(contract(linked).acceptance[0]?.verification.target?.startsWith(POINT_TARGET_PREFIX))
   assert.equal(contract(linked).acceptance[1]?.verification.target, undefined)
