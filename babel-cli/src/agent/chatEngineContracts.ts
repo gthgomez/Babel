@@ -393,6 +393,7 @@ export type ChatEvent =
       /** Authoritative terminal outcome from the engine (P0-D lossless). */
       outcome?: TerminalOutcome
       planOutcome?: 'PLAN_COMPLETE'
+      foregroundExecutionObserved?: true
       budgetExceeded?: boolean
       toolCalls?: Array<{
         toolCallId?: string
@@ -513,6 +514,7 @@ export interface ChatResult {
   outcome?: TerminalOutcome
   /** Separate plan-mode completion result; never an executor terminal. */
   planOutcome?: 'PLAN_COMPLETE'
+  foregroundExecutionObserved?: true
   answer: string
   usage: SessionUsageSummary
   conversation: ChatMessage[]

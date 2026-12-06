@@ -409,6 +409,7 @@ export async function consumeChatStream(
   let verifierTampered: boolean | undefined;
   let turnRouting: ChatResult['turnRouting'];
   let doneOutcome: ChatResult['outcome'];
+  let foregroundExecutionObserved: true | undefined;
   let doneBudgetExceeded = false;
   let doneTurnTelemetry: import('../../agent/chatTurnTelemetry.js').ChatTurnTelemetryRecord | undefined;
   let doneAccountingWarnings: string[] | undefined;
@@ -499,6 +500,7 @@ export async function consumeChatStream(
         verifierTampered = event.verifierTampered ?? verifierTampered;
         turnRouting = event.turnRouting ?? turnRouting;
         doneOutcome = event.outcome;
+        foregroundExecutionObserved = event.foregroundExecutionObserved;
         doneStatus = event.status;
         doneBudgetExceeded = event.budgetExceeded === true;
         doneTurnTelemetry = event.turnTelemetry ?? doneTurnTelemetry;
@@ -570,6 +572,7 @@ export async function consumeChatStream(
     ...(doneReasonCode !== undefined ? { reason_code: doneReasonCode } : {}),
     ...(doneCauseClass !== undefined ? { cause_class: doneCauseClass } : {}),
     ...(doneGatePolicy != null ? { gatePolicy: doneGatePolicy } : {}),
+    ...(foregroundExecutionObserved ? { foregroundExecutionObserved } : {}),
     ...(doneToolCallAggregates !== undefined ? { toolCallAggregates: doneToolCallAggregates } : {}),
   });
 }

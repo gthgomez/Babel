@@ -243,6 +243,7 @@ export function terminalResultFromDoneEvent(
     reason_detail?: string;
     cause_class?: ChatResult['cause_class'];
     gatePolicy?: ChatResult['gatePolicy'];
+    foregroundExecutionObserved?: true;
     toolCallAggregates?: ChatResult['toolCallAggregates'];
   },
 ): ChatResult {
@@ -281,6 +282,7 @@ export function terminalResultFromDoneEvent(
     ...(toolCalls ? { toolCalls } : {}),
     ...(runDir ? { runDir } : {}),
     ...(verifierReceipt ? { verifierReceipt } : {}),
+    ...(opts?.foregroundExecutionObserved ? { foregroundExecutionObserved: true } : {}),
     ...(blockedReport ? { blockedReport } : {}),
     ...(budgetExceeded ? { budgetExceeded: true as const } : {}),
     ...(opts?.criticReceipt ? { criticReceipt: opts.criticReceipt } : {}),

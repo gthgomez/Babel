@@ -11,11 +11,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { consumerEnvironment } from './consumer_environment.mjs'
 
 const [executable, scenario, evidenceDir] = process.argv.slice(2)
-const scenarios = ['warehouse', 'wrong-add', 'wrong-domain', 'right-add', 'headless-add', 'prohibited', 'resume']
+const scenarios = ['warehouse', 'warehouse-recovery', 'warehouse-stale', 'wrong-add', 'wrong-domain', 'right-add', 'headless-add', 'prohibited', 'resume']
 assert.ok(executable && scenarios.includes(scenario),
   `usage: node scripts/replay_consumer_verification.mjs <installed babel> <${scenarios.join('|')}> [evidence directory]`)
 const babel = resolve(executable)
 const headless = scenario === 'headless-add'
+const warehouse = ['warehouse', 'warehouse-recovery', 'warehouse-stale'].includes(scenario)
+const warehouseRecovery = warehouse && scenario !== 'warehouse'
 const root = mkdtempSync(join(tmpdir(), 'babel-verification-replay-'))
 const workspace = join(root, 'workspace')
 const profile = join(root, 'state')
@@ -92,12 +94,16 @@ function git(...args) {
 
 const tool = (name, args) => ({ name, args })
 const wrongPatch = scenario === 'wrong-add' || scenario === 'wrong-domain' || scenario === 'resume'
-const steps = scenario === 'warehouse' ? [
+const steps = warehouse ? [
   tool('read_file', { path: 'warehouse.json' }),
   tool('write_file', { path: 'export_warehouse.py', content: exporter }),
-  tool('write_file', { path: 'test_export.py', content: verifierTest }),
+  ...(!warehouseRecovery ? [tool('write_file', { path: 'test_export.py', content: verifierTest })] : []),
   tool('run_command', { command: exporterCommand }),
-  tool('test_run', { command: 'python3 -m unittest test_export.py' }),
+  ...(warehouseRecovery ? [
+    ...(scenario === 'warehouse-stale' ? [tool('write_file', { path: 'verify_export.py', content: verifierTest })] : []),
+    tool('run_command', { command: 'python3 -c "import csv"' }),
+    tool('run_command', { command: exporterCommand }),
+  ] : [tool('test_run', { command: 'python3 -m unittest test_export.py' })]),
   tool('read_file', { path: 'warehouse.csv' }),
   'Created the exporter and CSV. The exporter ran and produced the requested output.',
 ] : scenario === 'prohibited' ? [
@@ -115,7 +121,7 @@ const goals = {
   'right-add': 'Fix math.js so add(2, 3) returns 5.',
   'headless-add': 'Fix math.js so add(2, 3) returns 5.',
 }
-const prompt = scenario === 'warehouse' ? warehousePrompt
+const prompt = warehouse ? warehousePrompt
   : scenario === 'prohibited' ? 'Inspect math.js and report the calculation it implements. Do not edit files or run any shell commands or tests.'
     : (goals[scenario] ?? addGoal) + '\nRequirements: npm test must pass'
 const readEvents = () => readdirSync(runs, { recursive: true })
@@ -140,7 +146,7 @@ try {
     defaults: { connection: 'openrouter', model },
     setup: { completed: true },
   }))
-  if (scenario === 'warehouse') {
+  if (warehouse) {
     writeFileSync(join(workspace, 'warehouse.json'), input)
   } else {
     writeFileSync(join(workspace, 'package.json'), JSON.stringify({
@@ -242,7 +248,7 @@ try {
       { wait_for: 'str_replace', timeout_ms: 20_000 }, { sleep_ms: 900 },
       { key: 'ctrl-c' }, { wait_for: 'Cancelled', timeout_ms: 5000 },
     ] : [
-      { wait_for: scenario === 'warehouse' ? 'Created the exporter' : scenario === 'prohibited' ? 'Inspection finished' : 'Fixed addition', timeout_ms: 20_000 },
+      { wait_for: warehouseRecovery ? 'Last outcome:' : warehouse ? 'Created the exporter' : scenario === 'prohibited' ? 'Inspection finished' : 'Fixed addition', timeout_ms: 20_000 },
     ]),
     { sleep_ms: 1800 },
     ...exitSteps,
@@ -257,7 +263,7 @@ try {
   assert.equal(terminals.length, 1)
   const terminal = terminals[0]
 
-  if (scenario === 'warehouse') {
+  if (warehouse) {
     assert.equal(readFileSync(join(workspace, 'warehouse.json'), 'utf8'), input)
     const proposal = events.find(event => event.kind === 'tool_proposed' && event.target_summary === exporterCommand)
     assert.ok(proposal, 'the replay must reach the exact exporter command')
@@ -280,7 +286,21 @@ try {
     assert.equal(csv.toString('utf8'), expected)
     console.log(JSON.stringify({ scenario, terminal: terminal.outcome, reason: terminal.reason_code,
       providerTurns: trace.length, babelExporterStarted: true, graderCsvSha256: createHash('sha256').update(csv).digest('hex') }))
-    assert.ok(['VERIFIED_COMPLETE', 'UNVERIFIED_PATCH'].includes(terminal.outcome),
+    if (warehouseRecovery) {
+      const repeat = events.filter(event => event.kind === 'tool_proposed' && event.target_summary === exporterCommand)
+      assert.equal(repeat.length, 2)
+      assert.ok(events.some(event => event.kind === 'tool_cancelled' && event.tool_call_id === repeat[1].tool_call_id && event.preDispatchNoEffect))
+      const settlement = commandEvents.find(event => event.kind === 'tool_completed')
+      assert.equal(settlement?.exit_code, 0)
+      assert.equal(settlement?.foreground_effect?.output?.source, 'child_file')
+      const decision = events.find(event => event.kind === 'completion_decision')
+      const execution = decision?.acceptance_evidence?.find(item => item.requirement_id === settlement.foreground_effect.criterion_id)
+      assert.equal(execution?.status, scenario === 'warehouse-stale' ? 'missing' : 'satisfied')
+      assert.ok(decision?.acceptance_evidence?.some(item => item.required && item.status === 'missing' && item.requirement_id !== settlement.foreground_effect.criterion_id))
+      assert.notEqual(terminal.outcome, 'VERIFIED_COMPLETE')
+      assert.ok(transcript.includes('Requested foreground command ran successfully (exit 0).'),
+        'the terminal must show the successful foreground effect separately from verification')
+    } else assert.ok(['VERIFIED_COMPLETE', 'UNVERIFIED_PATCH'].includes(terminal.outcome),
       `unexpected terminal outcome ${terminal.outcome}: ${terminal.reason_code}`)
     assert.notEqual(terminal.reason_code, 'permission_denied')
     assert.ok(trace.length >= 6, 'the scripted provider drove writes, execution, the focused test and the read-back')
