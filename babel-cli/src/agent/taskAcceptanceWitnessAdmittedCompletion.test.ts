@@ -727,6 +727,7 @@ test('a task-authored exact verifier link admits only the matching behavioral ev
     'Requirements:',
     `- ${behavior}; verified by: \`${command}\` must pass.`,
     `- Fix src/parser.js so parseSum(5, 7) returns 12; verified by: \`${command}\` must pass.`,
+    `- \`${command}\` must pass.`,
   ].join('\n')
   const contract = resolveLiveSessionAuthority({
     mode: 'chat', task, projectRoot: root,
@@ -771,13 +772,13 @@ test('a task-authored exact verifier link admits only the matching behavioral ev
   const exitCode = policy.results[0]?.exit_code ?? 1
   assert.equal(exitCode, 0, stdout)
   assert.match(stdout, /pass 2/)
-  const witnesses = [...new Map(contract.acceptance.map(requirement => {
+  const witnesses = [...new Map(contract.acceptance.flatMap(requirement => {
     const point = acceptanceCriterionPoint(requirement)
-    assert.ok(point)
+    if (!point) return []
     const witness = pointVerifierWitness(root, command, point, {})
     assert.ok(witness)
     assert.ok(nodePointExecuted(stdout, witness), stdout)
-    return [witness.target, witness] as const
+    return [[witness.target, witness] as const]
   })).values()]
   assert.equal(witnesses.length, 2)
   const tool = { turn_id: runId, tool_call_id: 'point-physical', tool_name: 'test_run',
@@ -838,7 +839,47 @@ test('a task-authored exact verifier link admits only the matching behavioral ev
   const result = evaluateCriterionCompletionV1(request)
   assert.equal(result.verified, true, JSON.stringify(result))
   assert.deepEqual(result.missing_requirements, [])
-  assert.equal(result.satisfied_requirements.length, 3)
+  assert.equal(result.satisfied_requirements.length, 4)
+
+  const [firstCase, secondCase] = retainCurrentPointReceipts([restored!])
+  assert.ok(firstCase && secondCase?.order)
+  const commandCriterion = contract.acceptance.find(item => item.description === `\`${command}\` must pass.`)
+  assert.ok(commandCriterion)
+  for (const conflict of [
+    { ...secondCase, summary: 'Conflicting verifier summary' },
+    { ...secondCase, receiptId: sha256Canonical('different physical verifier attempt') },
+  ]) {
+    service.refreshPrivateEvidence({
+      proof: { compliant: true },
+      receipts: [firstCase, conflict],
+      candidate_sha: candidate,
+      has_mutation: true,
+    })
+    const conflicting = evaluateCriterionCompletionV1(request)
+    assert.equal(conflicting.verified, false)
+    assert.deepEqual(conflicting.missing_requirements, [commandCriterion.id])
+  }
+
+  // Distinct physical runs each observed one case. The latest run does not
+  // inherit the other case from an earlier run of the same verifier.
+  const { additionalPointTargets: _firstProjections, ...firstAttempt } = firstCase
+  const { additionalPointTargets: _secondProjections, ...secondAttempt } = secondCase
+  const laterAttempt = {
+    ...secondAttempt,
+    order: { ...secondCase.order, seq: secondCase.order.seq + 1 },
+    receiptId: sha256Canonical('later physical verifier attempt'),
+  }
+  const currentAttempts = retainCurrentPointReceipts([firstAttempt, laterAttempt])
+  assert.deepEqual(currentAttempts.map(attempt => attempt.target), [secondCase.target])
+  service.refreshPrivateEvidence({
+    proof: { compliant: true }, receipts: currentAttempts, candidate_sha: candidate, has_mutation: true,
+  })
+  const split = evaluateCriterionCompletionV1(request)
+  assert.equal(split.verified, false)
+  assert.ok(split.satisfied_requirements.includes(commandCriterion.id))
+  const earlierCriteria = contract.acceptance.filter(item => item.verification.target === firstCase.target)
+  assert.ok(earlierCriteria.length > 0)
+  assert.deepEqual(new Set(split.missing_requirements), new Set(earlierCriteria.map(item => item.id)))
 })
 
 test('kernel negative: lowercase-only witness cannot certify uppercase literal goal', async t => {
