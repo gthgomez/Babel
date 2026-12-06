@@ -856,11 +856,20 @@ test('uses verifier staleness refreshed by the kernel before resolving the termi
   assert.notEqual(event.reason_code, 'verification_failed')
 })
 
-test('preserves unknown failures and classifies provider output limits as budget exhaustion', (t) => {
+test('keeps provider length stops separate from a proven local token limit', (t) => {
   const unknown = failChatStream(terminalInput(t), 'unclassified interruption')
   assert.ok(unknown.type === 'failed')
   assert.equal(unknown.outcome, undefined)
-  const limited = failChatStream(terminalInput(t), 'finish_reason: length')
+  const truncated = failChatStream(terminalInput(t), 'finish_reason: length')
+  assert.ok(truncated.type === 'failed')
+  assert.equal(truncated.outcome, 'INFRA_FAILURE')
+  assert.equal(truncated.reason_code, 'provider_failure')
+  assert.equal(truncated.reason_detail, 'output_truncated')
+  assert.equal(truncated.runAllowance?.terminatingLimiter, null)
+
+  const local = terminalInput(t)
+  local.snapshot.outcome.terminatingLimiter = 'tokens'
+  const limited = failChatStream(local, 'Token budget exceeded')
   assert.ok(limited.type === 'failed')
   assert.equal(limited.outcome, 'BUDGET_EXHAUSTED')
   assert.equal(limited.reason_code, 'budget_exhausted')

@@ -26,6 +26,7 @@ export function providerFailureDetail(error: string): string | null {
   if (/\bHTTP\s+402\b|quota_fatal|insufficient[_ ]quota/i.test(error)) return 'quota';
   if (/\bHTTP\s+429\b|rate limit/i.test(error)) return 'rate_limit';
   if (/\bHTTP\s+404\b.*model|model.*(?:unavailable|not found)/i.test(error)) return 'model_unavailable';
+  if (/\bfinish_reason:\s*length(?=[\s)]|$)/i.test(error)) return 'output_truncated';
   return null;
 }
 
@@ -58,11 +59,6 @@ export function isInfrastructureErrorText(error: string): boolean {
   );
 }
 
-/** Provider output-token exhaustion is a budget condition, not transport failure. */
-export function isProviderOutputLimitText(error: string): boolean {
-  return /finish_reason:\s*length/i.test(error) || /output (?:token )?limit/i.test(error);
-}
-
 export function isBudgetErrorText(error: string): boolean {
   return /budget.*exceed(?:ed|s)|cost budget|wall (?:time|clock|budget)|token explosion|turn limit exceeded|max turns reached/i.test(error);
 }
@@ -82,8 +78,9 @@ export function isEnvironmentErrorText(error: string): boolean {
  */
 export function classifyFailureText(error: string): TerminalOutcome | undefined {
   if (!error) return undefined;
-  if (providerFailureDetail(error) === 'credential_missing') return 'BLOCKED_EXTERNAL';
-  if (isProviderOutputLimitText(error)) return 'BUDGET_EXHAUSTED';
+  const providerDetail = providerFailureDetail(error);
+  if (providerDetail === 'credential_missing') return 'BLOCKED_EXTERNAL';
+  if (providerDetail === 'output_truncated') return 'INFRA_FAILURE';
   if (isBudgetErrorText(error)) return 'BUDGET_EXHAUSTED';
   if (isPolicyErrorText(error)) return 'BLOCKED_POLICY';
   if (isLocalEnvironmentErrorText(error)) return 'BLOCKED_EXTERNAL';
