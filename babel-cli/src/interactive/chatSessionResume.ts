@@ -106,7 +106,7 @@ export function formatResumedTerminalNotice(
 
 const CRITERION_STATUSES = new Set(['satisfied', 'missing', 'unknown', 'failed', 'not_required']);
 const CRITERION_PROOF_PLANS = new Set([
-  'none', 'run_frozen_verifier', 'propose_focused_check', 'repair_failing_verifier', 'resolve_evidence_integrity',
+  'none', 'run_frozen_verifier', 'propose_focused_check', 'unsupported_witness', 'repair_failing_verifier', 'resolve_evidence_integrity',
 ]);
 
 function safeEvidenceText(value: unknown, maxLength: number): value is string {

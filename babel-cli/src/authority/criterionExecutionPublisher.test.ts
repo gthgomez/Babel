@@ -235,10 +235,11 @@ test('completion recognizes the two structured assertion-witness target families
       target,
     },
   })
-  for (const requirement of [
+  const requirements = [
     semanticRequirement('acceptance:point', 'parseSum(2, 3) returns 5', `${POINT_TARGET_PREFIX}${targetDigest}`),
     semanticRequirement('acceptance:assertion', "formatLabel('red') returns 'RED'", `${ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX}${targetDigest}`),
-  ]) {
+  ]
+  for (const requirement of requirements) {
     const { root, service, request } = await fixtureWithAcceptance(t, [requirement])
     const receipt = await npmTestReceipt(root, ['parser.ts'], 0, requirement.verification.target)
     const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
@@ -250,6 +251,23 @@ test('completion recognizes the two structured assertion-witness target families
     assert.equal(result.verified, true, requirement.id)
     assert.deepEqual(result.satisfied_requirements, [requirement.id])
   }
+  const { root, service, request, receipt } = await fixtureWithAcceptance(t, [
+    ...requirements,
+    npmTestRequirement('acceptance:npm', 'npm test passes'),
+  ])
+  const empty = evaluateCriterionCompletionV1(request)
+  assert.deepEqual(empty.criterion_results?.map(item => item.proof_plan),
+    ['run_frozen_verifier', 'unsupported_witness', 'run_frozen_verifier'])
+  const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+  const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+  service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
+  const aggregate = evaluateCriterionCompletionV1(request)
+  assert.equal(aggregate.status, 'PARTIAL')
+  assert.deepEqual(aggregate.criterion_results?.map(item => [item.status, item.proof_plan]), [
+    ['missing', 'run_frozen_verifier'],
+    ['missing', 'unsupported_witness'],
+    ['satisfied', 'none'],
+  ])
 })
 
 test('a designated semantic command link without a structured witness cannot certify behavior', async t => {

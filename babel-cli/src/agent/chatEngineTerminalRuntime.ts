@@ -157,6 +157,7 @@ function proofPlanLabel(plan: CriterionEvidenceResultV1['proof_plan']): string {
   switch (plan) {
     case 'none': return 'no additional proof step'
     case 'run_frozen_verifier': return 'run the verifier frozen in the task contract'
+    case 'unsupported_witness': return 'this verifier cannot produce the required assertion witness; use a focused diagnostic check or explicitly amend the criterion'
     case 'propose_focused_check': return 'propose a focused check; keep it diagnostic until the contract is explicitly amended'
     case 'repair_failing_verifier': return 'investigate the failing verifier and rerun it after repair'
     case 'resolve_evidence_integrity': return 'resolve the current evidence integrity or freshness issue'
@@ -176,11 +177,17 @@ function frozenEvidenceCommand(
 }
 
 function missingEvidenceHint(
+  plan: CriterionEvidenceResultV1['proof_plan'],
   requirement: TaskContractV1['acceptance'][number] | undefined,
 ): string {
-  const command = frozenEvidenceCommand(requirement)
-  if (command) return `required evidence: run the frozen verifier \`${singleLineEvidence(command, 160)}\``
-  return 'required evidence: no executable witness is bound yet; restate this behavior as a concretely checkable requirement (an exact test command, or a named file/path with the expected content)'
+  if (plan === 'run_frozen_verifier') {
+    const command = frozenEvidenceCommand(requirement)
+    return command ? `; required evidence: run the frozen verifier \`${singleLineEvidence(command, 160)}\`` : ''
+  }
+  if (plan === 'propose_focused_check') {
+    return '; required evidence: no executable witness is bound yet; restate this behavior as a concretely checkable requirement (an exact test command, or a named file/path with the expected content)'
+  }
+  return ''
 }
 
 function appendCriterionEvidenceSummary(
@@ -201,9 +208,7 @@ function appendCriterionEvidenceSummary(
     'Host criterion evidence (per-criterion report; overall completion status is unchanged):',
     ...evidence.map((item) => {
       const requirement = contract?.acceptance.find(candidate => candidate.id === item.requirement_id)
-      const proof = item.status === 'satisfied' || item.status === 'not_required'
-        ? ''
-        : `; ${missingEvidenceHint(requirement)}`
+      const proof = missingEvidenceHint(item.proof_plan, requirement)
       return `- ${singleLineEvidence(item.description, 180)} [${singleLineEvidence(item.requirement_id, 80)}]: ${statusText[item.status]}; next: ${proofPlanLabel(item.proof_plan)}${proof}.`
     }),
   ]

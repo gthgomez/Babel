@@ -532,6 +532,13 @@ test('a structured decision deferral can disclose partial criterion evidence wit
       status: 'satisfied',
       evidence_refs: ['receipt:alpha'],
       proof_plan: 'none',
+    }, {
+      requirement_id: 'behavior',
+      description: 'The export returns its required label.',
+      required: true,
+      status: 'missing',
+      evidence_refs: [],
+      proof_plan: 'unsupported_witness',
     }],
   })
   const event = completeChatStream(input, 'I need your decision before proceeding: keep or revert the export change?', {
@@ -542,6 +549,8 @@ test('a structured decision deferral can disclose partial criterion evidence wit
   assert.equal(event.outcome, 'NEEDS_HUMAN_DECISION')
   assert.match(event.answer, /Host criterion evidence/)
   assert.match(event.answer, /Alpha witness must pass\./)
+  assert.match(event.answer, /this verifier cannot produce the required assertion witness/)
+  assert.doesNotMatch(event.answer, /run the frozen verifier|no executable witness is bound/)
   assert.doesNotMatch(event.answer, /VERIFIED_COMPLETE|task is complete/i)
 })
 

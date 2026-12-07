@@ -12,6 +12,7 @@ import type { AdmittedRecoveryPlanV2 } from './recoveryPlan.js'
 import type { FailureLocalization } from './failureLocalization.js'
 import { isAcceptanceMeaningDerivedRef, type AcceptanceMeaningStatus } from '../taskAcceptanceMeaning.js'
 import type { TaskContractV1 } from '../taskContract.js'
+import { chatCannotSettleProofTarget } from '../chatVerifierProofAdvice.js'
 
 export const WORKING_STATE_NAME = 'working_state'
 export const WORKING_STATE_MARKER = '<!-- BABEL_WORKING_STATE -->'
@@ -440,18 +441,19 @@ function formatAcceptanceEvidenceReview(contract?: TaskContractV1 | null): strin
   ]
   for (const criterion of contract.acceptance.slice(0, 16)) {
     const verification = criterion.verification
-    const hasCommandBinding = !verification.verifier_id.startsWith('meaning:') &&
+    const unsupportedWitness = Boolean(verification.target && chatCannotSettleProofTarget(verification.target))
+    const hasCommandBinding = !unsupportedWitness && !verification.verifier_id.startsWith('meaning:') &&
       typeof verification.executable_id === 'string' && Array.isArray(verification.argv) && verification.argv.length > 0
     lines.push(
       `    - criterion_id: ${JSON.stringify(criterion.id)}`,
       `      source: ${acceptanceSourceStatus(contract, criterion.id)}`,
       `      requirement: ${JSON.stringify(criterion.description)}`,
-      `      verifier_binding: ${hasCommandBinding ? 'exact_executable' : 'none'}`,
+      `      verifier_binding: ${unsupportedWitness ? 'unsupported_witness' : hasCommandBinding ? 'exact_executable' : 'none'}`,
       `      verifier_id: ${JSON.stringify(verification.verifier_id)}`,
       '      criterion_evidence_status: awaiting_host_evaluation',
-      `      proof_plan: ${hasCommandBinding
-        ? 'run_or_review_the_exact_frozen_verifier'
-        : 'propose_a_focused_check_for_this_requirement'}`,
+      `      proof_plan: ${unsupportedWitness
+        ? 'frozen_command_cannot_produce_this_assertion_witness; propose_a_focused_diagnostic_or_explicit_criterion_amendment'
+        : hasCommandBinding ? 'run_or_review_the_exact_frozen_verifier' : 'propose_a_focused_check_for_this_requirement'}`,
       '      proof_plan_authority: advisory_only; do_not_change_the_frozen_contract_or_claim_criterion_completion',
       ...(hasCommandBinding
         ? [`      proof_plan_basis: ${JSON.stringify({ requirement: criterion.description, strategy: criterion.verification_strategy, executable_id: verification.executable_id, argv: verification.argv })}`]
