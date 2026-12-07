@@ -171,8 +171,10 @@ function captureAmendmentPoints(
       const inputs = snapshotPointVerifierInputs(projectRoot, command, protectedPaths)
       if (!inputs) return []
       const witness = pointVerifierWitness(projectRoot, command, point, inputs.fs)
-      if (!witness || !inputRefs.has(pointVerifierCaseRef(inputs.ref, witness.target))) return []
-      return [{ criterion_id: item.id, command, input_ref: inputs.ref, case: witness.case }]
+      if (!witness) return []
+      const inputRef = inputs.inputRef(witness.case)
+      if (!inputRefs.has(pointVerifierCaseRef(inputRef, witness.target))) return []
+      return [{ criterion_id: item.id, command, input_ref: inputRef, case: witness.case }]
     })
     if (matches.length === 1) bindings.push(matches[0]!)
   }
