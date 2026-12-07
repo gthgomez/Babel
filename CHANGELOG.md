@@ -1,8 +1,8 @@
 # Changelog
 
-## [0.3.0] — Unreleased CLI
+## [0.3.0] — 2026-12-07
 
-The installation guide points to published `babel-harness@0.2.2` while this release is in preparation. The CLI retains the three executable aliases and the same supported Node 22 and Node 24 ranges. The prompt catalog stays at version 3.
+The [published npm CLI](https://www.npmjs.com/package/babel-harness/v/0.3.0) is available as `babel-harness@0.3.0`. The CLI retains the three executable aliases and the same supported Node 22 and Node 24 ranges. The prompt catalog stays at version 3.
 
 ### Added
 

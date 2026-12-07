@@ -11,7 +11,7 @@ Follow [Start here](../START_HERE.md) to install the published CLI. The npm pack
 
 ## Published CLI commands
 
-The published 0.2.2 package includes `work`, `provider`, `model` and `settings`. Check the help for the version you installed.
+The published 0.3.0 package includes `work`, `provider`, `model` and `settings`. Check the help for the version you installed.
 
 ```sh
 babel-harness --version
@@ -35,7 +35,7 @@ Run `babel-harness setup` in a terminal. Choose a provider, select or enter an e
 | Command Code | `command-code` | `COMMAND_CODE_API_KEY` | Eligible Command Code plans can cover API usage. The Command Code Go plan's included usage does not cover the Provider API. Go accounts use API credits. [Command Code Studio](https://commandcode.ai/studio) · [Provider API billing](https://commandcode.ai/docs/provider) |
 | OpenCode | `opencode` | `BABEL_OPENCODE_GO_API_KEY` | Use a Console key from the workspace with Go, Go Plus, or Go Teams. Go Teams allocates usage per member and excludes service accounts. Turn off Extra Usage in the workspace to stay within the included allowance. [OpenCode Console](https://opencode.ai/console) · [OpenCode subscription API and limits](https://opencode.ai/docs/console/go/) |
 
-Current source builds support `babel-harness provider key <provider>` for masked key entry. For example, `babel-harness provider key opencode` adds or replaces the default OpenCode key in the private CLI profile and preserves the selected model, connection, and budget. The command also accepts the stored OpenCode subscription route ID `opencode-go`. Paste the key only at the masked prompt. A shell or opted-in project value for the same variable still takes precedence on the next launch. If your saved connection references a custom key variable, use that variable through your existing credential setup.
+Use `babel-harness provider key <provider>` for masked key entry. For example, `babel-harness provider key opencode` adds or replaces the default OpenCode key in the private CLI profile and preserves the selected model, connection, and budget. The command also accepts the stored OpenCode subscription route ID `opencode-go`. Paste the key only at the masked prompt. A shell or opted-in project value for the same variable still takes precedence on the next launch. If your saved connection references a custom key variable, use that variable through your existing credential setup.
 
 In Babel Desktop, open **Providers and Models**, choose the provider, enter the key, pick the private profile under **Credential storage**, and choose **Add a new key** or **Replace the saved key** before selecting **Save provider**. Keep key values out of project files, chat, and shared notes. A saved key confirms local configuration. Provider access and model availability are established when the provider accepts a request.
 
