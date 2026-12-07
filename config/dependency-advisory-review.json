@@ -6,7 +6,7 @@
   "locks": [
     {
       "path": "babel-cli/package-lock.json",
-      "sha256": "7a81a69335cae5c0f1edba52712b000eac01591b39bb7b0673cd43dc498c9c19"
+      "sha256": "ddb383f0d69e4ca7b03833ea0e605ca61410fc612563a176d0227bdc99394e12"
     },
     {
       "path": "babel-desktop/package-lock.json",
