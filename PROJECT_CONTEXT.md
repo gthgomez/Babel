@@ -26,7 +26,7 @@ This repo should be treated as a **runnable public-safe release surface**.
 
 Canonical public success means a new user can:
 
-1. install `babel-harness@0.2.0`, check `node --version`, and run `--version`, `doctor`, and `setup` (see `README.md`)
+1. install the published `babel-harness` version listed in the README, check `node --version`, and run `--version`, `doctor`, and `setup` (see `README.md`)
 2. add one provider key and send a small task from the repository they want to work in
 3. use `plan` or `deep` when the task needs a separate command
 4. from a source checkout, validate the catalog and preview a resolved stack without an API key

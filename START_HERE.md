@@ -2,7 +2,7 @@
 
 This is the same first path as the [README](README.md): install the published npm package, check that the command runs, then point it at a repository. Babel Desktop for Windows is an alternative. Building from source is for people changing Babel.
 
-The command name in this guide is `babel-harness`. The published 0.2.0 installer also adds `babel-agent`. The source-built package installs `babel`, `babel-agent`, and `babel-harness`, all running the same program.
+The CLI installs `babel`, `babel-agent`, and `babel-harness` as aliases of the same executable. This guide uses `babel-harness`.
 
 ## 1. Check Node, then install
 
@@ -10,7 +10,7 @@ Babel needs **Node.js 22.19.0+ on the 22 line, or 24.13.1+ on the 24 line**.
 
 ```sh
 node --version
-npm install --global babel-harness@0.2.0
+npm install --global babel-harness@0.2.2
 babel-harness --version
 babel-harness doctor
 babel-harness setup
@@ -18,25 +18,13 @@ babel-harness setup
 
 Those commands are the same in bash and PowerShell. On PowerShell you can also write them one per line without `&&`.
 
-`--version` should print `0.2.0`. On that release `doctor` exits 1 when Docker is missing because it defaulted to `safe_repo`. Read that as "the sandbox is not ready," not "the install failed." Current source selects `host_native` for Ordinary Chat, so Docker is not required there. `setup` prints where to put a key. It does not prompt.
+`--version` should print `0.2.2`. On that npm release, `doctor` can exit 1 when Docker or its image is missing. Check the individual results. Current source builds report the effective execution profile and treat Docker as optional for `host_native`.
 
-On Node 20 the install finishes with an `EBADENGINE` warning, and every command then prints `[babel-agent] Node ^22.19.0 or ^24.13.1 is required.` and exits 1. See [Troubleshooting](docs/TROUBLESHOOTING.md).
+If Node is outside the supported versions, switch Node before proceeding. [Troubleshooting](docs/TROUBLESHOOTING.md) includes historical install checks.
 
 ## 2. Add one provider key
 
-```sh
-mkdir -p ~/.babel/config
-```
-
-Put one line in `~/.babel/config/.env` (on Windows: `%USERPROFILE%\.babel\config\.env`):
-
-```dotenv
-OPENROUTER_API_KEY=your-key
-```
-
-`setup` on 0.2.0 also accepts `DEEPINFRA_API_KEY`, `DEEPSEEK_API_KEY`, `BABEL_OPENCODE_GO_API_KEY`, or `COMMAND_CODE_API_KEY`. Ollama is the local option and does not need one of those keys. Keep the file out of the repository. On macOS and Linux, run `chmod 600 ~/.babel/config/.env`. The loader rejects a private credential file with broader permissions.
-
-A key in the file means the variable is set. It does not mean the provider accepted it.
+Run `babel-harness setup` in a terminal to choose your provider, model and budget. Setup makes no inference request. Keep provider credentials in your private profile outside the project. Follow [Provider setup](docs/CLI_QUICKSTART.md#connect-a-provider-with-your-own-api-key) for command availability and credential handling.
 
 ## 3. Run it in your repository
 
@@ -88,7 +76,7 @@ npm --prefix ./babel-cli run build
 node ./babel-cli/dist/index.js doctor
 ```
 
-PowerShell uses `.\babel-cli` in those npm prefixes. The source tree can be ahead of `babel-harness@0.2.0`. The source-built package installs all three command names and includes `work`, `provider`, and `settings`, which were not in the 0.2.0 package. To exercise the exact repository build, pack it and install the archive into a clean directory:
+PowerShell uses `.\babel-cli` in those npm prefixes. A source build can include features ahead of npm. To exercise the exact repository build, pack it and install the archive into a clean directory.
 
 ```sh
 npm --prefix ./babel-cli run package:release

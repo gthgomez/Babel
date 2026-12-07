@@ -1,10 +1,31 @@
 # Changelog
 
-Entries below are taken from git tags and GitHub release notes. They do not add changes that those notes do not list. The published npm versions queried on 2026-11-03 were `0.0.0-stage`, `0.1.3`, and `0.2.0`.
+## [0.3.0] — Unreleased CLI
 
-## [Unreleased]
+The installation guide points to published `babel-harness@0.2.2` while this release is in preparation. The CLI retains the three executable aliases and the same supported Node 22 and Node 24 ranges. The prompt catalog stays at version 3.
 
-Changes on `main` after the npm `babel-harness@0.2.0` publish. The source package is version `0.2.1`; `0.2.1` has not been published to npm.
+### Added
+
+- `--effort` controls reasoning on OpenRouter routes with verified capability metadata. Unsupported explicit effort selections fail with guidance. [#607](https://github.com/gthgomez/Babel/pull/607)
+- `provider key <provider>` supports masked add and replacement of the provider’s default key in the private CLI profile. Setup sends no inference request. [#599](https://github.com/gthgomez/Babel/pull/599)
+
+### Fixed
+
+- Babel records settled foreground execution separately from semantic verification and selects an eligible trusted system Python on Linux. [#611](https://github.com/gthgomez/Babel/pull/611) · [#612](https://github.com/gthgomez/Babel/pull/612)
+- A native test run can satisfy a command criterion and distinct exact numeric cases. Explicit local Node test file lists preserve a recognized user-named invocation. [#613](https://github.com/gthgomez/Babel/pull/613) · [#614](https://github.com/gthgomez/Babel/pull/614) · [#618](https://github.com/gthgomez/Babel/pull/618)
+- Review defers ambiguous diff localization to independent evidence. Terminal guidance distinguishes unsupported proof from rerunnable verification and distinguishes provider truncation from a local allowance stop. [#615](https://github.com/gthgomez/Babel/pull/615) · [#616](https://github.com/gthgomez/Babel/pull/616) · [#617](https://github.com/gthgomez/Babel/pull/617)
+
+### Qualification
+
+Scripted testing of the changes exercised an installed Linux CLI, including a real local edit and a test run. Broader tasks can remain unverified even when an independent grader passes.
+
+## [0.2.2] — 2026-11-20
+
+The [published npm CLI](https://www.npmjs.com/package/babel-harness/v/0.2.2) includes the three executable aliases and the guided first-run workflow.
+
+## Development after 0.2.0
+
+These notes record earlier changes made during 0.2.x development.
 
 ### Changed
 - The package installs `babel`, `babel-agent`, and `babel-harness` as one executable; all three names run the same CLI.

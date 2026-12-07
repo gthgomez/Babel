@@ -21,32 +21,19 @@ You need **Node.js 22.19.0 or newer on the 22 line, or Node.js 24.13.1 or newer 
 node --version
 ```
 
-Then install the published package and run the commands that were checked against `babel-harness@0.2.0`:
+Install the current published CLI and check the installed version.
 
 ```sh
-npm install --global babel-harness@0.2.0
+npm install --global babel-harness@0.2.2
 babel-harness --version
 babel-harness --help
 babel-harness doctor
 babel-harness setup
 ```
 
-The command name to use in these docs is `babel-harness`. The published 0.2.0 installer also adds `babel-agent`, which is the same program. The source-built package installs all three names — `babel`, `babel-agent`, and `babel-harness` — with identical behavior; use whichever you prefer.
+The package installs `babel`, `babel-agent`, and `babel-harness` as aliases of the same executable. `setup` guides you through choosing a provider, model, and budget without sending a model request. Keep any provider key in your private Babel profile. [Provider setup](docs/CLI_QUICKSTART.md#connect-a-provider-with-your-own-api-key) covers the credential path and commands available in each build.
 
-On the published `0.2.0` package, `doctor` exits 1 on a machine without Docker because that release defaulted to `safe_repo`. The current source selects `host_native` for Ordinary Chat, so Docker is optional and `doctor` reports the effective boundary. On `0.2.0`, `setup` prints a checklist without asking questions or calling a model. For a current build, see [Connect a provider with your own API key](docs/CLI_QUICKSTART.md#connect-a-provider-with-your-own-api-key).
-
-Create a private env file and set **one** key. `setup` on 0.2.0 lists these names:
-
-```sh
-mkdir -p ~/.babel/config
-```
-
-```dotenv
-# ~/.babel/config/.env
-OPENROUTER_API_KEY=your-key
-```
-
-The same checklist also accepts `DEEPINFRA_API_KEY`, `DEEPSEEK_API_KEY`, `BABEL_OPENCODE_GO_API_KEY`, or `COMMAND_CODE_API_KEY`. Local Ollama does not use a cloud key. On macOS and Linux, make the file owner-only after you write it (`chmod 600 ~/.babel/config/.env`). A saved key is not proof that the provider accepts it.
+The published 0.2.2 `doctor` can report missing Docker prerequisites even when the CLI is installed correctly. Current builds report the effective execution boundary and mark Docker optional for the default `host_native` profile.
 
 From the repository you want to work in, this read-only command works with no key:
 
@@ -55,7 +42,7 @@ cd /path/to/your/repository
 babel-harness context preview @file README.md --json
 ```
 
-This is the smallest model task. Without a key it exits 1 and tells you which key is missing:
+Once a provider is configured, try a read-only model task.
 
 ```sh
 babel-harness "Explain this repository in one sentence. Do not change files."
@@ -75,7 +62,7 @@ Babel is pre-1.0. A green `doctor` line, a saved key, and a finished answer are 
 
 ## How this is different
 
-These are things you can see in this repo and in the published 0.2.0 package. They are not a benchmark against other tools.
+These are properties of Babel’s installed CLI and execution profiles.
 
 - The agent runs locally. You bring the model account. Babel does not ship one.
 - The instructions it loads are files in this repository: `prompt_catalog.yaml` and the numbered folders `00_` through `07_`. You can open them.
@@ -90,7 +77,7 @@ The Windows installer is unsigned, and SmartScreen can warn. Setup steps for the
 
 ## Providers and the sandbox
 
-`babel-harness setup` on 0.2.0 tells you to set one of the five keys above, or to use Ollama. The package also contains ids for OpenAI, Anthropic, Gemini, Groq, OpenCode, and a generic OpenAI-compatible endpoint. In that package those ids are marked untested, and `setup` does not list their keys. The source tree on `main` has moved since 0.2.0, so a later install can differ. Trust `setup` on the version you installed.
+Use `babel-harness setup` to see providers for your installed version. Saved credentials and provider access are separate checks. Local Ollama does not use a cloud provider key.
 
 Docker is required only when you explicitly select the `safe_repo` profile, so that project commands run in a container. There is no Babel image and no Dockerfile in this repo. Windows Desktop Setup pulls a pinned public Node image. The same pull is the non-Windows path, if you already have Docker:
 
@@ -107,7 +94,7 @@ That image is checked for a Linux amd64 OS, a shell, and Git. Desktop also check
 | --- | --- |
 | [Start here](START_HERE.md) | The same npm path, plus Desktop and a source build |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Node version, command names, Docker, keys, warnings |
-| [CLI reference](docs/CLI_QUICKSTART.md) | Commands checked on 0.2.0 |
+| [CLI reference](docs/CLI_QUICKSTART.md) | Published CLI commands and source-build features |
 | [Docs index](docs/README.md) | Getting started, CLI, Desktop, architecture, contributing |
 | [Project status](docs/STATUS.md) | What is in the tree and what is not claimed |
 | [Contributing](CONTRIBUTING.md) | How to work on Babel |

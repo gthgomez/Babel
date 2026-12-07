@@ -6,7 +6,7 @@ Start with the [README](../../README.md) or [START_HERE.md](../../START_HERE.md)
 
 ```sh
 node --version
-npm install --global babel-harness@0.2.0
+npm install --global babel-harness@0.2.2
 babel-harness --version
 babel-harness doctor
 ```

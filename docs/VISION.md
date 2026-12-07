@@ -14,7 +14,7 @@ This repository is Babel's canonical, community-safe public source.
 
 What you can try today:
 
-- install `babel-harness@0.2.0` from npm and run `doctor` and `setup` (see the README)
+- install the published `babel-harness` version listed in the README and run `doctor` and `setup` (see the README)
 - from a fresh clone, build the public CLI and start it with `node ./babel-cli/dist/index.js`
 - use a quoted task, with `plan` and `deep` as separate commands
 - configure a local provider and run model-backed sessions when credentials are present
