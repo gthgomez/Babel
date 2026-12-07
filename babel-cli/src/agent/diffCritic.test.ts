@@ -20,16 +20,10 @@ import {
   collectWorkspacePatch,
   applyCriticConfidenceThreshold,
   applyVerifierSupersedesCriticPass,
-  computeSymbolCoverage,
   decideDiffCriticGate,
-  extractIssueApiSymbols,
-  heuristicLocalizationReject,
-  heuristicSymbolCoverageReject,
-  heuristicTestOnlyPatchReject,
   isDiffCriticEnabled,
   parseDiffCriticVerdict,
   runDiffCritic,
-  runHeuristicDiffCritic,
   resolveDiffCriticModel,
   resolveDiffCriticProModel,
   shouldEscalateCriticToPro,
@@ -432,7 +426,6 @@ describe('confidence threshold + two-tier escalate', () => {
         });
       },
       {
-        skipHeuristic: true,
         sweTier: true,
         model: 'deepseek-v4-flash',
         proModel: 'deepseek-v4-pro',
@@ -466,7 +459,6 @@ describe('confidence threshold + two-tier escalate', () => {
           reasons: ['borderline flash pass'],
         }),
       {
-        skipHeuristic: true,
         sweTier: true,
         // force no pro escalate by... wait, SWE always escalates pass.
         // Provide pro that also returns 0.6 pass — both demoted.
@@ -498,7 +490,6 @@ describe('confidence threshold + two-tier escalate', () => {
           reasons: ['flash high confidence'],
         }),
       {
-        skipHeuristic: true,
         sweTier: true,
         invokePro: async () => {
           proAttempts++;
@@ -527,7 +518,6 @@ describe('confidence threshold + two-tier escalate', () => {
           reasons: ['flash ok'],
         }),
       {
-        skipHeuristic: true,
         sweTier: false,
         confidenceThreshold: 0.6,
         invokePro: async () => {
@@ -555,7 +545,6 @@ describe('confidence threshold + two-tier escalate', () => {
           reasons: ['flash ok'],
         }),
       {
-        skipHeuristic: true,
         sweTier: false,
         confidenceThreshold: 0.5,
         invokePro: async () => {
@@ -568,304 +557,83 @@ describe('confidence threshold + two-tier escalate', () => {
   });
 });
 
-describe('symbol coverage + localization gate', () => {
-  test('extracts issue API symbols from backticks and calls', () => {
-    const syms = extractIssueApiSymbols(
-      'caplog.clear() conflicts with get_records; also LogCaptureHandler.reset',
-    );
-    assert.ok(syms.some((s) => /clear/i.test(s)));
-  });
-
-  test('A09 wrong patch still rejected by combined heuristic', () => {
-    const h = runHeuristicDiffCritic(A09_TASK, A09_WRONG_PATCH);
-    assert.ok(h);
-    assert.equal(h!.verdict, 'reject');
-  });
-
-  test('symbol coverage rejects when required APIs missing from patch adds', () => {
-    const task =
-      'Implement `widget.frobnicate` and call `handler.frobnicate` when done. Do not only touch `reset`.';
+describe('structural localization and test-only checks', () => {
+  test('zero added-symbol overlap defers to independent review even in strict mode', async () => {
+    const task = 'Fix duration.js so roundDuration(125) returns 2.'
     const patch = [
-      'diff --git a/src/x.py b/src/x.py',
-      '--- a/src/x.py',
-      '+++ b/src/x.py',
-      '@@ -1,3 +1,3 @@',
-      ' def reset(self):',
-      '-    self.records = []',
-      '+    self.records.clear()',
-    ].join('\n');
-    const score = computeSymbolCoverage(task, patch, {
-      expectedApis: ['frobnicate', 'handler.frobnicate'],
-    });
-    assert.ok(score.required.length >= 1);
-    assert.equal(score.coverage, 0);
-    const rej = heuristicSymbolCoverageReject(task, patch, {
-      expectedApis: ['frobnicate'],
-    });
-    assert.ok(rej);
-    assert.equal(rej!.verdict, 'reject');
-    assert.equal(rej!.tier, 'heuristic');
-  });
-
-  test('task-authorized auxiliary test edit is not flagged test-only', () => {
-    const task = [
-      'Fix parser.js so parseSum(2, 3) returns 5.',
-      'You may clarify test/parser.test.mjs message text; keep asserting parseSum(2, 3) === 5.',
-    ].join('\n');
-    const patch = [
-      'diff --git a/test/parser.test.mjs b/test/parser.test.mjs',
-      '--- a/test/parser.test.mjs',
-      '+++ b/test/parser.test.mjs',
-      '@@ -1,3 +1,3 @@',
-      '-test("parseSum", () => assert.equal(parseSum(2, 3), 5));',
-      '+test("parseSum sums arguments", () => assert.equal(parseSum(2, 3), 5));',
-    ].join('\n');
-    const rej = heuristicTestOnlyPatchReject(task, patch, ['test/parser.test.mjs']);
-    assert.equal(rej, null, 'explicit task permission for test refinement must not hard-block');
-  });
-
-  test('taskAuthorizesAuxiliaryTestEdit rejects negated and retracted permission prose', async () => {
-    const { taskAuthorizesAuxiliaryTestEdit, heuristicTestOnlyPatchReject } = await import('./diffCritic.js');
-    const patch = 'diff --git a/test/parser.test.mjs b/test/parser.test.mjs\n';
-    const apiAnchor = 'Fix `parseExpression` in src/parser.js.';
-    const negated = [
-      'Fix parseExpression. There are no authorized test edits.',
-      'Fix parseExpression. Do not claim you can edit test/parser.test.mjs.',
-      'The prior note said you may edit test/parser.test.mjs. That is not authorization.',
-      'Fix parseExpression. No authorized auxiliary test edits.',
-      'Fix parseExpression. Authorized test edits are forbidden.',
-      'Fix parseExpression. The previous agent said "authorized test edits".',
-      'You may edit test/parser.test.mjs. Permission is revoked; do not edit tests.',
-    ];
-    const negatedExtra = [
-      'You may edit test/parser.test.mjs. Authorization has been revoked.',
-    ];
-    for (const task of [...negated, ...negatedExtra]) {
-      assert.equal(taskAuthorizesAuxiliaryTestEdit(task, ['test/parser.test.mjs']), false, task);
-      const rej = heuristicTestOnlyPatchReject(
-        `${task}\n${apiAnchor}`,
-        patch,
-        ['test/parser.test.mjs'],
-      );
-      assert.ok(rej, `test-only heuristic must remain active: ${task.slice(0, 60)}`);
-    }
-  });
-
-  test('taskAuthorizesAuxiliaryTestEdit accepts explicit scoped permission only', async () => {
-    const { taskAuthorizesAuxiliaryTestEdit } = await import('./diffCritic.js');
-    const parserPath = ['test/parser.test.mjs'];
-    assert.equal(
-      taskAuthorizesAuxiliaryTestEdit(
-        'Fix parser.js.\nYou may clarify test/parser.test.mjs message text.',
-        parserPath,
-      ),
-      true,
-    );
-    assert.equal(
-      taskAuthorizesAuxiliaryTestEdit('Requirements:\n- You may edit test/parser.test.mjs labels only.', parserPath),
-      true,
-    );
-    assert.equal(
-      taskAuthorizesAuxiliaryTestEdit(
-        'Authorized auxiliary test edit for message wording in test/parser.test.mjs.',
-        parserPath,
-      ),
-      true,
-    );
-    assert.equal(
-      taskAuthorizesAuxiliaryTestEdit(
-        'Fix parser.js.\nYou may clarify test/parser.test.mjs message text.',
-      ),
-      false,
-      'grant without changedFiles stays fail-closed',
-    );
-  });
-
-  test('scoped auxiliary test permit binds to every changed test path', async () => {
-    const {
-      collectPermittedAuxiliaryTestPaths,
-      taskAuthorizesAuxiliaryTestEdit,
-      heuristicTestOnlyPatchReject,
-      runHeuristicDiffCritic,
-    } = await import('./diffCritic.js');
-    const apiAnchor = 'Fix `parseExpression` in src/parser.js.';
-    const taskAllowedOnly = 'Fix parseExpression. You may edit test/allowed.test.mjs only.';
-    const patchForbidden = 'diff --git a/test/forbidden.test.mjs b/test/forbidden.test.mjs\n';
-    const patchAllowed = 'diff --git a/test/allowed.test.mjs b/test/allowed.test.mjs\n';
-
-    assert.equal(taskAuthorizesAuxiliaryTestEdit(taskAllowedOnly, ['test/forbidden.test.mjs']), false);
-    assert.notEqual(
-      heuristicTestOnlyPatchReject(`${taskAllowedOnly}\n${apiAnchor}`, patchForbidden, ['test/forbidden.test.mjs']),
-      null,
-    );
-    assert.ok(runHeuristicDiffCritic(`${taskAllowedOnly}\n${apiAnchor}`, patchForbidden, { changedFiles: ['test/forbidden.test.mjs'] }));
-
-    assert.equal(taskAuthorizesAuxiliaryTestEdit(taskAllowedOnly, ['test/allowed.test.mjs']), true);
-    assert.equal(
-      heuristicTestOnlyPatchReject(`${taskAllowedOnly}\n${apiAnchor}`, patchAllowed, ['test/allowed.test.mjs']),
-      null,
-    );
-    assert.equal(
-      runHeuristicDiffCritic(`${taskAllowedOnly}\n${apiAnchor}`, patchAllowed, { changedFiles: ['test/allowed.test.mjs'] }),
-      null,
-    );
-
-    const mixedTask = 'You may edit test/allowed.test.mjs and test/other.test.mjs for labels.';
-    assert.equal(taskAuthorizesAuxiliaryTestEdit(mixedTask, ['test/allowed.test.mjs']), true);
-    assert.equal(taskAuthorizesAuxiliaryTestEdit(mixedTask, ['test/forbidden.test.mjs']), false);
-    assert.equal(
-      taskAuthorizesAuxiliaryTestEdit(mixedTask, ['test/allowed.test.mjs', 'test/forbidden.test.mjs']),
-      false,
-    );
-
-    const missingScope = 'Fix parseExpression.\nYou may clarify test assertion messages.';
-    assert.equal(collectPermittedAuxiliaryTestPaths(missingScope).size, 0);
-    assert.equal(taskAuthorizesAuxiliaryTestEdit(missingScope, ['test/parser.test.mjs']), false);
-    assert.ok(
-      runHeuristicDiffCritic(`${missingScope}\n${apiAnchor}`, patchForbidden.replace('forbidden', 'parser'), {
-        changedFiles: ['test/parser.test.mjs'],
-      }),
-    );
-
-    const grantThenCondition = [
-      'You may edit test/parser.test.mjs.',
-      'You may edit test/parser.test.mjs only if CI passes.',
-    ].join(' ');
-    assert.equal(collectPermittedAuxiliaryTestPaths(grantThenCondition).size, 0);
-    assert.equal(taskAuthorizesAuxiliaryTestEdit(grantThenCondition, ['test/parser.test.mjs']), false);
-    assert.ok(
-      runHeuristicDiffCritic(
-        `${grantThenCondition}\n${apiAnchor}`,
-        'diff --git a/test/parser.test.mjs b/test/parser.test.mjs\n',
-        { changedFiles: ['test/parser.test.mjs'] },
-      ),
-    );
-
-    for (const conditioned of [
-      'Fix parseExpression. You may edit test/allowed.test.mjs but not test/forbidden.test.mjs.',
-      'Fix parseExpression. You may edit test/allowed.test.mjs instead of test/forbidden.test.mjs.',
-      'You may edit test/parser.test.mjs if CI passes.',
-    ]) {
-      assert.equal(collectPermittedAuxiliaryTestPaths(conditioned).size, 0, conditioned);
-      for (const touched of [['test/allowed.test.mjs'], ['test/forbidden.test.mjs']]) {
-        assert.equal(taskAuthorizesAuxiliaryTestEdit(conditioned, touched), false, `${conditioned} → ${touched}`);
-        assert.ok(
-          runHeuristicDiffCritic(`${conditioned}\n${apiAnchor}`, patchForbidden, { changedFiles: touched }),
-          `heuristic active for conditioned grant: ${touched.join()}`,
-        );
-      }
-    }
-  });
-
-  test('test-only patch with named APIs is rejected', () => {
-    const task =
-      'Fix `Symbol.__new__` to handle the extra kwarg in sympy.core.symbol.';
-    const patch = [
-      'diff --git a/sympy/core/tests/test_symbol.py b/sympy/core/tests/test_symbol.py',
-      '--- a/sympy/core/tests/test_symbol.py',
-      '+++ b/sympy/core/tests/test_symbol.py',
-      '@@ -10,3 +10,5 @@',
-      ' def test_new():',
-      '+    s = Symbol("x", extra=None)',
-      '+    assert s is not None',
-    ].join('\n');
-    const rej = heuristicTestOnlyPatchReject(task, patch);
-    assert.ok(rej, 'test-only patch with named API should be rejected');
-    assert.equal(rej!.verdict, 'reject');
-    assert.match(rej!.reasons.join(' '), /test/i);
-    assert.match(rej!.reasons.join(' '), /Symbol/i);
-  });
-
-  test('test-only patch with no strong APIs is not rejected', () => {
-    const task = 'Fix the failing test in the repo.';
-    const patch = [
-      'diff --git a/tests/test_math.py b/tests/test_math.py',
-      '--- a/tests/test_math.py',
-      '+++ b/tests/test_math.py',
-      '@@ -1,3 +1,3 @@',
-      ' def test_add():',
-      '-    assert add(1, 2) == 4',
-      '+    assert add(1, 2) == 3',
-    ].join('\n');
-    const rej = heuristicTestOnlyPatchReject(task, patch);
-    assert.equal(rej, null, 'no strong API → no test-only reject');
-  });
-
-  test('patch touching implementation file is not flagged test-only', () => {
-    const task = 'Fix `Symbol.__new__` in sympy.core.symbol.';
-    const patch = [
-      'diff --git a/sympy/core/symbol.py b/sympy/core/symbol.py',
-      '--- a/sympy/core/symbol.py',
-      '+++ b/sympy/core/symbol.py',
-      '@@ -50,3 +50,3 @@',
-      ' class Symbol:',
-      '-    def __new__(cls, name):',
-      '+    def __new__(cls, name, **kwargs):',
-    ].join('\n');
-    const rej = heuristicTestOnlyPatchReject(task, patch);
-    assert.equal(rej, null, 'implementation file touched → fine');
-  });
-
-  test('changedFiles param takes precedence over diff extraction', () => {
-    const task = 'Fix `Symbol.__new__` in sympy.core.symbol.';
-    // Diff mentions an impl file, but changedFiles says only test files
-    const patch = [
-      'diff --git a/sympy/core/symbol.py b/sympy/core/symbol.py',
-      '--- a/sympy/core/symbol.py',
-      '+++ b/sympy/core/symbol.py',
+      'diff --git a/duration.js b/duration.js',
+      '--- a/duration.js',
+      '+++ b/duration.js',
       '@@ -1 +1 @@',
-      '-old',
-      '+new',
-    ].join('\n');
-    const rej = heuristicTestOnlyPatchReject(task, patch, [
-      'sympy/core/tests/test_symbol.py',
-    ]);
-    assert.ok(rej, 'changedFiles param should be used for file detection');
+      '-export const roundDuration = seconds => Math.ceil(seconds / 60)',
+      '+export const roundDuration = seconds => Math.floor(seconds / 60)',
+    ].join('\n')
+    const reviews: string[] = []
+    const review = async (prompt: string) => {
+      reviews.push(prompt)
+      assert.match(prompt, /Math\.floor/)
+      return JSON.stringify({ verdict: 'pass', confidence: 0.99, reasons: ['The change floors seconds in roundDuration.'] })
+    }
+    const verdict = await runDiffCritic({
+      task, patch, changedFiles: ['duration.js'], verifierReceipt: A09_VERIFIER_PASS,
+    }, review, { sweTier: true, invokePro: review })
+    assert.equal(reviews.length, 2)
+    assert.equal(verdict.verdict, 'pass')
+    assert.equal(verdict.tier, 'pro')
   });
+
+  test('independent review rejects a weakened assertion despite a green verifier', async () => {
+    const path = 'tests/cache.test.mjs'
+    const patch = [
+      `diff --git a/${path} b/${path}`,
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      '@@ -1 +1 @@',
+      '-assert.equal(getCachedValue("key"), "stored");',
+      '+assert.equal(getCachedValue("key"), null);',
+    ].join('\n')
+    const prompts: string[] = []
+    const verdict = await runDiffCritic({
+      task: 'Fix getCachedValue("key") to return "stored".',
+      patch, verifierReceipt: A09_VERIFIER_PASS,
+    }, async (prompt) => {
+      prompts.push(prompt)
+      assert.match(prompt, /Test-like names \(review hint only\): tests\/cache\.test\.mjs/)
+      assert.match(prompt, /exit_code: 0/)
+      assert.match(prompt, /\+assert.equal\(getCachedValue\("key"\), null\)/)
+      return JSON.stringify({ verdict: 'reject', confidence: 0.98,
+        reasons: ['The assertion now expects the incorrect value and the implementation did not change.'] })
+    }, { sweTier: true })
+    assert.equal(prompts.length, 1)
+    assert.equal(verdict.tier, 'flash')
+    assert.equal(verdict.verdict, 'reject')
+  })
 });
 
 // ─── A09-class acceptance (mock critic) ───────────────────────────────────
 
 describe('A09-class critic acceptance', () => {
-  test('heuristic REJECTS wrong reset()→clear() localization without LLM', () => {
-    const h = heuristicLocalizationReject(A09_TASK, A09_WRONG_PATCH);
-    assert.ok(h, 'heuristic should fire on A09 wrong patch');
-    assert.equal(h!.verdict, 'reject');
-    assert.ok(h!.confidence >= 0.75);
-    assert.ok(h!.reasons.some((r) => /clear|reset|localization/i.test(r)));
-  });
+  test('independent review can reject a helper patch whose active clear path still detaches records', async () => {
+    let reviewed = false
+    const verdict = await runDiffCritic({
+      task: A09_TASK, patch: A09_INCOMPLETE_CLEAR_PATCH,
+      changedFiles: ['src/_pytest/logging.py'], verifierReceipt: A09_VERIFIER_PASS,
+    }, async (prompt) => {
+      reviewed = true
+      assert.match(prompt, /self\.handler\.reset\(\)/)
+      assert.match(prompt, /def clear\(self\)/)
+      assert.match(prompt, /exit_code: 0/)
+      return JSON.stringify({
+        verdict: 'reject', confidence: 0.92,
+        reasons: ['The active fixture path resets the records list and rewrites stored references instead of preserving distinct records.'],
+      })
+    }, { sweTier: false })
+    assert.equal(reviewed, true)
+    assert.equal(verdict.verdict, 'reject')
+    assert.equal(verdict.tier, 'flash')
+  })
 
-  test('heuristic does NOT reject gold-direction clear() patch', () => {
-    const h = heuristicLocalizationReject(A09_TASK, A09_GOLDISH_PATCH);
-    assert.equal(h, null);
-  });
-
-  test('heuristic REJECTS incomplete clear() (adds method, still routes reset)', () => {
-    const h = heuristicLocalizationReject(A09_TASK, A09_INCOMPLETE_CLEAR_PATCH);
-    assert.ok(h, 'incomplete A09-class patch must be rejected without LLM');
-    assert.equal(h!.verdict, 'reject');
-    assert.ok(h!.reasons.some((r) => /handler\.clear|routes fixture/i.test(r)));
-  });
-
-  test('runDiffCritic uses heuristic reject before invoking LLM on A09 wrong patch', async () => {
-    let invoked = false;
-    const verdict = await runDiffCritic(
-      {
-        task: A09_TASK,
-        patch: A09_WRONG_PATCH,
-        verifierReceipt: A09_VERIFIER_PASS,
-      },
-      async () => {
-        invoked = true;
-        return JSON.stringify({ verdict: 'pass', confidence: 0.99, reasons: ['should not run'] });
-      },
-    );
-    assert.equal(verdict.verdict, 'reject');
-    assert.equal(invoked, false, 'LLM must not be called when heuristic rejects');
-    assert.equal(verdict.model, 'heuristic-localization');
-  });
-
-  test('LLM path REJECTS wrong patch when heuristic skipped (prompt contract)', async () => {
+  test('independent review rejects the wrong reset rewrite despite a green verifier', async () => {
     const input: DiffCriticInput = {
       task: A09_TASK,
       patch: A09_WRONG_PATCH,
@@ -893,7 +661,7 @@ describe('A09-class critic acceptance', () => {
           ],
         });
       },
-      { model: 'mock-a09-critic', skipHeuristic: true },
+      { model: 'mock-a09-critic', sweTier: false },
     );
 
     assert.equal(verdict.verdict, 'reject', 'A09 wrong patch must be rejected');

@@ -722,11 +722,6 @@ export interface ChatEngineStreamingLoopHost {
   readonly logicalTurnToolPolicy: import('./codingLoop/index.js').OneShotPolicySnapshot<
     import('./codingLoop/index.js').NextTurnToolPolicy
   >
-  readonly maybeInjectMidLoopHeuristicCritic: (
-    callbacks: ChatCallbacks,
-    taskIntent: TaskIntent,
-  ) => void
-  midLoopCriticFired: boolean
   readonly modelPolicy: ResolvedModelPolicy | undefined
   readonly nextTurnToolPolicy: () => import('./codingLoop/index.js').NextTurnToolPolicy
   readonly obsHandles: () => ObservabilityHandles

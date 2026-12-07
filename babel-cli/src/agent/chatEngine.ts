@@ -400,7 +400,6 @@ import {
   formatBudgetKillAnswer,
   hasAnyWrites as sessionHasAnyWrites,
   isDiffCriticEnabled,
-  maybeInjectMidLoopHeuristicCritic as injectMidLoopHeuristicCritic,
   runAsymmetricDiffCritic as runAsymmetricDiffCriticImpl,
   type AsymmetricCriticState,
   type CriticRunner,
@@ -529,7 +528,6 @@ export class ChatEngine {
   /** Actual limiter that terminated the run, or null while still active. */
   private terminatingLimiter: ChatRunLimiter | null = null;
   private terminalLimiterReason: string | null = null;
-  private midLoopCriticFired = false;
   /** Bound final-request admission recovery to one rebuild per user submission. */
   private preparedAdmissionCompactionAttempts = 0;
   /** Logical request lineage for compaction/fallback rebuild receipts. */
@@ -1405,28 +1403,6 @@ export class ChatEngine {
       undefined,
       ownerGeneration,
     );
-  }
-
-  private maybeInjectMidLoopHeuristicCritic(
-    callbacks: ChatCallbacks,
-    taskIntent: TaskIntent,
-  ): void {
-    const state = {
-      toolCallLog: this.toolCallLog,
-      conversation: this.conversation,
-      projectRoot: requireProjectRoot(this.options),
-      task: this.options.task,
-      midLoopCriticFired: this.midLoopCriticFired,
-      lastCriticReceipt: this.lastCriticReceipt,
-      criticStrikes: this.criticStrikes,
-      restrictToolsNextTurn: this.restrictToolsNextTurn,
-      ...(callbacks.onThought ? { onThought: callbacks.onThought } : {}),
-    };
-    injectMidLoopHeuristicCritic(state, taskIntent);
-    this.midLoopCriticFired = state.midLoopCriticFired;
-    this.lastCriticReceipt = state.lastCriticReceipt;
-    this.criticStrikes = state.criticStrikes;
-    this.restrictToolsNextTurn = state.restrictToolsNextTurn;
   }
 
   private hasAnyWrites(): boolean {
@@ -3194,7 +3170,6 @@ export class ChatEngine {
     this.consecutiveReadOnlyTools = runtime.consecutiveReadOnlyTools;
     this.consecutiveNonMutatingShells = runtime.consecutiveNonMutatingShells;
     this.toolsWithoutWrite = runtime.toolsWithoutWrite;
-    this.midLoopCriticFired = runtime.midLoopCriticFired;
     this.budgetExceeded = runtime.budgetExceeded;
     this.budgetLastChanceDone = runtime.budgetLastChanceDone;
     this.restrictToolsNextTurn = runtime.restrictToolsNextTurn;
@@ -3251,7 +3226,7 @@ export class ChatEngine {
       consecutiveReadOnlyTools: this.consecutiveReadOnlyTools,
       consecutiveNonMutatingShells: this.consecutiveNonMutatingShells,
       toolsWithoutWrite: this.toolsWithoutWrite,
-      midLoopCriticFired: this.midLoopCriticFired,
+      midLoopCriticFired: false, // Retained for the persisted allowance snapshot.
       budgetExceeded: this.budgetExceeded,
       budgetLastChanceDone: this.budgetLastChanceDone,
       restrictToolsNextTurn: this.restrictToolsNextTurn,

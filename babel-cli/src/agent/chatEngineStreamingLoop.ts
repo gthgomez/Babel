@@ -1600,7 +1600,6 @@ export class ChatEngineStreamingLoop {
           this.host.consecutiveNonMutatingShells = 0;
           this.host.toolsWithoutWrite = 0;
           this.host.investigateSoftNudgeDone = false;
-          this.host.midLoopCriticFired = false;
           this.host.applyPostWriteRepairBudget();
         } else {
           // A new host-admitted verifier result is meaningful recovery even
@@ -1610,17 +1609,6 @@ export class ChatEngineStreamingLoop {
             this.host.gateStrikes = 0;
           }
           this.host.turnsWithoutWrite++;
-        }
-
-        // Mid-loop heuristic critic (stream path)
-        if (
-          this.host.currentTurnHasMutation() ||
-          (this.host.hasAnyWrites() && this.host.lastVerifierReceipt)
-        ) {
-          this.host.maybeInjectMidLoopHeuristicCritic(
-            { onThought: () => {} },
-            effectiveIntent,
-          );
         }
 
         const exploreFuses = this.host.applyExploreFuses(

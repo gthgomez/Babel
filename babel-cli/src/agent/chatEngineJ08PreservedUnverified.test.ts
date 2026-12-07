@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { ChatEngine, type ChatEvent } from './chatEngine.js'
@@ -192,6 +192,70 @@ async function collectStream(stream: AsyncGenerator<ChatEvent, unknown, undefine
   const events: ChatEvent[] = []
   for await (const event of stream) events.push(event)
   return events
+}
+
+for (const [kind, path, before, after] of [
+  ['requested implementation', 'tests/support/cache.py', 'return None', 'return self.values.get(key)'],
+  ['changed assertion', 'tests/cache_test.py', 'assert cache.lookup("key") == "stored"', 'assert cache.lookup("key") is None'],
+] as const) {
+  test(`test-like path leaves mid-loop tools available after a ${kind} edit`, async t => {
+    const projectRoot = mkdtempSync(join(tmpdir(), 'babel-path-review-wire-'))
+    const keys = [...MANAGED_ENV, 'BABEL_DIFF_CRITIC'] as const
+    const prior = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+    t.after(() => {
+      for (const key of keys) {
+        if (prior[key] === undefined) delete process.env[key]
+        else process.env[key] = prior[key]
+      }
+      refreshDryRunState()
+      rmSync(projectRoot, { recursive: true, force: true })
+    })
+    Object.assign(process.env, {
+      BABEL_DRY_RUN: '0', BABEL_DRY_RUN_SOURCE: 'session', BABEL_NATIVE_TOOLS: 'enabled',
+      BABEL_TOOL_PROFILE: 'legacy', OPENROUTER_API_KEY: 'fixture-only', BABEL_DIFF_CRITIC: '1',
+    })
+    refreshDryRunState()
+    mkdirSync(dirname(join(projectRoot, path)), { recursive: true })
+    const content = kind === 'requested implementation'
+      ? `class Cache:\n    def get(self, key):\n        ${before}\n`
+      : before + '\n'
+    writeFileSync(join(projectRoot, path), content)
+    writeFileSync(join(projectRoot, 'cache.py'), 'class Cache:\n    def lookup(self, key):\n        return None\n')
+    git(projectRoot, ['init', '-q'])
+    git(projectRoot, ['config', 'user.email', 'fixture@example.invalid'])
+    git(projectRoot, ['config', 'user.name', 'Fixture'])
+    git(projectRoot, ['add', '--all'])
+    git(projectRoot, ['commit', '-qm', 'cache starter'])
+    const task = kind === 'requested implementation'
+      ? `Fix Cache.get() in ${path} to return stored values.`
+      : 'Fix Cache.lookup() in cache.py to return stored values.'
+    const toolSets: string[][] = []
+    let stopAfterNextRequest = () => {}
+    class ScriptedRunner extends OpenRouterApiRunner {
+      constructor() { super(LIVE_OPENROUTER_MODEL_ID, {}, { explicitCredential: 'fixture-only', env: {} }) }
+      protected override async dispatchFetch(_url: string, init: RequestInit): Promise<Response> {
+        const request = JSON.parse(String(init.body)) as { tools?: Array<{ function: { name: string } }> }
+        toolSets.push(request.tools?.map(tool => tool.function.name) ?? [])
+        if (toolSets.length === 1) return makeToolCallSse('read_file', { path }, 'read_cache')
+        if (toolSets.length === 2) {
+          return makeToolCallSse('str_replace', { file_path: path, old_str: before, new_str: after }, 'edit_cache')
+        }
+        stopAfterNextRequest()
+        return makeTextCompletionSse('End of wire probe.')
+      }
+    }
+    const runner = new ScriptedRunner()
+    const engine = new ChatEngine({
+      task, projectRoot, operation: 'CHANGE', model: LIVE_OPENROUTER_MODEL_ID, maxTurns: 5,
+      providerRunner: runner, providerPolicy: OPENROUTER_POLICY, runtimeMode: 'direct',
+    })
+    stopAfterNextRequest = () => engine.cancel()
+    await collectStream(engine.submitMessageStream(task))
+    assert.equal(readFileSync(join(projectRoot, path), 'utf8'), content.replace(before, after))
+    assert.equal(toolSets.length, 3)
+    assert.ok(toolSets[1]?.includes('read_file'))
+    assert.deepEqual(toolSets[2], toolSets[1], 'test-like path must leave the same tool surface after the actual edit')
+  })
 }
 
 function terminalEvent(events: ChatEvent[]) {
