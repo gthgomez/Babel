@@ -130,6 +130,7 @@ export interface CriterionEvidenceResultV1 {
     | "none"
     | "run_frozen_verifier"
     | "propose_focused_check"
+    | "unsupported_witness"
     | "repair_failing_verifier"
     | "resolve_evidence_integrity";
 }
@@ -137,11 +138,13 @@ export interface CriterionEvidenceResultV1 {
 function criterionProofPlan(
   requirement: AcceptanceRequirementV1,
   status: CriterionEvidenceResultV1["status"],
+  cannotProduceProofTarget?: (target: string) => boolean,
 ): CriterionEvidenceResultV1["proof_plan"] {
   if (status === "not_required" || status === "satisfied") return "none";
   if (status === "failed") return "repair_failing_verifier";
   if (status === "unknown") return "resolve_evidence_integrity";
   const verification = requirement.verification;
+  if (verification.target && cannotProduceProofTarget?.(verification.target)) return "unsupported_witness";
   return !verification.verifier_id.startsWith("meaning:") &&
     typeof verification.executable_id === "string" &&
     Array.isArray(verification.argv) && verification.argv.length > 0
@@ -153,6 +156,7 @@ function criterionResults(
   contract: TaskContractV1,
   statuses: ReadonlyMap<string, CriterionEvidenceResultV1["status"]>,
   refs: ReadonlyMap<string, readonly string[]> = new Map(),
+  cannotProduceProofTarget?: (target: string) => boolean,
 ): CriterionEvidenceResultV1[] {
   return contract.acceptance.map((requirement) => {
     const status = requirement.required
@@ -164,7 +168,7 @@ function criterionResults(
       required: requirement.required,
       status,
       evidence_refs: [...(refs.get(requirement.id) ?? [])],
-      proof_plan: criterionProofPlan(requirement, status),
+      proof_plan: criterionProofPlan(requirement, status, cannotProduceProofTarget),
     };
   });
 }
@@ -555,6 +559,8 @@ export function evaluateCompletionGateV1(input: {
   trusted_execution: TrustedExecutionReadPortV1;
   project_root?: string;
   acceptance_bundle?: AcceptanceBundleV1;
+  /** Publisher-specific capability used only to choose advisory proof plans. */
+  cannotProduceProofTarget?: (target: string) => boolean;
 }): CompletionEvaluationV1 {
   if (!isTrustedExecutionReadPort(input.trusted_execution)) {
     return {
@@ -772,7 +778,7 @@ export function evaluateCompletionGateV1(input: {
     }
   }
 
-  const perCriterion = criterionResults(input.contract, criterionStatuses, criterionEvidenceRefs);
+  const perCriterion = criterionResults(input.contract, criterionStatuses, criterionEvidenceRefs, input.cannotProduceProofTarget);
 
   if (hasContradiction)
     return {

@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { validateTaskContractV1ForCompletion, type TaskContractV1 } from '../agent/taskContract.js'
 import { EvidenceGraph, evaluateCompletionGateV1, type CompletionEvaluationV1, type CriterionEvidenceResultV1 } from '../evidence/evidenceGraph.js'
+import { chatCannotSettleProofTarget } from '../agent/chatVerifierProofAdvice.js'
 import type { BoundChatVerifierReceipt } from '../evidence/chatRevisionBinding.js'
 import { publishCriterionEvidenceFromChatExecution } from './criterionExecutionPublisher.js'
 import { createTrustedExecutionSupervisorV1, type TrustedExecutionAuthorityV1 } from './trustedExecutionSupervisor.js'
@@ -174,6 +175,7 @@ export function evaluateCriterionCompletionV1(
       contract: owner.contract, graph: authority.graph, repository: root,
       candidate_sha: candidateSha, run_id: owner.runId,
       trusted_execution: authority.supervisor.read, project_root: root,
+      cannotProduceProofTarget: chatCannotSettleProofTarget,
     })
   } catch {
     return unknown('acceptance_context_unavailable')

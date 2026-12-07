@@ -779,6 +779,26 @@ test('green verifier guidance distinguishes explicit executable checks from infe
   assert.match(spacedReview, /command_hash: "[0-9a-f]{64}"/)
   assert.match(spacedReview, /working_directory: "\."/)
 
+  writeFileSync(join(projectRoot, 'package.json'), JSON.stringify({ scripts: { test: 'node --test fixture.test.mjs' } }))
+  writeFileSync(join(projectRoot, 'math.js'), "export function add() { return 'OLD' }\n")
+  writeFileSync(join(projectRoot, 'fixture.test.mjs'), [
+    "import assert from 'node:assert/strict'",
+    "import test from 'node:test'",
+    "import { add } from './math.js'",
+    "test('red result', () => assert.equal(add(), 'RED'))",
+    '',
+  ].join('\n'))
+  const mixed = resolveLiveSessionAuthority({
+    mode: 'chat', task: "Fix math.js so add() returns 'RED'.\nRequirements:\n- npm test must pass",
+    projectRoot, projectTestCommands: ['npm test'],
+  }).taskContract
+  const mixedReview = formatWorkingStateBlock(verifierResult, mixed)
+  const behavior = mixedReview.split('    - criterion_id:').find(block => block.includes("add() returns 'RED'"))!
+  assert.match(behavior, /verifier_binding: unsupported_witness/)
+  assert.match(behavior, /frozen_command_cannot_produce_this_assertion_witness/)
+  assert.doesNotMatch(behavior, /run_or_review_the_exact_frozen_verifier/)
+  assert.match(mixedReview, /run_or_review_the_exact_frozen_verifier/, 'the command-only criterion is still runnable')
+
   const semanticTask = 'Normalize decimal separators and preserve the original scale.'
   const semantic = resolveLiveSessionAuthority({
     mode: 'chat', task: semanticTask, projectRoot: null, executionScope: { kind: 'conversation' },
