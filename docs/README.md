@@ -23,7 +23,7 @@ Babel is a local **agent harness**. Chat-style tasks are the default. `plan` and
 
 | Doc | Role |
 | --- | --- |
-| [CLI_QUICKSTART.md](./CLI_QUICKSTART.md) | Commands that ran on `babel-harness@0.2.0` |
+| [CLI_QUICKSTART.md](./CLI_QUICKSTART.md) | Published CLI commands and source-build features |
 | [CHAT_MODE.md](./CHAT_MODE.md) | How the default loop is described in source |
 | [CLI_COMMAND_CONTRACT.md](./CLI_COMMAND_CONTRACT.md) | Source-tree command grammar. It includes commands the 0.2.0 package does not install |
 | [BABEL_USER_SHAPED_CLI_GUIDE.md](./BABEL_USER_SHAPED_CLI_GUIDE.md) | Older product-direction note, not the install guide |
