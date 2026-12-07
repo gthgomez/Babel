@@ -22,7 +22,6 @@ import {
   applyVerifierSupersedesCriticPass,
   decideDiffCriticGate,
   extractIssueApiSymbols,
-  heuristicLocalizationReject,
   heuristicTestOnlyPatchReject,
   isDiffCriticEnabled,
   parseDiffCriticVerdict,
@@ -574,12 +573,6 @@ describe('structural localization and test-only checks', () => {
     assert.ok(syms.some((s) => /clear/i.test(s)));
   });
 
-  test('A09 wrong patch still rejected by combined heuristic', () => {
-    const h = runHeuristicDiffCritic(A09_TASK, A09_WRONG_PATCH);
-    assert.ok(h);
-    assert.equal(h!.verdict, 'reject');
-  });
-
   test('zero added-symbol overlap defers to independent review even in strict mode', async () => {
     const task = 'Fix duration.js so roundDuration(125) returns 2.'
     const patch = [
@@ -826,56 +819,28 @@ describe('structural localization and test-only checks', () => {
 // ─── A09-class acceptance (mock critic) ───────────────────────────────────
 
 describe('A09-class critic acceptance', () => {
-  test('heuristic REJECTS wrong reset()→clear() localization without LLM', () => {
-    const h = heuristicLocalizationReject(A09_TASK, A09_WRONG_PATCH);
-    assert.ok(h, 'heuristic should fire on A09 wrong patch');
-    assert.equal(h!.verdict, 'reject');
-    assert.ok(h!.confidence >= 0.75);
-    assert.ok(h!.reasons.some((r) => /clear|reset|localization/i.test(r)));
-  });
-
-  test('heuristic does NOT reject gold-direction clear() patch', () => {
-    const h = heuristicLocalizationReject(A09_TASK, A09_GOLDISH_PATCH);
-    assert.equal(h, null);
-  });
-
-  test('heuristic REJECTS incomplete clear() (adds method, still routes reset)', () => {
-    const h = heuristicLocalizationReject(A09_TASK, A09_INCOMPLETE_CLEAR_PATCH);
-    assert.ok(h, 'incomplete A09-class patch must be rejected without LLM');
-    assert.equal(h!.verdict, 'reject');
-    assert.ok(h!.reasons.some((r) => /handler\.clear|routes fixture/i.test(r)));
-  });
-
-  test('an unseen method body and a truncated patch are inconclusive', () => {
-    const headerOnly = A09_WRONG_PATCH.replace(
-      '     def reset(self) -> None:\n',
-      '@@ -345,2 +345,2 @@ def reset(self) -> None:\n',
-    )
-    assert.equal(heuristicLocalizationReject(A09_TASK, headerOnly), null)
-    assert.equal(runHeuristicDiffCritic(A09_TASK, A09_WRONG_PATCH, { patchComplete: false }), null)
-    const addedHelperOnly = A09_INCOMPLETE_CLEAR_PATCH.split('@@ -441')[0]!
-    assert.equal(heuristicLocalizationReject(A09_TASK, addedHelperOnly), null)
+  test('independent review can reject a helper patch whose active clear path still detaches records', async () => {
+    assert.equal(runHeuristicDiffCritic(A09_TASK, A09_INCOMPLETE_CLEAR_PATCH), null)
+    let reviewed = false
+    const verdict = await runDiffCritic({
+      task: A09_TASK, patch: A09_INCOMPLETE_CLEAR_PATCH,
+      changedFiles: ['src/_pytest/logging.py'], verifierReceipt: A09_VERIFIER_PASS,
+    }, async (prompt) => {
+      reviewed = true
+      assert.match(prompt, /self\.handler\.reset\(\)/)
+      assert.match(prompt, /def clear\(self\)/)
+      assert.match(prompt, /exit_code: 0/)
+      return JSON.stringify({
+        verdict: 'reject', confidence: 0.92,
+        reasons: ['The active fixture path resets the records list and rewrites stored references instead of preserving distinct records.'],
+      })
+    }, { sweTier: false })
+    assert.equal(reviewed, true)
+    assert.equal(verdict.verdict, 'reject')
+    assert.equal(verdict.tier, 'flash')
   })
 
-  test('runDiffCritic uses heuristic reject before invoking LLM on A09 wrong patch', async () => {
-    let invoked = false;
-    const verdict = await runDiffCritic(
-      {
-        task: A09_TASK,
-        patch: A09_WRONG_PATCH,
-        verifierReceipt: A09_VERIFIER_PASS,
-      },
-      async () => {
-        invoked = true;
-        return JSON.stringify({ verdict: 'pass', confidence: 0.99, reasons: ['should not run'] });
-      },
-    );
-    assert.equal(verdict.verdict, 'reject');
-    assert.equal(invoked, false, 'LLM must not be called when heuristic rejects');
-    assert.equal(verdict.model, 'heuristic-localization');
-  });
-
-  test('LLM path REJECTS wrong patch when heuristic skipped (prompt contract)', async () => {
+  test('independent review rejects the wrong reset rewrite despite a green verifier', async () => {
     const input: DiffCriticInput = {
       task: A09_TASK,
       patch: A09_WRONG_PATCH,
@@ -903,7 +868,7 @@ describe('A09-class critic acceptance', () => {
           ],
         });
       },
-      { model: 'mock-a09-critic', skipHeuristic: true },
+      { model: 'mock-a09-critic', sweTier: false },
     );
 
     assert.equal(verdict.verdict, 'reject', 'A09 wrong patch must be rejected');

@@ -648,7 +648,6 @@ export async function runAsymmetricDiffCritic(
       {
         task: state.task,
         patch: collected.text,
-        patchComplete: collected.source === 'git' && !collected.truncated,
         ...(state.lastVerifierReceipt
           ? { verifierReceipt: state.lastVerifierReceipt }
           : {}),
@@ -755,9 +754,7 @@ export function maybeInjectMidLoopHeuristicCritic(
     const collected = collectWorkspacePatch(state.projectRoot, { mutationTargets });
     if (!collected.text.trim()) return;
 
-    const heuristic = runHeuristicDiffCritic(state.task, collected.text, {
-      patchComplete: collected.source === 'git' && !collected.truncated,
-    });
+    const heuristic = runHeuristicDiffCritic(state.task, collected.text);
     if (!heuristic || heuristic.verdict !== 'reject') return;
 
     state.midLoopCriticFired = true;

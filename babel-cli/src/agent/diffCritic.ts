@@ -30,8 +30,6 @@ export interface DiffCriticInput {
   task: string;
   /** Unified diff or mutation summary text. */
   patch: string;
-  /** Whether the input contains a complete collected Git diff. */
-  patchComplete?: boolean;
   verifierReceipt?: {
     command: string;
     exit_code: number;
@@ -328,86 +326,6 @@ export const DIFF_CRITIC_SYSTEM_PROMPT = [
   'Respond with a single JSON object only. No markdown fences.',
 ].join(' ');
 
-/**
- * Collect visible lines inside an unchanged method declaration in a unified
- * hunk. A hunk heading alone can name a preceding method, and a declaration
- * in one hunk cannot establish the scope of changes in another.
- */
-function pythonMethodDiffBodies(patch: string, method: 'clear' | 'reset', requireEnd = false): string[] {
-  const declaration = new RegExp(`^ ( +)def ${method}\\s*\\(`)
-  const bodies: string[] = []
-  for (const hunk of patch.split(/^(?:@@ |diff --git ).*$/m).slice(1)) {
-    const lines = hunk.split('\n')
-    for (const [index, line] of lines.entries()) {
-      const match = declaration.exec(line)
-      if (!match) continue
-      const body: string[] = []
-      const indent = match[1] + ' '
-      let sawEnd = false
-      for (const member of lines.slice(index + 1)) {
-        if (!member) continue
-        if (!/^[ +-]/.test(member)) break
-        if (!member.slice(1).trim()) continue
-        if (!member.slice(1).startsWith(indent)) {
-          sawEnd = member.startsWith(' ')
-          break
-        }
-        body.push(member)
-      }
-      if (sawEnd || !requireEnd) bodies.push(body.join('\n'))
-    }
-  }
-  return bodies
-}
-
-/** Reject a demonstrable clear/reset routing error in the patch. */
-export function heuristicLocalizationReject(
-  task: string,
-  patch: string,
-): DiffCriticVerdict | null {
-  const taskNamesClear = /(?:\.clear\b|\bclear\s*\()/i.test(task)
-  const taskNamesRelatedMethod = /(?:\.(?:reset|get_records)\b|\b(?:reset|get_records)\s*\()/i.test(task)
-  if (!taskNamesClear || !taskNamesRelatedMethod) return null
-
-  const addsClearMethod = /^\+\s*def\s+clear\s*\(/m.test(patch)
-  if (/^\+\s*(?:self\.)?handler\.clear\s*\(/m.test(patch)) return null
-
-  const stillRoutesToReset = pythonMethodDiffBodies(patch, 'clear', true).some((body) =>
-    /^[ +]\s*self\.handler\.reset\s*\(/m.test(body) &&
-    !/^[ +]\s*self\.handler\.clear\s*\(/m.test(body),
-  )
-  if (addsClearMethod && stillRoutesToReset) {
-    return {
-      verdict: 'reject',
-      confidence: 0.9,
-      reasons: [
-        'Patch adds a clear() helper while the visible clear() method still calls self.handler.reset()',
-        'The shown call path does not use handler.clear() to keep get_records coupled',
-      ],
-      model: 'heuristic-localization',
-      tier: 'heuristic',
-    }
-  }
-
-  // Additional edits might repair the named API through a different path.
-  const changedLines = patch.match(/^[+-](?![+-]).*$/gm) ?? []
-  const rewritesReset = changedLines.length === 2 && pythonMethodDiffBodies(patch, 'reset').some((body) =>
-    /^-\s*self\.(\w+)\s*=\s*\[\s*\]\s*\n\+\s*self\.\1\.clear\(\s*\)\s*$/m.test(body),
-  )
-  if (addsClearMethod || !rewritesReset) return null
-
-  return {
-    verdict: 'reject',
-    confidence: 0.92,
-    reasons: [
-      'The task names clear()/get_records, but the shown change replaces list assignment with in-place clear() inside reset()',
-      'That changes the reset() contract without showing a fix to the clear() call path',
-    ],
-    model: 'heuristic-localization',
-    tier: 'heuristic',
-  }
-}
-
 // ─── Named implementation APIs for the test-only check ────────────────────
 
 const STOP_SYMBOLS = new Set([
@@ -622,19 +540,15 @@ export function heuristicTestOnlyPatchReject(
 }
 
 /**
- * Run all cheap structural critics (no LLM). Used mid-loop and pre-complete.
+ * Check the changed-file scope before independent review. Hunk text does not
+ * establish which call path implements the requested behavior.
  */
 export function runHeuristicDiffCritic(
   task: string,
   patch: string,
-  opts?: { changedFiles?: string[]; patchComplete?: boolean },
+  opts?: { changedFiles?: string[] },
 ): DiffCriticVerdict | null {
-  // Missing symbols do not establish wrong localization. Only a positive
-  // structural finding can preempt the independent reviewer.
-  return (
-    (opts?.patchComplete === false ? null : heuristicLocalizationReject(task, patch)) ??
-    heuristicTestOnlyPatchReject(task, patch, opts?.changedFiles)
-  );
+  return heuristicTestOnlyPatchReject(task, patch, opts?.changedFiles)
 }
 
 export function buildDiffCriticPrompt(input: DiffCriticInput): string {
@@ -707,8 +621,9 @@ export function buildDiffCriticPrompt(input: DiffCriticInput): string {
     'REJECT if any of these hold:',
     '  1. Wrong symbol/method edited relative to the bug description',
     '     (e.g. task is about clear() but the hunk shows an incompatible change inside reset())',
-    '     Use unchanged context where it establishes scope. Filenames and missing names',
-    '     in added lines are not localization evidence.',
+    '     Use unchanged context where it establishes scope and check the path the task requires.',
+    '     A different call on another branch does not establish a defect in the target branch.',
+    '     Filenames and missing names in added lines are not localization evidence.',
     '  2. Fix is a drive-by / unrelated to the stated failure mode',
     '  3. Incomplete: addresses a symptom but not the described contract',
     '  4. Deletes or weakens tests without fixing production code',
@@ -962,7 +877,6 @@ export async function runDiffCritic(
   // A grounded structural rejection can preempt the independent reviewer.
   if (!opts?.skipHeuristic) {
     const heuristic = runHeuristicDiffCritic(input.task, input.patch, {
-      ...(input.patchComplete !== undefined ? { patchComplete: input.patchComplete } : {}),
       ...(input.changedFiles && input.changedFiles.length > 0
         ? { changedFiles: input.changedFiles }
         : {}),

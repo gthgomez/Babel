@@ -120,6 +120,93 @@ test('a named-function body edit does not strike or restrict tools mid-loop', (t
   assert.deepEqual(state.conversation, [])
 })
 
+describe('mixed-branch localization', () => {
+  const task = 'Fix logging.py so caplog.clear() keeps caplog.get_records() linked and hard clear still calls reset().'
+  const starter = [
+    'class Handler:',
+    '    def reset(self):',
+    '        self.records = []',
+    '',
+    '',
+    'class Capture:',
+    '    def clear(self, hard=False):',
+    '        if hard is True:',
+    '            self.handler.reset()',
+    '            return None',
+    '        return self.handler.reset()',
+    '',
+    '    def get_records(self):',
+    '        return self.handler.records',
+    '',
+  ].join('\n')
+
+  for (const [form, softClear] of [
+    ['return', 'return self.handler.clear()'],
+    ['alias', 'clear_records = self.handler.clear\n        return clear_records()'],
+  ] as const) {
+    test(`${form} routing defers to review at both critic callers`, async (t) => {
+      const root = mkdtempSync(join(tmpdir(), 'babel-mixed-clear-'))
+      const flags = ['BABEL_DIFF_CRITIC', 'BABEL_DIFF_CRITIC_SWE_TIER']
+      const previous = flags.map(flag => process.env[flag])
+      t.after(() => {
+        flags.forEach((flag, index) => restoreEnv(flag, previous[index]))
+        rmSync(root, { recursive: true, force: true })
+      })
+      process.env['BABEL_DIFF_CRITIC'] = '1'
+      initMinimalGitProject(root)
+      const path = 'logging.py'
+      writeFileSync(join(root, path), starter)
+      execFileSync('git', ['add', path], { cwd: root })
+      execFileSync('git', ['commit', '-qm', 'mixed clear starter'], { cwd: root })
+      writeFileSync(join(root, path), starter.replace(
+        '        self.records = []\n',
+        '        self.records = []\n\n    def clear(self):\n        self.records.clear()\n',
+      ).replace('if hard is True:', 'if hard:').replace('return self.handler.reset()', softClear))
+
+      const initialState = () => baseState({
+        projectRoot: root,
+        task,
+        toolCallLog: [{ tool: 'write_file', target: path, effect_status: 'confirmed_change', mutation_paths: [path] }],
+      })
+
+      await t.test('keeps strikes and tool restrictions clear mid-loop', () => {
+        const state = { ...initialState(), midLoopCriticFired: false, restrictToolsNextTurn: false }
+        maybeInjectMidLoopHeuristicCritic(state, 'execute')
+        assert.deepEqual({
+          fired: state.midLoopCriticFired,
+          strikes: state.criticStrikes,
+          restricted: state.restrictToolsNextTurn,
+          receipt: state.lastCriticReceipt?.verdict ?? null,
+        }, { fired: false, strikes: 0, restricted: false, receipt: null })
+      })
+
+      for (const strict of [false, true]) {
+        await t.test(`reaches the ${strict ? 'strict' : 'default'} terminal reviewer`, async () => {
+          process.env['BABEL_DIFF_CRITIC_SWE_TIER'] = strict ? '1' : '0'
+          const prompts: string[] = []
+          const runner = { executeRaw: async (prompt: string) => {
+            prompts.push(prompt)
+            return JSON.stringify({ verdict: 'pass', confidence: 0.99, reasons: ['Soft clear keeps the list and the hard branch resets it.'] })
+          } } as unknown as CriticRunner
+          const state = {
+            ...initialState(),
+            primaryModel: 'fixture/model',
+            pinSelectedModel: true,
+            lastVerifierReceipt: { command: 'fixture', exit_code: 0, summary: 'soft and hard branches passed' },
+            resolveDeliberationRunner: () => runner,
+          }
+          assert.equal(await runAsymmetricDiffCritic(state, 'Both clear modes work.', 'execute', { terminal: true }), 'allow')
+          assert.equal(prompts.length, strict ? 2 : 1)
+          assert.ok(prompts.every(prompt => prompt.includes('Changed files: logging.py') &&
+            prompt.includes('self.handler.reset()') && prompt.includes('self.handler.clear')))
+          assert.equal(state.criticStrikes, 0)
+          assert.equal(state.lastCriticReceipt?.tier, strict ? 'pro' : 'flash')
+        })
+      }
+    })
+  }
+})
+
 test('critic forwards provider lifecycle callbacks to its isolated runner', async () => {
   let observed = false;
   const runner = {
