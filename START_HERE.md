@@ -10,7 +10,7 @@ Babel needs **Node.js 22.19.0+ on the 22 line, or 24.13.1+ on the 24 line**.
 
 ```sh
 node --version
-npm install --global babel-harness@0.2.2
+npm install --global babel-harness@0.3.0
 babel-harness --version
 babel-harness doctor
 babel-harness setup
@@ -18,7 +18,7 @@ babel-harness setup
 
 Those commands are the same in bash and PowerShell. On PowerShell you can also write them one per line without `&&`.
 
-`--version` should print `0.2.2`. On that npm release, `doctor` can exit 1 when Docker or its image is missing. Check the individual results. Current source builds report the effective execution profile and treat Docker as optional for `host_native`.
+`--version` should print `0.3.0`. `doctor` reports the effective execution profile and treats Docker as optional for `host_native`.
 
 If Node is outside the supported versions, switch Node before proceeding. [Troubleshooting](docs/TROUBLESHOOTING.md) includes historical install checks.
 

@@ -217,7 +217,7 @@ node --env-file=.\babel-cli\.env .\babel-cli\dist\index.js run --project example
 
 ## First run, connections, and defaults
 
-The published 0.2.2 CLI includes `provider`, `model`, `settings`, and `work`. This section describes the source tree, including additions such as masked `provider key` entry. See the repository [README](../README.md) for the published quickstart.
+The published 0.3.0 CLI includes `provider`, `model`, `settings`, and `work`, with masked `provider key` entry. See the repository [README](../README.md) for the published quickstart.
 
 A fresh profile has **no cloud provider or model selected**. Launching the interactive
 CLI offers setup before indexing or runtime warmup. Setup explains Babel, records

@@ -24,7 +24,7 @@ node --version
 Install the current published CLI and check the installed version.
 
 ```sh
-npm install --global babel-harness@0.2.2
+npm install --global babel-harness@0.3.0
 babel-harness --version
 babel-harness --help
 babel-harness doctor
@@ -33,7 +33,7 @@ babel-harness setup
 
 The package installs `babel`, `babel-agent`, and `babel-harness` as aliases of the same executable. `setup` guides you through choosing a provider, model, and budget without sending a model request. Keep any provider key in your private Babel profile. [Provider setup](docs/CLI_QUICKSTART.md#connect-a-provider-with-your-own-api-key) covers the credential path and commands available in each build.
 
-The published 0.2.2 `doctor` can report missing Docker prerequisites even when the CLI is installed correctly. Current builds report the effective execution boundary and mark Docker optional for the default `host_native` profile.
+`doctor` reports the effective execution boundary and marks Docker optional for the default `host_native` profile.
 
 From the repository you want to work in, this read-only command works with no key:
 
