@@ -10,7 +10,7 @@ import {
 import type { AcceptanceRequirementV1, AcceptanceRequirementType, VerificationSpecV1 } from './taskContract.js'
 import { isQuantifiedArithmeticBehavior, labeledBehavioralGoalText, type AcceptanceMeaningSource, type TaskAcceptanceMeaning } from './taskAcceptanceMeaning.js'
 import { taskBehaviorPoint, taskBehaviorPointForVerification } from './taskBehaviorPoint.js'
-import { pointVerifierWitness } from './pointVerifierWitness.js'
+import { isExplicitMultiFilePointEntry, pointVerifierWitness } from './pointVerifierWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
 import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
@@ -683,6 +683,7 @@ export function assertionWitnessTarget(input: {
 function relevantTrustedCommands(input: {
   criterion: AcceptanceRequirementV1
   trusted: readonly string[]
+  preferredNodeVerifiers: readonly string[]
   projectRoot: string
   fs: VerifierCommandInputOverrides
   meaningVersion: TaskAcceptanceMeaning['interpretation_version']
@@ -691,11 +692,21 @@ function relevantTrustedCommands(input: {
   if (!input.criterion.verification.verifier_id.startsWith('meaning:')) return []
   const point = input.meaningVersion >= 6 ? acceptanceCriterionPoint(input.criterion) : undefined
   const designated = point ? explicitCriterionVerifierLink(input.criterion)?.command : undefined
-  if (point) return input.trusted.flatMap(command => {
-    if (designated && !commandsMatchForExecutableBinding(designated, command)) return []
-    const witness = pointVerifierWitness(input.projectRoot, command, point, input.fs)
-    return witness ? [{ command, target: witness.target }] : []
-  })
+  if (point) {
+    const matches = input.trusted.flatMap(command => {
+      if (designated && !commandsMatchForExecutableBinding(designated, command)) return []
+      const witness = pointVerifierWitness(input.projectRoot, command, point, input.fs)
+      return witness ? [{ command, target: witness.target, multiFile: isExplicitMultiFilePointEntry(witness.entry) }] : []
+    })
+    // A discovered multi-file script cannot stand in for an exact direct
+    // invocation. Keep the point unbound if the named runner cannot prove it.
+    if (!designated && input.preferredNodeVerifiers.length &&
+        (matches.some(match => match.multiFile) || input.preferredNodeVerifiers.some(isExplicitMultiFilePointEntry))) {
+      return matches.filter(({ command }) => input.preferredNodeVerifiers.every(preferred =>
+        commandsMatchForExecutableBinding(preferred, command)))
+    }
+    return matches
+  }
   const spec = relevanceSpec(input.criterion.description)
   // A lexical call match does not establish which implementation was tested.
   if (!spec || (input.meaningVersion >= 6 && isNumericCallRelevance(spec))) return []
@@ -831,6 +842,8 @@ export function relevanceBoundVerifierInputFiles(
 export function bindExecutableVerifiersToTaskAcceptance(input: {
   meaning: TaskAcceptanceMeaning
   trustedVerifierCommands: readonly string[]
+  /** Exact direct Node invocations already recognized in fresh user-authored task text. */
+  preferredNodeVerifiers?: readonly string[]
   defaultWorkingDirectory?: string
   /** Existing test input paths frozen at session admission; new tests cannot self-certify. */
   existingVerifierInputFiles?: readonly string[]
@@ -1036,7 +1049,8 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
         /\b(?:for example|e\.g\.|such as)(?=[\s,:])/i.test(criterion.description)
       )) return criterion
       const matches = relevantTrustedCommands({
-        criterion, trusted, projectRoot, fs, meaningVersion: input.meaning.interpretation_version,
+        criterion, trusted, projectRoot, fs, preferredNodeVerifiers: input.preferredNodeVerifiers ?? [],
+        meaningVersion: input.meaning.interpretation_version,
       })
       if (matches.length !== 1) return criterion
       const { command, target } = matches[0]!

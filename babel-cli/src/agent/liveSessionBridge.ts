@@ -18,14 +18,18 @@ import {
 import { randomUUID } from 'node:crypto';
 import {normalizeChatExecutionScope} from './chatExecutionScope.js';
 import {inferFreshTaskAcceptance} from './taskAcceptanceMeaning.js';
+import { explicitNodeTestFileArgs, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
+import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
 import { hasRequestedLocalExecution, requestedLocalExecutionAcceptance, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
 import {
   bindExecutableVerifiersToTaskAcceptance,
+  commandsMatchForExecutableBinding,
+  explicitCriterionVerifierCommands,
   mergeTrustedVerifierCommands,
   relevanceBoundVerifierCommands,
   relevanceBoundVerifierInputFiles,
 } from './taskAcceptanceExecutableBinding.js';
-import { snapshotPointVerifierInputs } from './pointVerifierWitness.js';
+import { isExplicitMultiFilePointEntry, snapshotPointVerifierInputs } from './pointVerifierWitness.js';
 import { designatedWitnessProtectedInputs, existingNodeVerifierInputFiles } from './taskAcceptanceProtectedInputs.js';
 import {
   computePublicApiSurface,
@@ -346,8 +350,23 @@ export function resolveLiveSessionAuthority(input: {
   });
 
   const inferredMeaning = inferFreshTaskAcceptance(input.task)
+  const declaredVerifiers = explicitCriterionVerifierCommands(inferredMeaning)
+  const resolvedTaskVerifiers = resolveHonestyRequiredVerifiers({ task: input.task });
+  const foregroundVerifiers = foregroundTaskClauses(inferredMeaning.activeProse).flatMap(clause => {
+    const argv = parseForegroundCommandClause(clause);
+    return argv ? [formatArgvAsCommand(argv)] : [];
+  });
+  const preferredNodeVerifiers = [...declaredVerifiers, ...resolvedTaskVerifiers, ...foregroundVerifiers]
+    .filter(command => explicitNodeTestFileArgs(command) !== null);
+  // Direct multi-file criteria can use the exact invocation the runtime's
+  // existing task verifier resolver already recognizes. Mere foreground
+  // requests only constrain fallback; they do not add a verifier.
+  const resolvedDirectPointVerifiers = input.projectRoot && !input.verifierRequirements?.length
+    ? declaredVerifiers.filter(command => isExplicitMultiFilePointEntry(command) &&
+        resolvedTaskVerifiers.some(resolved => commandsMatchForExecutableBinding(command, resolved)))
+    : [];
   const trustedVerifierCommands = mergeTrustedVerifierCommands({
-    requiredVerifierCommands: input.verifierRequirements ?? [],
+    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...resolvedDirectPointVerifiers],
     projectTestCommands: input.projectTestCommands ?? [],
   }).filter(command => !taskProhibitsRequestedCommand(inferredMeaning.activeProse, command, input.projectRoot))
   const existingVerifierInputFiles = input.projectRoot
@@ -364,6 +383,7 @@ export function resolveLiveSessionAuthority(input: {
   const meaning = bindExecutableVerifiersToTaskAcceptance({
     meaning: inferredMeaning,
     trustedVerifierCommands,
+    preferredNodeVerifiers,
     existingVerifierInputFiles,
     publicApiFrozen: publicApiRecords.length > 0,
     ...(input.projectRoot ? { defaultWorkingDirectory: '.', projectRoot: input.projectRoot } : {}),

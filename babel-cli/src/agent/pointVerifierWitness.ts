@@ -62,6 +62,11 @@ function nodeTestPaths(entry: string): string[] | undefined {
   return paths
 }
 
+/** Whether the entry names a bounded explicit Node file list supported for point proof. */
+export function isExplicitMultiFilePointEntry(entry: string): boolean {
+  return (nodeTestPaths(entry)?.length ?? 0) > 1
+}
+
 /** Bind a frozen test case to one exact behavioral point. */
 export function pointTargetForCase(
   test: PointVerifierCase, path: string, point: JournalPoint,

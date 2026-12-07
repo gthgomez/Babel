@@ -253,6 +253,64 @@ test('explicit Node file lists bind a unique point over the whole frozen invocat
   assert.equal(bind(entry), undefined)
 })
 
+test('a task-named Node invocation takes precedence over a discovered multi-file npm point witness', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-point-verifier-preference-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const direct = 'node --test discount.test.mjs extra.test.mjs'
+  const single = 'node --test discount.test.mjs'
+  const missing = 'node --test discount.test.mjs absent.test.mjs'
+  const point = 'discount(100) should return 10.'
+  const manifest = (test: string) => writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test } }))
+  manifest(direct)
+  writeFileSync(join(root, 'discount.js'), 'export const discount = n => n / 10\n')
+  writeFileSync(join(root, 'discount.test.mjs'), [
+    'import test from "node:test"', 'import assert from "node:assert/strict"',
+    'import { discount } from "./discount.js"', 'test("discount at 100", () => assert.equal(discount(100), 10))',
+  ].join('\n'))
+  writeFileSync(join(root, 'extra.test.mjs'), [
+    'import test from "node:test"', 'import assert from "node:assert/strict"',
+    'test("independent check", () => assert.equal(2 + 2, 4))',
+  ].join('\n'))
+  const admission = (command: string, trusted: string[] = []) => {
+    const success = `\`${command}\` must pass.`
+    const contract = resolveLiveSessionAuthority({
+      mode: 'chat', projectRoot: root, projectTestCommands: ['npm test'], verifierRequirements: trusted,
+      task: `Fix the discount calculation.\nRequirements:\n- ${point}\n- ${success}`,
+    }).taskContract
+    return {
+      contract,
+      behavior: contract.acceptance.find(item => item.description === point)?.verification,
+      result: contract.acceptance.find(item => item.description === success)?.verification,
+    }
+  }
+  const requested = admission(direct)
+  assert.deepEqual(requested.contract.verifier_requirements, [direct])
+  assert.equal(canonicalCommandFromFrozenVerification(requested.behavior!), direct)
+  assert.equal(canonicalCommandFromFrozenVerification(requested.result!), direct)
+  assert.ok(requested.behavior?.target?.startsWith(POINT_TARGET_PREFIX))
+  assert.equal(requested.result?.target, undefined)
+  assert.ok(requested.contract.protected_paths.includes('discount.test.mjs'))
+  assert.ok(requested.contract.protected_paths.includes('extra.test.mjs'))
+  // A discovered single-file script still cannot replace the exact file list.
+  manifest(single)
+  assert.equal(canonicalCommandFromFrozenVerification(admission(direct).behavior!), direct)
+  manifest(direct)
+  assert.equal(canonicalCommandFromFrozenVerification(admission('npm test').behavior!), 'npm test')
+  for (const command of [single, missing, 'node --test', 'node --test --test-only discount.test.mjs extra.test.mjs']) {
+    const unsupported = admission(command)
+    assert.ok(unsupported.behavior?.verifier_id.startsWith('meaning:'), command)
+    assert.equal(unsupported.behavior?.target, undefined, command)
+    assert.ok(!unsupported.contract.verifier_requirements.includes('npm test'), command)
+  }
+  const fresh = resolveLiveSessionAuthority({
+    mode: 'chat', projectRoot: root, projectTestCommands: ['npm test'],
+    task: 'Fix the discount calculation.\nRequirements:\n- discount(100) should return 10.\n- npm test must pass.',
+  }).taskContract
+  assert.equal(fresh.acceptance[0]?.verification.executable_id, 'npm')
+  const priorDirectSingle = admission(single, [single])
+  assert.equal(canonicalCommandFromFrozenVerification(priorDirectSingle.behavior!), single)
+})
+
 test('task command restrictions are exact and do not turn quoted evidence into a denial', () => {
   const active = ['Repair the parser. Do not run `npm test`.']
   assert.equal(taskProhibitsCommand(active, 'npm run test'), true)
