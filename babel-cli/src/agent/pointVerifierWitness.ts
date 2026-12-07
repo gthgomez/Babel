@@ -1,5 +1,5 @@
 import { parse, type AnyNode, type CallExpression, type ImportDeclaration } from 'acorn'
-import { existsSync, lstatSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { join, posix, relative } from 'node:path'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { discoverVerifierInputClosure } from '../evidence/revisionBoundReceipt.js'
@@ -51,10 +51,20 @@ function journalPoint(point: JournalPoint): JournalPoint {
   return { ...point, args: point.args.map(retainSign), expected: retainSign(point.expected) }
 }
 
-function nodeTestPath(entry: string): string | undefined {
+function nodeTestPaths(entry: string): string[] | undefined {
   const parsed = parseStructuredVerifierCommand(entry)
-  if (parsed?.executable === 'node' && parsed.args.length === 2 && parsed.args[0] === '--test')
-    return parsed.args[1]!.replace(/^\.\//, '')
+  if (parsed?.executable !== 'node' || parsed.args[0] !== '--test') return
+  const paths = parsed.args.slice(1).map(path => path.replace(/^\.\//, ''))
+  if (!paths.length || paths.length > 16 || paths.some(path => !/^[\w ./-]+\.[cm]?js$/.test(path))) return
+  if (paths.length > 1 && (new Set(paths).size !== paths.length || paths.some(path =>
+    path.startsWith('-') || path.split('/').some(part => !part || part === '.' || part === '..'),
+  ))) return
+  return paths
+}
+
+/** Whether the entry names a bounded explicit Node file list supported for point proof. */
+export function isExplicitMultiFilePointEntry(entry: string): boolean {
+  return (nodeTestPaths(entry)?.length ?? 0) > 1
 }
 
 /** Bind a frozen test case to one exact behavioral point. */
@@ -76,7 +86,11 @@ export function pointVerifierCaseRef(inputRef: string, target: string): string {
 /** Freeze protected Node test inputs and let admission prove a case against those same bytes. */
 export function snapshotPointVerifierInputs(
   root: string, command: string, protectedPaths: ReadonlySet<string>,
-): { ref: string; caseRefs: string[]; fs: VerifierCommandInputOverrides } | undefined {
+): {
+  inputRef: (testCase: PointVerifierCase) => string
+  caseRefs: string[]
+  fs: VerifierCommandInputOverrides
+} | undefined {
   const contents = new Map<string, string | null>()
   const fs: VerifierCommandInputOverrides = { readFile: absolute => {
     if (!contents.has(absolute)) {
@@ -92,45 +106,32 @@ export function snapshotPointVerifierInputs(
     }
     return contents.get(absolute) ?? null
   } }
-  const entry = strictTestCommand(root, command, fs)
-  if (!entry) return
-  const testPath = nodeTestPath(entry)
-  if (!testPath) return
-  if (!verifierCommandInputFiles(root, entry).includes(testPath)) return
-  const paths = (command !== entry || protectedPaths.has('package.json')) ? [testPath, 'package.json'] : [testPath]
-  const inputs: Record<string, string> = {}
-  for (const path of paths) {
-    const content = readVerifierCommandInput(root, path, fs)
-    if (content === null || content.length > 256_000) return
-    inputs[path] = sha256Canonical(content)
+  const suite = readPointSuite(root, command, fs, true)
+  if (!suite) return
+  const inputs = Object.fromEntries(suite.files.map(file => [file.path, sha256Canonical(file.content)]))
+  if (command !== suite.entry || protectedPaths.has('package.json')) {
+    const manifest = readVerifierCommandInput(root, 'package.json', fs)
+    if (manifest === null || manifest.length > 256_000) return
+    inputs['package.json'] = sha256Canonical(manifest)
   }
-  const inputDigest = pointVerifierCaseInputDigest({ entry, testPath, checkDigest: inputs[testPath]! })
-  const ref = `${pointVerifierInputRefPrefix(command)}${inputDigest}:${sha256Canonical(inputs)}`
-  try {
-    const ast = parse(readVerifierCommandInput(root, testPath, fs)!, { ecmaVersion: 'latest', sourceType: 'module' })
-    if (ast.body.length > 128) return
-    const imports = new Map<string, { modulePath: string; symbol: string }>()
-    for (const node of ast.body) {
-      if (node.type !== 'ImportDeclaration' || typeof node.source.value !== 'string' || !node.source.value.startsWith('.')) continue
-      const modulePath = posix.normalize(posix.join(posix.dirname(testPath), node.source.value))
-      for (const item of node.specifiers) {
-        if (item.type === 'ImportSpecifier' && item.imported.type === 'Identifier')
-          imports.set(item.local.name, { modulePath, symbol: item.imported.name })
-      }
-    }
-    const caseRefs = ast.body.flatMap(node => {
-      if (node.type !== 'ExpressionStatement' || node.expression.type !== 'CallExpression') return []
-      const [call, result] = simpleAssertion(node.expression)?.arguments ?? []
-      if (call?.type !== 'CallExpression' || call.callee.type !== 'Identifier') return []
-      const imported = imports.get(call.callee.name)
+  const inputsDigest = sha256Canonical(inputs)
+  const inputRef = (testCase: PointVerifierCase) =>
+    `${pointVerifierInputRefPrefix(command)}${pointVerifierCaseInputDigest(testCase)}:${inputsDigest}`
+  const caseRefs = new Set<string>()
+  for (const file of suite.files) {
+    for (const { assertion } of file.cases) {
+      const [call, result] = assertion.arguments
+      if (call?.type !== 'CallExpression' || call.callee.type !== 'Identifier') continue
+      const { name } = call.callee
+      const imported = file.localImports.find(item => item.binding === name)
       const expected = numericLiteral(result)
       const args = call.arguments.map(numericLiteral)
-      if (!imported || expected === undefined || !args.every((arg): arg is number => arg !== undefined)) return []
-      const witness = pointVerifierWitness(root, command, { ...imported, args, expected }, fs)
-      return witness ? [pointVerifierCaseRef(ref, witness.target)] : []
-    })
-    return { ref, caseRefs: [...new Set(caseRefs)], fs }
-  } catch { return }
+      if (!imported || expected === undefined || !args.every((arg): arg is number => arg !== undefined)) continue
+      const witness = witnessForSuite(root, command, suite, { modulePath: imported.path, symbol: imported.symbol, args, expected }, fs)
+      if (witness) caseRefs.add(pointVerifierCaseRef(inputRef(witness.case), witness.target))
+    }
+  }
+  return { inputRef, caseRefs: [...caseRefs], fs }
 }
 
 /** Retained objectives keep their original point identity until resubmitted. */
@@ -161,7 +162,7 @@ function matchesDeclaredEntry(projectRoot: string, target: string, fs: VerifierC
 
 function uniquelyNamedTarget(
   projectRoot: string,
-  testPath: string,
+  testPaths: readonly string[],
   targetPath: string,
   symbol: string,
   fs: VerifierCommandInputOverrides,
@@ -170,7 +171,7 @@ function uniquelyNamedTarget(
   if (closure.mode !== 'bound' || !closure.paths.includes(targetPath) ||
     !matchesDeclaredEntry(projectRoot, targetPath, fs)) return false
   for (const path of closure.paths) {
-    if (path === testPath || path === targetPath || !/\.[cm]?[jt]sx?$/i.test(path)) continue
+    if (testPaths.includes(path) || path === targetPath || !/\.[cm]?[jt]sx?$/i.test(path)) continue
     const source = readVerifierCommandInput(projectRoot, path, fs)
     if (source === null || source.includes(symbol)) return false
   }
@@ -205,10 +206,147 @@ function simpleAssertion(test: CallExpression): CallExpression | undefined {
   return expression?.type === 'CallExpression' && !expression.optional ? expression : undefined
 }
 
+type PointTestFile = {
+  path: string
+  content: string
+  imports: ImportDeclaration[]
+  localImports: { path: string; symbol: string; binding: string }[]
+  cases: { name: string; assertion: CallExpression }[]
+}
+
+type PointSuite = { entry: string; files: PointTestFile[]; testNames: string[]; suiteDigest?: string }
+
+function readPointSuite(
+  projectRoot: string, command: string, fs: VerifierCommandInputOverrides, snapshot = false,
+): PointSuite | undefined {
+  const entry = strictTestCommand(projectRoot, command, fs)
+  const paths = entry && nodeTestPaths(entry)
+  if (!entry || !paths) return
+  const inputs = verifierCommandInputFiles(projectRoot, entry, fs)
+  if (paths.some(path => !inputs.includes(path))) return
+  const files: PointTestFile[] = []
+  const registered = new Set<string>()
+  try {
+    const multi = paths.length > 1
+    const fileNames = new Set(paths.map(path => posix.basename(path)))
+    if (multi) {
+      const realpath = fs.realpath ?? realpathSync.native
+      const root = realpath(projectRoot)
+      if (!root || paths.some(path => {
+        const resolved = realpath(join(projectRoot, path))
+        return !resolved || relative(root, resolved).replaceAll('\\', '/') !== path
+      })) return
+    }
+    for (const path of paths) {
+      const content = readVerifierCommandInput(projectRoot, path, fs)
+      if (content === null || content.length > 256_000) return
+      const ast = parse(content, { ecmaVersion: 'latest', sourceType: 'module' })
+      if ((multi || snapshot) && ast.body.length > 128) return
+      const imports = ast.body.filter(node => node.type === 'ImportDeclaration')
+      const testBindings = [
+        ...defaultImports(imports, 'node:test'),
+        ...imports.filter(item => item.source.value === 'node:test').flatMap(item => item.specifiers.flatMap(specifier =>
+          specifier.type === 'ImportSpecifier' && specifier.imported.type === 'Identifier' &&
+          ['test', 'it'].includes(specifier.imported.name) ? [specifier.local.name] : [],
+        )),
+      ]
+      const assertBindings = defaultImports(imports, 'node:assert/strict')
+      const localImports = imports.flatMap(item => {
+        const source = item.source.value
+        if (typeof source !== 'string' || !/^\.{1,2}\/[\w./-]+\.[cm]?js$/.test(source)) return []
+        const target = posix.normalize(posix.join(posix.dirname(path), source))
+        if (paths.includes(target) || !verifierCommandInputFiles(projectRoot, `node ${target}`, fs).includes(target)) return []
+        return item.specifiers.flatMap(specifier =>
+          specifier.type === 'ImportSpecifier' && specifier.imported.type === 'Identifier'
+            ? [{ path: target, symbol: specifier.imported.name, binding: specifier.local.name }] : [],
+        )
+      })
+      const cases: PointTestFile['cases'] = []
+      for (const node of ast.body) {
+        if (node.type === 'ImportDeclaration' || node.type === 'EmptyStatement') continue
+        if (node.type !== 'ExpressionStatement' || node.expression.type !== 'CallExpression' ||
+          !testBindings.includes(calledName(node.expression) ?? '')) return
+        const assertion = simpleAssertion(node.expression)
+        if (!assertion || assertion.callee.type !== 'MemberExpression' ||
+          assertion.callee.computed || assertion.callee.optional ||
+          assertion.callee.object.type !== 'Identifier' || !assertBindings.includes(assertion.callee.object.name) ||
+          assertion.callee.property.type !== 'Identifier' ||
+          !['equal', 'strictEqual'].includes(assertion.callee.property.name)) return
+        const name = node.expression.arguments[0]
+        if (name?.type !== 'Literal' || typeof name.value !== 'string' || registered.has(name.value) ||
+          !/^[\p{L}\p{N} ._'-]{1,120}$/u.test(name.value) || name.value !== name.value.trim()) return
+        // Node can report an empty child as a successful file summary.
+        if (multi && fileNames.has(name.value)) return
+        registered.add(name.value)
+        cases.push({ name: name.value, assertion })
+      }
+      // A file that doesn't register a case cannot be accounted for by the report.
+      if (multi && cases.length === 0) return
+      files.push({ path, content, imports, localImports, cases })
+    }
+    if (multi && registered.size > 1024) return
+    const suiteDigest = multi ? sha256Canonical(files.map(({ path, content }) => ({ path, content }))) : undefined
+    return { entry, files, testNames: [...registered], ...(suiteDigest ? { suiteDigest } : {}) }
+  } catch { return }
+}
+
+function constantPointOperand(node: AnyNode | undefined): boolean {
+  return numericLiteral(node) !== undefined || (node?.type === 'BinaryExpression' &&
+    ['+', '-', '*', '/', '%'].includes(node.operator) &&
+    constantPointOperand(node.left) && constantPointOperand(node.right))
+}
+
+function supportedPointSuiteFile(file: PointTestFile, modulePath: string): boolean {
+  // The report identifies titles, not their source file. Keep the entire list
+  // enumerable: no foreign test helpers or callbacks that can register tests.
+  return file.imports.every(item => item.source.value === 'node:test' || item.source.value === 'node:assert/strict' ||
+    (item.specifiers.length > 0 && item.specifiers.every(specifier => file.localImports.some(imported =>
+      imported.binding === specifier.local.name && imported.path === modulePath,
+    )))) && file.cases.every(({ assertion }) => {
+    const [actual, expected] = assertion.arguments
+    return assertion.arguments.length === 2 && constantPointOperand(expected) &&
+      (constantPointOperand(actual) || (actual?.type === 'CallExpression' &&
+        file.localImports.some(imported => calledName(actual) === imported.binding) &&
+        actual.arguments.every(arg => numericLiteral(arg) !== undefined)))
+  })
+}
+
+function witnessForSuite(
+  projectRoot: string,
+  command: string,
+  suite: PointSuite,
+  point: TaskBehaviorPoint & { modulePath?: string },
+  fs: VerifierCommandInputOverrides,
+): PointVerifierWitness | undefined {
+  try {
+    if (suite.files.some(file => file.localImports.filter(item => item.symbol === point.symbol).length > 1)) return
+    const matches = suite.files.flatMap(file => {
+      const importedTarget = file.localImports.find(item => item.symbol === point.symbol)
+      if (!importedTarget) return []
+      return file.cases.filter(({ assertion }) => {
+        const [actual, expected] = assertion.arguments
+        return assertion.arguments.length === 2 && actual?.type === 'CallExpression' &&
+          calledName(actual) === importedTarget.binding && actual.arguments.length === point.args.length &&
+          point.args.every((value, index) => Object.is(value, numericLiteral(actual.arguments[index]))) &&
+          Object.is(point.expected, numericLiteral(expected))
+      }).map(({ name }) => ({ file, name, modulePath: importedTarget.path }))
+    })
+    if (matches.length !== 1) return
+    const { file, name, modulePath } = matches[0]!
+    if (suite.suiteDigest && !suite.files.every(testFile => supportedPointSuiteFile(testFile, modulePath))) return
+    if (point.modulePath ? modulePath !== point.modulePath
+      : !uniquelyNamedTarget(projectRoot, suite.files.map(testFile => testFile.path), modulePath, point.symbol, fs)) return
+    const testCase = { entry: suite.entry, testPath: file.path, test: name, checkDigest: suite.suiteDigest ?? sha256Canonical(file.content) }
+    return {
+      target: pointTargetForCase(testCase, modulePath, point), case: testCase, modulePath,
+      point: journalPoint(point), entry: suite.entry, npmScript: command !== suite.entry, testNames: suite.testNames,
+    }
+  } catch { return }
+}
+
 /**
- * Recognize a direct numeric assertion in a fixed, pre-existing Node test entry.
- * Unsupported runners, hooks, selection flags and dynamic test registration do
- * not prove a point. The existing governed receipt still decides pass/fail.
+ * Bind exactly one direct numeric assertion in a fixed, pre-existing Node test
+ * invocation. The governed receipt still decides what actually ran and passed.
  */
 export function pointVerifierWitness(
   projectRoot: string,
@@ -216,80 +354,8 @@ export function pointVerifierWitness(
   point: TaskBehaviorPoint & { modulePath?: string },
   fs: VerifierCommandInputOverrides,
 ): PointVerifierWitness | undefined {
-  const entry = strictTestCommand(projectRoot, command, fs)
-  if (!entry) return undefined
-  const testPath = nodeTestPath(entry)
-  if (!testPath || !/^[\w ./-]+\.[cm]?js$/.test(testPath)) return undefined
-  const files = verifierCommandInputFiles(projectRoot, entry, fs)
-  if (!files.includes(testPath)) return undefined
-  const content = readVerifierCommandInput(projectRoot, testPath, fs)
-  if (content === null || content.length > 256_000) return undefined
-  try {
-    const ast = parse(content, { ecmaVersion: 'latest', sourceType: 'module' })
-    const imports = ast.body.filter(node => node.type === 'ImportDeclaration')
-    const testNames = [
-      ...defaultImports(imports, 'node:test'),
-      ...imports.filter(item => item.source.value === 'node:test').flatMap(item => item.specifiers.flatMap(specifier =>
-        specifier.type === 'ImportSpecifier' && specifier.imported.type === 'Identifier' &&
-        ['test', 'it'].includes(specifier.imported.name) ? [specifier.local.name] : [],
-      )),
-    ]
-    const assertNames = defaultImports(imports, 'node:assert/strict')
-    const importedTargets = imports.flatMap(item => {
-      const source = item.source.value
-      if (typeof source !== 'string' || !/^\.{1,2}\/[\w./-]+\.[cm]?js$/.test(source)) return []
-      const path = posix.normalize(posix.join(posix.dirname(testPath), source))
-      if (path === testPath || !verifierCommandInputFiles(projectRoot, `node ${path}`, fs).includes(path)) return []
-      return item.specifiers.flatMap(specifier =>
-        specifier.type === 'ImportSpecifier' && specifier.imported.type === 'Identifier' &&
-        specifier.imported.name === point.symbol ? [{ binding: specifier.local.name, path }] : [],
-      )
-    })
-    const importedTarget = importedTargets[0]
-    if (importedTargets.length !== 1 || !importedTarget) return undefined
-    if (point.modulePath ? importedTarget.path !== point.modulePath
-      : !uniquelyNamedTarget(projectRoot, testPath, importedTarget.path, point.symbol, fs)) return undefined
-
-    let witnessName: string | undefined
-    const registeredNames = new Set<string>()
-    for (const node of ast.body) {
-      if (node.type === 'ImportDeclaration' || node.type === 'EmptyStatement') continue
-      if (node.type !== 'ExpressionStatement' || node.expression.type !== 'CallExpression' ||
-        !testNames.includes(calledName(node.expression) ?? '')) return undefined
-      const assertion = simpleAssertion(node.expression)
-      if (!assertion || assertion.callee.type !== 'MemberExpression' ||
-        assertion.callee.computed || assertion.callee.optional ||
-        assertion.callee.object.type !== 'Identifier' || !assertNames.includes(assertion.callee.object.name) ||
-        assertion.callee.property.type !== 'Identifier' ||
-        !['equal', 'strictEqual'].includes(assertion.callee.property.name)) return undefined
-      const name = node.expression.arguments[0]
-      if (name?.type !== 'Literal' || typeof name.value !== 'string' || registeredNames.has(name.value) ||
-        !/^[\p{L}\p{N} ._'-]{1,120}$/u.test(name.value) || name.value !== name.value.trim()) return undefined
-      registeredNames.add(name.value)
-      const [actual, expected] = assertion.arguments
-      if (assertion.arguments.length === 2 && actual?.type === 'CallExpression' &&
-        calledName(actual) === importedTarget.binding &&
-        actual.arguments.length === point.args.length &&
-        point.args.every((value, index) => Object.is(value, numericLiteral(actual.arguments[index]))) &&
-        Object.is(point.expected, numericLiteral(expected))) {
-        if (witnessName) return undefined
-        witnessName = name.value
-      }
-    }
-    if (!witnessName) return undefined
-    const testCase = { entry, testPath, test: witnessName, checkDigest: sha256Canonical(content) }
-    return {
-      target: pointTargetForCase(testCase, importedTarget.path, point),
-      case: testCase,
-      modulePath: importedTarget.path,
-      point: journalPoint(point),
-      entry,
-      npmScript: command !== entry,
-      testNames: [...registeredNames],
-    }
-  } catch {
-    return undefined
-  }
+  const suite = readPointSuite(projectRoot, command, fs)
+  if (suite) return witnessForSuite(projectRoot, command, suite, point, fs)
 }
 
 /** Reconcile the complete runner report with the frozen registration, not an isolated stdout marker. */
@@ -335,7 +401,7 @@ export function nodePointReport(stdout: string, npmEntry?: string): string[] | u
 export function settledNodePointReport(stdout: string): string[] | undefined {
   const lines = stdout.trim().split(/\r?\n/).filter(line => line.trim() !== '')
   const entry = lines[0]?.startsWith('> ') && lines[1]?.startsWith('> ') ? lines[1].slice(2) : undefined
-  const npmEntry = entry && nodeTestPath(entry) ? entry : undefined
+  const npmEntry = entry && nodeTestPaths(entry) ? entry : undefined
   return nodePointReport(stdout, npmEntry)?.map(name => sha256Canonical(name))
 }
 

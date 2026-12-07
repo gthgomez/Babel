@@ -16,7 +16,8 @@ import {
   mergeTrustedVerifierCommands,
 } from './taskAcceptanceExecutableBinding.js'
 import { inferTaskAcceptance, inferTaskAcceptanceV2, inferTaskAcceptanceV3, inferTaskAcceptanceV4 } from './taskAcceptanceMeaning.js'
-import { nodePointExecuted, POINT_TARGET_PREFIX, retainCurrentPointReceipts } from './pointVerifierWitness.js'
+import { nodePointExecuted, pointVerifierCaseRef, pointVerifierWitness, POINT_TARGET_PREFIX, retainCurrentPointReceipts, settledNodePointReport, snapshotPointVerifierInputs } from './pointVerifierWitness.js'
+import { computeVerifierDependencyHashes, hasVerifierDependencyTamper } from './verifierIntegrity.js'
 import { taskProhibitsCommand, taskProhibitsForegroundCommand } from './taskCommandProhibitions.js'
 import { applyWorkingStateEvent, createWorkingState, formatWorkingStateBlock } from './codingLoop/workingState.js'
 
@@ -169,6 +170,147 @@ test('a numeric point binds only to an exact assertion in the admitted Node test
   assert.equal(contract(goal).acceptance[0]?.verification.executable_id, undefined)
 })
 
+test('explicit Node file lists bind a unique point over the whole frozen invocation', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-point-witness-multiple-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const main = 'discount.test.mjs'
+  const companion = 'other.test.mjs'
+  const entry = `node --test ${main} ${companion}`
+  const deps = ['package.json', main, companion]
+  const manifest = (script: string) => JSON.stringify({ type: 'module', scripts: { test: script } })
+  const fixture = (name: string, expr: string, imports = '') => [
+    'import test from "node:test"',
+    'import assert from "node:assert/strict"',
+    imports,
+    `test(${JSON.stringify(name)}, () => ${expr})`,
+  ].join('\n')
+  const primary = `import { discount } from "./discount.js"`
+  const exact = 'assert.equal(discount(100), 10)'
+  const other = fixture('independent check', 'assert.equal(5 * 7, 35)')
+  writeFileSync(join(root, 'discount.js'), 'export const discount = amount => Math.floor(amount / 10)\n')
+  writeFileSync(join(root, 'package.json'), manifest(entry))
+  writeFileSync(join(root, main), fixture('discount at 100', exact, primary))
+  writeFileSync(join(root, companion), other)
+  const point = { symbol: 'discount', args: [100], expected: 10 }
+  const bind = (command: string) => pointVerifierWitness(root, command, point, {})
+  const direct = bind(entry)
+  const wrapped = bind('npm test')
+  assert.ok(direct)
+  assert.equal(wrapped?.target, direct.target)
+  assert.deepEqual(direct.testNames, ['discount at 100', 'independent check'])
+  const contract = resolveLiveSessionAuthority({
+    mode: 'chat', projectRoot: root, projectTestCommands: ['npm test'],
+    task: 'Fix the discount calculation.\nRequirements:\n- discount(100) should return 10.\n- npm test must pass.',
+  }).taskContract
+  assert.equal(contract.acceptance[0]?.verification.target, direct.target)
+  assert.ok(deps.every(path => contract.protected_paths.includes(path)))
+  const snapshot = snapshotPointVerifierInputs(root, 'npm test', new Set(deps))
+  assert.ok(snapshot)
+  assert.equal(snapshot.caseRefs.length, 1)
+  assert.equal(snapshotPointVerifierInputs(root, 'npm test', new Set(['package.json', main])), undefined)
+  const candidate = pointVerifierWitness(root, 'npm test', { ...point, modulePath: 'discount.js' }, snapshot.fs)
+  assert.ok(candidate)
+  assert.ok(snapshot.caseRefs.includes(pointVerifierCaseRef(snapshot.inputRef(candidate.case), candidate.target)))
+
+  const before = computeVerifierDependencyHashes(root, ['npm test', entry])
+  assert.deepEqual(Object.keys(before).sort(), [...deps].sort())
+  writeFileSync(join(root, companion), other + '\n// edited unrelated verifier file\n')
+  assert.notEqual(bind(entry)?.target, direct.target)
+  assert.equal(hasVerifierDependencyTamper(before, computeVerifierDependencyHashes(root, ['npm test', entry])), true)
+  rmSync(join(root, companion))
+  assert.equal(bind(entry), undefined)
+  assert.equal(hasVerifierDependencyTamper(before, computeVerifierDependencyHashes(root, ['npm test', entry])), true)
+  writeFileSync(join(root, companion), other)
+  for (const script of [
+    `node --test ${main} ./${main}`,
+    `node --test ${main} --test-only ${companion}`,
+    `node --test ${main} ${companion} && node --test ${main}`,
+    'node --test *.test.mjs',
+    'node --test',
+  ]) {
+    assert.equal(bind(script), undefined, script)
+    writeFileSync(join(root, 'package.json'), manifest(script))
+    assert.equal(bind('npm test'), undefined, script)
+  }
+  for (const source of [
+    fixture('discount at 100', 'assert.equal(35, 35)'),
+    fixture('same assertion elsewhere', exact, primary),
+    fixture('aliased duplicate', exact, `${primary}\nimport { discount as alias } from "./discount.js"`),
+    other.replace('test(', 'test.skip('),
+    other.replace('independent check', companion),
+    other + '\nimport "./discount.test.mjs"',
+    other + '\nimport "./helper.mjs"',
+    'import "node:test"',
+  ]) {
+    writeFileSync(join(root, companion), source)
+    assert.equal(bind(entry), undefined, source)
+  }
+  writeFileSync(join(root, 'helper.mjs'), 'export { discount } from "./discount.js"\n')
+  writeFileSync(join(root, companion), other)
+  writeFileSync(join(root, main), fixture('discount at 100', exact, primary.replace('discount.js', 'helper.mjs')))
+  assert.equal(pointVerifierWitness(root, entry, { ...point, modulePath: 'discount.js' }, {}), undefined)
+  writeFileSync(join(root, main), fixture('discount at 100', 'assert.equal(discount(101), 10)', primary))
+  assert.equal(bind(entry), undefined)
+})
+
+test('a task-named Node invocation takes precedence over a discovered multi-file npm point witness', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-point-verifier-preference-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const direct = 'node --test discount.test.mjs extra.test.mjs'
+  const single = 'node --test discount.test.mjs'
+  const missing = 'node --test discount.test.mjs absent.test.mjs'
+  const point = 'discount(100) should return 10.'
+  const manifest = (test: string) => writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test } }))
+  manifest(direct)
+  writeFileSync(join(root, 'discount.js'), 'export const discount = n => n / 10\n')
+  writeFileSync(join(root, 'discount.test.mjs'), [
+    'import test from "node:test"', 'import assert from "node:assert/strict"',
+    'import { discount } from "./discount.js"', 'test("discount at 100", () => assert.equal(discount(100), 10))',
+  ].join('\n'))
+  writeFileSync(join(root, 'extra.test.mjs'), [
+    'import test from "node:test"', 'import assert from "node:assert/strict"',
+    'test("independent check", () => assert.equal(2 + 2, 4))',
+  ].join('\n'))
+  const admission = (command: string, trusted: string[] = []) => {
+    const success = `\`${command}\` must pass.`
+    const contract = resolveLiveSessionAuthority({
+      mode: 'chat', projectRoot: root, projectTestCommands: ['npm test'], verifierRequirements: trusted,
+      task: `Fix the discount calculation.\nRequirements:\n- ${point}\n- ${success}`,
+    }).taskContract
+    return {
+      contract,
+      behavior: contract.acceptance.find(item => item.description === point)?.verification,
+      result: contract.acceptance.find(item => item.description === success)?.verification,
+    }
+  }
+  const requested = admission(direct)
+  assert.deepEqual(requested.contract.verifier_requirements, [direct])
+  assert.equal(canonicalCommandFromFrozenVerification(requested.behavior!), direct)
+  assert.equal(canonicalCommandFromFrozenVerification(requested.result!), direct)
+  assert.ok(requested.behavior?.target?.startsWith(POINT_TARGET_PREFIX))
+  assert.equal(requested.result?.target, undefined)
+  assert.ok(requested.contract.protected_paths.includes('discount.test.mjs'))
+  assert.ok(requested.contract.protected_paths.includes('extra.test.mjs'))
+  // A discovered single-file script still cannot replace the exact file list.
+  manifest(single)
+  assert.equal(canonicalCommandFromFrozenVerification(admission(direct).behavior!), direct)
+  manifest(direct)
+  assert.equal(canonicalCommandFromFrozenVerification(admission('npm test').behavior!), 'npm test')
+  for (const command of [single, missing, 'node --test', 'node --test --test-only discount.test.mjs extra.test.mjs']) {
+    const unsupported = admission(command)
+    assert.ok(unsupported.behavior?.verifier_id.startsWith('meaning:'), command)
+    assert.equal(unsupported.behavior?.target, undefined, command)
+    assert.ok(!unsupported.contract.verifier_requirements.includes('npm test'), command)
+  }
+  const fresh = resolveLiveSessionAuthority({
+    mode: 'chat', projectRoot: root, projectTestCommands: ['npm test'],
+    task: 'Fix the discount calculation.\nRequirements:\n- discount(100) should return 10.\n- npm test must pass.',
+  }).taskContract
+  assert.equal(fresh.acceptance[0]?.verification.executable_id, 'npm')
+  const priorDirectSingle = admission(single, [single])
+  assert.equal(canonicalCommandFromFrozenVerification(priorDirectSingle.behavior!), single)
+})
+
 test('task command restrictions are exact and do not turn quoted evidence into a denial', () => {
   const active = ['Repair the parser. Do not run `npm test`.']
   assert.equal(taskProhibitsCommand(active, 'npm run test'), true)
@@ -276,8 +418,8 @@ test('a qualified call with value phrasing cannot bind a different module’s fu
 
 test('a point needs the complete frozen runner report and newer same-scope checks supersede it', () => {
   const witness = { entry: 'node --test point.test.mjs', npmScript: false, testNames: ['discount point'] }
-  const summary = (prefix: string) => [
-    'tests 1', 'suites 0', 'pass 1', 'fail 0', 'cancelled 0', 'skipped 0', 'todo 0', 'duration_ms 10.9',
+  const summary = (prefix: string, count = 1) => [
+    `tests ${count}`, 'suites 0', `pass ${count}`, 'fail 0', 'cancelled 0', 'skipped 0', 'todo 0', 'duration_ms 10.9',
   ].map(line => `${prefix} ${line}`).join('\n')
   const tap = `TAP version 13\nok 1 - discount point\n1..1\n${summary('#')}\n`
   const spec = `✔ discount point (3.245ms)\n${summary('ℹ')}\n`
@@ -289,6 +431,18 @@ test('a point needs the complete frozen runner report and newer same-scope check
   for (const result of ['ok 1 - other', 'ok 1 - discount point # SKIP', 'not ok 1 - discount point', '# ok 1 - discount point']) {
     assert.equal(nodePointExecuted(tap.replace('ok 1 - discount point', result), witness), false)
   }
+  const multi = { entry: 'node --test point.test.mjs other.test.mjs', npmScript: true,
+    testNames: ['discount point', 'independent check'] }
+  const wrappedTap = (rows: string) => `> project@1.0.0 test\n> ${multi.entry}\n\nTAP version 13\n${rows}\n1..2\n${summary('#', 2)}`
+  const twoCases = wrappedTap('ok 1 - discount point\nok 2 - independent check')
+  assert.equal(nodePointExecuted(twoCases, multi), true)
+  assert.equal(settledNodePointReport(twoCases)?.length, 2)
+  for (const rows of [
+    'ok 1 - point.test.mjs\nok 2 - other.test.mjs',
+    'ok 1 - discount point\nok 2 - other.test.mjs',
+    'ok 1 - discount point\nok 2 - independent check # SKIP',
+    'ok 1 - discount point\nok 2 - discount point',
+  ]) assert.equal(nodePointExecuted(wrappedTap(rows), multi), false)
   const green = { command: 'npm test', exit_code: 0, summary: 'pass', target: POINT_TARGET_PREFIX + 'frozen',
     order: { sessionId: 'current', seq: 3 }, working_directory: '.', environment_policy: 'host-process' }
   const later = { command: 'npm  test', exit_code: 0, summary: 'different test passed',
