@@ -20,11 +20,9 @@ import {
   collectWorkspacePatch,
   applyCriticConfidenceThreshold,
   applyVerifierSupersedesCriticPass,
-  computeSymbolCoverage,
   decideDiffCriticGate,
   extractIssueApiSymbols,
   heuristicLocalizationReject,
-  heuristicSymbolCoverageReject,
   heuristicTestOnlyPatchReject,
   isDiffCriticEnabled,
   parseDiffCriticVerdict,
@@ -568,7 +566,7 @@ describe('confidence threshold + two-tier escalate', () => {
   });
 });
 
-describe('symbol coverage + localization gate', () => {
+describe('structural localization and test-only checks', () => {
   test('extracts issue API symbols from backticks and calls', () => {
     const syms = extractIssueApiSymbols(
       'caplog.clear() conflicts with get_records; also LogCaptureHandler.reset',
@@ -582,29 +580,30 @@ describe('symbol coverage + localization gate', () => {
     assert.equal(h!.verdict, 'reject');
   });
 
-  test('symbol coverage rejects when required APIs missing from patch adds', () => {
-    const task =
-      'Implement `widget.frobnicate` and call `handler.frobnicate` when done. Do not only touch `reset`.';
+  test('zero added-symbol overlap defers to independent review even in strict mode', async () => {
+    const task = 'Fix duration.js so roundDuration(125) returns 2.'
     const patch = [
-      'diff --git a/src/x.py b/src/x.py',
-      '--- a/src/x.py',
-      '+++ b/src/x.py',
-      '@@ -1,3 +1,3 @@',
-      ' def reset(self):',
-      '-    self.records = []',
-      '+    self.records.clear()',
-    ].join('\n');
-    const score = computeSymbolCoverage(task, patch, {
-      expectedApis: ['frobnicate', 'handler.frobnicate'],
-    });
-    assert.ok(score.required.length >= 1);
-    assert.equal(score.coverage, 0);
-    const rej = heuristicSymbolCoverageReject(task, patch, {
-      expectedApis: ['frobnicate'],
-    });
-    assert.ok(rej);
-    assert.equal(rej!.verdict, 'reject');
-    assert.equal(rej!.tier, 'heuristic');
+      'diff --git a/duration.js b/duration.js',
+      '--- a/duration.js',
+      '+++ b/duration.js',
+      '@@ -1 +1 @@',
+      '-export const roundDuration = seconds => Math.ceil(seconds / 60)',
+      '+export const roundDuration = seconds => Math.floor(seconds / 60)',
+    ].join('\n')
+    assert.deepEqual(extractIssueApiSymbols(task, ['duration.js']), ['roundDuration'])
+    assert.equal(runHeuristicDiffCritic(task, patch), null)
+    const reviews: string[] = []
+    const review = async (prompt: string) => {
+      reviews.push(prompt)
+      assert.match(prompt, /Math\.floor/)
+      return JSON.stringify({ verdict: 'pass', confidence: 0.99, reasons: ['The change floors seconds in roundDuration.'] })
+    }
+    const verdict = await runDiffCritic({
+      task, patch, changedFiles: ['duration.js'], verifierReceipt: A09_VERIFIER_PASS,
+    }, review, { sweTier: true, invokePro: review })
+    assert.equal(reviews.length, 2)
+    assert.equal(verdict.verdict, 'pass')
+    assert.equal(verdict.tier, 'pro')
   });
 
   test('task-authorized auxiliary test edit is not flagged test-only', () => {
@@ -846,6 +845,17 @@ describe('A09-class critic acceptance', () => {
     assert.equal(h!.verdict, 'reject');
     assert.ok(h!.reasons.some((r) => /handler\.clear|routes fixture/i.test(r)));
   });
+
+  test('an unseen method body and a truncated patch are inconclusive', () => {
+    const headerOnly = A09_WRONG_PATCH.replace(
+      '     def reset(self) -> None:\n',
+      '@@ -345,2 +345,2 @@ def reset(self) -> None:\n',
+    )
+    assert.equal(heuristicLocalizationReject(A09_TASK, headerOnly), null)
+    assert.equal(runHeuristicDiffCritic(A09_TASK, A09_WRONG_PATCH, { patchComplete: false }), null)
+    const addedHelperOnly = A09_INCOMPLETE_CLEAR_PATCH.split('@@ -441')[0]!
+    assert.equal(heuristicLocalizationReject(A09_TASK, addedHelperOnly), null)
+  })
 
   test('runDiffCritic uses heuristic reject before invoking LLM on A09 wrong patch', async () => {
     let invoked = false;

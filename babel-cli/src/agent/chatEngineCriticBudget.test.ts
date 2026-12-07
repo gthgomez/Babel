@@ -3,7 +3,8 @@
  * so harness rollups never report criticVerdict=null after a complete.
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -19,6 +20,7 @@ import {
   executeCriticWithTimeout,
   hasAnyWrites,
   hasSubAgentWrites,
+  maybeInjectMidLoopHeuristicCritic,
   mutationTargetsFromLog,
   POST_WRITE_REPAIR_WALL_MAX_MS,
   POST_WRITE_REPAIR_WALL_MIN_MS,
@@ -34,6 +36,7 @@ import {DeepSeekApiRunner} from '../runners/deepSeekApi.js';
 import {DeepInfraApiRunner} from '../runners/deepInfraApi.js';
 import {OllamaApiRunner} from '../runners/ollamaApi.js';
 import type { RunnerCallbacks } from '../runners/base.js';
+import { initMinimalGitProject } from '../testUtils/chatAdmissionFixture.js'
 
 const EXACT_GLM_MODEL = 'z-ai/glm-5.3-flash';
 const GLM_BACKEND_KEY = 'glm-5.3-flash';
@@ -83,6 +86,39 @@ function baseState(
     ...overrides,
   };
 }
+
+test('a named-function body edit does not strike or restrict tools mid-loop', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-mid-loop-critic-'))
+  const prior = process.env['BABEL_DIFF_CRITIC']
+  t.after(() => {
+    restoreEnv('BABEL_DIFF_CRITIC', prior)
+    rmSync(root, { recursive: true, force: true })
+  })
+  process.env['BABEL_DIFF_CRITIC'] = '1'
+  initMinimalGitProject(root)
+  const path = 'pagination.js'
+  const starter = 'export function pageIndex(item) {\n  const size = 10\n  return Math.ceil(item / size)\n}\n'
+  writeFileSync(join(root, path), starter)
+  execFileSync('git', ['add', path], { cwd: root })
+  execFileSync('git', ['commit', '-qm', 'pagination starter'], { cwd: root })
+  writeFileSync(join(root, path), starter.replace('Math.ceil', 'Math.floor'))
+
+  const state = {
+    ...baseState({
+      projectRoot: root,
+      task: 'Fix pagination.js so pageIndex(23) returns 2.',
+      toolCallLog: [{ tool: 'write_file', target: path, effect_status: 'confirmed_change', mutation_paths: [path] }],
+    }),
+    midLoopCriticFired: false,
+    restrictToolsNextTurn: false,
+  }
+  maybeInjectMidLoopHeuristicCritic(state, 'execute')
+  assert.equal(state.midLoopCriticFired, false)
+  assert.equal(state.criticStrikes, 0)
+  assert.equal(state.restrictToolsNextTurn, false)
+  assert.equal(state.lastCriticReceipt, null)
+  assert.deepEqual(state.conversation, [])
+})
 
 test('critic forwards provider lifecycle callbacks to its isolated runner', async () => {
   let observed = false;

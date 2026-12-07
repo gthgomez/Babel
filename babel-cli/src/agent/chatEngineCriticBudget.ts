@@ -648,6 +648,7 @@ export async function runAsymmetricDiffCritic(
       {
         task: state.task,
         patch: collected.text,
+        patchComplete: collected.source === 'git' && !collected.truncated,
         ...(state.lastVerifierReceipt
           ? { verifierReceipt: state.lastVerifierReceipt }
           : {}),
@@ -662,9 +663,8 @@ export async function runAsymmetricDiffCritic(
         model: modelId,
         sweTier,
         proModel: proModelId,
-        // Strict classes: red/missing local tests demote critic pass; tighter symbols
+        // Strict classes still require a green local verifier.
         requireGreenVerifier: sweTier,
-        strictSymbolCoverage: sweTier,
         invokePro: async (prompt, systemPrompt) => {
           const proResolved = inherited ? { runner: inherited, cache: inherited } : resolveOrCreateCriticProRunner(
             proModelId,
@@ -755,7 +755,9 @@ export function maybeInjectMidLoopHeuristicCritic(
     const collected = collectWorkspacePatch(state.projectRoot, { mutationTargets });
     if (!collected.text.trim()) return;
 
-    const heuristic = runHeuristicDiffCritic(state.task, collected.text);
+    const heuristic = runHeuristicDiffCritic(state.task, collected.text, {
+      patchComplete: collected.source === 'git' && !collected.truncated,
+    });
     if (!heuristic || heuristic.verdict !== 'reject') return;
 
     state.midLoopCriticFired = true;

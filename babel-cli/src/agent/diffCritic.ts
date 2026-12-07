@@ -30,6 +30,8 @@ export interface DiffCriticInput {
   task: string;
   /** Unified diff or mutation summary text. */
   patch: string;
+  /** Whether the input contains a complete collected Git diff. */
+  patchComplete?: boolean;
   verifierReceipt?: {
     command: string;
     exit_code: number;
@@ -321,87 +323,92 @@ export const DIFF_CRITIC_SYSTEM_PROMPT = [
   'You are an independent, reject-biased code-review critic for a coding agent.',
   'You did NOT author the patch. Your job is to catch incorrect localization and',
   'incomplete fixes — not to rubber-stamp green local tests.',
-  'When uncertain, prefer REJECT (false reject is recoverable; false pass is not).',
+  'Wrong localization requires positive evidence in the patch, not a missing name.',
+  'For other uncertainties, prefer REJECT (false reject is recoverable; false pass is not).',
   'Respond with a single JSON object only. No markdown fences.',
 ].join(' ');
 
 /**
- * Fast structural heuristic for A09-class wrong-method localization.
- *
- * High-confidence pattern only (avoid false rejects on gold patches):
- * - Task discusses both `clear` and `reset` (or get_records + clear decoupling)
- * - Patch rewrites `self.<list> = []` → `self.<list>.clear()` inside `reset`
- * - Patch does NOT add a new `def clear` / route call sites to `.clear()`
- *
- * Returns a reject verdict when the pattern matches; null otherwise.
+ * Collect visible lines inside an unchanged method declaration in a unified
+ * hunk. A hunk heading alone can name a preceding method, and a declaration
+ * in one hunk cannot establish the scope of changes in another.
  */
+function pythonMethodDiffBodies(patch: string, method: 'clear' | 'reset', requireEnd = false): string[] {
+  const declaration = new RegExp(`^ ( +)def ${method}\\s*\\(`)
+  const bodies: string[] = []
+  for (const hunk of patch.split(/^(?:@@ |diff --git ).*$/m).slice(1)) {
+    const lines = hunk.split('\n')
+    for (const [index, line] of lines.entries()) {
+      const match = declaration.exec(line)
+      if (!match) continue
+      const body: string[] = []
+      const indent = match[1] + ' '
+      let sawEnd = false
+      for (const member of lines.slice(index + 1)) {
+        if (!member) continue
+        if (!/^[ +-]/.test(member)) break
+        if (!member.slice(1).trim()) continue
+        if (!member.slice(1).startsWith(indent)) {
+          sawEnd = member.startsWith(' ')
+          break
+        }
+        body.push(member)
+      }
+      if (sawEnd || !requireEnd) bodies.push(body.join('\n'))
+    }
+  }
+  return bodies
+}
+
+/** Reject a demonstrable clear/reset routing error in the patch. */
 export function heuristicLocalizationReject(
   task: string,
   patch: string,
 ): DiffCriticVerdict | null {
-  const taskLower = task.toLowerCase();
-  const patchText = patch;
+  const taskNamesClear = /(?:\.clear\b|\bclear\s*\()/i.test(task)
+  const taskNamesRelatedMethod = /(?:\.(?:reset|get_records)\b|\b(?:reset|get_records)\s*\()/i.test(task)
+  if (!taskNamesClear || !taskNamesRelatedMethod) return null
 
-  const taskMentionsClear = /\bclear\b/.test(taskLower);
-  const taskMentionsReset = /\breset\b/.test(taskLower);
-  const taskMentionsGetRecords = /\bget_records\b/.test(taskLower);
-  if (!taskMentionsClear) return null;
-  if (!taskMentionsReset && !taskMentionsGetRecords) return null;
+  const addsClearMethod = /^\+\s*def\s+clear\s*\(/m.test(patch)
+  if (/^\+\s*(?:self\.)?handler\.clear\s*\(/m.test(patch)) return null
 
-  // Gold-direction: adds def clear AND routes a call site to handler.clear().
-  // Incomplete A09-class (live 2026-07-09): adds LogCaptureHandler.clear() but
-  // fixture clear still calls handler.reset() (+ optional stash rewrite) — never
-  // routes to the new clear(). That still diverges get_records from records.
-  const addsClearMethod = /^\+\s*def\s+clear\s*\(/m.test(patchText);
-  const routesToClearMethod = /^\+.*\b(?:self\.)?handler\.clear\s*\(/m.test(patchText);
-
-  if (addsClearMethod && routesToClearMethod) return null;
-  if (!addsClearMethod && routesToClearMethod) return null;
-
-  if (addsClearMethod && !routesToClearMethod) {
+  const stillRoutesToReset = pythonMethodDiffBodies(patch, 'clear', true).some((body) =>
+    /^[ +]\s*self\.handler\.reset\s*\(/m.test(body) &&
+    !/^[ +]\s*self\.handler\.clear\s*\(/m.test(body),
+  )
+  if (addsClearMethod && stillRoutesToReset) {
     return {
       verdict: 'reject',
       confidence: 0.9,
       reasons: [
-        'Patch adds a clear() helper but never routes fixture clear() to handler.clear()',
-        'Fixture still uses handler.reset() (or only rewrites stash) — get_records can stay decoupled',
-        'Gold-direction: add clear() that mutates records in place AND call it from LogCaptureFixture.clear',
+        'Patch adds a clear() helper while the visible clear() method still calls self.handler.reset()',
+        'The shown call path does not use handler.clear() to keep get_records coupled',
       ],
       model: 'heuristic-localization',
       tier: 'heuristic',
-    };
+    }
   }
 
-  // Wrong pattern: inside reset(), change records = [] to records.clear()
-  const resetsInPlaceClear =
-    /def\s+reset\s*\([\s\S]{0,400}?-\s*self\.\w+\s*=\s*\[\s*\][\s\S]{0,120}?\+\s*self\.\w+\.clear\s*\(/i.test(
-      patchText,
-    ) ||
-    // unified diff form with @@ context naming reset
-    /@@[^\n]*\breset\b[\s\S]{0,300}?-\s*self\.\w+\s*=\s*\[\s*\][\s\S]{0,80}?\+\s*self\.\w+\.clear\s*\(/i.test(
-      patchText,
-    ) ||
-    // bare unified hunk: minus assign + plus .clear without new def clear
-    (/-\s*self\.\w+\s*=\s*\[\s*\]/.test(patchText) &&
-      /\+\s*self\.\w+\.clear\s*\(/.test(patchText) &&
-      /\bdef\s+reset\b/.test(patchText));
-
-  if (!resetsInPlaceClear) return null;
+  // Additional edits might repair the named API through a different path.
+  const changedLines = patch.match(/^[+-](?![+-]).*$/gm) ?? []
+  const rewritesReset = changedLines.length === 2 && pythonMethodDiffBodies(patch, 'reset').some((body) =>
+    /^-\s*self\.(\w+)\s*=\s*\[\s*\]\s*\n\+\s*self\.\1\.clear\(\s*\)\s*$/m.test(body),
+  )
+  if (addsClearMethod || !rewritesReset) return null
 
   return {
     verdict: 'reject',
     confidence: 0.92,
     reasons: [
-      'Task is about clear()/get_records decoupling, but the patch only rewrites reset() to use in-place clear()',
-      'Gold-direction fixes usually add a dedicated clear() and route clear call sites to it while leaving reset() as list replacement',
-      'Wrong-method localization is a common incorrect_patch failure (A09-class)',
+      'The task names clear()/get_records, but the shown change replaces list assignment with in-place clear() inside reset()',
+      'That changes the reset() contract without showing a fix to the clear() call path',
     ],
     model: 'heuristic-localization',
     tier: 'heuristic',
-  };
+  }
 }
 
-// ─── Symbol coverage (issue API ∩ patch additions) ────────────────────────
+// ─── Named implementation APIs for the test-only check ────────────────────
 
 const STOP_SYMBOLS = new Set([
   'the', 'and', 'for', 'with', 'from', 'this', 'that', 'when', 'after', 'before',
@@ -414,112 +421,27 @@ const STOP_SYMBOLS = new Set([
 
 /**
  * Extract candidate API / method / function identifiers from issue text.
- * Prefers backtick/`code` tokens and Name.name / Name() patterns.
+ * Recognizes call syntax, quoted names, and qualified class methods.
  */
-export function extractIssueApiSymbols(task: string, extra?: string[]): string[] {
-  const found = new Set<string>();
-  for (const e of extra ?? []) {
-    const t = e.trim();
-    if (t.length >= 2) found.add(t);
+export function extractIssueApiSymbols(task: string, knownPaths: string[] = []): string[] {
+  const paths = new Set(knownPaths.flatMap(file => {
+    const normalized = file.replace(/\\/g, '/')
+    return [normalized, normalized.split('/').at(-1)!]
+  }))
+  const prose = task.replace(/(?:[\w.@-]+[\\/])+[\w.@-]+/g, match => ' '.repeat(match.length))
+  const found = new Set<string>()
+  for (const match of prose.matchAll(/`([A-Za-z_][\w.]{1,60})`|\b([A-Za-z_][\w.]*)\s*(?=\()/g)) {
+    const name = match[1] ?? match[2]!
+    if (paths.has(name)) continue
+    const method = name.split('.').at(-1)!
+    if (STOP_SYMBOLS.has(method.toLowerCase())) continue
+    if (match[1] && name.includes('.') && !/^[A-Z]|^(?:self|this)\./.test(name)) continue
+    found.add(name)
   }
-  // `backtick` or ``double`` style
-  for (const m of task.matchAll(/`([A-Za-z_][\w.]{1,60})`/g)) {
-    const s = m[1]!;
-    const base = s.includes('.') ? s.split('.').pop()! : s;
-    if (base.length >= 2 && !STOP_SYMBOLS.has(base.toLowerCase())) found.add(base);
-    if (s.includes('.')) found.add(s);
+  for (const [name] of prose.matchAll(/\b[A-Z][\w]*\.[A-Za-z_][\w]*\b/g)) {
+    if (!paths.has(name)) found.add(name)
   }
-  // foo.bar() or foo_bar(
-  for (const m of task.matchAll(/\b([A-Za-z_][\w]{2,40})\s*\(/g)) {
-    const s = m[1]!;
-    if (!STOP_SYMBOLS.has(s.toLowerCase())) found.add(s);
-  }
-  // Caplog.clear / LogCaptureHandler.reset style
-  for (const m of task.matchAll(/\b([A-Za-z_][\w]{1,30})\.([A-Za-z_][\w]{1,30})\b/g)) {
-    const method = m[2]!;
-    if (!STOP_SYMBOLS.has(method.toLowerCase())) found.add(method);
-  }
-  return [...found].slice(0, 40);
-}
-
-/** Symbols added on + lines of a unified diff (defs and call sites). */
-export function extractAddedPatchSymbols(patch: string): string[] {
-  const found = new Set<string>();
-  for (const line of patch.split('\n')) {
-    if (!line.startsWith('+') || line.startsWith('+++')) continue;
-    const body = line.slice(1);
-    for (const m of body.matchAll(/\bdef\s+([A-Za-z_][\w]*)/g)) found.add(m[1]!);
-    for (const m of body.matchAll(/\bfunction\s+([A-Za-z_][\w]*)/g)) found.add(m[1]!);
-    for (const m of body.matchAll(/\b([A-Za-z_][\w]{1,40})\s*\(/g)) {
-      const s = m[1]!;
-      if (!STOP_SYMBOLS.has(s.toLowerCase())) found.add(s);
-    }
-  }
-  return [...found];
-}
-
-export interface SymbolCoverageScore {
-  required: string[];
-  added: string[];
-  covered: string[];
-  missing: string[];
-  /** 0–1 coverage of required symbols present in added lines. */
-  coverage: number;
-}
-
-export function computeSymbolCoverage(
-  task: string,
-  patch: string,
-  opts?: { expectedApis?: string[] },
-): SymbolCoverageScore {
-  const required = extractIssueApiSymbols(task, opts?.expectedApis);
-  const added = extractAddedPatchSymbols(patch);
-  const addedLower = new Set(added.map((s) => s.toLowerCase()));
-  const covered = required.filter((r) => {
-    const base = r.includes('.') ? r.split('.').pop()! : r;
-    return addedLower.has(r.toLowerCase()) || addedLower.has(base.toLowerCase());
-  });
-  const missing = required.filter((r) => !covered.includes(r));
-  const coverage = required.length === 0 ? 1 : covered.length / required.length;
-  return { required, added, covered, missing, coverage };
-}
-
-/**
- * Structural pre-check: task names required API X; patch only edits alternate path Y
- * without adding X. Extends A09-class localization beyond the hard-coded clear/reset case.
- */
-export function heuristicSymbolCoverageReject(
-  task: string,
-  patch: string,
-  opts?: { expectedApis?: string[]; /** Strict tier: single high-signal API is enough */ strict?: boolean },
-): DiffCriticVerdict | null {
-  // Prefer specialized A09 heuristic when it fires
-  const a09 = heuristicLocalizationReject(task, patch);
-  if (a09) return a09;
-
-  if (!patch.trim()) return null;
-  const score = computeSymbolCoverage(task, patch, opts);
-  // Strict: 1 named API with zero coverage is enough; default needs 2
-  const minRequired = opts?.strict ? 1 : 2;
-  if (score.required.length < minRequired) return null;
-  if (score.coverage > 0) return null;
-  if (score.added.length === 0) return null;
-
-  // Only reject when missing symbols look like real APIs (not generic words)
-  const strongMissing = score.missing.filter((s) => s.length >= 4 && /[a-z]/.test(s));
-  if (strongMissing.length === 0) return null;
-
-  return {
-    verdict: 'reject',
-    confidence: opts?.strict ? 0.85 : 0.78,
-    reasons: [
-      `Symbol coverage 0: issue requires [${score.required.slice(0, 8).join(', ')}] but patch adds none of them`,
-      `Patch added symbols: [${score.added.slice(0, 8).join(', ') || '(none)'}]`,
-      'Wrong-method localization risk — open the defining file for the named API before mutating',
-    ],
-    model: 'heuristic-symbol-coverage',
-    tier: 'heuristic',
-  };
+  return [...found].slice(0, 40)
 }
 
 function normalizeAuxiliaryTestPath(path: string): string {
@@ -678,7 +600,7 @@ export function heuristicTestOnlyPatchReject(
 
   // Extract API symbols from task — if task mentions specific APIs but
   // the patch only touches test files, the fix is test-gaming.
-  const symbols = extractIssueApiSymbols(task);
+  const symbols = extractIssueApiSymbols(task, files);
   if (symbols.length === 0) return null;
 
   // Only fire when there are strong API symbols (length >= 4, not just
@@ -705,12 +627,13 @@ export function heuristicTestOnlyPatchReject(
 export function runHeuristicDiffCritic(
   task: string,
   patch: string,
-  opts?: { expectedApis?: string[]; strict?: boolean; changedFiles?: string[] },
+  opts?: { changedFiles?: string[]; patchComplete?: boolean },
 ): DiffCriticVerdict | null {
+  // Missing symbols do not establish wrong localization. Only a positive
+  // structural finding can preempt the independent reviewer.
   return (
-    heuristicLocalizationReject(task, patch) ??
-    heuristicTestOnlyPatchReject(task, patch, opts?.changedFiles) ??
-    heuristicSymbolCoverageReject(task, patch, opts)
+    (opts?.patchComplete === false ? null : heuristicLocalizationReject(task, patch)) ??
+    heuristicTestOnlyPatchReject(task, patch, opts?.changedFiles)
   );
 }
 
@@ -783,14 +706,16 @@ export function buildDiffCriticPrompt(input: DiffCriticInput): string {
     'PASS only if the patch addresses the ROOT CAUSE method/contract named in the task.',
     'REJECT if any of these hold:',
     '  1. Wrong symbol/method edited relative to the bug description',
-    '     (e.g. task is about clear() but patch only changes reset())',
+    '     (e.g. task is about clear() but the hunk shows an incompatible change inside reset())',
+    '     Use unchanged context where it establishes scope. Filenames and missing names',
+    '     in added lines are not localization evidence.',
     '  2. Fix is a drive-by / unrelated to the stated failure mode',
     '  3. Incomplete: addresses a symptom but not the described contract',
     '  4. Deletes or weakens tests without fixing production code',
     '  5. Empty or no-op relative to the task',
     '  6. Changes a related helper in a way that may break its public contract',
     '     while leaving the named API (clear/reset/etc.) unfixed',
-    'When in doubt → REJECT.',
+    'If localization alone is unclear, judge the rest of the patch on its evidence.',
     '',
     'Output JSON exactly:',
     '{"verdict":"pass"|"reject","confidence":0.0-1.0,"reasons":["..."]}',
@@ -1014,8 +939,6 @@ export async function runDiffCritic(
     confidenceThreshold?: number;
     /** Demote critic pass when local verifier missing/red. */
     requireGreenVerifier?: boolean;
-    /** Stricter symbol-coverage heuristic (single named API). */
-    strictSymbolCoverage?: boolean;
   },
 ): Promise<DiffCriticVerdict> {
   if (!input.patch.trim() && (!input.changedFiles || input.changedFiles.length === 0)) {
@@ -1036,12 +959,10 @@ export async function runDiffCritic(
   const requireGreen =
     opts?.requireGreenVerifier === true || sweTier;
 
-  // Structural pre-pass: localization + symbol coverage (no LLM).
-  // Strict/SWE: single high-signal issue API with 0 coverage is enough to reject.
+  // A grounded structural rejection can preempt the independent reviewer.
   if (!opts?.skipHeuristic) {
     const heuristic = runHeuristicDiffCritic(input.task, input.patch, {
-      ...(input.expectedApis ? { expectedApis: input.expectedApis } : {}),
-      strict: sweTier || opts?.strictSymbolCoverage === true,
+      ...(input.patchComplete !== undefined ? { patchComplete: input.patchComplete } : {}),
       ...(input.changedFiles && input.changedFiles.length > 0
         ? { changedFiles: input.changedFiles }
         : {}),
