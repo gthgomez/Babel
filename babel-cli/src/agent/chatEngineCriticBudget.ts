@@ -24,7 +24,6 @@ import {
   resolveDiffCriticModel,
   resolveDiffCriticProModel,
   runDiffCritic,
-  runHeuristicDiffCritic,
   type DiffCriticVerdict,
 } from './diffCritic.js';
 import { formatBudgetExceededAnswer } from './budgetKillPolicy.js';
@@ -724,58 +723,6 @@ export async function runAsymmetricDiffCritic(
     };
     state.onThought?.(`[Diff critic: skipped — ${message.slice(0, 120)}]`);
     return state.primaryProvider === 'opencode-go' ? 'block' : 'allow';
-  }
-}
-
-export interface MidLoopCriticState {
-  toolCallLog: CriticToolLogEntry[];
-  conversation: ChatMessage[];
-  projectRoot: string;
-  task: string;
-  midLoopCriticFired: boolean;
-  lastCriticReceipt: DiffCriticVerdict | null;
-  criticStrikes: number;
-  restrictToolsNextTurn: boolean;
-  onThought?: ((msg: string) => void) | undefined;
-}
-
-/** Mid-loop cheap heuristic critic after first mutation. Mutates state. */
-export function maybeInjectMidLoopHeuristicCritic(
-  state: MidLoopCriticState,
-  taskIntent: 'execute' | 'explain',
-): void {
-  if (taskIntent !== 'execute') return;
-  if (!isDiffCriticEnabled()) return;
-  if (state.midLoopCriticFired) return;
-  if (!hasAnyWrites(state.toolCallLog)) return;
-
-  try {
-    const mutationTargets = mutationTargetsFromLog(state.toolCallLog);
-    const collected = collectWorkspacePatch(state.projectRoot, { mutationTargets });
-    if (!collected.text.trim()) return;
-
-    const heuristic = runHeuristicDiffCritic(state.task, collected.text);
-    if (!heuristic || heuristic.verdict !== 'reject') return;
-
-    state.midLoopCriticFired = true;
-    state.lastCriticReceipt = heuristic;
-    state.criticStrikes = Math.max(state.criticStrikes, 1);
-    state.restrictToolsNextTurn = true;
-    state.conversation.push({
-      role: 'user',
-      content: [
-        'MID-LOOP DIFF CRITIC (heuristic) rejected the current patch localization:',
-        ...heuristic.reasons.map((r, i) => `  ${i + 1}. ${r}`),
-        '',
-        'Do not keep exploring-only. Re-open the defining file for the named API,',
-        'fix the correct symbols, re-run the verifier, then continue.',
-      ].join('\n'),
-    });
-    state.onThought?.(
-      `[Mid-loop critic: reject — ${(heuristic.reasons[0] ?? '').slice(0, 100)}]`,
-    );
-  } catch {
-    // fail-open mid-loop
   }
 }
 

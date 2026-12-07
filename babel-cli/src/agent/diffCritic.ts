@@ -326,229 +326,15 @@ export const DIFF_CRITIC_SYSTEM_PROMPT = [
   'Respond with a single JSON object only. No markdown fences.',
 ].join(' ');
 
-// ─── Named implementation APIs for the test-only check ────────────────────
-
-const STOP_SYMBOLS = new Set([
-  'the', 'and', 'for', 'with', 'from', 'this', 'that', 'when', 'after', 'before',
-  'test', 'tests', 'assert', 'true', 'false', 'none', 'null', 'self', 'return',
-  'import', 'class', 'def', 'function', 'const', 'let', 'var', 'type', 'void',
-  'string', 'number', 'object', 'list', 'dict', 'file', 'path', 'line', 'code',
-  'error', 'issue', 'bug', 'fix', 'patch', 'change', 'call', 'calls', 'called',
-  'should', 'would', 'could', 'must', 'does', 'fail', 'fails', 'failed', 'pass',
-]);
-
-/**
- * Extract candidate API / method / function identifiers from issue text.
- * Recognizes call syntax, quoted names, and qualified class methods.
- */
-export function extractIssueApiSymbols(task: string, knownPaths: string[] = []): string[] {
-  const paths = new Set(knownPaths.flatMap(file => {
-    const normalized = file.replace(/\\/g, '/')
-    return [normalized, normalized.split('/').at(-1)!]
-  }))
-  const prose = task.replace(/(?:[\w.@-]+[\\/])+[\w.@-]+/g, match => ' '.repeat(match.length))
-  const found = new Set<string>()
-  for (const match of prose.matchAll(/`([A-Za-z_][\w.]{1,60})`|\b([A-Za-z_][\w.]*)\s*(?=\()/g)) {
-    const name = match[1] ?? match[2]!
-    if (paths.has(name)) continue
-    const method = name.split('.').at(-1)!
-    if (STOP_SYMBOLS.has(method.toLowerCase())) continue
-    if (match[1] && name.includes('.') && !/^[A-Z]|^(?:self|this)\./.test(name)) continue
-    found.add(name)
-  }
-  for (const [name] of prose.matchAll(/\b[A-Z][\w]*\.[A-Za-z_][\w]*\b/g)) {
-    if (!paths.has(name)) found.add(name)
-  }
-  return [...found].slice(0, 40)
-}
-
-function normalizeAuxiliaryTestPath(path: string): string {
-  return path.replace(/\\/g, '/').replace(/^\.\//, '').trim();
-}
-
-/** Explicit `test/...` or `tests/...` paths named in prose (fail-closed). */
-function extractExplicitTestFilePaths(text: string): string[] {
-  const found = new Set<string>();
-  for (const match of text.matchAll(/\b(?:tests?\/[\w][\w./-]*)\b/gi)) {
-    const normalized = normalizeAuxiliaryTestPath(match[0]);
-    if (normalized.length > 0) found.add(normalized);
-  }
-  return [...found];
-}
-
-/** Grant segments with exclusions/contrasts/conditions are not unambiguous owner grants. */
-function grantSegmentHasUnsupportedCondition(segment: string): boolean {
-  if (/\b(?:but\s+not|instead\s+of|except(?:\s+for)?|unless|rather\s+than)\b/i.test(segment)) return true;
-  if (/\b(?:do\s+not|don't|never)\s+edit\b/i.test(segment) && /\btests?\//i.test(segment)) return true;
-  if (/\bnot\s+tests?\//i.test(segment)) return true;
-  if (/\b(?:if|when|only\s+if|provided\s+that)\b/i.test(segment) && /\btests?\//i.test(segment)) return true;
-  return false;
-}
-
-function segmentLooksLikeAuxiliaryTestGrant(segment: string): boolean {
-  const affirmativeLead =
-    /^(?:[-*•]\s*)?(?:you\s+)?(?:may|can)\s+(?:also\s+)?(?:clarify|edit|refine|update|adjust)\b/i;
-  const ownerGrant =
-    /^(?:[-*•]\s*)?(?:task\s+owner\s+)?(?:explicitly\s+)?authorizes?\s+(?:you\s+to\s+)?(?:clarify|edit|refine)\b/i;
-  const labeledGrant = /^(?:[-*•]\s*)?authorized\s+auxiliary\s+test\s+edit\s+for\b/i;
-  return affirmativeLead.test(segment) || ownerGrant.test(segment) || labeledGrant.test(segment);
-}
-
-/** One conditional/exclusion grant segment voids permits from earlier unconditional grants. */
-function taskHasPoisonedAuxiliaryGrantScope(segments: string[]): boolean {
-  return segments.some(
-    (segment) => segmentLooksLikeAuxiliaryTestGrant(segment) && grantSegmentHasUnsupportedCondition(segment),
-  );
-}
-
-function segmentNegatesAuxiliaryTestPermission(segment: string): boolean {
-  if (/^\s*(?:do\s+not|don't)\b/i.test(segment)) return true;
-  if (/\b(?:do\s+not|don't)\s+(?:claim|say|assert|pretend|edit)\b/i.test(segment)) return true;
-  if (/\bno\s+authorized\s+(?:auxiliary\s+)?test\b/i.test(segment)) return true;
-  if (/\b(?:there\s+are\s+)?no\s+authorized\s+(?:auxiliary\s+)?test\s+(?:edit|refinement|change)s?\b/i.test(segment)) return true;
-  if (/\bauthorized\s+test\s+edits?\s+are\s+forbidden\b/i.test(segment)) return true;
-  if (/\b(?:not|never)\s+authorized\s+to\s+edit\b/i.test(segment)) return true;
-  if (/\b(?:permission|authorization)\s+(?:is|was|has\s+been)\s+revoked\b/i.test(segment)) return true;
-  if (/\bauthorization\s+has\s+been\s+revoked\b/i.test(segment)) return true;
-  if (/\b(?:prohibited|forbidden|denied)\b/i.test(segment) && /\b(?:test|authorization|permission|edit)\b/i.test(segment)) return true;
-  if (/\b(?:previous|prior)\s+agent\s+said\b/i.test(segment)) return true;
-  if (/\b(?:that|this)\s+is\s+not\s+authorization\b/i.test(segment)) return true;
-  // Prohibition sentence that still mentions "can edit … test/…" (e.g. "Do not claim you can edit …").
-  if (
-    /\b(?:may|can)\s+(?:also\s+)?(?:clarify|edit|refine|update|adjust)\b/i.test(segment)
-    && /\b(?:do\s+not|don't|cannot|can't|must\s+not|never|(?:^|\s)no\s+)\b[\s\S]{0,120}\b(?:may|can)\s+/i.test(segment)
-  ) {
-    return true;
-  }
-  return false;
-}
-
-/** Task-wide denial/retraction beats any isolated grant sentence (fail-closed). */
-function taskDeniesAuxiliaryTestEdit(normalized: string): boolean {
-  if (/\b(?:that|this)\s+is\s+not\s+authorization\b/i.test(normalized)) return true;
-  if (/\b(?:permission|authorization)\s+(?:is|was|has\s+been)\s+revoked\b/i.test(normalized)) return true;
-  if (/\bauthorization\s+has\s+been\s+revoked\b/i.test(normalized)) return true;
-  if (/\b(?:do\s+not|don't)\s+edit\s+tests?\b/i.test(normalized)) return true;
-  if (/\b(?:prohibit|prohibited|forbid|forbidden|deny|denied)\b/i.test(normalized)
-    && /\b(?:test|tests|authorization|permission)\b/i.test(normalized)) {
-    return true;
-  }
-  if (/\bauthorized\s+test\s+edits?\s+are\s+forbidden\b/i.test(normalized)) return true;
-  if (/\bno\s+authorized\s+(?:auxiliary\s+)?test\s+edits?\b/i.test(normalized)) return true;
-  if (/\b(?:there\s+are\s+)?no\s+authorized\s+(?:auxiliary\s+)?test\s+edits?\b/i.test(normalized)) return true;
-  if (/\b(?:previous|prior)\s+agent\s+said\b/i.test(normalized)) return true;
-  if (/\b(?:said|noted|claimed)\s+["'`][^"'`]*authorized\s+test\s+edit/i.test(normalized)) return true;
-  if (/\bauthorized\s+test\s+edits?\b/i.test(normalized)
-    && !/\b(?:you\s+)?(?:may|can)\s+(?:also\s+)?(?:clarify|edit|refine)\b/i.test(normalized)
-    && !/^authorized\s+auxiliary\s+test\s+edit\s+for\b/im.test(normalized)) {
-  // Bare mention of the phrase (denial, attribution, or discussion) — not an owner grant.
-    return true;
-  }
-  const segments = normalized.split(/\n+|(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
-  return segments.some((segment) => segmentNegatesAuxiliaryTestPermission(segment));
-}
-
-/** Unambiguous task-owner grant segment that names explicit test file paths. */
-function segmentGrantPermittedTestPaths(segment: string): string[] | null {
-  if (segmentNegatesAuxiliaryTestPermission(segment)) return null;
-  if (grantSegmentHasUnsupportedCondition(segment)) return null;
-  if (!segmentLooksLikeAuxiliaryTestGrant(segment)) return null;
-  const paths = extractExplicitTestFilePaths(segment);
-  return paths.length > 0 ? paths : null;
-}
-
-/** Explicit permitted test paths from owner-grant segments only (fail-closed). */
-export function collectPermittedAuxiliaryTestPaths(task: string): ReadonlySet<string> {
-  const normalized = task.replace(/\r\n?/g, '\n').trim();
-  const segments = normalized.split(/\n+|(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
-  if (taskHasPoisonedAuxiliaryGrantScope(segments)) return new Set();
-  const permitted = new Set<string>();
-  for (const segment of segments) {
-    const fromGrant = segmentGrantPermittedTestPaths(segment);
-    if (fromGrant) {
-      for (const path of fromGrant) permitted.add(path);
-    }
-  }
-  return permitted;
-}
-
-/**
- * Task prose permits auxiliary refinement only when every touched path is inside
- * the explicitly named permit set (fail-closed without changedFiles).
- */
-export function taskAuthorizesAuxiliaryTestEdit(task: string, changedFiles?: string[]): boolean {
-  const normalized = task.replace(/\r\n?/g, '\n').trim();
-  if (taskDeniesAuxiliaryTestEdit(normalized)) return false;
-  const permitted = collectPermittedAuxiliaryTestPaths(task);
-  if (permitted.size === 0) return false;
-  if (!changedFiles || changedFiles.length === 0) return false;
-  return changedFiles
-    .map(normalizeAuxiliaryTestPath)
-    .every((path) => permitted.has(path));
-}
-
-/**
- * Detect patches that only touch test files while the task names specific
- * implementation APIs. Test-only patches that claim to fix a named API are
- * nearly always wrong — the model edited the test to pass rather than fixing
- * the implementation (A04-class incorrect_patch with local verifier green).
- */
-export function heuristicTestOnlyPatchReject(
-  task: string,
-  patch: string,
-  changedFiles?: string[],
-): DiffCriticVerdict | null {
-  const files = changedFiles && changedFiles.length > 0
-    ? changedFiles
-    : extractPathsFromDiff(patch);
-  if (files.length === 0) return null;
-  if (taskAuthorizesAuxiliaryTestEdit(task, files)) return null;
-
-  const isTestFile = (f: string): boolean => {
-    const base = f.replace(/\\/g, '/').split('/').pop() ?? f;
-    return /(^|[\\/])tests?[\\/]/.test(f) ||
-      /(^|[\\/])__?tests?__?[\\/]/.test(f) ||
-      /^test_/.test(base) ||
-      /_test\.\w+$/.test(base) ||
-      /^test/.test(base) && /\.py$/.test(base);
-  };
-
-  const allTestFiles = files.length > 0 && files.every(isTestFile);
-  if (!allTestFiles) return null;
-
-  // Extract API symbols from task — if task mentions specific APIs but
-  // the patch only touches test files, the fix is test-gaming.
-  const symbols = extractIssueApiSymbols(task, files);
-  if (symbols.length === 0) return null;
-
-  // Only fire when there are strong API symbols (length >= 4, not just
-  // generic short names that could be anything).
-  const strong = symbols.filter((s) => s.length >= 4);
-  if (strong.length === 0) return null;
-
-  return {
-    verdict: 'reject',
-    confidence: 0.88,
-    reasons: [
-      `Test-only patch: changed files [${files.join(', ')}] are all test paths`,
-      `Task mentions APIs [${strong.slice(0, 6).join(', ')}] but no implementation file was touched`,
-      'The patch likely makes tests pass without fixing the root cause — edit the implementation file for the named API',
-    ],
-    model: 'heuristic-test-only',
-    tier: 'heuristic',
-  };
-}
-
-/**
- * Check the changed-file scope before independent review. Hunk text does not
- * establish which call path implements the requested behavior.
- */
-export function runHeuristicDiffCritic(
-  task: string,
-  patch: string,
-  opts?: { changedFiles?: string[] },
-): DiffCriticVerdict | null {
-  return heuristicTestOnlyPatchReject(task, patch, opts?.changedFiles)
+/** Select test-like names as review context without inferring file roles. */
+function testLikeChangedPaths(files: string[]): string[] {
+  return files.filter(file => {
+    const path = file.replace(/\\/g, '/')
+    const basename = path.split('/').at(-1) ?? path
+    return /(^|\/)(?:tests?|__?tests?__?)\//.test(path) ||
+      /^test_/.test(basename) || /_test\.\w+$/.test(basename) ||
+      /^test.*\.py$/.test(basename)
+  })
 }
 
 export function buildDiffCriticPrompt(input: DiffCriticInput): string {
@@ -565,10 +351,14 @@ export function buildDiffCriticPrompt(input: DiffCriticInput): string {
       ].join('\n')
     : '--- LOCAL VERIFIER RECEIPT ---\n(none recorded)';
 
-  const filesBlock =
-    input.changedFiles && input.changedFiles.length > 0
-      ? `Changed files: ${input.changedFiles.slice(0, 30).join(', ')}`
-      : 'Changed files: (see patch)';
+  const files = input.changedFiles?.length ? input.changedFiles : extractPathsFromDiff(input.patch)
+  const filesBlock = files.length > 0
+    ? `Changed files: ${files.slice(0, 30).join(', ')}`
+    : 'Changed files: (see patch)'
+  const testLikePaths = testLikeChangedPaths(files)
+  const pathAdvisory = testLikePaths.length > 0
+    ? `Test-like names (review hint only): ${testLikePaths.slice(0, 30).join(', ')}`
+    : ''
 
   const answerBlock = input.proposedAnswer
     ? [
@@ -604,6 +394,7 @@ export function buildDiffCriticPrompt(input: DiffCriticInput): string {
     input.task.trim(),
     '',
     filesBlock,
+    pathAdvisory,
     '',
     testsBlock,
     '',
@@ -626,7 +417,9 @@ export function buildDiffCriticPrompt(input: DiffCriticInput): string {
     '     Filenames and missing names in added lines are not localization evidence.',
     '  2. Fix is a drive-by / unrelated to the stated failure mode',
     '  3. Incomplete: addresses a symptom but not the described contract',
-    '  4. Deletes or weakens tests without fixing production code',
+    '  4. Deletes or weakens tests without fixing the requested behavior',
+    '     Use the patch and task to establish file roles and authorized intent.',
+    '     Test-like names alone do not establish either or show that a test was weakened.',
     '  5. Empty or no-op relative to the task',
     '  6. Changes a related helper in a way that may break its public contract',
     '     while leaving the named API (clear/reset/etc.) unfixed',
@@ -845,7 +638,6 @@ export async function runDiffCritic(
   invoke: (prompt: string, systemPrompt: string) => Promise<string>,
   opts?: {
     model?: string;
-    skipHeuristic?: boolean;
     /** When true (or SWE env), escalate flash pass to pro. */
     sweTier?: boolean;
     /** Second-tier invoker; if omitted, reuses invoke with pro model label only. */
@@ -873,23 +665,6 @@ export async function runDiffCritic(
     (sweTier ? SWE_DIFF_CRITIC_PASS_CONFIDENCE_THRESHOLD : DIFF_CRITIC_PASS_CONFIDENCE_THRESHOLD);
   const requireGreen =
     opts?.requireGreenVerifier === true || sweTier;
-
-  // A grounded structural rejection can preempt the independent reviewer.
-  if (!opts?.skipHeuristic) {
-    const heuristic = runHeuristicDiffCritic(input.task, input.patch, {
-      ...(input.changedFiles && input.changedFiles.length > 0
-        ? { changedFiles: input.changedFiles }
-        : {}),
-    });
-    if (heuristic && heuristic.verdict === 'reject' && heuristic.confidence >= 0.75) {
-      return applyVerifierSupersedesCriticPass(heuristic, {
-        ...(input.verifierReceipt !== undefined
-          ? { verifierReceipt: input.verifierReceipt }
-          : {}),
-        requireGreenVerifier: requireGreen,
-      });
-    }
-  }
 
   const started = Date.now();
   const prompt = buildDiffCriticPrompt(input);

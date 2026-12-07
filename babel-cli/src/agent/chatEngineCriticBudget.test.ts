@@ -4,9 +4,9 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
 
 import {
@@ -20,7 +20,6 @@ import {
   executeCriticWithTimeout,
   hasAnyWrites,
   hasSubAgentWrites,
-  maybeInjectMidLoopHeuristicCritic,
   mutationTargetsFromLog,
   POST_WRITE_REPAIR_WALL_MAX_MS,
   POST_WRITE_REPAIR_WALL_MIN_MS,
@@ -87,39 +86,6 @@ function baseState(
   };
 }
 
-test('a named-function body edit does not strike or restrict tools mid-loop', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'babel-mid-loop-critic-'))
-  const prior = process.env['BABEL_DIFF_CRITIC']
-  t.after(() => {
-    restoreEnv('BABEL_DIFF_CRITIC', prior)
-    rmSync(root, { recursive: true, force: true })
-  })
-  process.env['BABEL_DIFF_CRITIC'] = '1'
-  initMinimalGitProject(root)
-  const path = 'pagination.js'
-  const starter = 'export function pageIndex(item) {\n  const size = 10\n  return Math.ceil(item / size)\n}\n'
-  writeFileSync(join(root, path), starter)
-  execFileSync('git', ['add', path], { cwd: root })
-  execFileSync('git', ['commit', '-qm', 'pagination starter'], { cwd: root })
-  writeFileSync(join(root, path), starter.replace('Math.ceil', 'Math.floor'))
-
-  const state = {
-    ...baseState({
-      projectRoot: root,
-      task: 'Fix pagination.js so pageIndex(23) returns 2.',
-      toolCallLog: [{ tool: 'write_file', target: path, effect_status: 'confirmed_change', mutation_paths: [path] }],
-    }),
-    midLoopCriticFired: false,
-    restrictToolsNextTurn: false,
-  }
-  maybeInjectMidLoopHeuristicCritic(state, 'execute')
-  assert.equal(state.midLoopCriticFired, false)
-  assert.equal(state.criticStrikes, 0)
-  assert.equal(state.restrictToolsNextTurn, false)
-  assert.equal(state.lastCriticReceipt, null)
-  assert.deepEqual(state.conversation, [])
-})
-
 describe('mixed-branch localization', () => {
   const task = 'Fix logging.py so caplog.clear() keeps caplog.get_records() linked and hard clear still calls reset().'
   const starter = [
@@ -144,7 +110,7 @@ describe('mixed-branch localization', () => {
     ['return', 'return self.handler.clear()'],
     ['alias', 'clear_records = self.handler.clear\n        return clear_records()'],
   ] as const) {
-    test(`${form} routing defers to review at both critic callers`, async (t) => {
+    test(`${form} routing reaches the default and strict reviewers`, async (t) => {
       const root = mkdtempSync(join(tmpdir(), 'babel-mixed-clear-'))
       const flags = ['BABEL_DIFF_CRITIC', 'BABEL_DIFF_CRITIC_SWE_TIER']
       const previous = flags.map(flag => process.env[flag])
@@ -167,17 +133,6 @@ describe('mixed-branch localization', () => {
         projectRoot: root,
         task,
         toolCallLog: [{ tool: 'write_file', target: path, effect_status: 'confirmed_change', mutation_paths: [path] }],
-      })
-
-      await t.test('keeps strikes and tool restrictions clear mid-loop', () => {
-        const state = { ...initialState(), midLoopCriticFired: false, restrictToolsNextTurn: false }
-        maybeInjectMidLoopHeuristicCritic(state, 'execute')
-        assert.deepEqual({
-          fired: state.midLoopCriticFired,
-          strikes: state.criticStrikes,
-          restricted: state.restrictToolsNextTurn,
-          receipt: state.lastCriticReceipt?.verdict ?? null,
-        }, { fired: false, strikes: 0, restricted: false, receipt: null })
       })
 
       for (const strict of [false, true]) {
@@ -203,6 +158,58 @@ describe('mixed-branch localization', () => {
           assert.equal(state.lastCriticReceipt?.tier, strict ? 'pro' : 'flash')
         })
       }
+    })
+  }
+})
+
+describe('test-looking path review', () => {
+  for (const [path, method] of [
+    ['tests/support/cache.py', 'get'],
+    ['tests/support/cache.py', 'lookup'],
+    ['support/test_cache.py', 'get'],
+    ['src/cache_test.py', 'lookup'],
+  ] as const) {
+    test(`${path} Cache.${method}() reaches independent review`, async (t) => {
+      const root = mkdtempSync(join(tmpdir(), 'babel-critic-test-looking-path-'))
+      const flags = ['BABEL_DIFF_CRITIC', 'BABEL_DIFF_CRITIC_SWE_TIER']
+      const previous = flags.map(flag => process.env[flag])
+      t.after(() => {
+        flags.forEach((flag, index) => restoreEnv(flag, previous[index]))
+        rmSync(root, { recursive: true, force: true })
+      })
+      process.env['BABEL_DIFF_CRITIC'] = '1'
+      process.env['BABEL_DIFF_CRITIC_SWE_TIER'] = '0'
+      initMinimalGitProject(root)
+      const file = join(root, path)
+      mkdirSync(dirname(file), { recursive: true })
+      const broken = `class Cache:\n    def ${method}(self, key):\n        return None\n`
+      writeFileSync(file, broken)
+      execFileSync('git', ['add', path], { cwd: root })
+      execFileSync('git', ['commit', '-qm', 'implementation starter'], { cwd: root })
+      writeFileSync(file, broken.replace('return None', 'return self.values.get(key)'))
+      const initialState = () => baseState({
+        projectRoot: root,
+        task: `Fix Cache.${method}() in ${path} to return stored values.`,
+        toolCallLog: [{ tool: 'write_file', target: path, effect_status: 'confirmed_change', mutation_paths: [path] }],
+      })
+      await t.test('lets independent review assess the implementation', async () => {
+        const prompts: string[] = []
+        const runner = { executeRaw: async (prompt: string) => {
+          prompts.push(prompt)
+          return JSON.stringify({ verdict: 'pass', confidence: 0.99, reasons: ['The changed file implements cache lookup.'] })
+        } } as unknown as CriticRunner
+        const state = {
+          ...initialState(),
+          primaryModel: 'fixture/model', pinSelectedModel: true,
+          resolveDeliberationRunner: () => runner,
+        }
+        assert.equal(await runAsymmetricDiffCritic(state, 'Fixed cache lookup.', 'execute', { terminal: true }), 'allow')
+        assert.equal(prompts.length, 1)
+        assert.ok(prompts[0]?.includes(`Changed files: ${path}`))
+        assert.ok(prompts[0]?.includes(`Test-like names (review hint only): ${path}`))
+        assert.ok(prompts[0]?.includes('return self.values.get(key)'))
+        assert.equal(state.criticStrikes, 0)
+      })
     })
   }
 })
