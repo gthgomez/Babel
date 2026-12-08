@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import { createInterface } from 'node:readline/promises'
 import { isDeepStrictEqual } from 'node:util'
-import { isConnectionName, parseBudgetUsd, parseTokenCount, prepareUserSettingsUpdate, readUserSettings, updateUserSettings, type Connection, type UserSettings } from '../config/userSettings.js'
+import { credentialAccountIds, isConnectionName, parseBudgetUsd, parseTokenCount, prepareUserSettingsUpdate, readUserSettings, updateUserSettings, type Connection, type UserSettings } from '../config/userSettings.js'
 import { describeCredentialEdit, editProviderCredential, isEditableCredentialName, type CredentialEditResult, type InteractiveCredentialOptions } from '../config/interactiveCredential.js'
 import { getCredentialSource, resolvePrivateCredentialEnvPath } from '../config/envBootstrap.js'
 import { connectionStatus, type SelectionSession } from './connectionSettings.js'
@@ -104,7 +104,7 @@ function chooseSetupModel(
 
 async function reviewSetupSelection(
   connection: Connection, draft: SetupSelection, field: SetupField, write: (text: string) => void,
-  credential: { variable: string; present: boolean; source: string; file: string; editable: boolean } | undefined,
+  credential: { variable: string; present: boolean; source: string; file: string; editable: boolean; accounts: string[] } | undefined,
 ): Promise<Answer<boolean>> {
   const readTokens = (raw: string, previous: number | undefined): FieldResult<number | undefined> => {
     if (!raw) return valid(previous)
@@ -187,8 +187,13 @@ async function reviewSetupSelection(
       write("Plan is read-only by default. Ordinary Chat execution defaults to host_native, which runs eligible commands with your OS user's authority and is not an OS sandbox. Selecting a container profile such as safe_repo requires Docker and a usable sandbox image.\n")
       write('Press Esc or enter /back to revisit the model.\n')
       const usesKey = credential && draft.authentication !== 'none'
-      const canEditKey = usesKey && credential.editable
-      if (usesKey) write(`Credential: ${credential.variable} (effective source: ${credential.source}).\n`)
+      const canEditKey = usesKey && credential.editable && credential.accounts.length < 2
+      if (usesKey) {
+        write(`Credential: ${credential.variable} (effective source: ${credential.source}).\n`)
+        if (credential.accounts.length > 1) {
+          write(`This key is shared by ${credential.accounts.join(', ')}. Use /provider key ${connection.id} --shared ${credential.accounts.join(',')} to replace their shared key, or create a separate named account.\n`)
+        }
+      }
       if (canEditKey) write('Enter key to review saving a replacement in your private profile.\n')
       const confirmation = await field('Save this connection and budget as your user default? [y/N]: ', raw => {
         if (canEditKey && raw.toLowerCase() === 'key') {
@@ -325,7 +330,8 @@ export async function runProviderSetup(options: {
       const spec = getProviderSpec(selected)
       saved = Object.hasOwn(previous.connections, id) ? previous.connections[id] : undefined
       // A new named account must not replace a different account's credential.
-      const accountKey = !saved && accounts.length > 0 && spec.requiresCredential
+      const usesDefault = spec.credentialEnvVar && credentialAccountIds(previous, spec.credentialEnvVar).length > 0
+      const accountKey = !saved && (accounts.length > 0 || usesDefault) && spec.requiresCredential
         ? `BABEL_ACCOUNT_${createHash('sha256').update(`${selected}\0${id}`).digest('hex').slice(0, 32).toUpperCase()}_API_KEY`
         : undefined
       connection = { ...saved, id, provider: selected, ...(accountKey ? { apiKeyEnvVar: accountKey } : {}) }
@@ -341,6 +347,7 @@ export async function runProviderSetup(options: {
       const variable = connection.apiKeyEnvVar ?? spec.credentialEnvVar
       const reviewed = await reviewSetupSelection(connection, draft, field, write, spec.requiresCredential && variable ? {
         variable, present: Boolean(env[variable]?.trim()), source: getCredentialSource(env, variable), file: envFile, editable: isEditableCredentialName(variable),
+        accounts: credentialAccountIds(previous, variable),
       } : undefined)
       if (reviewed.kind === 'back') continue
       if (reviewed.kind === 'cancel' || (reviewed.kind === 'value' && !reviewed.value)) {
@@ -367,15 +374,21 @@ export async function runProviderSetup(options: {
     let credentialChange: Extract<CredentialEditResult, { source: string }> | undefined
     prepareUserSettingsUpdate(readUserSettings({ env }), settingsChange)
     if (updated.authentication !== 'none' && spec.requiresCredential && variable && (replaceKey || !env[variable]?.trim())) {
+      const accounts = credentialAccountIds(previous, variable)
+      if (accounts.length > 1) return cancelled()
       rl?.off('close', onClose).close()
       rl = undefined
       for (;;) {
         const edited = await editProviderCredential(variable, env, {
-          ...options.credentialInput, destination: 'private_profile', replace: replaceKey === true,
+          ...options.credentialInput, destination: 'private_profile', replace: replaceKey === true, approvedAccounts: accounts,
         })
         if (edited.kind === 'invalid') {
           write('Enter a valid API key, or press Ctrl+C to cancel.\n')
           continue
+        }
+        if (edited.kind === 'scope_changed') {
+          write(`Credential account scope changed. Review affected accounts and retry: ${edited.accounts.join(', ') || '(none)'}.\n`)
+          return cancelled()
         }
         if (!('source' in edited)) {
           write(edited.kind === 'unavailable' ? 'Masked key entry is unavailable. Set the key in the intended credential source and retry.\n'

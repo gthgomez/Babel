@@ -27,7 +27,7 @@ let envFileLoaded = false;
 export type CredentialSource = 'missing' | 'environment' | 'opted_in_project' | 'private_profile' | 'legacy_profile' | 'desktop' | 'session'
 type LoadedCredential = {
   source: Exclude<CredentialSource, 'missing' | 'environment' | 'desktop'>
-  value: string
+  value: string | undefined
   file?: string
 }
 const credentialSources = new WeakMap<NodeJS.ProcessEnv, Map<string, LoadedCredential>>()
@@ -35,7 +35,6 @@ const credentialSources = new WeakMap<NodeJS.ProcessEnv, Map<string, LoadedCrede
 /** Track the source that populated a value at load time, even if sources share identical values. */
 export function recordCredentialSource(env: NodeJS.ProcessEnv, name: string, source: LoadedCredential['source'], file?: string): void {
   const value = env[name]
-  if (value === undefined) return
   let entries = credentialSources.get(env)
   if (!entries) {
     entries = new Map()
@@ -52,6 +51,19 @@ export function getCredentialSource(env: NodeJS.ProcessEnv, name: string): Crede
   if (!record || record.value !== env[name]) return 'environment'
   if (record.source === 'private_profile' && record.file !== resolvePrivateCredentialEnvPath(env)) return 'environment'
   return record.source
+}
+
+/** Bind a check to one effective credential generation without serializing its value. */
+export function captureCredentialGeneration(env: NodeJS.ProcessEnv, name: string): { source: CredentialSource; isCurrent: () => boolean } {
+  const normalized = process.platform === 'win32' ? name.toUpperCase() : name
+  const entry = credentialSources.get(env)?.get(normalized)
+  const value = env[name]
+  const source = getCredentialSource(env, name)
+  return {
+    source,
+    isCurrent: () => credentialSources.get(env)?.get(normalized) === entry &&
+      env[name] === value && getCredentialSource(env, name) === source,
+  }
 }
 
 function isEnvValueActive(key: string, env: NodeJS.ProcessEnv): boolean {

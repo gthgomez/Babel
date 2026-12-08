@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { z } from 'zod'
-import { PROVIDER_IDS } from '../runners/providerRegistry.js'
+import { getProviderSpec, PROVIDER_IDS } from '../runners/providerRegistry.js'
 import { resolveRuntimeUserStateRoot } from './runtimePaths.js'
 import { currentInvocationSettings } from './invocationSettings.js'
 import { validateProviderBaseUrl } from '../runners/providerEndpoint.js'
@@ -156,8 +156,8 @@ export function prepareUserSettingsUpdate(current: UserSettings, change: UserSet
   return result.data
 }
 
-/** Read, validate and replace preferences under one process-recoverable writer lease. */
-export function updateUserSettings(change: UserSettingsChange, options: { path?: string; env?: NodeJS.ProcessEnv } = {}): UserSettings {
+/** Serialize a profile operation that depends on the current account references. */
+export function withUserSettingsWriteLease<T>(work: (path: string) => T, options: { path?: string; env?: NodeJS.ProcessEnv } = {}): T {
   const path = options.path ?? userSettingsPath(options.env)
   // Read-only settings paths do not need SQLite or a profile owner marker.
   const { acquireProfileWriteLease, ProfileWriteLeaseError } = loadModule('./profileWriteLease.js') as typeof import('./profileWriteLease.js')
@@ -171,13 +171,27 @@ export function updateUserSettings(change: UserSettingsChange, options: { path?:
     }
     throw error
   }
-  try {
+  try { return work(path) } finally { release() }
+}
+
+/** Read, validate and replace preferences under one process-recoverable writer lease. */
+export function updateUserSettings(change: UserSettingsChange, options: { path?: string; env?: NodeJS.ProcessEnv } = {}): UserSettings {
+  return withUserSettingsWriteLease(path => {
     const candidate = prepareUserSettingsUpdate(readUserSettings({ ...options, path }), change)
     const temporary = `${path}.${randomUUID()}.tmp`
     writeFileSync(temporary, `${JSON.stringify(candidate, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
     renameSync(temporary, path)
     return candidate
-  } finally { release() }
+  }, options)
+}
+
+/** Return all saved connections that use the given credential reference. */
+export function credentialAccountIds(settings: UserSettings, variable: string): string[] {
+  return Object.values(settings.connections).filter(connection => {
+    const spec = getProviderSpec(connection.provider)
+    return connection.authentication !== 'none' && spec.requiresCredential &&
+      (connection.apiKeyEnvVar ?? spec.credentialEnvVar) === variable
+  }).map(connection => connection.id).sort()
 }
 
 /** Resolve selection once; environment credentials never choose a provider. */

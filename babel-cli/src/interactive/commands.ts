@@ -106,6 +106,8 @@ export async function handleCommand(ctx: ReplContext, input: string): Promise<vo
       assertInteractiveRunAvailable(ctx);
       await runSetupCommand(async () => {
         const root = ctx.resolveCurrentTarget().targetRoot;
+        const { invalidateConnectionChecks } = await import('../services/connectionSettings.js');
+        invalidateConnectionChecks();
         const setup = () => runProviderSetup({ projectRoot: root });
         const result = ctx.withExclusiveTerminal ? await ctx.withExclusiveTerminal('provider-setup', setup) : await setup();
         if (result.cancelled) return result;

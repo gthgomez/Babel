@@ -7,6 +7,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { parse as parseDotenv } from 'dotenv'
 import { listProviderSpecs } from '../runners/providerRegistry.js';
 import { getCredentialSource, recordCredentialSource, resolvePrivateCredentialEnvPath, type CredentialSource } from './envBootstrap.js';
+import { credentialAccountIds, readUserSettings, withUserSettingsWriteLease } from './userSettings.js'
+import { FOCUS_IN_SEQUENCE, FOCUS_OUT_SEQUENCE } from '../ui/terminalEscapeSequences.js'
 import { usesDesktopResolvedCredentials } from './desktopCredentialScope.js'
 
 type CredentialInput = NodeJS.ReadableStream & {
@@ -49,6 +51,8 @@ export async function readMaskedLine(
   const wasRaw = Boolean(inStream.isRaw)
   const wasPaused = inStream.isPaused()
   let detach = (): void => {}
+  let escapeTimer: ReturnType<typeof setTimeout> | undefined
+  let escapeSequence = ''
   try {
     return await new Promise<string>((resolve, reject) => {
       let value = ''
@@ -56,19 +60,40 @@ export async function readMaskedLine(
       const fail = (error: Error): void => {
         if (settled) return
         settled = true
+        clearTimeout(escapeTimer)
         reject(error)
       }
       const cancel = (): void => fail(new CredentialEntryCancelledError('Credential setup cancelled. Run setup again to retry.'))
       const onData = (chunk: Buffer | string): void => {
         if (settled) return
         for (const char of chunk.toString()) {
+          if (escapeSequence) {
+            escapeSequence += char
+            if (escapeSequence === FOCUS_IN_SEQUENCE || escapeSequence === FOCUS_OUT_SEQUENCE) {
+              clearTimeout(escapeTimer)
+              escapeSequence = ''
+            } else if (!FOCUS_IN_SEQUENCE.startsWith(escapeSequence) && !FOCUS_OUT_SEQUENCE.startsWith(escapeSequence)) {
+              outStream.write('\n')
+              cancel()
+              return
+            }
+            continue
+          }
+          if (char === '\x1b') {
+            escapeSequence = char
+            escapeTimer = setTimeout(() => {
+              outStream.write('\n')
+              cancel()
+            }, 50)
+            continue
+          }
           if (char === '\r' || char === '\n') {
             settled = true
             outStream.write('\n')
             resolve(value)
             return
           }
-          if (char === '\x03' || char === '\x04' || char === '\x1b') {
+          if (char === '\x03' || char === '\x04') {
             outStream.write('\n')
             cancel()
             return
@@ -92,6 +117,7 @@ export async function readMaskedLine(
       inStream.resume()
     })
   } finally {
+    clearTimeout(escapeTimer)
     detach()
     if (wasPaused) inStream.pause()
     try {
@@ -174,8 +200,9 @@ function readPrivateCredentialFile(envFile: string): string {
   }
 }
 
-async function saveCredential(envFile: string, name: string, key: string | undefined, replace: boolean): Promise<boolean> {
-  const { acquireProfileWriteLease } = await import('./profileWriteLease.js')
+function saveCredential(envFile: string, name: string, key: string | undefined, replace: boolean,
+  acquireProfileWriteLease: typeof import('./profileWriteLease.js').acquireProfileWriteLease,
+): boolean {
   const directory = dirname(envFile)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const physicalDirectory = realpathSync.native(directory)
@@ -212,6 +239,7 @@ async function saveCredential(envFile: string, name: string, key: string | undef
 export type CredentialEditResult =
   | { kind: 'saved' | 'removed'; source: CredentialSource; destination: 'private_profile' | 'session'; activeChanged: boolean; profileChanged: boolean }
   | { kind: 'cancelled' | 'invalid' | 'unavailable' }
+  | { kind: 'scope_changed'; accounts: string[] }
 
 /** Editable provider references must never double as Babel or process control variables. */
 export function isEditableCredentialName(name: string): boolean {
@@ -222,7 +250,7 @@ export function isEditableCredentialName(name: string): boolean {
 
 /** Edit a single credential in one explicitly named destination, without probing a provider. */
 export async function editProviderCredential(name: string, env: NodeJS.ProcessEnv,
-  options: InteractiveCredentialOptions & { destination: 'private_profile' | 'session'; remove?: boolean; replace?: boolean },
+  options: InteractiveCredentialOptions & { destination: 'private_profile' | 'session'; remove?: boolean; replace?: boolean; approvedAccounts?: readonly string[] },
 ): Promise<CredentialEditResult> {
   if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error('Invalid credential environment variable name.')
   if (!isEditableCredentialName(name)) return { kind: 'unavailable' }
@@ -230,6 +258,11 @@ export async function editProviderCredential(name: string, env: NodeJS.ProcessEn
   const outStream = options.output ?? output
   if (usesDesktopResolvedCredentials(env) || !isInteractive(inStream, outStream, env)) return { kind: 'unavailable' }
   if (options.remove && options.destination !== 'private_profile') throw new Error('Select the private profile to remove a stored key.')
+  const initialAccounts = credentialAccountIds(readUserSettings({ env }), name)
+  const approved = options.approvedAccounts ?? initialAccounts
+  if ((initialAccounts.length > 1 && !options.approvedAccounts) || !isDeepStrictEqual(initialAccounts, approved)) {
+    return { kind: 'scope_changed', accounts: initialAccounts }
+  }
   let key: string | undefined
   if (!options.remove) {
     try {
@@ -240,26 +273,27 @@ export async function editProviderCredential(name: string, env: NodeJS.ProcessEn
     }
     if (!safeApiKey(key)) return { kind: 'invalid' }
   }
-  const before = env[name]
-  const source = getCredentialSource(env, name)
-  if (options.destination === 'session') {
-    env[name] = key
-    recordCredentialSource(env, name, 'session')
-    return { kind: 'saved', source: 'session', destination: 'session', activeChanged: before !== key, profileChanged: false }
-  }
-  const file = resolvePrivateCredentialEnvPath(env)
-  const profileChanged = await saveCredential(file, name, key, options.replace === true || options.remove === true)
-  // A profile write must never replace an inherited or explicitly opted-in key.
-  // Recheck after saving in case another operation changed the effective value.
-  if (env[name] === before && getCredentialSource(env, name) === source &&
-      (source === 'private_profile' || (source === 'missing' && key !== undefined))) {
-    if (key === undefined) delete env[name]
-    else {
+  const { acquireProfileWriteLease } = await import('./profileWriteLease.js')
+  return withUserSettingsWriteLease(() => {
+    const accounts = credentialAccountIds(readUserSettings({ env }), name)
+    if (!isDeepStrictEqual(accounts, approved)) return { kind: 'scope_changed', accounts }
+    const before = env[name]
+    const source = getCredentialSource(env, name)
+    if (options.destination === 'session') {
       env[name] = key
+      recordCredentialSource(env, name, 'session')
+      return { kind: 'saved', source: 'session', destination: 'session', activeChanged: before !== key, profileChanged: false }
+    }
+    const file = resolvePrivateCredentialEnvPath(env)
+    const profileChanged = saveCredential(file, name, key, options.replace === true || options.remove === true, acquireProfileWriteLease)
+    // A profile write must never replace an inherited or explicitly opted-in key.
+    if (source === 'private_profile' || (source === 'missing' && key !== undefined)) {
+      if (key === undefined) delete env[name]
+      else env[name] = key
       recordCredentialSource(env, name, 'private_profile', file)
     }
-  }
-  return { kind: options.remove ? 'removed' : 'saved', source: getCredentialSource(env, name), destination: 'private_profile', activeChanged: before !== env[name], profileChanged }
+    return { kind: options.remove ? 'removed' : 'saved', source: getCredentialSource(env, name), destination: 'private_profile', activeChanged: before !== env[name], profileChanged }
+  }, { env })
 }
 
 /** Describe the effective destination and verification limits without revealing credentials. */
@@ -279,11 +313,12 @@ export function describeCredentialEdit(name: string, result: Extract<CredentialE
 
 /** Prompt only for the explicitly selected connection's private-profile credential. */
 export async function promptForProviderCredential(name: string, env: NodeJS.ProcessEnv = process.env,
-  options: InteractiveCredentialOptions & { replace?: boolean } = {}): Promise<boolean> {
+  options: InteractiveCredentialOptions & { replace?: boolean; approvedAccounts?: readonly string[] } = {}): Promise<boolean> {
   if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error('Invalid credential environment variable name.')
   if (!options.replace && env[name]?.trim()) return true
   const result = await editProviderCredential(name, env, { ...options, destination: 'private_profile' })
   if (result.kind === 'invalid') throw new Error('Credential was not saved: invalid token format.')
+  if (result.kind === 'scope_changed') throw new Error('Credential account scope changed. Review the affected accounts and retry.')
   if (!('source' in result)) return false
   const outStream = options.output ?? output
   outStream.write(`${describeCredentialEdit(name, result)}\n`)
@@ -323,13 +358,8 @@ export async function maybePromptForMissingProviderCredential(
     outStream.write('Credential setup skipped.\n');
     return;
   }
-  const key = (await readMaskedLine(inStream, outStream)).trim();
-  if (!safeApiKey(key)) {
-    outStream.write('Credential was not saved: invalid token format.\n');
-    return;
-  }
-  await saveCredential(target, name, key, false)
-  env[name] = key
-  recordCredentialSource(env, name, 'private_profile', target)
-  outStream.write('Credential saved to your private Babel profile.\n')
+  const result = await editProviderCredential(name, env, { input: inStream, output: outStream, destination: 'private_profile' })
+  if (result.kind === 'invalid') outStream.write('Credential was not saved: invalid token format.\n')
+  if (result.kind === 'scope_changed') outStream.write(`Shared credential for ${result.accounts.join(', ')}. Use provider key to authorize the affected accounts.\n`)
+  if ('source' in result) outStream.write(`${describeCredentialEdit(name, result)}\n`)
 }

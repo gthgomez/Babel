@@ -1,6 +1,7 @@
 /** Shared CLI/TUI application operations for non-secret connection preferences. */
-import { getCredentialSource } from '../config/envBootstrap.js'
+import { captureCredentialGeneration, getCredentialSource } from '../config/envBootstrap.js'
 import { resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { getAvailableModels, loadModelPolicyConfig, readModelPolicyModels, resolveModelByKey, type ModelPolicyModelEntry } from '../modelPolicy.js'
 import { buildProviderRouteReport } from '../runners/providerRouteReport.js'
 import { getProviderSpec, isProviderId, listProviderSpecs } from '../runners/providerRegistry.js'
@@ -145,8 +146,18 @@ export function connectionCredential(reference: string | undefined, session: Sel
   return { connection: connection.id, variable }
 }
 
+const activeConnectionChecks = new WeakMap<NodeJS.ProcessEnv, object>()
+
+/** Retire any result that started before a local connection or terminal transition. */
+export function invalidateConnectionChecks(env: NodeJS.ProcessEnv = process.env): void {
+  activeConnectionChecks.delete(env)
+}
+
 /** Check only the selected connection's pinned metadata endpoint, on request. */
-export async function checkSelectedConnection(session: SelectionSession = {}, projectRoot = process.cwd(), env: NodeJS.ProcessEnv = process.env) {
+export async function checkSelectedConnection(session: SelectionSession = {}, projectRoot = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env, isCurrentSelection = () => true) {
+  const check = {}
+  activeConnectionChecks.set(env, check)
   const settings = readUserSettings({ env })
   const effective = resolveEffectiveSettings({ settings, env, session, projectRoot })
   const connection = effective.connection.value
@@ -157,8 +168,19 @@ export async function checkSelectedConnection(session: SelectionSession = {}, pr
   if (!endpoint || (connection.baseUrl && connection.baseUrl !== endpoint)) return { ...identity, ...unverified, status: 'unavailable' as const }
   const keyName = connection.apiKeyEnvVar ?? getProviderSpec(connection.provider).credentialEnvVar
   const key = connection.authentication !== 'none' && keyName ? env[keyName]?.trim() : undefined
+  const credential = keyName && connection.authentication !== 'none' ? captureCredentialGeneration(env, keyName) : undefined
+  const source = credential?.source ?? null
   const checked = await checkSetupConnection(connection.provider, key, env)
-  const source = keyName ? getCredentialSource(env, keyName) : null
+  const stillSelected = (): boolean => {
+    if (activeConnectionChecks.get(env) !== check || credential?.isCurrent() === false) return false
+    try {
+      const current = resolveEffectiveSettings({ env, session, projectRoot })
+      return isCurrentSelection() && isDeepStrictEqual(current.connection.value, connection) && current.model.value === effective.model.value
+    } catch {
+      return false
+    }
+  }
+  if (!stillSelected()) return { ...identity, ...unverified, status: 'superseded' as const, credentialSource: source }
   if (checked.status === 'rejected') return {
     ...identity, ...unverified, ...checked, authentication: 'rejected' as const, credentialSource: source,
     nextCommand: `/provider key ${connection.id}${source === 'environment' || source === 'opted_in_project' || source === 'legacy_profile' || source === 'session' ? ' --session' : ''}`,

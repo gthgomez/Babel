@@ -92,3 +92,52 @@ test('a rejected inherited key is actionable and explicit replacement makes no a
   assert.equal(fetch.mock.callCount(), 2)
   assert.equal(terminal.getRawOutput().includes('fixture-repaired-key'), false)
 })
+
+test('an inherited key rejection cannot supersede a newer session check', async t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-aged-metadata-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  const env = { BABEL_STATE_DIR: projectRoot, BABEL_CONFIG_DIR: projectRoot, OPENROUTER_API_KEY: 'fixture-inherited-key' }
+  updateUserSettings({ connections: {
+    personal: { id: 'personal', provider: 'openrouter', model: 'vendor/exact' },
+  }, defaults: { connection: 'personal' } }, { env })
+  let respond!: (response: Response) => void
+  const delayed = new Promise<Response>(resolve => { respond = resolve })
+  t.mock.method(globalThis, 'fetch', async (...[, request]: Parameters<typeof fetch>) =>
+    new Headers(request?.headers).get('authorization') === 'Bearer fixture-inherited-key'
+      ? delayed : Response.json({ data: [{ id: 'vendor/exact', supported_parameters: ['tools'] }] }))
+  const oldCheck = checkSelectedConnection({}, projectRoot, env)
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const repair = editProviderCredential('OPENROUTER_API_KEY', env, { destination: 'session', input: terminal.stdin, output: terminal.stderr })
+  await terminal.waitForOutput('Paste API key (masked):', 2000)
+  terminal.sendLine('fixture-session-key')
+  assert.equal((await repair).kind, 'saved')
+  assert.equal((await checkSelectedConnection({}, projectRoot, env)).status, 'authenticated')
+  respond(new Response('fixture response', { status: 401 }))
+  const late = await oldCheck
+  assert.equal(late.status, 'superseded')
+  assert.equal(late.authentication, 'unverified')
+  assert.ok('credentialSource' in late)
+  assert.equal(late.credentialSource, 'environment')
+  assert.equal('nextCommand' in late, false)
+})
+
+test('metadata check detects a new generation without a second request or different key bytes', async t => {
+  const { recordCredentialSource } = await import('../config/envBootstrap.js')
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-metadata-generation-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  const env = { BABEL_STATE_DIR: projectRoot, BABEL_CONFIG_DIR: projectRoot, OPENROUTER_API_KEY: 'fixture-key' }
+  recordCredentialSource(env, 'OPENROUTER_API_KEY', 'session')
+  updateUserSettings({ connections: {
+    personal: { id: 'personal', provider: 'openrouter', model: 'vendor/exact' },
+  }, defaults: { connection: 'personal' } }, { env })
+  let respond!: (response: Response) => void
+  const delayed = new Promise<Response>(resolve => { respond = resolve })
+  const fetch = t.mock.method(globalThis, 'fetch', () => delayed)
+  const pending = checkSelectedConnection({}, projectRoot, env)
+  recordCredentialSource(env, 'OPENROUTER_API_KEY', 'session')
+  respond(new Response(null, { status: 401 }))
+  const result = await pending
+  assert.equal(result.status, 'superseded')
+  assert.equal(result.authentication, 'unverified')
+  assert.equal(fetch.mock.callCount(), 1)
+})
