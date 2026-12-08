@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { z } from 'zod'
-import { PROVIDER_IDS } from '../runners/providerRegistry.js'
+import { getProviderSpec, PROVIDER_IDS } from '../runners/providerRegistry.js'
 import { resolveRuntimeUserStateRoot } from './runtimePaths.js'
 import { currentInvocationSettings } from './invocationSettings.js'
 import { validateProviderBaseUrl } from '../runners/providerEndpoint.js'
@@ -22,6 +22,7 @@ function describePreferenceIssues(issues: readonly { path: readonly (string | nu
 
 const name = z.string().trim().min(1).max(200).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/)
 const positiveInt = z.number().int().positive()
+const positiveBudget = z.union([z.number().positive(), z.literal('unlimited')])
 const preferences = z.object({
   connection: name.optional(),
   model: z.string().trim().min(1).max(500).optional(),
@@ -29,8 +30,26 @@ const preferences = z.object({
   workflow: z.enum(['work', 'plan']).optional(),
   review: z.enum(['standard', 'thorough']).optional(),
   plans: z.object({ autoApply: z.boolean().optional() }).passthrough().optional(),
-  budgetUsd: z.union([z.number().positive(), z.literal('unlimited')]).optional(),
+  budgetUsd: positiveBudget.optional(),
 }).passthrough()
+/** Validate the same identifiers and ranges used by preference writes. */
+export function isConnectionName(value: string): boolean {
+  return name.safeParse(value).success
+}
+
+/** Parse token counts as positive, safely representable whole numbers. */
+export function parseTokenCount(value: string): number | undefined {
+  const count = Number(value)
+  return /^\d+$/.test(value) && Number.isSafeInteger(count) && positiveInt.safeParse(count).success ? count : undefined
+}
+
+/** Parse an explicit monetary cap or the unlimited selection. */
+export function parseBudgetUsd(value: string): number | 'unlimited' | undefined {
+  if (value !== 'unlimited' && !/^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) return undefined
+  const result = positiveBudget.safeParse(value === 'unlimited' ? value : Number(value))
+  return result.success && (typeof result.data !== 'number' || Number.isFinite(result.data)) ? result.data : undefined
+}
+
 const connectionSchema = z.object({
   id: name,
   provider: z.enum(PROVIDER_IDS),
@@ -137,8 +156,8 @@ export function prepareUserSettingsUpdate(current: UserSettings, change: UserSet
   return result.data
 }
 
-/** Read, validate and replace preferences under one process-recoverable writer lease. */
-export function updateUserSettings(change: UserSettingsChange, options: { path?: string; env?: NodeJS.ProcessEnv } = {}): UserSettings {
+/** Serialize a profile operation that depends on the current account references. */
+export function withUserSettingsWriteLease<T>(work: (path: string) => T, options: { path?: string; env?: NodeJS.ProcessEnv } = {}): T {
   const path = options.path ?? userSettingsPath(options.env)
   // Read-only settings paths do not need SQLite or a profile owner marker.
   const { acquireProfileWriteLease, ProfileWriteLeaseError } = loadModule('./profileWriteLease.js') as typeof import('./profileWriteLease.js')
@@ -152,13 +171,27 @@ export function updateUserSettings(change: UserSettingsChange, options: { path?:
     }
     throw error
   }
-  try {
+  try { return work(path) } finally { release() }
+}
+
+/** Read, validate and replace preferences under one process-recoverable writer lease. */
+export function updateUserSettings(change: UserSettingsChange, options: { path?: string; env?: NodeJS.ProcessEnv } = {}): UserSettings {
+  return withUserSettingsWriteLease(path => {
     const candidate = prepareUserSettingsUpdate(readUserSettings({ ...options, path }), change)
     const temporary = `${path}.${randomUUID()}.tmp`
     writeFileSync(temporary, `${JSON.stringify(candidate, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
     renameSync(temporary, path)
     return candidate
-  } finally { release() }
+  }, options)
+}
+
+/** Return all saved connections that use the given credential reference. */
+export function credentialAccountIds(settings: UserSettings, variable: string): string[] {
+  return Object.values(settings.connections).filter(connection => {
+    const spec = getProviderSpec(connection.provider)
+    return connection.authentication !== 'none' && spec.requiresCredential &&
+      (connection.apiKeyEnvVar ?? spec.credentialEnvVar) === variable
+  }).map(connection => connection.id).sort()
 }
 
 /** Resolve selection once; environment credentials never choose a provider. */
