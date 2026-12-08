@@ -9,6 +9,7 @@ interface ReadlineWithHistory extends readline.Interface {
 }
 import { dim } from '../ui/theme.js';
 import {
+  drainStdinResiduals,
   registerReadlineInterface,
   registerExclusiveTerminalRunner,
   withExclusiveStdin,
@@ -892,18 +893,23 @@ export class BabelRepl {
     const outer = this.shellExclusiveKeyDepth === 0;
     if (outer) this.detachShellKeys();
     this.shellExclusiveKeyDepth += 1;
-    const resumeInput = outer ? adapter.suspendInput?.() : undefined;
+    let resumeInput: (() => void) | undefined;
     try {
+      if (outer) resumeInput = adapter.suspendInput?.();
       return await this.shellHost.withExclusiveTerminal(reason, async () => {
         try {
           return await work();
         } finally {
-          if (outer) resumeInput?.();
+          if (outer && reason === 'provider-setup') drainStdinResiduals();
         }
       });
     } finally {
-      this.shellExclusiveKeyDepth = Math.max(0, this.shellExclusiveKeyDepth - 1);
-      if (this.shellExclusiveKeyDepth === 0 && this.shellHost) this.attachShellKeys();
+      try {
+        resumeInput?.();
+      } finally {
+        this.shellExclusiveKeyDepth = Math.max(0, this.shellExclusiveKeyDepth - 1);
+        if (this.shellExclusiveKeyDepth === 0 && this.shellHost) this.attachShellKeys();
+      }
     }
   }
 

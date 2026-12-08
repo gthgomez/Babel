@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createShellFrameRenderer } from './shellFrameRenderer.js'
 import { createShellHost } from './shellHost.js'
-import { shellInputLeaseActive } from './shellInputRouter.js'
+import { onShellSurfaceRelease, shellInputLeaseActive } from './shellInputRouter.js'
 import type { ShellFrameInput, ShellOutputPort } from './shellTypes.js'
 
 function makeOutput(): ShellOutputPort & { events: string[] } {
@@ -133,3 +133,86 @@ test('disposal is idempotent and prevents later scheduled paints', () => {
   assert.equal(host.mounted, false)
   assert.equal(output.events.filter((event) => event === 'begin').length, 0)
 })
+
+test('setup clears the viewport and redraws resized geometry before releasing input after a throw', async () => {
+  const output = makeOutput()
+  let rows = 2
+  const host = createShellHost({
+    output,
+    frameSource: () => ({ ...makeFrame(), rows }),
+    scheduler: { register: () => () => {}, request: () => {} },
+  })
+  host.mount()
+  host.renderNow()
+  const unsubscribe = onShellSurfaceRelease(() => output.events.push('released'))
+  try {
+    await assert.rejects(host.withExclusiveTerminal('provider-setup', async () => {
+      assert.match(output.events.at(-1) ?? '', /\x1b\[\?25h\x1b\[2J\x1b\[H$/)
+      assert.equal(shellInputLeaseActive(), true)
+      rows = 3
+      host.invalidate('resize')
+      output.events.push('prompt error')
+      throw new Error('setup failed')
+    }), /setup failed/)
+  } finally {
+    unsubscribe()
+  }
+  assert.ok(output.events.some(event => event.endsWith('\x1b[3;1H\n\n\n')))
+  assert.deepEqual(output.events.slice(-4), ['move:3,1', 'write:        ', 'end', 'released'])
+  assert.equal(host.exclusiveDepth, 0)
+})
+
+test('disposing under a lease still releases it without painting on shutdown', async () => {
+  const output = makeOutput()
+  const host = createShellHost({ output, frameSource: makeFrame })
+  host.mount()
+  await host.withExclusiveTerminal('provider-setup', async () => host.dispose())
+  assert.equal(host.exclusiveDepth, 0)
+  assert.equal(shellInputLeaseActive(), false)
+  assert.equal(host.mounted, false)
+  assert.equal(output.events.length, 1)
+})
+
+for (const setupError of [undefined, new Error('setup failed')]) {
+  test(`a failed return frame preserves the setup ${setupError ? 'error' : 'result'}`, async () => {
+    const output = makeOutput()
+    let failNextFrame = false
+    let repaint: (() => void) | undefined
+    let requests = 0
+    const host = createShellHost({
+      output: {
+        ...output,
+        beginFrame: () => {
+          if (failNextFrame) {
+            failNextFrame = false
+            throw new Error('terminal write failed')
+          }
+          output.beginFrame()
+        },
+      },
+      frameSource: makeFrame,
+      scheduler: {
+        register: (_id, callback) => {
+          repaint = callback
+          return () => {}
+        },
+        request: () => { requests += 1 },
+      },
+    })
+    host.mount()
+    repaint?.()
+    const setup = host.withExclusiveTerminal('provider-setup', async () => {
+      failNextFrame = true
+      if (setupError) throw setupError
+      return 'preferences saved'
+    })
+
+    if (setupError) await assert.rejects(setup, error => error === setupError)
+    else assert.equal(await setup, 'preferences saved')
+    assert.equal(host.exclusiveDepth, 0)
+    assert.equal(shellInputLeaseActive(), false)
+    assert.equal(requests, 2)
+    repaint?.()
+    assert.equal(output.events.filter(event => event === 'end').length, 2)
+  })
+}

@@ -107,7 +107,7 @@ type InputEventStream = {
 
 const EXCLUSIVE_INPUT_EVENTS = ['data', 'keypress', 'readable'] as const;
 
-function detachInputListeners(input: unknown): () => void {
+function detachInputListeners(input: unknown, events: readonly string[]): () => void {
   const stream = input as Partial<InputEventStream> | null;
   if (
     !stream ||
@@ -118,7 +118,7 @@ function detachInputListeners(input: unknown): () => void {
     return () => {};
   }
 
-  const snapshots = EXCLUSIVE_INPUT_EVENTS.map((eventName) => ({
+  const snapshots = events.map((eventName) => ({
     eventName,
     listeners: stream.listeners!(eventName),
   }));
@@ -128,7 +128,10 @@ function detachInputListeners(input: unknown): () => void {
     }
   }
 
+  let restored = false;
   return () => {
+    if (restored) return;
+    restored = true;
     for (const { eventName, listeners } of snapshots) {
       for (const listener of listeners) {
         stream.on!(eventName, listener);
@@ -144,12 +147,16 @@ function detachInputListeners(input: unknown): () => void {
 export function suspendReadlineInput(rl: Interface): () => void {
   const adapter = rl as unknown as {
     input?: unknown;
+    terminal?: boolean;
     suspendInput?: () => (() => void);
   };
   if (typeof adapter.suspendInput === 'function') {
     return adapter.suspendInput();
   }
-  return detachInputListeners(adapter.input);
+  // A terminal readline interface consumes keypress. Its shared decoder
+  // must stay attached so a later interface can receive keys on this stream.
+  const events = adapter.terminal ? ['keypress', 'readable'] : EXCLUSIVE_INPUT_EVENTS;
+  return detachInputListeners(adapter.input, events);
 }
 
 let runDepth = 0;
@@ -256,6 +263,8 @@ export async function withExclusiveStdin<T>(
     }
   }
 
+  const stdin = process.stdin;
+  const wasRawReadline = rl.terminal && stdin.isTTY && stdin.isRaw;
   stdinCoordinatorPauseForRun(rl);
   const releaseShellLease = acquireShellInputLease();
   let restoreInput = (): void => {};
@@ -263,10 +272,22 @@ export async function withExclusiveStdin<T>(
     restoreInput = suspendReadlineInput(rl);
     return await fn();
   } finally {
-    restoreInput();
-    releaseRendererFence();
-    releaseShellLease();
-    stdinCoordinatorResumeAfterRun(rl);
+    try {
+      // A foreign readline closes into cooked mode. The suspended terminal
+      // readline didn't close and still needs character-at-a-time input.
+      if (wasRawReadline && !stdin.isRaw) stdin.setRawMode(true);
+      restoreInput();
+    } finally {
+      try {
+        try {
+          releaseRendererFence();
+        } finally {
+          stdinCoordinatorResumeAfterRun(rl);
+        }
+      } finally {
+        releaseShellLease();
+      }
+    }
   }
 }
 
