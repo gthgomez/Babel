@@ -146,10 +146,17 @@ export function createShellHost(options: ShellHostOptions): ShellHost {
             if (setupPrompt) {
               // Keep the setup result in scrollback. The terminal may have
               // resized during setup, so scroll and redraw at the new size.
-              const rows = options.frameSource().rows
-              control(`${resetPromptModes}\x1b[${rows};1H${'\n'.repeat(rows)}`)
               dirty = false
-              host.renderNow()
+              try {
+                const frame = options.frameSource()
+                control(`${resetPromptModes}\x1b[${frame.rows};1H${'\n'.repeat(frame.rows)}`)
+                frameRenderer.render(frame)
+              } catch {
+                // Retry through the normal paint path. A transient render
+                // failure must preserve the setup result or its original error.
+                frameRenderer.invalidate('exclusive-return-render-failure')
+                host.invalidate('exclusive-return-render-failure')
+              }
             } else {
               dirty = true
               scheduler.request(componentId)

@@ -18,7 +18,17 @@ import sys
 import termios
 import time
 
-ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[@-Z\\-_]")
+ANSI = re.compile(rb"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[@-Z\\-_]")
+SGR = re.compile(rb"\x1b\[([0-9;:]*)m")
+
+# Attribute groups with selective resets. Unknown attributes require SGR 0.
+STYLE_GROUPS = {
+    1: 22, 2: 22, 3: 23, 20: 23, 4: 24, 21: 24, 5: 25, 6: 25,
+    7: 27, 8: 28, 9: 29, 26: 50, 51: 54, 52: 54, 53: 55,
+    60: 65, 61: 65, 62: 65, 63: 65, 64: 65, 73: 75, 74: 75,
+}
+COLOR_GROUPS = {38: 39, 48: 49, 58: 59}
+SGR_RESETS = set(STYLE_GROUPS.values()) | set(COLOR_GROUPS.values()) | {10}
 
 
 def set_size(fd, rows, cols):
@@ -27,6 +37,38 @@ def set_size(fd, rows, cols):
 
 def strip(data):
     return ANSI.sub(b"", data).decode("utf-8", "replace")
+
+
+def sgr_reset_at_exit(data):
+    """Track terminal styles through the final byte, including selective resets."""
+    active = set()
+    for match in SGR.finditer(data):
+        parameters = iter(match.group(1).split(b";"))
+        for parameter in parameters:
+            code = int(parameter.split(b":", 1)[0] or b"0")
+            if code == 0:
+                active.clear()
+            elif code in SGR_RESETS:
+                active.discard(code)
+            elif code in COLOR_GROUPS:
+                active.add(COLOR_GROUPS[code])
+                # Semicolon color operands can contain zero; they are values,
+                # not resets. Colon operands are already in one parameter.
+                if b":" not in parameter:
+                    mode = next(parameters, b"")
+                    for _ in range({b"5": 1, b"2": 3}.get(mode, 0)):
+                        next(parameters, None)
+            elif 30 <= code <= 37 or 90 <= code <= 97:
+                active.add(39)
+            elif 40 <= code <= 47 or 100 <= code <= 107:
+                active.add(49)
+            elif 11 <= code <= 19:
+                active.add(10)
+            elif parameter == b"4:0":
+                active.discard(24)
+            else:
+                active.add(STYLE_GROUPS.get(code, code))
+    return not active
 
 
 def main():
@@ -157,7 +199,6 @@ def main():
         # a clean exit must leave it visible again. Report the raw evidence.
         last_hide = raw.rfind(b"\x1b[?25l")
         last_show = raw.rfind(b"\x1b[?25h")
-        tail = bytes(raw[-400:])
         if args.transcript:
             open(args.transcript, "w", encoding="utf-8").write(text)
         if args.raw_transcript:
@@ -173,7 +214,7 @@ def main():
             "bytes": len(raw),
             "cursor_restored": last_hide < 0 or last_show > last_hide,
             "tty_mode_restored": tty_mode_restored,
-            "sgr_reset_at_exit": bool(re.search(rb"\x1b\[(?:0)?m", tail)),
+            "sgr_reset_at_exit": sgr_reset_at_exit(raw),
             "transcript_tail": text[-4000:],
         }, ensure_ascii=False))
         return 0 if exit_code == 0 else 1

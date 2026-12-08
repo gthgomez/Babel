@@ -172,3 +172,47 @@ test('disposing under a lease still releases it without painting on shutdown', a
   assert.equal(host.mounted, false)
   assert.equal(output.events.length, 1)
 })
+
+for (const setupError of [undefined, new Error('setup failed')]) {
+  test(`a failed return frame preserves the setup ${setupError ? 'error' : 'result'}`, async () => {
+    const output = makeOutput()
+    let failNextFrame = false
+    let repaint: (() => void) | undefined
+    let requests = 0
+    const host = createShellHost({
+      output: {
+        ...output,
+        beginFrame: () => {
+          if (failNextFrame) {
+            failNextFrame = false
+            throw new Error('terminal write failed')
+          }
+          output.beginFrame()
+        },
+      },
+      frameSource: makeFrame,
+      scheduler: {
+        register: (_id, callback) => {
+          repaint = callback
+          return () => {}
+        },
+        request: () => { requests += 1 },
+      },
+    })
+    host.mount()
+    repaint?.()
+    const setup = host.withExclusiveTerminal('provider-setup', async () => {
+      failNextFrame = true
+      if (setupError) throw setupError
+      return 'preferences saved'
+    })
+
+    if (setupError) await assert.rejects(setup, error => error === setupError)
+    else assert.equal(await setup, 'preferences saved')
+    assert.equal(host.exclusiveDepth, 0)
+    assert.equal(shellInputLeaseActive(), false)
+    assert.equal(requests, 2)
+    repaint?.()
+    assert.equal(output.events.filter(event => event === 'end').length, 2)
+  })
+}
