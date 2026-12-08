@@ -1,4 +1,5 @@
 /** Shared CLI/TUI application operations for non-secret connection preferences. */
+import { getCredentialSource } from '../config/envBootstrap.js'
 import { resolve } from 'node:path'
 import { getAvailableModels, loadModelPolicyConfig, readModelPolicyModels, resolveModelByKey, type ModelPolicyModelEntry } from '../modelPolicy.js'
 import { buildProviderRouteReport } from '../runners/providerRouteReport.js'
@@ -105,7 +106,11 @@ export function connectionStatus(session: SelectionSession = {}, projectRoot = p
     connection: connection?.id ?? null, provider: connection?.provider ?? null, model: effective.model.value,
     endpoint: connection?.baseUrl ?? 'provider default',
     selectionSource: effective.connection.source, modelSource: effective.model.source,
-    credential: { required: report.credential.required, variable: report.credential.variable, present: report.credential.present },
+    credential: {
+      required: report.credential.required, variable: report.credential.variable, present: report.credential.present,
+      source: report.credential.required && keyName ? getCredentialSource(env, keyName) : null,
+      authentication: 'unverified',
+    },
     requestedModel: report.requested_model, resolvedProvider: report.resolved_provider, resolvedModel: report.resolved_model,
     alias: report.alias,
     operations: report.operations, authorityConformance: report.capabilities.authority_conformance,
@@ -125,17 +130,46 @@ export function connectionStatus(session: SelectionSession = {}, projectRoot = p
   }
 }
 
+/** Resolve a named account or the effective connection without selecting a different provider. */
+export function connectionCredential(reference: string | undefined, session: SelectionSession = {}, projectRoot = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env): { connection: string; variable: string } {
+  const settings = readUserSettings({ env })
+  const id = reference === undefined ? undefined : resolveConnectionReference(reference, env)
+  const connection = id ? settings.connections[id] : resolveEffectiveSettings({ settings, env, session, projectRoot }).connection.value
+  if (!connection) throw new Error('Choose a configured account from /provider list or use /setup.')
+  const spec = getProviderSpec(connection.provider)
+  const variable = connection.apiKeyEnvVar ?? spec.credentialEnvVar
+  if (spec.authorityConformance !== 'certified' || !spec.requiresCredential || connection.authentication === 'none' || !variable) {
+    throw new Error('This connection has no editable API-key reference.')
+  }
+  return { connection: connection.id, variable }
+}
+
 /** Check only the selected connection's pinned metadata endpoint, on request. */
 export async function checkSelectedConnection(session: SelectionSession = {}, projectRoot = process.cwd(), env: NodeJS.ProcessEnv = process.env) {
   const settings = readUserSettings({ env })
-  const connection = resolveEffectiveSettings({ settings, env, session, projectRoot }).connection.value
+  const effective = resolveEffectiveSettings({ settings, env, session, projectRoot })
+  const connection = effective.connection.value
   const identity = { connection: connection?.id ?? null, provider: connection?.provider ?? null, inference: 'unverified' as const }
-  if (!connection) return { ...identity, status: 'setup_required' as const }
+  const unverified = { authentication: 'unverified' as const, catalog: 'unavailable' as const, modelVisibility: 'unverified' as const }
+  if (!connection) return { ...identity, ...unverified, status: 'setup_required' as const }
   const endpoint = setupMetadataEndpoint(connection.provider)
-  if (!endpoint || (connection.baseUrl && connection.baseUrl !== endpoint)) return { ...identity, status: 'unavailable' as const }
+  if (!endpoint || (connection.baseUrl && connection.baseUrl !== endpoint)) return { ...identity, ...unverified, status: 'unavailable' as const }
   const keyName = connection.apiKeyEnvVar ?? getProviderSpec(connection.provider).credentialEnvVar
   const key = connection.authentication !== 'none' && keyName ? env[keyName]?.trim() : undefined
-  return { ...identity, ...await checkSetupConnection(connection.provider, key, env) }
+  const checked = await checkSetupConnection(connection.provider, key, env)
+  const source = keyName ? getCredentialSource(env, keyName) : null
+  if (checked.status === 'rejected') return {
+    ...identity, ...unverified, ...checked, authentication: 'rejected' as const, credentialSource: source,
+    nextCommand: `/provider key ${connection.id}${source === 'environment' || source === 'opted_in_project' || source === 'legacy_profile' || source === 'session' ? ' --session' : ''}`,
+  }
+  if (!('models' in checked)) return { ...identity, ...unverified, ...checked, credentialSource: source }
+  return {
+    ...identity, ...checked, credentialSource: source,
+    authentication: checked.status === 'authenticated' ? 'accepted_by_metadata_endpoint' as const : 'unverified' as const,
+    catalog: checked.status === 'authenticated' ? 'account' as const : 'public' as const,
+    modelVisibility: effective.model.value && checked.models.includes(effective.model.value) ? 'listed' as const : 'unverified' as const,
+  }
 }
 
 /** Select a connection/model for the current session; persistence is explicit. */
@@ -149,9 +183,9 @@ export function selectConnection(id: string, session: SelectionSession, options:
 }
 
 /** Resolve a named connection or a provider with exactly one configured account. */
-export function resolveConnectionReference(reference: string): string {
-  const connections = readUserSettings().connections
-  if (connections[reference]) return reference
+export function resolveConnectionReference(reference: string, env: NodeJS.ProcessEnv = process.env): string {
+  const connections = readUserSettings({ env }).connections
+  if (Object.hasOwn(connections, reference)) return reference
   const provider = reference.toLowerCase() === 'commandcode' ? 'command-code' : reference.toLowerCase()
   const matches = Object.values(connections).filter(connection => connection.provider === provider)
   if (matches.length !== 1) throw new Error(matches.length ? `Multiple ${provider} connections; choose a connection by name.` : `No configured connection for ${reference}; use /provider list or /setup.`)

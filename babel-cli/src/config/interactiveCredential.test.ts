@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { maybePromptForMissingProviderCredential, promptForProviderCredential, readMaskedLine } from './interactiveCredential.js';
-import { loadBabelCliEnv } from './envBootstrap.js'
+import { editProviderCredential, maybePromptForMissingProviderCredential, promptForProviderCredential, readMaskedLine } from './interactiveCredential.js';
+import { getCredentialSource, loadBabelCliEnv } from './envBootstrap.js'
 import { VirtualTerminal } from '../interactive/testing/ptyHarness.js';
 
 const fixtureTemp = realpathSync.native(tmpdir())
@@ -35,6 +35,7 @@ test('explicit replacement updates just one private credential and retains envir
   await terminal.waitForOutput('Paste API key (masked):', 2000)
   terminal.sendLine(key)
   assert.equal(await saved, true)
+  assert.equal(env.OPENROUTER_API_KEY === 'fixture-from-shell', true)
   assert.equal(readFileSync(file, 'utf8') === before.replace('export OPENROUTER_API_KEY="fixture-superseded"', `OPENROUTER_API_KEY=${key}`), true)
   const fresh: NodeJS.ProcessEnv = { BABEL_CONFIG_DIR: root }
   loadBabelCliEnv(fresh)
@@ -208,3 +209,37 @@ for (const end of ['Ctrl+D', 'EOF', 'close'] as const) {
     assert.equal(terminal.getRawOutput().includes('synthetic-interrupted-input'), false)
   })
 }
+
+test('explicit session repair leaves the profile intact and profile removal leaves the session active', async t => {
+  const root = mkdtempSync(join(fixtureTemp, 'babel-credential-session-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const name = 'OPENROUTER_API_KEY'
+  const env = { BABEL_CONFIG_DIR: root, [name]: 'fixture-inherited' }
+  const file = join(root, '.env')
+  const original = 'OPENROUTER_API_KEY=fixture-inherited\nCOMMAND_CODE_API_KEY=fixture-other\n'
+  writeFileSync(file, original, { mode: 0o600 })
+  loadBabelCliEnv(env)
+  assert.equal(getCredentialSource(env, name), 'environment', 'Identical values do not make a shell key profile-owned')
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const pending = editProviderCredential(name, env, { destination: 'session', input: terminal.stdin, output: terminal.stderr })
+  await terminal.waitForOutput('Paste API key (masked):', 2000)
+  terminal.sendLine('fixture-session-only')
+  const edited = await pending
+  assert.deepEqual(edited, { kind: 'saved', destination: 'session', source: 'session', activeChanged: true, profileChanged: false })
+  assert.equal(readFileSync(file, 'utf8') === original, true)
+  const removal = await editProviderCredential(name, env, { destination: 'private_profile', remove: true, input: terminal.stdin, output: terminal.stderr })
+  assert.deepEqual(removal, { kind: 'removed', destination: 'private_profile', source: 'session', activeChanged: false, profileChanged: true })
+  assert.equal(env[name] === 'fixture-session-only', true)
+  assert.match(readFileSync(file, 'utf8'), /COMMAND_CODE_API_KEY=/)
+  assert.equal(readFileSync(file, 'utf8').includes(name), false)
+  assert.equal(terminal.getRawOutput().includes('fixture-session-only'), false)
+})
+
+test('credential repair cannot change process control variables', async () => {
+  const env = { PATH: '/usr/bin' }
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const edited = await editProviderCredential('PATH', env, { destination: 'session', input: terminal.stdin, output: terminal.stderr })
+  assert.deepEqual(edited, { kind: 'unavailable' })
+  assert.equal(env.PATH, '/usr/bin')
+  assert.equal(terminal.getRawOutput(), '')
+})

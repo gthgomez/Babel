@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util'
 import { parse as parseDotenv } from 'dotenv'
 import { listProviderSpecs } from '../runners/providerRegistry.js';
-import { resolvePrivateCredentialEnvPath } from './envBootstrap.js';
+import { getCredentialSource, recordCredentialSource, resolvePrivateCredentialEnvPath, type CredentialSource } from './envBootstrap.js';
 import { usesDesktopResolvedCredentials } from './desktopCredentialScope.js'
 
 type CredentialInput = NodeJS.ReadableStream & {
@@ -34,6 +34,8 @@ function isMachineOutput(argv: string[]): boolean {
   return argv.includes('--json') || argv.some(arg => /^--output-format=(?:json|stream-json|jsonl|ndjson)$/.test(arg));
 }
 
+class CredentialEntryCancelledError extends Error {}
+
 function safeApiKey(key: string): boolean {
   return key.length >= 8 && key.length <= 4096 && /^[A-Za-z0-9_./:+==-]+$/.test(key);
 }
@@ -56,7 +58,7 @@ export async function readMaskedLine(
         settled = true
         reject(error)
       }
-      const cancel = (): void => fail(new Error('Credential setup cancelled. Run setup again to retry.'))
+      const cancel = (): void => fail(new CredentialEntryCancelledError('Credential setup cancelled. Run setup again to retry.'))
       const onData = (chunk: Buffer | string): void => {
         if (settled) return
         for (const char of chunk.toString()) {
@@ -66,7 +68,7 @@ export async function readMaskedLine(
             resolve(value)
             return
           }
-          if (char === '\x03' || char === '\x04') {
+          if (char === '\x03' || char === '\x04' || char === '\x1b') {
             outStream.write('\n')
             cancel()
             return
@@ -86,7 +88,7 @@ export async function readMaskedLine(
       }
       inStream.setRawMode?.(true)
       inStream.on('end', cancel).on('close', cancel).on('error', fail).on('data', onData)
-      outStream.write('Ctrl+C or Ctrl+D cancels key entry.\nPaste API key (masked): ')
+      outStream.write('Esc, Ctrl+C or Ctrl+D cancels key entry.\nPaste API key (masked): ')
       inStream.resume()
     })
   } finally {
@@ -100,7 +102,7 @@ export async function readMaskedLine(
   }
 }
 
-function updateCredentialText(existing: string, name: string, key: string, replace: boolean): string {
+function updateCredentialText(existing: string, name: string, key: string | undefined, replace: boolean): string {
   const before = parseDotenv(existing)
   if (process.platform === 'win32' && Object.keys(before).some(other => other !== name && other.toUpperCase() === name)) {
     throw new Error(`Use only the canonical credential variable name ${name} in the private Babel profile.`)
@@ -113,18 +115,22 @@ function updateCredentialText(existing: string, name: string, key: string, repla
   if (matches.length !== (stored ? 1 : 0)) {
     throw new Error('The private profile contains an ambiguous credential assignment.')
   }
+  if (key === undefined && !stored) return existing
   if (before[name]?.trim() && !replace) {
     if (before[name] === key) return existing
     throw new Error('A key already exists in your private Babel profile. Use provider key to replace it.')
   }
   const newline = existing.includes('\r\n') ? '\r\n' : '\n'
   const separator = body && !/[\r\n]$/.test(body) ? newline : ''
+  const expected = { ...before }
+  if (key === undefined) delete expected[name]
+  else expected[name] = key
   const candidate = stored
-    ? prefix + body.replace(assignment, `${name}=${key}`)
+    ? prefix + body.replace(assignment, key === undefined ? '' : `${name}=${key}`)
     : `${existing}${separator}${name}=${key}${newline}`
   // A physical line can belong to another dotenv value. Check the effective
   // result before writing and reject multiline credentials to remove the old value fully.
-  if ((stored && /[\r\n]/.test(before[name]!)) || !isDeepStrictEqual(parseDotenv(candidate), { ...before, [name]: key })) {
+  if ((stored && /[\r\n]/.test(before[name]!)) || !isDeepStrictEqual(parseDotenv(candidate), expected)) {
     throw new Error('Could not safely update the selected credential assignment.')
   }
   return candidate
@@ -168,7 +174,7 @@ function readPrivateCredentialFile(envFile: string): string {
   }
 }
 
-async function saveCredential(envFile: string, name: string, key: string, replace: boolean): Promise<void> {
+async function saveCredential(envFile: string, name: string, key: string | undefined, replace: boolean): Promise<boolean> {
   const { acquireProfileWriteLease } = await import('./profileWriteLease.js')
   const directory = dirname(envFile)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -179,7 +185,7 @@ async function saveCredential(envFile: string, name: string, key: string, replac
   try {
     const existing = readPrivateCredentialFile(envFile)
     const next = updateCredentialText(existing, name, key, replace)
-    if (next === existing) return
+    if (next === existing) return false
     if (Buffer.byteLength(next) > 256 * 1024) throw new Error('Private credential file would exceed its size limit.')
     const temp = `${envFile}.${randomUUID()}.tmp`
     const fd = openSync(temp, 'wx', 0o600)
@@ -193,6 +199,7 @@ async function saveCredential(envFile: string, name: string, key: string, replac
         throw new Error('Credential file changed before saving. Run credential setup again.')
       }
       renameSync(temp, envFile)
+      return true
     } catch (error) {
       rmSync(temp, { force: true })
       throw error
@@ -202,19 +209,84 @@ async function saveCredential(envFile: string, name: string, key: string, replac
   }
 }
 
-/** Prompt only for the explicitly selected connection's credential. */
+export type CredentialEditResult =
+  | { kind: 'saved' | 'removed'; source: CredentialSource; destination: 'private_profile' | 'session'; activeChanged: boolean; profileChanged: boolean }
+  | { kind: 'cancelled' | 'invalid' | 'unavailable' }
+
+/** Editable provider references must never double as Babel or process control variables. */
+export function isEditableCredentialName(name: string): boolean {
+  return listProviderSpecs().some(spec => spec.credentialEnvVar === name) ||
+    /^BABEL_ACCOUNT_[A-F0-9]{32}_API_KEY$/.test(name) ||
+    /^(?!BABEL_|NODE_|NPM_)[A-Z][A-Z0-9_]*_(?:API_?KEY|KEY)$/.test(name)
+}
+
+/** Edit a single credential in one explicitly named destination, without probing a provider. */
+export async function editProviderCredential(name: string, env: NodeJS.ProcessEnv,
+  options: InteractiveCredentialOptions & { destination: 'private_profile' | 'session'; remove?: boolean; replace?: boolean },
+): Promise<CredentialEditResult> {
+  if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error('Invalid credential environment variable name.')
+  if (!isEditableCredentialName(name)) return { kind: 'unavailable' }
+  const inStream = options.input ?? input
+  const outStream = options.output ?? output
+  if (usesDesktopResolvedCredentials(env) || !isInteractive(inStream, outStream, env)) return { kind: 'unavailable' }
+  if (options.remove && options.destination !== 'private_profile') throw new Error('Select the private profile to remove a stored key.')
+  let key: string | undefined
+  if (!options.remove) {
+    try {
+      key = (await readMaskedLine(inStream, outStream)).trim()
+    } catch (error) {
+      if (error instanceof CredentialEntryCancelledError) return { kind: 'cancelled' }
+      throw error
+    }
+    if (!safeApiKey(key)) return { kind: 'invalid' }
+  }
+  const before = env[name]
+  const source = getCredentialSource(env, name)
+  if (options.destination === 'session') {
+    env[name] = key
+    recordCredentialSource(env, name, 'session')
+    return { kind: 'saved', source: 'session', destination: 'session', activeChanged: before !== key, profileChanged: false }
+  }
+  const file = resolvePrivateCredentialEnvPath(env)
+  const profileChanged = await saveCredential(file, name, key, options.replace === true || options.remove === true)
+  // A profile write must never replace an inherited or explicitly opted-in key.
+  // Recheck after saving in case another operation changed the effective value.
+  if (env[name] === before && getCredentialSource(env, name) === source &&
+      (source === 'private_profile' || (source === 'missing' && key !== undefined))) {
+    if (key === undefined) delete env[name]
+    else {
+      env[name] = key
+      recordCredentialSource(env, name, 'private_profile', file)
+    }
+  }
+  return { kind: options.remove ? 'removed' : 'saved', source: getCredentialSource(env, name), destination: 'private_profile', activeChanged: before !== env[name], profileChanged }
+}
+
+/** Describe the effective destination and verification limits without revealing credentials. */
+export function describeCredentialEdit(name: string, result: Extract<CredentialEditResult, { source: CredentialSource }>): string {
+  if (result.kind === 'removed') {
+    const edit = result.profileChanged ? 'Credential removed from your private Babel profile.' : 'No credential was stored in your private Babel profile.'
+    return `${edit} Effective source for ${name}: ${result.source}. No request was sent.`
+  }
+  if (result.destination === 'session') {
+    return `Credential selected for ${name} in this session. Authentication and inference are unverified.`
+  }
+  if (result.source === 'private_profile') {
+    return 'Credential saved to your private Babel profile. Authentication and inference are unverified.'
+  }
+  return `Credential saved to your private Babel profile. ${name} still uses ${result.source}. Use /provider key --session for an explicit session-only replacement, or update the higher-precedence source before relaunching.`
+}
+
+/** Prompt only for the explicitly selected connection's private-profile credential. */
 export async function promptForProviderCredential(name: string, env: NodeJS.ProcessEnv = process.env,
   options: InteractiveCredentialOptions & { replace?: boolean } = {}): Promise<boolean> {
   if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error('Invalid credential environment variable name.')
   if (!options.replace && env[name]?.trim()) return true
-  const inStream = options.input ?? input
+  const result = await editProviderCredential(name, env, { ...options, destination: 'private_profile' })
+  if (result.kind === 'invalid') throw new Error('Credential was not saved: invalid token format.')
+  if (!('source' in result)) return false
   const outStream = options.output ?? output
-  if (usesDesktopResolvedCredentials(env) || !isInteractive(inStream, outStream, env)) return false
-  const key = (await readMaskedLine(inStream, outStream)).trim()
-  if (!safeApiKey(key)) throw new Error('Credential was not saved: invalid token format.')
-  await saveCredential(resolvePrivateCredentialEnvPath(env), name, key, options.replace === true)
-  env[name] = key
-  outStream.write('Credential saved to your private Babel profile.\n')
+  outStream.write(`${describeCredentialEdit(name, result)}\n`)
   return true
 }
 
@@ -258,5 +330,6 @@ export async function maybePromptForMissingProviderCredential(
   }
   await saveCredential(target, name, key, false)
   env[name] = key
+  recordCredentialSource(env, name, 'private_profile', target)
   outStream.write('Credential saved to your private Babel profile.\n')
 }

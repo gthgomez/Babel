@@ -22,6 +22,7 @@ function describePreferenceIssues(issues: readonly { path: readonly (string | nu
 
 const name = z.string().trim().min(1).max(200).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/)
 const positiveInt = z.number().int().positive()
+const positiveBudget = z.union([z.number().positive(), z.literal('unlimited')])
 const preferences = z.object({
   connection: name.optional(),
   model: z.string().trim().min(1).max(500).optional(),
@@ -29,8 +30,26 @@ const preferences = z.object({
   workflow: z.enum(['work', 'plan']).optional(),
   review: z.enum(['standard', 'thorough']).optional(),
   plans: z.object({ autoApply: z.boolean().optional() }).passthrough().optional(),
-  budgetUsd: z.union([z.number().positive(), z.literal('unlimited')]).optional(),
+  budgetUsd: positiveBudget.optional(),
 }).passthrough()
+/** Validate the same identifiers and ranges used by preference writes. */
+export function isConnectionName(value: string): boolean {
+  return name.safeParse(value).success
+}
+
+/** Parse token counts as positive, safely representable whole numbers. */
+export function parseTokenCount(value: string): number | undefined {
+  const count = Number(value)
+  return /^\d+$/.test(value) && Number.isSafeInteger(count) && positiveInt.safeParse(count).success ? count : undefined
+}
+
+/** Parse an explicit monetary cap or the unlimited selection. */
+export function parseBudgetUsd(value: string): number | 'unlimited' | undefined {
+  if (value !== 'unlimited' && !/^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) return undefined
+  const result = positiveBudget.safeParse(value === 'unlimited' ? value : Number(value))
+  return result.success && (typeof result.data !== 'number' || Number.isFinite(result.data)) ? result.data : undefined
+}
+
 const connectionSchema = z.object({
   id: name,
   provider: z.enum(PROVIDER_IDS),

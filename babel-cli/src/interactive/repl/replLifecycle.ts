@@ -1,5 +1,5 @@
 import { resolveEffectiveSettings } from '../../config/userSettings.js'
-import { getSetupStatus, runProviderSetup } from '../../services/providerSetup.js'
+import { getSetupStatus, runProviderSetup, runSetupCommand } from '../../services/providerSetup.js'
 import { selectedConnectionModel } from '../../services/connectionSettings.js'
 import process from 'node:process';
 
@@ -115,8 +115,7 @@ export async function bootstrapReplSession(
   if (isFirstRun()) showOnboarding()
   if (!ctx.state.model && process.stdin.isTTY && process.stderr.isTTY && !process.env['CI']) {
     const setup = () => runProviderSetup({ projectRoot: target })
-    if (ctx.withExclusiveTerminal) await ctx.withExclusiveTerminal('first-run-setup', setup)
-    else await setup()
+    await runSetupCommand(() => ctx.withExclusiveTerminal ? ctx.withExclusiveTerminal('first-run-setup', setup) : setup())
     const selected = selectedConnectionModel({}, target)
     if (selected) { ctx.state.model = selected; ctx.state.modelSource = 'user'; const id = resolveEffectiveSettings({ projectRoot: target }).connection.value?.id; if (id) ctx.state.connectionId = id; ctx.resolveSessionModel() }
   }

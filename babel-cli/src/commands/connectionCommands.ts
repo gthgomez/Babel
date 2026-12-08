@@ -1,14 +1,15 @@
 /** One command grammar for CLI and slash connection/model/settings operations. */
 import { Command, CommanderError } from 'commander'
-import { resolveEffectiveSettings } from '../config/userSettings.js'
-import { checkSelectedConnection, connectProvider, connectionStatus, listConnectionModels, listConnections, resolveConnectionReference, resolveScopedModelReference, savePreferences, selectConnection, selectModel, type SaveScope, type SelectionSession } from '../services/connectionSettings.js'
+import { parseBudgetUsd, resolveEffectiveSettings } from '../config/userSettings.js'
+import { checkSelectedConnection, connectProvider, connectionCredential, connectionStatus, listConnectionModels, listConnections, resolveConnectionReference, resolveScopedModelReference, savePreferences, selectConnection, selectModel, type SaveScope, type SelectionSession } from '../services/connectionSettings.js'
 import { inspectDefaults } from '../services/defaultsInspection.js'
 import { connectionModelSelector } from '../config/connectionModelPolicy.js'
 import type { ReplContext } from '../interactive/context.js'
 import { assertInteractiveRunAvailable } from '../interactive/context.js'
 import { CommandPalette } from '../ui/palette.js'
 import { withExclusiveStdin } from '../ui/inputCoordinator.js'
-import { promptForProviderCredential } from '../config/interactiveCredential.js'
+import { describeCredentialEdit, editProviderCredential, promptForProviderCredential, type CredentialEditResult } from '../config/interactiveCredential.js'
+import { getCredentialSource } from '../config/envBootstrap.js'
 import { getProviderSpec, resolveProviderSetupId } from '../runners/providerRegistry.js'
 
 interface CommandHost {
@@ -17,6 +18,8 @@ interface CommandHost {
   interactive?: boolean
   emit?: (value: unknown) => void
   select?: (selection: SelectionSession) => void
+  editCredential?: (edit: () => Promise<CredentialEditResult>) => Promise<CredentialEditResult>
+  refreshCredential?: () => void
 }
 
 function scope(value: string | undefined): SaveScope | undefined {
@@ -52,6 +55,34 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
           throw new Error('Open a standalone interactive CLI terminal to enter your key.')
         }
         process.stderr.write(`Remove or update any ${variable} override in your shell or opted-in project before the next launch. Connectivity is unverified.\n`)
+      })
+  }
+  if (host.editCredential) {
+    const withTerminal = host.editCredential
+    provider.command('key [connection]').description('Edit the selected account credential using masked input')
+      .option('--session', 'Replace the active key for this Babel process only')
+      .option('--remove', 'Remove this key from the private profile')
+      .action(async (reference: string | undefined, options: { session?: boolean; remove?: boolean }) => {
+        if (options.session && options.remove) throw new Error('Choose either --session or --remove.')
+        const { connection, variable } = connectionCredential(reference, host.session, host.projectRoot)
+        const source = getCredentialSource(process.env, variable)
+        const destination = options.session ? 'session' : 'private_profile'
+        const action = options.remove ? 'Remove from private profile' : options.session ? 'Replace for this session only' : 'Save in private profile'
+        process.stderr.write(`${action}: ${connection} uses ${variable} (effective source: ${source}). No request is sent.\n`)
+        try {
+          const result = await withTerminal(() => editProviderCredential(variable, process.env, {
+            destination, replace: true, ...(options.remove ? { remove: true } : {}),
+          }))
+          if (result.kind === 'invalid') process.stderr.write('Enter a valid key using /provider key again. The credential was not changed.\n')
+          else if (result.kind === 'cancelled') process.stderr.write('Credential editing cancelled.\n')
+          else if (result.kind === 'unavailable') process.stderr.write('This credential is managed externally or masked input is unavailable. Use the credential source shown above.\n')
+          else if ('source' in result) {
+            if (result.activeChanged) host.refreshCredential?.()
+            process.stderr.write(`${describeCredentialEdit(variable, result)}\n`)
+          }
+        } catch {
+          process.stderr.write('Credential editing failed. Use /provider status to inspect the effective source and check the private profile before retrying.\n')
+        }
       })
   }
   provider.command('connect <provider>').description('Save a provider connection; use setup for masked credential entry')
@@ -102,8 +133,8 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
         if (value !== 'true' && value !== 'false') throw new Error('plans.autoApply must be true or false.')
         savePreferences({ plans: { autoApply: value === 'true' } }, save, host.projectRoot)
       } else if (key === 'budgetUsd') {
-        const budget = value === 'unlimited' ? value : Number(value)
-        if (budget !== 'unlimited' && (!Number.isFinite(budget) || budget <= 0)) throw new Error('budgetUsd must be a positive number or unlimited.')
+        const budget = parseBudgetUsd(value)
+        if (budget === undefined) throw new Error('budgetUsd must be a positive number or unlimited.')
         savePreferences({ budgetUsd: budget }, save, host.projectRoot)
       } else throw new Error('Unknown setting. Use workflow, review, plans.autoApply or budgetUsd; provider/model have their own commands.')
       emit({ saved: key, value, scope: save })
@@ -119,7 +150,7 @@ export async function handleConnectionCommand(ctx: ReplContext, name: 'provider'
   const parts = ctx.state.model?.startsWith('connection/') ? ctx.state.model.split('/') : []
   let session: SelectionSession = ctx.state.modelSource && ctx.state.modelSource !== 'session' ? {} : { ...(ctx.state.connectionId ? { connection: ctx.state.connectionId } : {}), ...(parts.length > 2 ? { model: parts.slice(2).join('/') } : {}), ...(ctx.state.modelsByConnection ? { modelsByConnection: ctx.state.modelsByConnection } : {}) }
   try {
-    if (name === 'provider' && args.length === 1 && !['list', 'status', 'check', 'use', 'connect'].includes(args[0]!)) {
+    if (name === 'provider' && args.length === 1 && !['list', 'status', 'check', 'key', 'use', 'connect'].includes(args[0]!)) {
       args = ['use', resolveConnectionReference(args[0]!)]
     } else if (name === 'model' && args.length === 1 && !['list', 'show', 'use'].includes(args[0]!)) {
       let reference = args[0]!
@@ -158,6 +189,13 @@ export async function handleConnectionCommand(ctx: ReplContext, name: 'provider'
         ? { runInstructionManifest: ctx.chatEngine?.getInstructionManifest() ?? null }
         : name !== 'settings' ? { lastInvocation: ctx.chatEngine?.getProviderSelectionStatus() ?? null } : {};
       console.log(JSON.stringify(value && typeof value === 'object' ? { ...value, ...evidence } : value, null, 2));
+    },
+    editCredential: edit => ctx.withExclusiveTerminal
+      ? ctx.withExclusiveTerminal('provider-key', edit)
+      : withExclusiveStdin(edit, ctx.rl),
+    refreshCredential: () => {
+      ctx.chatEngine?.closeAdmissionStore?.()
+      ctx.chatEngine = undefined
     },
     select: selection => {
       ctx.chatEngine?.closeAdmissionStore?.()
