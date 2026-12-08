@@ -22,7 +22,7 @@ export interface SetupResult {
 
 export type ProviderSetupResult = SetupResult & {
   cancelled?: true
-  partial?: { credential: 'saved_to_private_profile'; preferences: 'not_saved' }
+  partial?: { credential: 'saved_to_private_profile'; preferences: 'write_unconfirmed' }
 }
 
 /** Presence is a local prerequisite; it never proves authentication or model health. */
@@ -391,11 +391,11 @@ export async function runProviderSetup(options: {
       updateUserSettings(settingsChange, { env })
     } catch (error) {
       if (!credentialChange?.profileChanged) throw error
-      write(`Credential saved to your private Babel profile, but preferences could not be saved. Run ${CLI_COMMAND} setup again to finish.\n`)
+      write(`Credential saved to your private Babel profile. The preference write could not be confirmed. Inspect /provider status before rerunning ${CLI_COMMAND} setup.\n`)
       return {
         state: 'action_required', connection: previousId ?? null, provider: old?.provider ?? null,
         model: previous.defaults?.model ?? old?.model ?? null,
-        partial: { credential: 'saved_to_private_profile', preferences: 'not_saved' },
+        partial: { credential: 'saved_to_private_profile', preferences: 'write_unconfirmed' },
       }
     }
     const status = current()

@@ -395,7 +395,7 @@ test('credential save with a concurrent preference edit reports the recoverable 
   updateUserSettings({ defaults: { budgetUsd: 9 } }, { env })
   terminal.sendLine('fixture-staged-key')
   const result = await pending
-  assert.deepEqual(result.partial, { credential: 'saved_to_private_profile', preferences: 'not_saved' })
+  assert.deepEqual(result.partial, { credential: 'saved_to_private_profile', preferences: 'write_unconfirmed' })
   assert.equal(readUserSettings({ env }).defaults?.budgetUsd, 9)
   assert.deepEqual(readUserSettings({ env }).connections, {})
   assert.equal(readFileSync(join(directory, '.env'), 'utf8') === 'OPENROUTER_API_KEY=fixture-staged-key\n', true)
