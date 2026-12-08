@@ -27,8 +27,15 @@ This checklist records owner actions required before `babel-harness` can be publ
 
 ## Post-publish verification
 
-1. `npm view babel-harness@<version> version dist.integrity` matches the promoted candidate integrity.
-2. Attach release evidence (source SHA, candidate digest, workflow run ids) to the GitHub release notes.
+The workflow records `submission_accepted` when npm accepts the upload. `verified_available` records registry visibility and matching immutable integrity. `integrity_conflict` fails verification and requires investigation.
+
+If the status is `visibility_pending` or observation was interrupted, run the read-only recheck from the workflow summary. Use the exact version and candidate SHA-512 integrity recorded in the run.
+
+```sh
+node tools/reconcile-npm-publication.mjs --version <version> --integrity <candidate-integrity>
+```
+
+Resume with the observer after an accepted upload. Attach the final observation, source SHA, candidate digest, and workflow run IDs to the GitHub release notes.
 
 ## Out of scope for agents
 

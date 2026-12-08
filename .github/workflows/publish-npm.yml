@@ -52,6 +52,7 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item tools/resolve-release-tag.mjs "$env:RUNNER_TEMP/resolve-release-tag.mjs"
+          Copy-Item tools/reconcile-npm-publication.mjs "$env:RUNNER_TEMP/reconcile-npm-publication.mjs"
           node "$env:RUNNER_TEMP/resolve-release-tag.mjs" --repository "$env:GITHUB_REPOSITORY" --tag "$env:RAW_REF"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check out frozen tag commit
@@ -144,20 +145,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify publication
-        if: ${{ inputs.dry_run != true }}
+        if: ${{ success() && inputs.dry_run != true }}
         env:
           EXPECTED_VERSION: ${{ steps.tag.outputs.version }}
           EXPECTED_INTEGRITY: ${{ steps.pack.outputs.integrity }}
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          for ($attempt = 1; $attempt -le 6; $attempt++) {
-            $observed = npm view "babel-harness@$env:EXPECTED_VERSION" version dist.integrity --json 2>$null
-            if ($LASTEXITCODE -eq 0) {
-              $result = ($observed -join "`n") | ConvertFrom-Json
-              if ($result.version -eq $env:EXPECTED_VERSION -and $result.'dist.integrity' -eq $env:EXPECTED_INTEGRITY) { exit 0 }
-              throw 'Published version has different immutable package integrity'
-            }
-            if ($attempt -lt 6) { Start-Sleep -Seconds 10 }
-          }
-          throw 'Publication integrity unavailable after bounded retries'
+          node "$env:RUNNER_TEMP/reconcile-npm-publication.mjs" --submission-accepted --version "$env:EXPECTED_VERSION" --integrity "$env:EXPECTED_INTEGRITY"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

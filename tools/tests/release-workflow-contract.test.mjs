@@ -1,7 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createRequire } from 'node:module'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { reconcileNpmPublication } from '../reconcile-npm-publication.mjs'
 import { assertTrustedPublishingNpm } from '../check-npm-trusted-publishing.mjs'
 const { load } = createRequire(new URL('../../babel-cli/package.json', import.meta.url))('js-yaml')
 
@@ -79,6 +84,147 @@ test('dry run and publication share validation, exact bytes and a registry integ
   assert.match(promotion.run, /npm publish \$archive .*--ignore-scripts/)
   assert.match(steps.find(s => s.name === 'Verify publication').run, /EXPECTED_INTEGRITY/)
   assert.equal(workflow.permissions['actions'], 'read')
+})
+
+test('registry reconciliation is copied from trusted workflow code and follows accepted publication', () => {
+  const workflow = load(readFileSync(new URL('../../.github/workflows/publish-npm.yml', import.meta.url), 'utf8'))
+  const steps = workflow.jobs.publish.steps
+  const freeze = steps.findIndex(step => step.name === 'Check out frozen tag commit')
+  const promotion = steps.findIndex(step => step.name.startsWith('Publish the validated'))
+  const observer = steps.findIndex(step => step.name === 'Verify publication')
+  const staging = steps.findIndex(step => step.run?.includes('Copy-Item tools/reconcile-npm-publication.mjs'))
+  assert.ok(staging >= 0 && staging < freeze && freeze < promotion && promotion < observer)
+  assert.equal(steps[observer].if, '${{ success() && inputs.dry_run != true }}')
+  assert.equal(steps[observer].env.EXPECTED_VERSION, '${{ steps.tag.outputs.version }}')
+  assert.equal(steps[observer].env.EXPECTED_INTEGRITY, '${{ steps.pack.outputs.integrity }}')
+  assert.match(steps[observer].run, /node "\$env:RUNNER_TEMP\/reconcile-npm-publication\.mjs" --submission-accepted/)
+  assert.equal(steps.filter(step => /npm publish \$archive/.test(step.run ?? '')).length, 1)
+})
+
+const exactVersion = '0.3.0'
+const expectedIntegrity = `sha512-${Buffer.alloc(64, 1).toString('base64')}`
+const differentIntegrity = `sha512-${Buffer.alloc(64, 2).toString('base64')}`
+const publication = { version: exactVersion, integrity: expectedIntegrity }
+const versionMetadata = (integrity = expectedIntegrity) =>
+  ({ name: 'babel-harness', version: exactVersion, dist: { integrity } })
+
+test('the observer tolerates delayed visibility and advances only after exact registry metadata', async () => {
+  const delays = []
+  const responses = [
+    new Response(null, { status: 404 }),
+    new Response(null, { status: 503 }),
+    Response.json({ name: 'babel-harness', version: exactVersion }),
+    Response.json(versionMetadata()),
+  ]
+  const result = await reconcileNpmPublication(publication, {
+    sleep: async ms => { delays.push(ms) },
+    fetchVersion: async (url, request) => {
+      assert.equal(url, 'https://registry.npmjs.org/babel-harness/0.3.0')
+      assert.equal(request.method, 'GET')
+      assert.equal(request.redirect, 'error')
+      assert.equal(request.headers['Cache-Control'], 'no-cache')
+      assert.equal(new Headers(request.headers).has('Authorization'), false)
+      assert.ok(request.signal instanceof AbortSignal)
+      return responses.shift()
+    },
+  })
+  assert.deepEqual(delays, [5_000, 10_000, 20_000])
+  assert.deepEqual(result, {
+    package: 'babel-harness', version: exactVersion, expectedIntegrity,
+    status: 'verified_available', observedIntegrity: expectedIntegrity, attempts: 4,
+  })
+})
+
+test('exhausted visibility is pending and the same version and digest can be checked again', async () => {
+  const delays = []
+  const pending = await reconcileNpmPublication(publication, {
+    sleep: async ms => { delays.push(ms) },
+    fetchVersion: async () => new Response(null, { status: 404 }),
+  })
+  assert.equal(pending.status, 'visibility_pending')
+  assert.equal(pending.lastObservation, 'version_not_visible')
+  assert.equal(pending.attempts, 6)
+  assert.deepEqual(delays, [5_000, 10_000, 20_000, 40_000, 60_000])
+
+  const resumed = await reconcileNpmPublication({ version: pending.version, integrity: pending.expectedIntegrity }, {
+    sleep: () => assert.fail('the first resumed read should finish'),
+    fetchVersion: async () => Response.json(versionMetadata()),
+  })
+  assert.equal(resumed.status, 'verified_available')
+  assert.equal(resumed.attempts, 1)
+})
+
+test('an integrity conflict is terminal only for the exact package and version', async () => {
+  const responses = [
+    Response.json({ ...versionMetadata(differentIntegrity), version: '0.2.0' }),
+    Response.json(versionMetadata(differentIntegrity)),
+  ]
+  const delays = []
+  const conflict = await reconcileNpmPublication(publication, {
+    sleep: async ms => { delays.push(ms) },
+    fetchVersion: async () => responses.shift(),
+  })
+  assert.equal(conflict.status, 'integrity_conflict')
+  assert.equal(conflict.observedIntegrity, differentIntegrity)
+  assert.equal(conflict.attempts, 2)
+  assert.deepEqual(delays, [5_000])
+})
+
+test('the npm observer rejects unsafe or ambiguous identity before reading the registry', async () => {
+  const fetchVersion = () => assert.fail('no registry read is authorized without exact identity')
+  await assert.rejects(reconcileNpmPublication({ ...publication, version: 'latest' }, { fetchVersion }), /exact stable release version/)
+  await assert.rejects(reconcileNpmPublication({ ...publication, version: '0.3.0\n' }, { fetchVersion }), /exact stable release version/)
+  await assert.rejects(reconcileNpmPublication({ ...publication, integrity: 'sha512-wrong' }, { fetchVersion }), /canonical SHA-512/)
+})
+
+test('the CLI records accepted submission separately and keeps pending neutral while conflicts fail', () => {
+  const observer = fileURLToPath(new URL('../reconcile-npm-publication.mjs', import.meta.url))
+  const run = (fixture, ...flags) => {
+    const mock = `
+      import { createRequire, syncBuiltinESMExports } from 'node:module'
+      const require = createRequire(process.execPath)
+      require('node:timers/promises').setTimeout = async () => {}
+      syncBuiltinESMExports()
+      globalThis.fetch = async () => ${fixture}
+    `
+    const result = spawnSync(process.execPath, [
+      '--import', `data:text/javascript,${encodeURIComponent(mock)}`, observer,
+      '--version', exactVersion, '--integrity', expectedIntegrity, ...flags,
+    ], { encoding: 'utf8', timeout: 5_000 })
+    assert.ifError(result.error)
+    return { ...result, records: result.stdout.trim().split('\n').map(line => JSON.parse(line).status) }
+  }
+  const pending = run('new Response(null, { status: 404 })', '--submission-accepted')
+  assert.equal(pending.status, 0)
+  assert.deepEqual(pending.records, ['submission_accepted', 'visibility_pending'])
+  assert.match(pending.stderr, /read-only observer/)
+
+  const resumed = run(`Response.json(${JSON.stringify(versionMetadata())})`)
+  assert.equal(resumed.status, 0)
+  assert.deepEqual(resumed.records, ['verified_available'])
+
+  const conflict = run(`Response.json(${JSON.stringify(versionMetadata(differentIntegrity))})`, '--submission-accepted')
+  assert.equal(conflict.status, 1)
+  assert.deepEqual(conflict.records, ['submission_accepted', 'integrity_conflict'])
+  assert.match(conflict.stderr, /different immutable integrity/)
+})
+
+test('an interrupted observer leaves the accepted identity and the read-only resume command', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'babel-npm-observer-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const summaryPath = join(directory, 'summary.md')
+  const observer = fileURLToPath(new URL('../reconcile-npm-publication.mjs', import.meta.url))
+  const stopDuringFetch = 'globalThis.fetch = async () => process.exit(29)'
+  const result = spawnSync(process.execPath, [
+    '--import', `data:text/javascript,${encodeURIComponent(stopDuringFetch)}`, observer,
+    '--submission-accepted', '--version', exactVersion, '--integrity', expectedIntegrity,
+  ], { env: { GITHUB_STEP_SUMMARY: summaryPath }, encoding: 'utf8', timeout: 5_000 })
+  assert.ifError(result.error)
+  assert.equal(result.status, 29)
+  const summary = readFileSync(summaryPath, 'utf8')
+  assert.match(summary, /submission_accepted/)
+  assert.doesNotMatch(summary, /verified_available|integrity_conflict/)
+  assert.ok(summary.includes(`node tools/reconcile-npm-publication.mjs --version ${exactVersion} --integrity ${expectedIntegrity}`))
 })
 
 test('release promotion exercises the exact AppImage bytes and the npm/GitHub channel identity', () => {
