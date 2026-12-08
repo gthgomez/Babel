@@ -272,6 +272,11 @@ the executing package/version/path and checks Node, bundled resources, Docker an
 the sandbox image. Failed credentials, quota, rate limits and missing models get
 specific recovery guidance. No failure silently chooses another provider.
 
+**Scripts and pipes.** Connection, model, and settings commands now print readable
+summaries by default, including through pipes and redirects. Add `--json` wherever
+automation parses the output, for example `babel-harness provider status --json`
+or `babel-harness model list --json`.
+
 ### Workflow and recovery
 
 | Intent | CLI | Interactive |
@@ -314,8 +319,9 @@ remain advanced compatibility controls rather than additional primary workflows.
 
 ### Defaults and instructions
 
-`settings show` reports effective values and sources, runtime limits, permissions,
-model identity status, persistence, and instruction owners. Built-ins are Work,
+`settings show` summarizes effective values and their sources. Use
+`settings show --json` for runtime limits, permissions, model identity status,
+persistence, and instruction owners. Built-ins are Work,
 standard review, auto-apply off, host-native execution, unlimited cost and whole-task
 wall time, a 200-turn safety ceiling, 20 conversation messages, a 128,000 estimated
 context threshold, 8 stall turns, and 200,000 tokens per round. Task tunes, explicit
