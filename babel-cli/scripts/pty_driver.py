@@ -38,6 +38,7 @@ def main():
     parser.add_argument("--timeout-ms", type=int, default=120000)
     parser.add_argument("--transcript")
     parser.add_argument("--raw-transcript", help="Write undecoded terminal bytes for screen replay")
+    parser.add_argument("--ordered", action="store_true", help="Each wait must match new output")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command and args.command[0] == "--" else args.command
@@ -52,12 +53,14 @@ def main():
         os.execvpe(command[0], command, os.environ)
     set_size(master, args.rows, args.cols)
     os.set_blocking(master, False)
+    initial_lflags = termios.tcgetattr(master)[3]
 
     raw = bytearray()
     events = []
-    pending = bytearray()
     first_byte_ms = None
     answer_ms = None
+    search_from = 0
+    status = None
 
     def drain(wait_ms):
         nonlocal first_byte_ms
@@ -78,7 +81,6 @@ def main():
             if not chunk:
                 return
             raw.extend(chunk)
-            pending.extend(chunk)
             at_ms = int((time.monotonic() - started) * 1000)
             if first_byte_ms is None:
                 first_byte_ms = at_ms
@@ -90,12 +92,13 @@ def main():
                 needle = step["wait_for"]
                 deadline = time.monotonic() + step.get("timeout_ms", 20000) / 1000.0
                 found = None
-                search_from = 0
                 while time.monotonic() < deadline:
                     drain(50)
                     text = strip(bytes(raw))
                     idx = text.find(needle, search_from)
                     if idx >= 0:
+                        if args.ordered:
+                            search_from = idx + len(needle)
                         found = int((time.monotonic() - started) * 1000)
                         break
                 if found is None:
@@ -137,7 +140,6 @@ def main():
 
         # Give the process a moment to exit after its scripted input.
         deadline = time.monotonic() + 10
-        status = None
         while time.monotonic() < deadline:
             drain(50)
             done, st = os.waitpid(pid, os.WNOHANG)
@@ -148,6 +150,8 @@ def main():
             os.killpg(pid, signal.SIGKILL)
             _, status = os.waitpid(pid, 0)
         exit_code = os.waitstatus_to_exitcode(status)
+        tty_mode_mask = termios.ECHO | termios.ICANON | termios.ISIG
+        tty_mode_restored = (termios.tcgetattr(master)[3] & tty_mode_mask) == (initial_lflags & tty_mode_mask)
         text = strip(bytes(raw))
         # Terminal restoration: the renderer hides the cursor while painting;
         # a clean exit must leave it visible again. Report the raw evidence.
@@ -168,11 +172,18 @@ def main():
             "events": events,
             "bytes": len(raw),
             "cursor_restored": last_hide < 0 or last_show > last_hide,
+            "tty_mode_restored": tty_mode_restored,
             "sgr_reset_at_exit": bool(re.search(rb"\x1b\[(?:0)?m", tail)),
             "transcript_tail": text[-4000:],
         }, ensure_ascii=False))
         return 0 if exit_code == 0 else 1
     finally:
+        if status is None:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(pid, 0)
         try:
             os.close(master)
         except OSError:

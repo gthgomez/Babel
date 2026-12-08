@@ -1,6 +1,7 @@
 import { FrameScheduler } from '../frameScheduler.js'
 import { OutputBuffer } from '../outputBuffer.js'
 import { suspendActiveRendererForExclusiveSurface } from '../rendererFence.js'
+import { DEC_2026_END } from '../terminalEscapeSequences.js'
 import { createShellFrameRenderer, type ShellFrameRenderer } from './shellFrameRenderer.js'
 import { acquireShellInputLease } from './shellInputRouter.js'
 import type { ShellFrameInput, ShellOutputPort } from './shellTypes.js'
@@ -39,6 +40,7 @@ function defaultOutput(): ShellOutputPort {
     beginFrame: () => output.beginFrame(),
     endFrame: () => output.endFrame(),
     write: (text) => output.write(text),
+    writeControl: (text) => output.writeControl(text),
     moveCursor: (row, col) => output.moveCursor(row, col),
     setCursorVisibility: (visible) => {
       if (visible) output.showCursor()
@@ -56,6 +58,7 @@ function defaultScheduler(): ShellHostScheduler {
 }
 
 let nextHostId = 0
+const resetPromptModes = `${DEC_2026_END}\x1b[r\x1b[0m\x1b[?25h`
 
 /**
  * Create the single root-owned North Star presentation host.
@@ -122,21 +125,42 @@ export function createShellHost(options: ShellHostOptions): ShellHost {
         throw new Error('North Star shell frame render failed')
       }
     },
-    async withExclusiveTerminal<T>(_reason: string, work: () => Promise<T>): Promise<T> {
+    async withExclusiveTerminal<T>(reason: string, work: () => Promise<T>): Promise<T> {
       if (disposed) throw new Error('North Star shell host is disposed')
+      const setupPrompt = mounted && exclusiveDepth === 0 && reason === 'provider-setup'
+      const control = output.writeControl ?? output.write
       exclusiveDepth += 1
       const releaseInputLease = acquireShellInputLease()
-      const releaseRendererFence = suspendActiveRendererForExclusiveSurface()
+      let releaseRendererFence: (() => void) | undefined
       try {
+        releaseRendererFence = suspendActiveRendererForExclusiveSurface()
+        // Setup uses a line-oriented prompt on stderr. Start it on a clean
+        // viewport with a visible cursor, leaving existing scrollback intact.
+        if (setupPrompt) control(`${resetPromptModes}\x1b[2J\x1b[H`)
         return await work()
       } finally {
-        releaseInputLease()
-        exclusiveDepth -= 1
-        releaseRendererFence()
-        if (exclusiveDepth === 0 && mounted && !disposed) {
-          frameRenderer.invalidate('exclusive-return')
-          dirty = true
-          scheduler.request(componentId)
+        try {
+          exclusiveDepth -= 1
+          if (exclusiveDepth === 0 && mounted && !disposed) {
+            frameRenderer.invalidate('exclusive-return')
+            if (setupPrompt) {
+              // Keep the setup result in scrollback. The terminal may have
+              // resized during setup, so scroll and redraw at the new size.
+              const rows = options.frameSource().rows
+              control(`${resetPromptModes}\x1b[${rows};1H${'\n'.repeat(rows)}`)
+              dirty = false
+              host.renderNow()
+            } else {
+              dirty = true
+              scheduler.request(componentId)
+            }
+          }
+        } finally {
+          try {
+            releaseRendererFence?.()
+          } finally {
+            releaseInputLease()
+          }
         }
       }
     },
@@ -144,7 +168,6 @@ export function createShellHost(options: ShellHostOptions): ShellHost {
       if (disposed) return
       disposed = true
       mounted = false
-      exclusiveDepth = 0
       unregister?.()
       unregister = null
       dirty = false

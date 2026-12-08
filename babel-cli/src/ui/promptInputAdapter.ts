@@ -20,7 +20,6 @@
 import * as readline from 'node:readline';
 import type { Interface } from 'node:readline';
 import { Writable } from 'node:stream';
-import { suspendReadlineInput } from './inputCoordinator.js';
 import { PromptInput, type PromptInputConfig } from './promptInput.js';
 import {
   enqueueComposerMessage,
@@ -158,7 +157,14 @@ class PromptInputAdapterImpl implements PromptInputAdapter {
   }
 
   suspendInput(): () => void {
-    return suspendReadlineInput(this.internalRl);
+    const listeners = this.readInputListeners.filter(listener => this.input.listeners('data').includes(listener));
+    for (const listener of listeners) this.input.off('data', listener);
+    let restored = false;
+    return () => {
+      if (restored || this.closed) return;
+      restored = true;
+      for (const listener of listeners) this.input.on('data', listener);
+    };
   }
 
   setPresentationTarget(target: PromptInputPresentationTarget | null): void {
@@ -180,6 +186,8 @@ class PromptInputAdapterImpl implements PromptInputAdapter {
   private paused = false;
   private closed = false;
   private internalRl: Interface; // For question() fallback
+  private readonly input: NodeJS.ReadableStream;
+  private readonly readInputListeners: ReturnType<NodeJS.ReadableStream['listeners']>;
   private historySnapshot: string[];
   private vimMode: boolean;
   /** Active temporary PromptInput used by question(), if any.
@@ -217,12 +225,17 @@ class PromptInputAdapterImpl implements PromptInputAdapter {
         cb();
       },
     });
+    this.input = config.input ?? process.stdin;
+    const priorListeners = new Set(this.input.listeners('data'));
     this.internalRl = readline.createInterface({
-      input: config.input ?? process.stdin,
+      input: this.input,
       output: discard,
       terminal: false,
       prompt: config.prompt ?? '› ',
     });
+    // Leave Node's stream-wide keypress decoder registered. Removing its data
+    // listener strands later readline prompts on the same TTY.
+    this.readInputListeners = this.input.listeners('data').filter(listener => !priorListeners.has(listener));
     this.internalRl.pause();
 
     // Wire SIGINT callbacks through PromptInput's cancel/interrupt hooks

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { verifyArchivePayload, verifyConsumerArchive, verifyConsumerContents, verifyInstalledBuildIdentity, verifyInstalledPayloadFiles } from './consumer_archive.mjs'
 import { parseArgs } from 'node:util'
 import { consumerEnvironment } from './consumer_environment.mjs'
+import { verifyInstalledSetupPty } from './verify_consumer_setup_pty.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -544,6 +545,15 @@ async function verifyConsumer() {
   ], { env: guardedEnv, timeout: 90_000 })
   records.push({ check: 'mocked coding task through installed CLI', status: 'pass',
     evidence: JSON.parse(installedCoding.stdout.trim()) })
+
+  const setupPty = 'installed interactive setup in a real terminal'
+  if (process.platform === 'linux') {
+    records.push({ check: setupPty, status: 'pass',
+      evidence: verifyInstalledSetupPty(bin, join(output, 'setup-pty')) })
+  } else {
+    records.push({ check: setupPty, status: 'not qualified',
+      reason: 'This runner has the Linux PTY driver only. Windows ConPTY requires a native driver and separate evidence.' })
+  }
 
   if (isWin) {
     const ownershipRoot = join(scratch, 'Windows ownership controls')
