@@ -10,10 +10,10 @@ import {
   type CanonicalTurnEvent,
 } from './canonicalEvents.js';
 import type { TerminalOutcome, TerminalReasonCode } from '../../schemas/agentContracts.js';
-import type { VerifierReceipt } from '../../agent/completionGatePolicy.js';
 import type { SessionEvent } from '../../agent/sessionEvents.js';
 import { renderStatusBar, type StatusBarState } from '../../ui/statusBar.js';
 import { presentChatReview, type ReviewCard, type ReviewCardInput } from '../../ui/reviewCard.js';
+import { isHistoricalVerifierCheck } from './verifierCheckProjection.js';
 import { projectChatTerminal } from '../../agent/chatFailureClassification.js';
 
 export interface StatusBarProjection {
@@ -34,6 +34,7 @@ export interface ReviewCardProjection {
   verifierCommand?: string | undefined;
   verifierExitCode?: number | undefined;
   verifierPassed?: boolean | undefined;
+  verifierHistorical?: boolean | undefined;
   changedFiles: readonly string[];
   hasMutations: boolean;
   showPatchActions: boolean;
@@ -105,7 +106,7 @@ export function projectTurnViewState(
 
   const changedFilesSet = new Set<string>();
   const policyInterventions: string[] = [];
-  let latestVerifier: { command: string; exitCode: number; receipt: VerifierReceipt; passed: boolean } | null = null;
+  let latestVerifier: { command: string; exitCode: number; historical: boolean; passed: boolean } | null = null;
 
   for (const ev of events) {
     switch (ev.type) {
@@ -142,12 +143,14 @@ export function projectTurnViewState(
           exitCode: ev.exitCode,
           durationMs: ev.durationMs,
         });
-        if (ev.isMutating && ev.exitCode === 0 && ev.target) {
-          changedFilesSet.add(ev.target);
+        if (ev.isMutating && ev.exitCode === 0) {
+          if (ev.target) changedFilesSet.add(ev.target);
+          if (latestVerifier) latestVerifier.historical = true;
         }
         break;
 
       case 'mutation_batch_recorded':
+        if (latestVerifier && ev.paths.length > 0) latestVerifier.historical = true;
         for (const p of ev.paths) {
           changedFilesSet.add(p);
         }
@@ -161,7 +164,7 @@ export function projectTurnViewState(
         latestVerifier = {
           command: ev.command,
           exitCode: ev.exitCode,
-          receipt: ev.receipt,
+          historical: isHistoricalVerifierCheck(ev.receipt, false),
           passed: ev.passed,
         };
         break;
@@ -210,7 +213,7 @@ export function projectTurnViewState(
   // Derive verified badge
   let verifiedBadge: 'verified' | 'unverified' | 'failed' | 'not_applicable' = 'not_applicable';
   if (hasMutations) {
-    if (latestVerifier) {
+    if (latestVerifier && !latestVerifier.historical) {
       verifiedBadge = latestVerifier.passed ? 'verified' : 'failed';
     } else {
       verifiedBadge = 'unverified';
@@ -226,6 +229,8 @@ export function projectTurnViewState(
       cardTitle = 'Cost accounting incomplete';
     } else if (terminalOutcome === 'CANCELLED') {
       cardTitle = 'Cancelled';
+    } else if (terminalOutcome === 'VERIFIED_COMPLETE' && latestVerifier?.historical) {
+      cardTitle = 'Complete — unverified';
     } else if (terminalOutcome === 'VERIFIED_COMPLETE') {
       cardTitle = 'Verified complete';
     } else if (terminalOutcome === 'UNVERIFIED_PATCH') {
@@ -267,7 +272,8 @@ export function projectTurnViewState(
       verifiedBadge,
       verifierCommand: latestVerifier?.command,
       verifierExitCode: latestVerifier?.exitCode,
-      verifierPassed: latestVerifier?.passed,
+      verifierPassed: latestVerifier?.historical ? undefined : latestVerifier?.passed,
+      verifierHistorical: latestVerifier?.historical,
       changedFiles,
       hasMutations,
       showPatchActions: hasMutations && terminalOutcome !== 'CANCELLED',
@@ -340,9 +346,10 @@ export function renderProjectedReviewCard(
     verification: proj.verifierCommand
       ? {
           ran: true,
-          passed: proj.verifierPassed ?? (proj.verifiedBadge === 'verified'),
+          passed: proj.verifierPassed,
+          historical: proj.verifierHistorical,
           command: proj.verifierCommand,
-          exitCode: proj.verifierExitCode ?? (proj.verifiedBadge === 'verified' ? 0 : 1),
+          exitCode: proj.verifierExitCode,
         }
       : proj.hasMutations
         ? { ran: false }

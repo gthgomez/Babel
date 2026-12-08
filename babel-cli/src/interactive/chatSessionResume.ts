@@ -33,6 +33,7 @@ import {
 } from './chatTranscriptHydration.js';
 import { readDurableTerminalTruth, type DurableTerminalTruth } from '../services/durableTerminalTruth.js';
 import type { CriterionEvidenceResultV1 } from '../evidence/evidenceGraph.js';
+import { projectRecordedVerifierChecks } from './projection/verifierCheckProjection.js';
 import { redactSecrets } from '../utils/redaction.js';
 
 export interface ResumeChatSessionResult {
@@ -44,6 +45,7 @@ export interface ResumeChatSessionResult {
   terminal: DurableTerminalTruth;
   /** Missing acceptance criteria admitted from one matching durable decision. */
   missingAcceptanceCriteria?: ResumedAcceptanceCriteria;
+  historicalPassingCheck?: boolean;
   /**
    * D04: set when the session's physical repository identity could not be
    * verified (no durable identity, or neither root resolvable). The session is
@@ -91,6 +93,7 @@ export interface ResumedAcceptanceCriteria {
 export function formatResumedTerminalNotice(
   terminal: DurableTerminalTruth,
   missingAcceptanceCriteria: ResumedAcceptanceCriteria | null = null,
+  historicalPassingCheck = false,
 ): string {
   if (terminal.outcome === 'CANCELLED') return 'Latest turn was cancelled. Task completion is unverified.';
   if (terminal.turn_state === 'active') return 'Latest turn was interrupted. Task completion is unverified.';
@@ -101,7 +104,8 @@ export function formatResumedTerminalNotice(
   const criteria = terminal.outcome === 'UNVERIFIED_PATCH' && missingAcceptanceCriteria?.items.length
     ? ` Missing acceptance evidence: ${formatMissingCriteria(missingAcceptanceCriteria)}.`
     : '';
-  return outcome ? `Latest turn: ${outcome}${reason}.${verification}${criteria}` : 'No durable outcome recorded for the latest turn.';
+  const historical = historicalPassingCheck ? ' Previous check passed (exit 0). Its result is stale for the current files.' : '';
+  return outcome ? `Latest turn: ${outcome}${reason}.${verification}${criteria}${historical}` : 'No durable outcome recorded for the latest turn.';
 }
 
 const CRITERION_STATUSES = new Set(['satisfied', 'missing', 'unknown', 'failed', 'not_required']);
@@ -337,6 +341,10 @@ async function resumeChatSessionOwned(
       // operations, so all resume surfaces see the finalized durable prefix.
       const terminal = readDurableTerminalTruth(sessionDir, sessionId);
       const missingAcceptanceCriteria = resumedMissingAcceptanceCriteria(sessionDir, sessionId, terminal);
+      const check = sessionEvents.kind === 'valid' && terminal.finished && !terminal.corrupt &&
+          !terminal.disagreement && terminal.turn_id
+        ? projectRecordedVerifierChecks(sessionEvents.log.events.filter(event => event.turn_id === terminal.turn_id)).at(-1)
+        : undefined;
       const hydration = {
         targetRoot: target.targetRoot,
         workspaceRoot: target.workspaceRoot ?? null,
@@ -359,6 +367,7 @@ async function resumeChatSessionOwned(
       return {
         ok: true, sessionId, source, terminal,
         ...(missingAcceptanceCriteria ? { missingAcceptanceCriteria } : {}),
+        ...(check?.historical && check.exit_code === 0 ? { historicalPassingCheck: true } : {}),
         ...turns, ...degraded,
       };
     };
