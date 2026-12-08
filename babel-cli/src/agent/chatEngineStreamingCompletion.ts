@@ -193,7 +193,7 @@ export async function* settleStreamingCompletion(input: {
   // must not install critic receipts, strikes or repair budgets on the
   // task that now owns the engine.
   if (!host.isSubmissionCurrent(submissionGeneration)) return "done";
-  if (host.lastCriticReceipt) {
+  if (host.lastCriticReceipt && host.lastCriticReceipt.skippedReason !== 'non_execute') {
     yield {
       type: "thought",
       text: `[Diff critic: ${host.lastCriticReceipt.verdict}]`,

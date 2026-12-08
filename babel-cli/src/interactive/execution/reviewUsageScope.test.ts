@@ -134,7 +134,7 @@ describe('review card usage scope', () => {
     );
   });
 
-  test('conversational no-change card does not echo the assistant answer as Summary', async () => {
+  test('an ordinary conversation renders its answer without an engineering card', async () => {
     const root = mkdtempSync(join(tmpdir(), 'babel-review-summary-'));
     roots.push(root);
     const target = makeTarget(root);
@@ -175,7 +175,8 @@ describe('review card usage scope', () => {
     }
 
     const out = stripAnsi(logs.join('\n'));
-    assert.doesNotMatch(out, /\nSummary\n/);
-    assert.match(out, /this turn/);
+    assert.equal(out.split(answer).length - 1, 1);
+    assert.doesNotMatch(out, /Summary|Source reads:|Cost \/ cumulative usage/);
+    assert.equal(ctx.lastAssistantAnswer, answer);
   });
 });

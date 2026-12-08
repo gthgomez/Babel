@@ -52,6 +52,7 @@ import { isOperatorAbortError } from '../../agent/operatorAbort.js';
 import { isSessionConsistencyFailureMessage } from '../../agent/sessionEventDiagnostics.js';
 import { projectChatTerminal, classifyFailureText } from '../../agent/chatFailureClassification.js';
 import { terminalReasonFromFailureText } from '../../agent/chatTerminalReason.js';
+import { isConversationalTurnText } from '../../agent/chatEngineTaskIntent.js';
 
 /**
  * Extract changed file paths from a ChatResult's tool-call log.
@@ -262,6 +263,9 @@ export async function executeChatTask(
       ...(result.outcome !== undefined ? { outcome: result.outcome } : {}),
       status: result.status,
     });
+    const ordinaryConversation = isConversationalTurnText(task) &&
+      terminal.outcome === 'NO_CHANGE_REQUIRED' && terminal.status === 'completed' &&
+      !result.toolCalls?.length && !result.verifierReceipt && !result.foregroundExecutionObserved;
 
     const projectedState = projectTurnViewState([
       {
@@ -349,7 +353,9 @@ export async function executeChatTask(
     if (convRenderer) {
       scanSessionCheckpoints(convRenderer);
 
-      if (review.kind === 'VERIFIED_COMPLETE') {
+      if (ordinaryConversation) {
+        convRenderer.stop();
+      } else if (review.kind === 'VERIFIED_COMPLETE') {
         convRenderer.onSummary({
           status: 'pass',
           costUSD: postRunUsage.totalCostUSD,
@@ -385,8 +391,10 @@ export async function executeChatTask(
       console.log(`\n${result.answer}\n`);
     }
 
-    if (ctx.shellRuntime) ctx.shellRuntime.appendNote(review.body);
-    else console.log(`\n${review.body}\n`);
+    if (!ordinaryConversation) {
+      if (ctx.shellRuntime) ctx.shellRuntime.appendNote(review.body);
+      else console.log(`\n${review.body}\n`);
+    }
     rememberReviewDiff({ files: changedFiles, draft: '', cwd: target.targetRoot });
 
     ctx.lastResolvedTask = null;

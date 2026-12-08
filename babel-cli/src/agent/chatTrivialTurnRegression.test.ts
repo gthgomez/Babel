@@ -137,6 +137,8 @@ describe('trivial text-only turns terminate normally', () => {
     // D01: a zero-write conversational answer is an accepted read-only
     // operation, so the honest terminal is informational, not an unverified patch.
     assert.equal(done.outcome, 'NO_CHANGE_REQUIRED');
+    assert.equal(done.criticReceipt?.skippedReason, 'non_execute');
+    assert.equal(events.some((event) => event.type === 'thought' && event.text.includes('Diff critic')), false);
   });
 
   test('unsupported final answers terminate through bounded completion recovery', async () => {

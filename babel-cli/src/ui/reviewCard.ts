@@ -263,6 +263,8 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
   const files = [...new Set(input.changedFiles ?? [])];
   const v = input.verification;
   const hasDeliveryMutations = files.length > 0 || input.mutated === true;
+  const authenticationRejected = input.reasonCode === 'provider_failure' && input.reasonDetail === 'authentication';
+  const hasEngineeringEvidence = hasDeliveryMutations || v?.ran || v?.status === 'blocked' || input.foregroundExecutionObserved;
   const isVerificationNotApplicable =
     !v?.ran &&
     v?.status !== 'blocked' &&
@@ -276,7 +278,9 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
         files.length === 0 &&
         !input.mutated));
 
-  const title = input.reasonCode === 'context_preparation_failed'
+  const title = authenticationRejected
+    ? terminalReasonGuidance('provider_failure', 'authentication').message
+    : input.reasonCode === 'context_preparation_failed'
     ? 'Context preparation blocked'
     : input.reasonCode === 'cost_accounting_incomplete'
       ? 'Cost accounting incomplete'
@@ -308,7 +312,7 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
     lines.push('  Requested foreground command ran successfully (exit 0).');
   }
 
-  if (!isVerificationNotApplicable) {
+  if (!isVerificationNotApplicable && (!authenticationRejected || hasEngineeringEvidence)) {
     lines.push(dim('Checks'));
     if (v?.ran && v.passed) {
       lines.push(`  ${success('✓')} ${v.command ?? 'verifier'} (exit ${v.exitCode ?? 0})`);
@@ -327,9 +331,9 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
     }
   }
 
-  if (input.inspectionCoverage) lines.push(formatChatInspectionCoverage(input.inspectionCoverage));
+  if (input.inspectionCoverage && !authenticationRejected) lines.push(formatChatInspectionCoverage(input.inspectionCoverage));
 
-  const summaryText = resolveReviewSummary(input);
+  const summaryText = authenticationRejected ? undefined : resolveReviewSummary(input);
   if (summaryText) {
     lines.push(dim('Summary'));
     lines.push(`  ${summaryText}`);
@@ -337,7 +341,7 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
 
   // D03: surface the structured reason so a no-progress terminal never reads as
   // a missing capability. Cancelled is already self-evident from the title.
-  if (input.reasonCode && input.reasonCode !== 'cancelled') {
+  if (!authenticationRejected && input.reasonCode && input.reasonCode !== 'cancelled') {
     const reasonText = terminalReasonGuidance(input.reasonCode, input.reasonDetail).message;
     lines.push(dim('Reason'));
     lines.push(`  ${reasonText}`);
@@ -357,16 +361,20 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
   const hasUsageUncertainty = usageUnconfirmed || unknownCharges > 0;
   const showCostSection = hasRealCost || hasRealTokens || costIncomplete || hasEstimate || hasReported ||
     hasUsageUncertainty;
-  if (showCostSection) {
+  if (authenticationRejected && showCostSection && !hasRealCost && !hasRealTokens && !hasEstimate && !hasReported) {
+    lines.push(muted('Provider usage and spend are unconfirmed.'));
+  } else if (showCostSection) {
     const bits: string[] = [];
-    const showKnownSubtotal = costAvailable && (hasRealCost || costIncomplete ||
+    const showKnownSubtotal = costAvailable && (hasRealCost || (!authenticationRejected && costIncomplete) ||
       (hasReported && input.reportedCostUsd === 0));
     if (showKnownSubtotal) {
       bits.push(`$${input.costUsd!.toFixed(4)}${costIncomplete ? ` known subtotal this ${usageScope}` : ` this ${usageScope}`}`);
     } else if (costIncomplete) bits.push('cost unavailable');
     if (hasEstimate) bits.push(`$${input.estimatedCostUsd!.toFixed(4)} usage estimate this ${usageScope}`);
     if (hasReported) bits.push(`$${input.reportedCostUsd!.toFixed(4)} provider-reported this ${usageScope}`);
-    if (unknownCharges > 0) bits.push(`${unknownCharges} unresolved charge${unknownCharges === 1 ? '' : 's'}`);
+    if (authenticationRejected && unknownCharges > 0) {
+      bits.push(`${unknownCharges} request${unknownCharges === 1 ? '' : 's'} with unconfirmed cost`);
+    } else if (unknownCharges > 0) bits.push(`${unknownCharges} unresolved charge${unknownCharges === 1 ? '' : 's'}`);
     else if (costIncomplete) bits.push('cost incomplete');
     if (usageUnconfirmed) bits.push('usage unconfirmed');
     if (hasRealTokens) bits.push(`${input.tokens!.toLocaleString('en-US')} cumulative tokens this ${usageScope}`);
