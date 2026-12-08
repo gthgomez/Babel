@@ -1,5 +1,5 @@
 import { resolveRuntimePaths } from '../config/runtimePaths.js';
-import { getSetupStatus, runProviderSetup } from '../services/providerSetup.js';
+import { getSetupStatus, runProviderSetup, runSetupCommand } from '../services/providerSetup.js';
 import { runInstalledDoctor, installedSetupChecklist } from '../installedDoctor.js';
 import { join, resolve } from "node:path";
 import { Command } from "commander";
@@ -302,7 +302,10 @@ program
     .action(async (options: { json?: boolean; contributor?: boolean }) => {
       if (options.contributor) printSetupChecklist(options);
       else if (options.json) printJsonOrHuman({ ...installedSetupChecklist(), ...getSetupStatus(), nextCommand: `${CLI_COMMAND} setup`, networkRequests: false }, '', true);
-      else await runProviderSetup();
+      else {
+        const result = await runSetupCommand(() => runProviderSetup());
+        if (!result || result.partial) process.exitCode = 1;
+      }
     });
 
 program

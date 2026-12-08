@@ -77,7 +77,7 @@ import { KeybindingManager } from '../ui/keybindings.js';
 // Help
 import { showHelp } from './help.js';
 import { handleConnectionCommand } from '../commands/connectionCommands.js';
-import { runProviderSetup } from '../services/providerSetup.js';
+import { runProviderSetup, runSetupCommand } from '../services/providerSetup.js';
 import { withSavedPlanApplication } from '../services/savedPlan.js';
 
 export async function handleCommand(ctx: ReplContext, input: string): Promise<void> {
@@ -104,23 +104,33 @@ export async function handleCommand(ctx: ReplContext, input: string): Promise<vo
     }
     case 'setup': {
       assertInteractiveRunAvailable(ctx);
-      const root = ctx.resolveCurrentTarget().targetRoot;
-      const setup = () => runProviderSetup({ projectRoot: root });
-      const result = ctx.withExclusiveTerminal ? await ctx.withExclusiveTerminal('provider-setup', setup) : await setup();
-      if (result.cancelled) break;
-      const { selectedConnectionModel, connectionStatus } = await import('../services/connectionSettings.js');
-      const selected = selectedConnectionModel({}, root);
-      const status = connectionStatus({}, root);
-      delete ctx.state.model; delete ctx.state.connectionId; delete ctx.state.resolvedModelId;
-      if (selected) { ctx.state.model = selected; ctx.resolveSessionModel(); }
-      if (status.connection) ctx.state.connectionId = status.connection;
-      if (status.model) ctx.state.resolvedModelId = status.model;
-      ctx.state.modelSource = status.modelSource;
-      ctx.state.readinessState = status.state as NonNullable<typeof ctx.state.readinessState>;
-      delete ctx.state.savedPlanId;
-      ctx.chatEngine?.closeAdmissionStore?.();
-      ctx.chatEngine = undefined;
-      ctx.saveSessionState();
+      await runSetupCommand(async () => {
+        const root = ctx.resolveCurrentTarget().targetRoot;
+        const { invalidateConnectionChecks } = await import('../services/connectionSettings.js');
+        invalidateConnectionChecks();
+        const setup = () => runProviderSetup({ projectRoot: root });
+        const result = ctx.withExclusiveTerminal ? await ctx.withExclusiveTerminal('provider-setup', setup) : await setup();
+        if (result.cancelled) return result;
+        if (result.partial) {
+          ctx.chatEngine?.closeAdmissionStore?.();
+          ctx.chatEngine = undefined;
+          return result;
+        }
+        const { selectedConnectionModel, connectionStatus } = await import('../services/connectionSettings.js');
+        const selected = selectedConnectionModel({}, root);
+        const status = connectionStatus({}, root);
+        delete ctx.state.model; delete ctx.state.connectionId; delete ctx.state.resolvedModelId;
+        if (selected) { ctx.state.model = selected; ctx.resolveSessionModel(); }
+        if (status.connection) ctx.state.connectionId = status.connection;
+        if (status.model) ctx.state.resolvedModelId = status.model;
+        ctx.state.modelSource = status.modelSource;
+        ctx.state.readinessState = status.state as NonNullable<typeof ctx.state.readinessState>;
+        delete ctx.state.savedPlanId;
+        ctx.chatEngine?.closeAdmissionStore?.();
+        ctx.chatEngine = undefined;
+        ctx.saveSessionState();
+        return result;
+      });
       break;
     }
     // ── Session control ──────────────────────────────────────────────
