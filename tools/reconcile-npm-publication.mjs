@@ -1,5 +1,5 @@
 // License: Apache-2.0 — see LICENSE
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -24,6 +24,27 @@ function releaseIdentity({ version, integrity }) {
     throw new Error('Supply the promoted archive’s canonical SHA-512 integrity.')
   }
   return { package: packageName, version, expectedIntegrity: integrity }
+}
+
+function readFirstAttemptReceipt(path, { runId, tag }) {
+  const receipt = JSON.parse(readFileSync(path, 'utf8'))
+  if (!receipt || typeof receipt !== 'object') throw new Error('Candidate receipt is not a JSON object.')
+  const { version, integrity, sourceSha, tagObjectSha, archive, sha256 } = receipt
+  releaseIdentity({ version, integrity })
+  if (typeof runId !== 'string' || runId.trim() !== runId || !/^[1-9]\d*$/.test(runId) ||
+      receipt.runId !== runId || receipt.runAttempt !== '1') {
+    throw new Error('Candidate receipt does not belong to this workflow’s first attempt.')
+  }
+  if (tag !== `v${version}` || receipt.tag !== tag || archive !== `${packageName}-${version}.tgz` ||
+      typeof sourceSha !== 'string' || sourceSha.length !== 40 || !/^[a-f0-9]+$/.test(sourceSha) ||
+      typeof tagObjectSha !== 'string' || tagObjectSha.length !== 40 || !/^[a-f0-9]+$/.test(tagObjectSha) ||
+      typeof sha256 !== 'string' || sha256.length !== 64 || !/^[a-f0-9]+$/.test(sha256)) {
+    throw new Error('Candidate receipt does not record the exact frozen tag and archive.')
+  }
+  return {
+    input: { version, integrity },
+    provenance: { runId, tag, tagObjectSha, sourceSha, archive, archiveSha256: sha256 },
+  }
 }
 
 async function readRegistryVersion(version, fetchVersion) {
@@ -84,8 +105,9 @@ function report(record) {
   if (process.env.GITHUB_STEP_SUMMARY) {
     const details = record.observedIntegrity ? `\nObserved integrity: \u0060${record.observedIntegrity}\u0060\n` : ''
     const recovery = status === 'submission_accepted' || status === 'visibility_pending' ? `\nRead-only recheck: \u0060${resume}\u0060\n` : ''
+    const provenance = record.runId ? `\nFirst-attempt candidate from run ${record.runId}: \u0060${record.archive}\u0060, SHA-256 \u0060${record.archiveSha256}\u0060, source \u0060${record.sourceSha}\u0060\n` : ''
     try {
-      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### npm ${packageName}@${version} — ${status}\n\n${summary}\n\nExpected integrity: \u0060${expectedIntegrity}\u0060\n${details}${recovery}`)
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### npm ${packageName}@${version} — ${status}\n\n${summary}\n\nExpected integrity: \u0060${expectedIntegrity}\u0060\n${provenance}${details}${recovery}`)
     } catch {
       console.warn('::warning::Could not write the npm observation summary. The exact result is recorded in the step log.')
     }
@@ -97,11 +119,21 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const { values } = parseArgs({ options: {
       version: { type: 'string' },
       integrity: { type: 'string' },
+      receipt: { type: 'string' },
+      'run-id': { type: 'string' },
+      tag: { type: 'string' },
       'submission-accepted': { type: 'boolean' },
     } })
-    if (values['submission-accepted']) report({ ...releaseIdentity(values), status: 'submission_accepted' })
-    const result = await reconcileNpmPublication(values)
-    report(result)
+    if ((values.receipt !== undefined && (values.version !== undefined || values.integrity !== undefined)) ||
+        (values.receipt === undefined && (values.tag !== undefined || values['run-id'] !== undefined))) {
+      throw new Error('Supply either the first-attempt receipt with run ID and tag or the exact version and integrity.')
+    }
+    const { input, provenance } = values.receipt === undefined
+      ? { input: values }
+      : readFirstAttemptReceipt(values.receipt, { runId: values['run-id'], tag: values.tag })
+    if (values['submission-accepted']) report({ ...releaseIdentity(input), ...provenance, status: 'submission_accepted' })
+    const result = await reconcileNpmPublication(input)
+    report({ ...result, ...provenance })
     if (result.status === 'integrity_conflict') process.exitCode = 1
   } catch (error) {
     console.error(error.message)

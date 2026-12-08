@@ -29,7 +29,9 @@ This checklist records owner actions required before `babel-harness` can be publ
 
 The workflow records `submission_accepted` when npm accepts the upload. `verified_available` records registry visibility and matching immutable integrity. `integrity_conflict` fails verification and requires investigation.
 
-If the status is `visibility_pending` or observation was interrupted, run the read-only recheck from the workflow summary. Use the exact version and candidate SHA-512 integrity recorded in the run.
+Only the first attempt of a workflow run can publish. Before publication, it stores the validated version, frozen tag object and source, archive SHA-256, and npm SHA-512 integrity in the `npm-publication-candidate` artifact. On a rerun, the read-only verification job downloads this receipt from the same workflow run. It fails if that receipt is missing or invalid.
+
+If the status is `visibility_pending` or observation was interrupted, use the read-only recheck in the workflow summary. If the summary was interrupted, take the exact version and integrity from that run’s `npm-publication-candidate` artifact.
 
 ```sh
 node tools/reconcile-npm-publication.mjs --version <version> --integrity <candidate-integrity>
