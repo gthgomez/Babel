@@ -122,7 +122,10 @@ export function terminalReasonGuidance(
 ): TerminalReasonGuidance {
   const providerGuidance: Record<string, TerminalReasonGuidance> = {
     credential_missing: { message: 'Provider setup is incomplete', nextActions: ['Run /setup or babel-harness setup', 'Use /provider status to inspect the selected connection'] },
-    authentication: { message: 'Provider authentication was rejected', nextActions: ['Update the selected credential environment variable and restart Babel', 'Inspect /provider status before trying again'] },
+    authentication: {
+      message: 'Provider authentication was rejected',
+      nextActions: ['Run /provider status, then update the selected credential. Restart Babel if you changed its environment.'],
+    },
     authorization: { message: 'Provider access was forbidden', nextActions: ['Inspect /provider status and the selected account permissions'] },
     quota: { message: 'Provider quota or credit was exhausted', nextActions: ['Review quota with the selected provider', 'Choose another configured connection explicitly if needed'] },
     rate_limit: { message: 'Provider rate limit reached', nextActions: ['Wait for the provider retry window', 'Retry the same selected connection'] },

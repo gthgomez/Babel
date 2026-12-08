@@ -24,6 +24,48 @@ export const BABEL_CLI_ENV_FILE_PATH = resolvePrivateCredentialEnvPath();
 let envFileLoadAttempted = false;
 let envFileLoaded = false;
 
+export type CredentialSource = 'missing' | 'environment' | 'opted_in_project' | 'private_profile' | 'legacy_profile' | 'desktop' | 'session'
+type LoadedCredential = {
+  source: Exclude<CredentialSource, 'missing' | 'environment' | 'desktop'>
+  value: string | undefined
+  file?: string
+}
+const credentialSources = new WeakMap<NodeJS.ProcessEnv, Map<string, LoadedCredential>>()
+
+/** Track the source that populated a value at load time, even if sources share identical values. */
+export function recordCredentialSource(env: NodeJS.ProcessEnv, name: string, source: LoadedCredential['source'], file?: string): void {
+  const value = env[name]
+  let entries = credentialSources.get(env)
+  if (!entries) {
+    entries = new Map()
+    credentialSources.set(env, entries)
+  }
+  entries.set(process.platform === 'win32' ? name.toUpperCase() : name, { source, value, ...(file ? { file } : {}) })
+}
+
+/** Report provenance without reading unselected files, guessing from matching values, or exposing keys. */
+export function getCredentialSource(env: NodeJS.ProcessEnv, name: string): CredentialSource {
+  if (env[name] === undefined) return 'missing'
+  if (usesDesktopResolvedCredentials(env)) return 'desktop'
+  const record = credentialSources.get(env)?.get(process.platform === 'win32' ? name.toUpperCase() : name)
+  if (!record || record.value !== env[name]) return 'environment'
+  if (record.source === 'private_profile' && record.file !== resolvePrivateCredentialEnvPath(env)) return 'environment'
+  return record.source
+}
+
+/** Bind a check to one effective credential generation without serializing its value. */
+export function captureCredentialGeneration(env: NodeJS.ProcessEnv, name: string): { source: CredentialSource; isCurrent: () => boolean } {
+  const normalized = process.platform === 'win32' ? name.toUpperCase() : name
+  const entry = credentialSources.get(env)?.get(normalized)
+  const value = env[name]
+  const source = getCredentialSource(env, name)
+  return {
+    source,
+    isCurrent: () => credentialSources.get(env)?.get(normalized) === entry &&
+      env[name] === value && getCredentialSource(env, name) === source,
+  }
+}
+
 function isEnvValueActive(key: string, env: NodeJS.ProcessEnv): boolean {
   const value = env[key];
   return value !== undefined && value !== '';
@@ -86,7 +128,10 @@ export function loadOptedInProjectCredentials(env: NodeJS.ProcessEnv): boolean {
   for (const spec of listProviderSpecs()) {
     if (spec.authorityConformance !== 'certified' || !spec.credentialEnvVar) continue;
     const name = spec.credentialEnvVar;
-    if (!env[name] && typeof values[name] === 'string' && values[name]) env[name] = values[name];
+    if (!env[name] && typeof values[name] === 'string' && values[name]) {
+      env[name] = values[name]
+      recordCredentialSource(env, name, 'opted_in_project')
+    }
   }
   return true;
 }
@@ -124,6 +169,7 @@ export function loadBabelCliEnv(
       throw new Error('Private credential file permissions are too broad');
     }
     found = true;
+    const previouslySet = new Set(Object.keys(env).map(name => process.platform === 'win32' ? name.toUpperCase() : name))
     const result = dotenvConfig({
       path: file,
       override: false,
@@ -132,6 +178,10 @@ export function loadBabelCliEnv(
       processEnv: env,
     });
     if (result.error) throw new Error('Could not load credential configuration');
+    for (const name of Object.keys(result.parsed ?? {})) {
+      if (previouslySet.has(process.platform === 'win32' ? name.toUpperCase() : name)) continue
+      recordCredentialSource(env, name, file === privatePath ? 'private_profile' : 'legacy_profile', file)
+    }
     loaded = true;
   }
   envFileLoadAttempted = true;

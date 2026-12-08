@@ -52,6 +52,7 @@ import { isOperatorAbortError } from '../../agent/operatorAbort.js';
 import { isSessionConsistencyFailureMessage } from '../../agent/sessionEventDiagnostics.js';
 import { projectChatTerminal, classifyFailureText } from '../../agent/chatFailureClassification.js';
 import { terminalReasonFromFailureText } from '../../agent/chatTerminalReason.js';
+import { isConversationalTurnText } from '../../agent/chatEngineTaskIntent.js';
 
 /**
  * Extract changed file paths from a ChatResult's tool-call log.
@@ -208,6 +209,8 @@ export async function executeChatTask(
     }
 
     const shellEpoch = ctx.shellRuntime?.store.epoch;
+    // Terminal tool logs can span submissions. Keep the current receipts for this card.
+    const currentSuccessfulTools: Array<{ tool: string; exit_code: number }> = [];
     const result = await runChatEngineOnce({
       task,
       target,
@@ -222,9 +225,12 @@ export async function executeChatTask(
 
       ...(preflightContext ? { preflightContext } : {}),
       onCancel: () => ctx.chatEngine!.abortTurn(),
-      ...(ctx.shellRuntime
-        ? { onChatEvent: (event) => ctx.shellRuntime?.onChatEvent(event, shellEpoch) }
-        : {}),
+      onChatEvent: (event) => {
+        if (event.type === 'tool_complete' && event.exitCode === 0 && event.error === undefined) {
+          currentSuccessfulTools.push({ tool: event.tool, exit_code: event.exitCode });
+        }
+        ctx.shellRuntime?.onChatEvent(event, shellEpoch);
+      },
     });
 
     // U1.3: Surface last routing receipt label on status bar (model tier + phase)
@@ -262,6 +268,9 @@ export async function executeChatTask(
       ...(result.outcome !== undefined ? { outcome: result.outcome } : {}),
       status: result.status,
     });
+    const ordinaryConversation = isConversationalTurnText(task) &&
+      terminal.outcome === 'NO_CHANGE_REQUIRED' && terminal.status === 'completed' &&
+      !result.toolCalls?.length && !result.verifierReceipt && !result.foregroundExecutionObserved;
 
     const projectedState = projectTurnViewState([
       {
@@ -320,6 +329,12 @@ export async function executeChatTask(
 
     const costOwnerId = ctx.chatEngine?.getTaskAllowanceSnapshot()?.taskOwnerId;
     const taskUsage = costOwnerId ? globalCostTracker.getTaskSummary(costOwnerId) : null;
+    const authenticationRejected = result.reason_code === 'provider_failure' && result.reason_detail === 'authentication';
+    const inspectionCoverage = authenticationRejected
+      ? chatInspectionCoverage(currentSuccessfulTools)
+      : activeProfile === 'investigate' || activeProfile === 'quick_inspect'
+        ? chatInspectionCoverage(result.toolCalls)
+        : undefined;
     const review = renderProjectedReviewCard(projectedState, {
       foregroundExecutionObserved: result.foregroundExecutionObserved,
       verificationPolicy:
@@ -338,7 +353,7 @@ export async function executeChatTask(
       unknownChargeCount: taskUsage?.unknownChargeCount,
       costComplete: taskUsage?.costComplete,
       usageScope: taskUsage ? 'task' : 'turn',
-      inspectionCoverage: activeProfile === 'investigate' || activeProfile === 'quick_inspect' ? chatInspectionCoverage(result.toolCalls) : undefined,
+      inspectionCoverage,
       tokens: taskUsage?.totalTokens ?? perRunTokens,
       sessionTokens: postRunUsage.totalTokens,
       summary: result.reason_code === 'context_preparation_failed' ? result.answer : undefined,
@@ -349,7 +364,9 @@ export async function executeChatTask(
     if (convRenderer) {
       scanSessionCheckpoints(convRenderer);
 
-      if (review.kind === 'VERIFIED_COMPLETE') {
+      if (ordinaryConversation) {
+        convRenderer.stop();
+      } else if (review.kind === 'VERIFIED_COMPLETE') {
         convRenderer.onSummary({
           status: 'pass',
           costUSD: postRunUsage.totalCostUSD,
@@ -385,8 +402,10 @@ export async function executeChatTask(
       console.log(`\n${result.answer}\n`);
     }
 
-    if (ctx.shellRuntime) ctx.shellRuntime.appendNote(review.body);
-    else console.log(`\n${review.body}\n`);
+    if (!ordinaryConversation) {
+      if (ctx.shellRuntime) ctx.shellRuntime.appendNote(review.body);
+      else console.log(`\n${review.body}\n`);
+    }
     rememberReviewDiff({ files: changedFiles, draft: '', cwd: target.targetRoot });
 
     ctx.lastResolvedTask = null;

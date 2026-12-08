@@ -239,6 +239,50 @@ describe('review card — truthful terminal states', () => {
     assert.match(stripAnsi(lifecycle.body), /Do not resume this session blindly/);
   });
 
+  it('describes a rejected credential and unconfirmed spend without engineering boilerplate', () => {
+    const card = buildReviewCard({
+      outcome: 'BLOCKED_EXTERNAL',
+      reasonCode: 'provider_failure',
+      reasonDetail: 'authentication',
+      verificationPolicy: 'required',
+      inspectionCoverage: { basis: 'recorded_tool_results', source_reads: 0, visual_checks: 'not_established', completeness: 'not_established' },
+      summary: 'HTTP 401',
+      costUsd: 0,
+      costComplete: false,
+      usageComplete: false,
+      unknownChargeCount: 1,
+    });
+    const text = stripAnsi(card.body);
+    assert.equal(card.kind, 'BLOCKED');
+    assert.match(text, /Provider authentication was rejected/);
+    assert.match(text, /Run \/provider status, then update the selected credential/);
+    assert.match(text, /Provider usage and spend are unconfirmed/);
+    assert.doesNotMatch(text, /Checks|Source reads|Coverage|HTTP 401|\$0|unresolved charge/);
+  });
+
+  it('keeps actual edits, verifier results and measured cost on a later auth failure', () => {
+    const card = buildReviewCard({
+      outcome: 'BLOCKED_EXTERNAL',
+      reasonCode: 'provider_failure',
+      reasonDetail: 'authentication',
+      changedFiles: ['src/foo.ts'],
+      verification: { ran: true, passed: true, command: 'npm test', exitCode: 0 },
+      inspectionCoverage: { basis: 'recorded_tool_results', source_reads: 1, visual_checks: 'not_established', completeness: 'not_established' },
+      costUsd: 0.002,
+      reportedCostUsd: 0.002,
+      costComplete: false,
+      unknownChargeCount: 1,
+    });
+    const text = stripAnsi(card.body);
+    assert.equal(card.kind, 'BLOCKED');
+    assert.match(text, /src\/foo\.ts/);
+    assert.match(text, /npm test \(exit 0\)/);
+    assert.match(text, /Source reads: 1 successful operation this turn\./);
+    assert.match(text, /\$0\.0020 provider-reported/);
+    assert.match(text, /1 request with unconfirmed cost/);
+    assert.doesNotMatch(text, /Verified complete|unresolved charge|Visual checks|Coverage completeness/);
+  });
+
   it('omits always-on Continue and zero cost; keeps taxonomy and real next actions', () => {
     const readonly = presentChatReview({
       outcome: 'NO_CHANGE_REQUIRED',

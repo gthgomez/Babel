@@ -129,7 +129,7 @@ export async function* finalizeStreamingTurnLimit(input: {
     // R0-8: terminal critic inference is a suspension point. Do not read
     // its receipt or emit any terminal evidence after ownership changes.
     if (!host.isSubmissionCurrent(submissionGeneration)) return;
-    if (host.lastCriticReceipt) {
+    if (host.lastCriticReceipt && host.lastCriticReceipt.skippedReason !== 'non_execute') {
       yield {
         type: "thought",
         text: `[Diff critic: ${host.lastCriticReceipt.verdict}]`,
