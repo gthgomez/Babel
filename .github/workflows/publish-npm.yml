@@ -31,13 +31,19 @@ concurrency:
 permissions:
   contents: read
   actions: read
-  id-token: write
 
 jobs:
   publish:
     name: Publish babel-harness to npm
+    if: ${{ github.run_attempt == '1' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      submission_accepted: ${{ steps.publish.outputs.submission_accepted }}
     steps:
       - name: Check out trusted workflow source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -126,38 +132,97 @@ jobs:
           node "$env:RUNNER_TEMP/resolve-release-tag.mjs" --repository "$env:GITHUB_REPOSITORY" --tag "$env:RELEASE_TAG" --expect-object "$env:RELEASE_OBJECT" --expect-source "$env:RELEASE_SOURCE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Publish the validated archive (or finish dry run)
+      - name: Record the exact validated candidate
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
           ARCHIVE_NAME: ${{ steps.pack.outputs.archive }}
           EXPECTED_DIGEST: ${{ steps.pack.outputs.sha256 }}
+          EXPECTED_INTEGRITY: ${{ steps.pack.outputs.integrity }}
           EXPECTED_SOURCE: ${{ steps.tag.outputs.source_sha }}
           PACK_SOURCE: ${{ steps.pack.outputs.source_sha }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_OBJECT: ${{ steps.tag.outputs.tag_object_sha }}
+          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:PACK_SOURCE -ne $env:EXPECTED_SOURCE) { throw 'Package source does not match frozen tag' }
           $archive = Join-Path "$env:RUNNER_TEMP/npm-candidate" $env:ARCHIVE_NAME
           if ((Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant() -ne $env:EXPECTED_DIGEST) { throw 'Validated package bytes changed before promotion' }
-          if ($env:DRY_RUN -eq 'true') { Write-Output 'Common package validation complete; dry run performs no publication'; exit 0 }
-          npm publish $archive --provenance --access public --ignore-scripts
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hex = (Get-FileHash -Algorithm SHA512 $archive).Hash
+          $integrity = 'sha512-' + [Convert]::ToBase64String([Convert]::FromHexString($hex))
+          if ($integrity -cne $env:EXPECTED_INTEGRITY) { throw 'Validated package integrity changed before promotion' }
+          $receipt = [ordered]@{
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+            tag = $env:RELEASE_TAG
+            tagObjectSha = $env:RELEASE_OBJECT
+            sourceSha = $env:EXPECTED_SOURCE
+            version = $env:RELEASE_VERSION
+            archive = $env:ARCHIVE_NAME
+            sha256 = $env:EXPECTED_DIGEST
+            integrity = $integrity
+          } | ConvertTo-Json
+          Set-Content -LiteralPath "$env:RUNNER_TEMP/npm-publication-candidate.json" -Value $receipt
+          Write-Output $receipt
 
-      - name: Verify publication
+      # Persist the candidate identity before npm sees any bytes, even if its
+      # response or the subsequent observation is interrupted.
+      - name: Preserve first-attempt candidate identity
+        if: ${{ inputs.dry_run != true }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-publication-candidate
+          path: ${{ runner.temp }}/npm-publication-candidate.json
+          if-no-files-found: error
+
+      - name: Publish the validated archive
+        id: publish
         if: ${{ inputs.dry_run != true }}
         env:
-          EXPECTED_VERSION: ${{ steps.tag.outputs.version }}
-          EXPECTED_INTEGRITY: ${{ steps.pack.outputs.integrity }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          EXPECTED_DIGEST: ${{ steps.pack.outputs.sha256 }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          for ($attempt = 1; $attempt -le 6; $attempt++) {
-            $observed = npm view "babel-harness@$env:EXPECTED_VERSION" version dist.integrity --json 2>$null
-            if ($LASTEXITCODE -eq 0) {
-              $result = ($observed -join "`n") | ConvertFrom-Json
-              if ($result.version -eq $env:EXPECTED_VERSION -and $result.'dist.integrity' -eq $env:EXPECTED_INTEGRITY) { exit 0 }
-              throw 'Published version has different immutable package integrity'
-            }
-            if ($attempt -lt 6) { Start-Sleep -Seconds 10 }
-          }
-          throw 'Publication integrity unavailable after bounded retries'
+          if ($env:GITHUB_RUN_ATTEMPT -cne '1') { throw 'Only the first workflow attempt may publish' }
+          if ($env:DRY_RUN -eq 'true') { throw 'A dry run cannot publish' }
+          $receipt = Get-Content -LiteralPath "$env:RUNNER_TEMP/npm-publication-candidate.json" -Raw | ConvertFrom-Json
+          $archive = Join-Path "$env:RUNNER_TEMP/npm-candidate" $receipt.archive
+          if ($receipt.sha256 -cne $env:EXPECTED_DIGEST -or (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant() -cne $env:EXPECTED_DIGEST) { throw 'Validated package bytes changed before promotion' }
+          npm publish $archive --provenance --access public --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'submission_accepted=true'
+
+  verify:
+    name: Verify npm registry publication
+    needs: publish
+    if: ${{ !cancelled() && inputs.dry_run != true && (github.run_attempt != '1' || needs.publish.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out trusted workflow source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Use Node.js 24.13.1
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24.13.1'
+      - name: Download first-attempt candidate identity
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-publication-candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/npm-observation
+      - name: Reconcile the exact candidate with the public registry
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          SUBMISSION_ACCEPTED: ${{ needs.publish.outputs.submission_accepted }}
+        shell: pwsh
+        run: |
+          $observation = @('--receipt', "$env:RUNNER_TEMP/npm-observation/npm-publication-candidate.json", '--run-id', $env:GITHUB_RUN_ID, '--tag', $env:RELEASE_TAG)
+          if ($env:GITHUB_RUN_ATTEMPT -ceq '1' -and $env:SUBMISSION_ACCEPTED -ceq 'true') { $observation += '--submission-accepted' }
+          node tools/reconcile-npm-publication.mjs @observation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

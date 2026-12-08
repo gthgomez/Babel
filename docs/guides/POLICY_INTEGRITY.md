@@ -6,7 +6,7 @@ Schema 2 requires SHA-256, purpose `drift_detection_not_authorization`, and norm
 
 ## Current coverage
 
-The explicit registration list in `tools/policy-integrity-manifest.mjs` covers 126 files. It retains the original policy files and includes every currently tracked file matching the promoted `config/review-risk-policy.json` host-protected prefixes, plus the reviewer documentation and verifier. Future protected files require reviewed registration updates. Verification detects drift; it grants no review or merge authority.
+The explicit registration list in `tools/policy-integrity-manifest.mjs` covers 147 files. It retains the original policy files and includes every currently tracked file matching the promoted `config/review-risk-policy.json` host-protected prefixes, plus the reviewer documentation and verifier. It includes the read-only npm publication observer because that code binds the release workflow's integrity verdict to the original candidate. Future protected files require reviewed registration updates. Verification detects drift and grants no review or merge authority.
 
 The manifest is excluded to avoid recursive self-hashing. Finalize the verifier source before generating the manifest.
 
