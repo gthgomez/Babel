@@ -3,11 +3,11 @@
   "algorithm": "sha256",
   "purpose": "drift_detection_not_authorization",
   "normalization": "utf8_crlf_to_lf",
-  "policy_bundle_id": "672db1bf171a1350da3227ef10b0f303c80cb73d1b51b3645f5afaa1a4b9d6c1",
+  "policy_bundle_id": "59d7e0fe2c70a5077dc9f252be3b34d3e4e7b1fa129c1731cf6b3a79a3f6961b",
   "files": {
-    ".github/workflows/publish-npm.yml": "54036b704d59e513cbbb981efa00e82121e40871d6dfe789c8636bd0159f8c9e",
+    ".github/workflows/publish-npm.yml": "0281b19a549d2e88b174435cb965e18164850154546bd62e2fed9c351b3ee410",
     ".github/workflows/release.yml": "4a97ef5f453eeb4b0854b90087c497beab2155327088895683dfcd47ef7bacd1",
-    ".github/workflows/typecheck.yml": "1b35e35818abcf36788a2b7ad7a13f815a38cb0af976c59ef0f225c6281983ff",
+    ".github/workflows/typecheck.yml": "e6ac0cdc7837a0158f5a53352c5d45caa1f370e7c343b3e54ffa59238f46ee47",
     "AGENTS.md": "623e1590bbd4c83b74dcde65db965b909a1bdb6c88177e265eae139d2951799e",
     "babel-cli/src/agent/autonomyEnforcement.ts": "942e1f789c54c7c8d6d8ffeb0dfe48974932bddc0ad2da989aa845b8baa92928",
     "babel-cli/src/authority/actionRequest.ts": "e17df5cebed675ebfff4bc512d280d0a0bd38fd2b968fc9f19e5a397deda8335",
@@ -149,7 +149,8 @@
     "tools/babel-pr-orchestrate.mts": "e2b8f541f807e5e7544534a3eb5804ec14395b05a6fc97a813c82269f7fc32a0",
     "tools/ci-workflow-coverage.mjs": "a3b0a9e9f38f6a4b631ed77fe056daa3b1ba9363381f371ef4e8f019f98feec1",
     "tools/host-review-worker.mts": "751b80e69888ec098ff2e190bf487f1962bbb104ea87d7494b68e654009b336a",
-    "tools/policy-integrity-manifest.mjs": "9050673db27b469c7da44767f5f8964a1586bb4bd3a3eed0fa52b7a006f5f094",
+    "tools/policy-integrity-manifest.mjs": "bccbc46164cee66d98994eae6a816a5cca9acf58a283f170baf84b51d3035c04",
+    "tools/reconcile-npm-publication.mjs": "66a7766d98e46ceffa990fc5b8698d0a4d6ddbe9b3efd6c5fc40aebc1b6744d7",
     "tools/resolve-release-tag.mjs": "6d43e1ef832bd1cf7308672151e873c1dee474ecf3b28801ca50dd959aa9d288"
   }
 }

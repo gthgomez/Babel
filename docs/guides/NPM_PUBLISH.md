@@ -27,8 +27,37 @@ This checklist records owner actions required before `babel-harness` can be publ
 
 ## Post-publish verification
 
-1. `npm view babel-harness@<version> version dist.integrity` matches the promoted candidate integrity.
-2. Attach release evidence (source SHA, candidate digest, workflow run ids) to the GitHub release notes.
+The workflow records `submission_accepted` when npm accepts the upload. `verified_available` records registry visibility and matching immutable integrity. `integrity_conflict` fails verification and requires investigation.
+
+For a publication run using the current workflow, GitHub’s **Re-run** action keeps the original run ID and uses read-only verification. The verification job fails if the original candidate receipt is missing or invalid. **Run workflow** creates a new run. Its first attempt can publish when `dry_run: false`, so reserve a new publication dispatch for an explicitly authorized release. Older runs use their original workflow revision. Use the local read-only observer below to check those uploads. [GitHub rerun behavior](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+
+If the status is `visibility_pending` or observation was interrupted, use the read-only recheck in the workflow summary. To recover its inputs, open **Actions → Publish npm package → the original run**. Use the number at the end of its `/actions/runs/…` URL as `RUN_ID`.
+
+1. Under **Artifacts**, download `npm-publication-candidate` and open `npm-publication-candidate.json`. It records the initial attempt’s exact `version`, `integrity` (SHA‑512), archive SHA‑256, source commit, and annotated tag object. The CLI equivalent downloads into a local `npm-receipt` directory.
+
+   ```sh
+   gh run download RUN_ID --repo gthgomez/Babel --name npm-publication-candidate --dir npm-receipt
+   ```
+
+2. If the artifact is unavailable, select **Attempt 1**, open **Publish babel-harness to npm**, and expand **Record the exact validated candidate**. This step logs the same JSON before upload. If neither source contains the exact version and candidate integrity, leave the upload unverified.
+
+   ```sh
+   gh run view RUN_ID --repo gthgomez/Babel --attempt 1 --log
+   ```
+
+From the repository root, pass the downloaded receipt, the original run ID and the intended release tag to the observer.
+
+```sh
+node tools/reconcile-npm-publication.mjs --receipt npm-receipt/npm-publication-candidate.json --run-id RUN_ID --tag RELEASE_TAG
+```
+
+If you recovered the JSON from the log, copy its exact `version` and `integrity` into the following command.
+
+```sh
+node tools/reconcile-npm-publication.mjs --version VERSION --integrity INTEGRITY
+```
+
+Resume with the observer after an accepted upload. Attach the final observation, source SHA, candidate digest, and workflow run IDs to the GitHub release notes.
 
 ## Out of scope for agents
 
