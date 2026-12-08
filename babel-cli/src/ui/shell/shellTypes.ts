@@ -72,6 +72,7 @@ export interface ShellOutputPort {
   readonly beginFrame: () => void
   readonly endFrame: () => void
   readonly write: (text: string) => void
+  readonly writeControl?: (text: string) => void
   readonly moveCursor: (row: number, col: number) => void
   readonly setCursorVisibility?: (visible: boolean) => void
 }

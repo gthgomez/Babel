@@ -27,7 +27,10 @@ test('Babel CI is the sole uniquely named, always evaluated result', () => {
     assert.equal(job['continue-on-error'], undefined)
     for (const step of job.steps) {
       const windowsPython = id === 'harness' && step.uses?.startsWith('actions/setup-python@')
-      assert.equal(step.if, windowsPython ? "runner.os == 'Windows'" : undefined)
+      const linuxPtyEvidence = id === 'harness' && step.name === 'Retain Linux PTY setup evidence'
+      const expectedCondition = windowsPython ? "runner.os == 'Windows'"
+        : linuxPtyEvidence ? "${{ always() && runner.os == 'Linux' }}" : undefined
+      assert.equal(step.if, expectedCondition)
       assert.equal(step['continue-on-error'], undefined)
     }
   }
@@ -44,7 +47,8 @@ test('mandatory job commands cover product, artifact and security contracts', ()
     assert.ok(commands('consumer-candidate').includes(command), command)
   }
   assert.equal(workflow.jobs.harness.steps.find(step => step.uses?.startsWith('actions/setup-python@')).with['python-version'], '3.12')
-  for (const command of ['--test src/sandbox.test.ts', 'npm run test:harness-runtime', 'npm run test:chat-truth', 'npm run test:consumer-artifact']) {
+  for (const command of ['--test src/sandbox.test.ts', 'npm run test:harness-runtime', 'npm run test:chat-truth',
+    '--test src/ui/shell/shellHost.test.ts', 'npm run test:consumer-artifact']) {
     assert.ok(commands('harness').includes(command), command)
   }
 })
