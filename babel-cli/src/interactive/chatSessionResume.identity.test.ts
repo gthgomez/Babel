@@ -9,7 +9,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,10 +23,16 @@ import {
   createSessionEventLog,
   flushSessionEventLog,
   recordCompletionDecision,
+  recordMutationBatch,
+  recordVerifierAttempt,
+  recordToolProposed,
+  recordToolStarted,
+  recordToolTerminal,
   recordTurnEnded,
   recordUserSubmitted,
 } from '../agent/sessionEvents.js';
 import { ChatEngine, type ChatEvent, type TaskIntent } from '../agent/chatEngine.js';
+import { bindChatVerifierReceipt } from '../evidence/chatRevisionBinding.js';
 import { getOpenAdmissionStoreCount } from '../runtime/admissionTestHooks.js';
 import { HistoryCellViewport } from '../ui/historyCells/viewport.js';
 import { ScreenManager } from '../ui/screenManager.js';
@@ -186,6 +192,80 @@ test('resume notice includes the missing criterion from the unique persisted lat
     }
   } finally {
     ctx?.chatEngine?.closeAdmissionStore();
+    fixture.cleanup();
+    rmSync(targetRoot, { recursive: true, force: true });
+  }
+});
+
+test('resume compares saved verifier receipts to the current files without rewriting the verdict', async () => {
+  const fixture = withTempRunsDir();
+  const targetRoot = mkdtempSync(join(tmpdir(), 'babel-resume-freshness-'));
+  const checkedFile = join(targetRoot, 'math.js');
+  const task = 'Fix the fixture and run npm test';
+  const capture = () => bindChatVerifierReceipt({
+    projectRoot: targetRoot, command: 'npm test', exit_code: 0, summary: 'Passed',
+    mutationPaths: ['math.js'],
+    structured: { verifierId: 'npm', authoritySource: 'built_in_runner', executable: 'npm', args: ['test'] },
+  });
+  try {
+    for (const scenario of ['unchanged', 'external-edit', 'journaled-edit', 'fresh-recheck', 'unbound'] as const) {
+      writeFileSync(checkedFile, 'export const sum = (a, b) => a + b\n');
+      const sessionId = `resume-${scenario}`;
+      const sessionDir = writeTranscript(fixture.root, sessionId, task);
+      const thread = createThreadEventLog(sessionId);
+      const outcome = scenario === 'journaled-edit' ? 'UNVERIFIED_PATCH' : 'VERIFIED_COMPLETE';
+      const provider = 'ollama';
+      const model = 'fixture-model';
+      const turnId = startTurn(thread, { task, model, provider, projectRoot: targetRoot, policyPreset: 'workspace_write' });
+      endTurn(thread, turnId, outcome, 'completed');
+      await persistThreadEventLog(sessionDir, thread);
+
+      const log = createSessionEventLog(sessionId);
+      recordUserSubmitted(log, { turn_id: turnId, task, model, provider, projectRoot: targetRoot });
+      const recordCheck = async (id: string, bound = true) => {
+        const receipt = await capture();
+        if (!bound) delete receipt.boundRevision;
+        const tool = { turn_id: turnId, tool_call_id: id, tool_name: 'test_run', target_summary: 'npm test' };
+        recordToolProposed(log, tool);
+        recordToolStarted(log, tool);
+        recordToolTerminal(log, { ...tool, exit_code: 0 });
+        recordVerifierAttempt(log, {
+          turn_id: turnId, command_preview: 'npm test', exit_code: 0,
+          authoritative: true, tool_call_id: id, receipt,
+        });
+      };
+      await recordCheck('test-1', scenario !== 'unbound');
+      if (scenario === 'journaled-edit' || scenario === 'fresh-recheck') {
+        writeFileSync(checkedFile, 'export const sum = (a, b) => (a + b)\n');
+        recordMutationBatch(log, turnId, { paths: ['math.js'], changed_bytes: 1, status: 'committed' });
+      }
+      if (scenario === 'fresh-recheck') await recordCheck('test-2');
+      recordTurnEnded(log, { turn_id: turnId, outcome, status: 'completed' });
+      flushSessionEventLog(sessionDir, log);
+
+      const journalPath = join(sessionDir, 'session-events.jsonl');
+      const journalBytes = readFileSync(journalPath, 'utf8');
+      if (scenario === 'external-edit') writeFileSync(checkedFile, 'export const sum = (a, b) => a * b\n');
+
+      const ctx = makeResumeCtx(makeTarget(targetRoot));
+      try {
+        const result = await resumeChatSession(ctx, sessionId);
+        assert.ok(result.ok, result.ok ? scenario : result.message);
+        assert.equal(result.terminal.outcome, outcome, scenario);
+        const notice = formatResumedTerminalNotice(result.terminal, result.missingAcceptanceCriteria, result.verifierFreshness);
+        if (scenario === 'external-edit' || scenario === 'journaled-edit') {
+          assert.match(notice, /stale for the current files/, scenario);
+        } else if (scenario === 'unbound') {
+          assert.match(notice, /Verification is archived/, scenario);
+        } else {
+          assert.doesNotMatch(notice, /stale|archived/, scenario);
+        }
+        assert.equal(readFileSync(journalPath, 'utf8'), journalBytes, scenario);
+      } finally {
+        ctx.chatEngine?.closeAdmissionStore();
+      }
+    }
+  } finally {
     fixture.cleanup();
     rmSync(targetRoot, { recursive: true, force: true });
   }

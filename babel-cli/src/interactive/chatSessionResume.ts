@@ -21,7 +21,7 @@ import {
 import { loadThreadEventLogFromDir, validateRepoIdentityOnResume } from '../agent/threadEventLog.js';
 import { recoverCheckpointArtifacts } from '../agent/liveSessionBridge.js';
 import { inspectSessionEventLogFromDir, SessionEventLogRestoreError } from '../agent/sessionEvents.js';
-import type { SessionEventLog } from '../agent/sessionEvents.js';
+import type { SessionEvent, SessionEventLog } from '../agent/sessionEvents.js';
 import type { ReplContext } from './context.js';
 import { acquireSessionPolicyLease, type SessionPolicyLease } from '../config/sessionPolicyLease.js';
 import { recordResumedSessionMigration, resolveResumedSessionPolicy } from '../config/sessionExecutionPolicy.js';
@@ -33,7 +33,8 @@ import {
 } from './chatTranscriptHydration.js';
 import { readDurableTerminalTruth, type DurableTerminalTruth } from '../services/durableTerminalTruth.js';
 import type { CriterionEvidenceResultV1 } from '../evidence/evidenceGraph.js';
-import { projectRecordedVerifierChecks } from './projection/verifierCheckProjection.js';
+import { evaluateChatVerifierReceiptCurrencySync } from '../evidence/chatRevisionBinding.js';
+import { isRecordedWorkspaceChange, projectRecordedVerifierChecks } from './projection/verifierCheckProjection.js';
 import { redactSecrets } from '../utils/redaction.js';
 
 export interface ResumeChatSessionResult {
@@ -45,7 +46,7 @@ export interface ResumeChatSessionResult {
   terminal: DurableTerminalTruth;
   /** Missing acceptance criteria admitted from one matching durable decision. */
   missingAcceptanceCriteria?: ResumedAcceptanceCriteria;
-  historicalPassingCheck?: boolean;
+  verifierFreshness?: ResumedVerifierFreshness;
   /**
    * D04: set when the session's physical repository identity could not be
    * verified (no durable identity, or neither root resolvable). The session is
@@ -89,11 +90,61 @@ export interface ResumedAcceptanceCriteria {
   remaining: number;
 }
 
+type ResumedVerifierFreshness = 'stale' | 'unconfirmed';
+
+/** Revalidate presentation against the current workspace without changing settled evidence. */
+function resumedVerifierFreshness(
+  terminal: DurableTerminalTruth,
+  turnEvents: readonly SessionEvent[],
+  projectRoot: string | null,
+): ResumedVerifierFreshness | undefined {
+  const check = projectRecordedVerifierChecks(turnEvents).at(-1);
+  if (check?.historical && check.exit_code === 0) return 'stale';
+  if (terminal.outcome !== 'VERIFIED_COMPLETE') return undefined;
+
+  const [ended, duplicateEnd] = turnEvents.filter(event => event.kind === 'turn_ended');
+  if (!projectRoot || !ended || duplicateEnd || ended.outcome !== terminal.outcome) return 'unconfirmed';
+
+  const successfulTools = new Set<string>();
+  const attempts = new Map<string, Extract<SessionEvent, { kind: 'verifier_attempt' }>>();
+  let latestMutation = -1;
+  for (const event of turnEvents) {
+    if (isRecordedWorkspaceChange(event)) latestMutation = event.seq;
+    if (event.seq >= ended.seq) continue;
+    if (event.kind === 'tool_completed' && event.exit_code === 0 && !event.preDispatchNoEffect) {
+      successfulTools.add(event.tool_call_id);
+    } else if (event.kind === 'verifier_attempt' && event.authoritative) {
+      attempts.set(event.command_preview, event);
+    }
+  }
+  if (!attempts.size) return 'unconfirmed';
+
+  let unconfirmed = false;
+  for (const attempt of attempts.values()) {
+    const receipt = attempt.receipt;
+    if (attempt.exit_code !== 0 || !attempt.tool_call_id || !successfulTools.has(attempt.tool_call_id) ||
+        receipt?.authority !== true ||
+        receipt.exit_code !== 0 || receipt.command !== attempt.command_preview) {
+      unconfirmed = true;
+      continue;
+    }
+    if (attempt.seq < latestMutation) return 'stale';
+    try {
+      const currency = evaluateChatVerifierReceiptCurrencySync(projectRoot, receipt);
+      if (currency?.stale) return 'stale';
+      if (!currency) unconfirmed = true;
+    } catch {
+      unconfirmed = true;
+    }
+  }
+  return unconfirmed ? 'unconfirmed' : undefined;
+}
+
 /** Display the archived latest turn consistently across resume entry points. */
 export function formatResumedTerminalNotice(
   terminal: DurableTerminalTruth,
   missingAcceptanceCriteria: ResumedAcceptanceCriteria | null = null,
-  historicalPassingCheck = false,
+  verifierFreshness?: ResumedVerifierFreshness,
 ): string {
   if (terminal.outcome === 'CANCELLED') return 'Latest turn was cancelled. Task completion is unverified.';
   if (terminal.turn_state === 'active') return 'Latest turn was interrupted. Task completion is unverified.';
@@ -104,7 +155,11 @@ export function formatResumedTerminalNotice(
   const criteria = terminal.outcome === 'UNVERIFIED_PATCH' && missingAcceptanceCriteria?.items.length
     ? ` Missing acceptance evidence: ${formatMissingCriteria(missingAcceptanceCriteria)}.`
     : '';
-  const historical = historicalPassingCheck ? ' Previous check passed (exit 0). Its result is stale for the current files.' : '';
+  const historical = verifierFreshness === 'stale'
+    ? ' Previous check passed (exit 0). Its result is stale for the current files.'
+    : verifierFreshness === 'unconfirmed'
+      ? ' Verification is archived. Current-file freshness could not be established.'
+      : '';
   return outcome ? `Latest turn: ${outcome}${reason}.${verification}${criteria}${historical}` : 'No durable outcome recorded for the latest turn.';
 }
 
@@ -341,10 +396,11 @@ async function resumeChatSessionOwned(
       // operations, so all resume surfaces see the finalized durable prefix.
       const terminal = readDurableTerminalTruth(sessionDir, sessionId);
       const missingAcceptanceCriteria = resumedMissingAcceptanceCriteria(sessionDir, sessionId, terminal);
-      const check = sessionEvents.kind === 'valid' && terminal.finished && !terminal.corrupt &&
+      const turnEvents = sessionEvents.kind === 'valid' && terminal.finished && !terminal.corrupt &&
           !terminal.disagreement && terminal.turn_id
-        ? projectRecordedVerifierChecks(sessionEvents.log.events.filter(event => event.turn_id === terminal.turn_id)).at(-1)
-        : undefined;
+        ? sessionEvents.log.events.filter(event => event.turn_id === terminal.turn_id)
+        : [];
+      const verifierFreshness = resumedVerifierFreshness(terminal, turnEvents, identity.ok ? target.targetRoot : null);
       const hydration = {
         targetRoot: target.targetRoot,
         workspaceRoot: target.workspaceRoot ?? null,
@@ -367,7 +423,7 @@ async function resumeChatSessionOwned(
       return {
         ok: true, sessionId, source, terminal,
         ...(missingAcceptanceCriteria ? { missingAcceptanceCriteria } : {}),
-        ...(check?.historical && check.exit_code === 0 ? { historicalPassingCheck: true } : {}),
+        ...(verifierFreshness ? { verifierFreshness } : {}),
         ...turns, ...degraded,
       };
     };
