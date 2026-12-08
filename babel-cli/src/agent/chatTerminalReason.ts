@@ -130,7 +130,13 @@ export function terminalReasonGuidance(
     quota: { message: 'Provider quota or credit was exhausted', nextActions: ['Review quota with the selected provider', 'Choose another configured connection explicitly if needed'] },
     rate_limit: { message: 'Provider rate limit reached', nextActions: ['Wait for the provider retry window', 'Retry the same selected connection'] },
     model_unavailable: { message: 'Selected model is unavailable', nextActions: ['Use /model list or /model use <exact-id> on this connection'] },
-    output_truncated: { message: 'Provider reported an output length stop before completing the response', nextActions: ['Inspect retained changes and verification evidence'] },
+    output_truncated: {
+      message: 'Provider reported an output length stop before completing the response',
+      nextActions: [
+        'Review retained changes and pending checks. In this conversation, enter Continue on its own to request continuation under the existing task limits. Reopen a closed conversation with babel-harness conversation resume <session-id>.',
+        'If unresolved charges block continuation, inspect the retained changes and run any outstanding checks locally while you reconcile the provider charges.',
+      ],
+    },
   };
   if (detail && providerGuidance[detail]) return { ...providerGuidance[detail]!, nextActions: [...providerGuidance[detail]!.nextActions] };
   const base = GUIDANCE[code];
