@@ -53,13 +53,13 @@ const fixtures = [
   {
     name: 'rejected-credential-then-new-account',
     steps: [
-      ...startup, ...go('/provider check'), wait('"status": "rejected"'),
+      ...startup, ...go('/provider check'), wait('provider rejected the credential'),
       ...setup, ...go(''), wait('Connection name'), ...go('pty-recovery'), wait('Exact model ID'),
       ...go(model), wait('Context capacity in tokens'), ...go(''), wait('Output budget in tokens'),
       ...go(''), wait(budgetPrompt), ...go('unlimited'), wait('Save this connection and budget'),
       ...go('y'), wait('Save a key to your private profile'), ...go('y'), wait('Paste API key (masked)'),
       ...go(replacement), wait('Configured, connectivity unverified'), wait('Input ›'),
-      ...go('/provider check'), wait('"status": "authenticated"'), ...close,
+      ...go('/provider check --json'), wait('"status": "authenticated"'), ...close,
     ],
     budgetUsd: 'unlimited',
     accountRecovery: true,
