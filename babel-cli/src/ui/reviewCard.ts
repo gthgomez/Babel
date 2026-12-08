@@ -331,7 +331,14 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
     }
   }
 
-  if (input.inspectionCoverage && !authenticationRejected) lines.push(formatChatInspectionCoverage(input.inspectionCoverage));
+  if (input.inspectionCoverage) {
+    const reads = input.inspectionCoverage.source_reads;
+    if (!authenticationRejected) {
+      lines.push(formatChatInspectionCoverage(input.inspectionCoverage));
+    } else if (reads > 0) {
+      lines.push(`Source reads: ${reads} successful ${reads === 1 ? 'operation' : 'operations'} this turn.`);
+    }
+  }
 
   const summaryText = authenticationRejected ? undefined : resolveReviewSummary(input);
   if (summaryText) {

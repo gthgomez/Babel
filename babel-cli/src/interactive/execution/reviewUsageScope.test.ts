@@ -75,6 +75,50 @@ function makeReplContext(): ReplContext {
 }
 
 describe('review card usage scope', () => {
+  test('authentication cards count only successful source reads from the current turn', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'babel-review-auth-reads-'));
+    roots.push(root);
+    const target = makeTarget(root);
+    const oldReads = [
+      { tool: 'read_file', target: 'old.ts', exit_code: 0 },
+      { tool: 'read_range', target: 'older.ts', exit_code: 0 },
+    ];
+    const tasks = ['Fix the addition function and run npm test.', 'Hello!'];
+    const logs: string[] = [];
+    t.mock.method(console, 'log', (...args: unknown[]) => logs.push(args.map(String).join(' ')));
+
+    const cards: string[] = [];
+    for (const task of tasks) {
+      const mockEngine = {
+        getTaskAllowanceSnapshot: () => null,
+        submitMessageStream: async function* (): AsyncGenerator<ChatEvent> {
+          if (task === tasks[0]) {
+            yield { type: 'tool_complete', tool: 'read_range', target: 'current.ts', exitCode: 0 };
+            yield { type: 'tool_failed', tool: 'read_file', target: 'missing.ts', error: 'Fixture missing', exitCode: 1 };
+            yield { type: 'tool_start', tool: 'read_file', target: 'unfinished.ts' };
+          }
+          yield {
+            type: 'failed', error: 'HTTP 401', outcome: 'BLOCKED_EXTERNAL',
+            reason_code: 'provider_failure', reason_detail: 'authentication', cause_class: 'provider',
+            toolCalls: oldReads,
+          };
+        },
+        abortTurn: () => undefined,
+        cancel: () => undefined,
+      };
+      await executeChatTask(makeReplContext(), task, task, target, undefined, {
+        gatherPreflight: async () => undefined,
+        engineFactory: () => mockEngine as unknown as ChatEngineType,
+      });
+      cards.push(stripAnsi(logs.splice(0).join('\n')));
+    }
+
+    assert.match(cards[0]!, /Provider authentication was rejected/);
+    assert.match(cards[0]!, /Source reads: 1 successful operation this turn\./);
+    assert.match(cards[1]!, /Provider authentication was rejected/);
+    assert.doesNotMatch(cards[1]!, /Source reads|Coverage|Checks/);
+  });
+
   test('card tokens are per-turn deltas, not session cumulative', async () => {
     const root = mkdtempSync(join(tmpdir(), 'babel-review-scope-'));
     roots.push(root);

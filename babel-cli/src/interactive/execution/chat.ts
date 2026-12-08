@@ -209,6 +209,8 @@ export async function executeChatTask(
     }
 
     const shellEpoch = ctx.shellRuntime?.store.epoch;
+    // Terminal tool logs can span submissions. Keep the current receipts for this card.
+    const currentSuccessfulTools: Array<{ tool: string; exit_code: number }> = [];
     const result = await runChatEngineOnce({
       task,
       target,
@@ -223,9 +225,12 @@ export async function executeChatTask(
 
       ...(preflightContext ? { preflightContext } : {}),
       onCancel: () => ctx.chatEngine!.abortTurn(),
-      ...(ctx.shellRuntime
-        ? { onChatEvent: (event) => ctx.shellRuntime?.onChatEvent(event, shellEpoch) }
-        : {}),
+      onChatEvent: (event) => {
+        if (event.type === 'tool_complete' && event.exitCode === 0 && event.error === undefined) {
+          currentSuccessfulTools.push({ tool: event.tool, exit_code: event.exitCode });
+        }
+        ctx.shellRuntime?.onChatEvent(event, shellEpoch);
+      },
     });
 
     // U1.3: Surface last routing receipt label on status bar (model tier + phase)
@@ -324,6 +329,12 @@ export async function executeChatTask(
 
     const costOwnerId = ctx.chatEngine?.getTaskAllowanceSnapshot()?.taskOwnerId;
     const taskUsage = costOwnerId ? globalCostTracker.getTaskSummary(costOwnerId) : null;
+    const authenticationRejected = result.reason_code === 'provider_failure' && result.reason_detail === 'authentication';
+    const inspectionCoverage = authenticationRejected
+      ? chatInspectionCoverage(currentSuccessfulTools)
+      : activeProfile === 'investigate' || activeProfile === 'quick_inspect'
+        ? chatInspectionCoverage(result.toolCalls)
+        : undefined;
     const review = renderProjectedReviewCard(projectedState, {
       foregroundExecutionObserved: result.foregroundExecutionObserved,
       verificationPolicy:
@@ -342,7 +353,7 @@ export async function executeChatTask(
       unknownChargeCount: taskUsage?.unknownChargeCount,
       costComplete: taskUsage?.costComplete,
       usageScope: taskUsage ? 'task' : 'turn',
-      inspectionCoverage: activeProfile === 'investigate' || activeProfile === 'quick_inspect' ? chatInspectionCoverage(result.toolCalls) : undefined,
+      inspectionCoverage,
       tokens: taskUsage?.totalTokens ?? perRunTokens,
       sessionTokens: postRunUsage.totalTokens,
       summary: result.reason_code === 'context_preparation_failed' ? result.answer : undefined,
