@@ -26,7 +26,8 @@ const configured = wait('Configured, connectivity unverified. No request has bee
 const defaults = { connection: 'openrouter', model, modelsByConnection: { openrouter: model } }
 const initialProfile = `OPENROUTER_API_KEY=${credential}\n`
 const overriddenModel = 'fixture/different-openrouter-model'
-const repairedResponse = 'Hello from the repaired connection.'
+const mockAnswer = 'Hello from the configured provider.'
+const task = 'Hello!'
 const openRepair = [
   { send: '\x10' }, wait('Repair provider key (keeps your draft)'), { key: 'enter' }, masked,
 ]
@@ -35,11 +36,15 @@ const repairedStartup = [
   wait('Provider authentication was rejected'), wait('Connection ›'),
   { send: 'Hello!x' }, wait('Hello!x'),
   ...openRepair, { key: 'ctrl-c' }, wait('Connection ›'), wait('Hello!x'),
-  ...openRepair, ...go(replacement), wait('Spending is off for hosted inference'), wait('Hello!x'),
-  { key: '\x7f' }, { key: 'enter' }, wait('Prompt not sent. Spending is off'), wait('Hello!'),
+  ...openRepair, ...go(replacement), wait('Authentication accepted'), wait('Hello!x'),
+  { key: '\x7f' }, wait(task),
 ]
-const authorize = [{ send: '\x15' }, ...go('/settings set budgetUsd unlimited'), wait('Saved budgetUsd = unlimited'), wait('Input ›')]
 const closeStartup = [...go('/exit'), wait('Babel session ended')]
+const headlessTasks = [
+  ['run', '--mode', 'chat-headless', '--json', task],
+  ['plan', '--json', 'Plan a small change to this project.'],
+  ['ask', '--json', 'What can you tell me about this project?'],
+]
 
 function verifySaved(settings, expectedDefaults, limits = {}) {
   assert.deepEqual(settings.defaults, expectedDefaults)
@@ -50,18 +55,18 @@ function verifySaved(settings, expectedDefaults, limits = {}) {
   assert.equal(settings.setup.completed, true)
 }
 
-function verifyRepairedStartup(settings, privateProfile, transcript, budget = undefined) {
-  verifySaved(settings, { ...defaults, ...(budget !== undefined ? { budgetUsd: budget } : {}) })
+function verifyRepairedStartup(settings, privateProfile, transcript) {
+  verifySaved(settings, defaults)
   assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
-  assert.doesNotMatch(transcript, /Exact model ID|Context capacity in tokens|Output budget in tokens|Per-task budget in USD/)
+  assert.doesNotMatch(transcript, /Exact model ID|Context capacity in tokens|Output budget in tokens/)
 }
 
 const fixtures = [
   {
     name: 'confirm-environment-and-pick-recommendation',
     ambientKey: 'OPENROUTER_API_KEY',
-    checkHeadlessSpending: true,
-    steps: [...openRouter, keySource, ...go('y'), ...suggested, configured, wait('Spending is off')],
+    checkHeadless: true,
+    steps: [...openRouter, keySource, ...go('y'), ...suggested, configured],
     verify(settings, privateProfile, transcript) {
       verifySaved(settings, defaults)
       assert.equal(privateProfile, '')
@@ -175,23 +180,30 @@ const fixtures = [
     verify(settings, privateProfile, transcript) {
       verifySaved(settings, { connection: 'ollama', model: 'fixture-local', modelsByConnection: { ollama: 'fixture-local' } })
       assert.equal(privateProfile, '')
-      assert.doesNotMatch(transcript, /Paste API key|Per-task budget|Spending is off/)
+      assert.doesNotMatch(transcript, /Paste API key|Per-task budget/)
     },
   },
   {
-    name: 'fresh-startup-repairs-credential-and-sends-only-after-spending-authorization', startup: 'send',
-    steps: [...repairedStartup, ...authorize, ...go('Hello!'), wait(repairedResponse), ...closeStartup],
-    verify: (settings, profile, transcript) => verifyRepairedStartup(settings, profile, transcript, 'unlimited'),
+    name: 'fresh-startup-repairs-credential-and-explicitly-sends-edited-draft', startup: 'send',
+    steps: [...repairedStartup, { key: 'enter' }, wait(mockAnswer), ...closeStartup],
+    verify: verifyRepairedStartup,
   },
   {
-    name: 'fresh-startup-retains-edited-draft-with-spending-off', startup: 'hold',
+    name: 'repair-keeps-the-edited-draft-unsent', startup: 'hold',
     steps: [...repairedStartup, { send: '\x15' }, ...closeStartup],
     verify: verifyRepairedStartup,
   },
   {
-    name: 'explicit-spending-authorization-does-not-submit-the-draft', startup: 'authorize',
-    steps: [...repairedStartup, ...authorize, ...closeStartup],
-    verify: (settings, profile, transcript) => verifyRepairedStartup(settings, profile, transcript, 'unlimited'),
+    name: 'fresh-manual-provider-selection-without-a-cap', startup: 'manual', checkHeadless: true,
+    ambientKey: 'OPENROUTER_API_KEY',
+    steps: [wait('Authentication accepted'), wait('Input ›'), ...go(task), wait(mockAnswer), ...closeStartup],
+    verify(settings, profile) {
+      assert.equal(settings.defaults.connection, 'openrouter')
+      assert.equal(settings.connections.openrouter.model, model)
+      assert.equal(settings.defaults.budgetUsd, undefined)
+      assert.equal(settings.setup?.completed, undefined)
+      assert.equal(profile, '')
+    },
   },
 ]
 
@@ -206,14 +218,23 @@ function runFixture(bin, artifacts, fixture) {
   const transcriptPath = join(root, 'transcript.txt')
   const rawPath = join(root, 'transcript.raw')
   const blocker = new URL('./block_consumer_network.mjs', import.meta.url).href
+  const read = path => existsSync(path) ? readFileSync(path, 'utf8') : ''
+  const requests = () => read(wire).trim().split('\n').filter(Boolean)
   delete env.BABEL_DRY_RUN
   Object.assign(env, {
-    TERM: 'xterm-256color', LANG: 'C.UTF-8', BABEL_PROJECT_ROOT: project,
+    TERM: 'xterm-256color', LANG: 'C.UTF-8', BABEL_PROJECT_ROOT: project, BABEL_RUNS_DIR: join(root, 'runs'),
     NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
     ...(fixture.ambientKey ? { [fixture.ambientKey]: credential } : {}),
   })
   mkdirSync(project, { recursive: true })
+  mkdirSync(env.HOME, { recursive: true })
   mkdirSync(reports, { recursive: true })
+  if (fixture.checkHeadless) {
+    const git = spawnSync('git', ['init', '--quiet'], { env, cwd: project, encoding: 'utf8' })
+    assert.ifError(git.error)
+    assert.equal(git.status, 0, git.stderr)
+    writeFileSync(join(project, 'README.md'), '# Mock provider fixture\n')
+  }
   if (fixture.policyOverride) {
     const policyPath = fixture.policyOverride.source === 'private'
       ? join(env.BABEL_CONFIG_DIR, 'model-policy.json') : join(root, 'model-policy-override.json')
@@ -251,22 +272,42 @@ globalThis.fetch = async (url, request) => {
   const auth = new Headers(request?.headers).get('authorization')
   const key = auth === 'Bearer ' + ${JSON.stringify(credential)} ? 'initial'
     : auth === 'Bearer ' + ${JSON.stringify(replacement)} ? 'replacement' : 'unexpected'
-  if (${Boolean(fixture.startup)} && key !== 'unexpected') {
+  const surface = process.env.BABEL_FIXTURE_SURFACE
+  if ((${Boolean(fixture.startup)} || surface) && key !== 'unexpected') {
     if (String(url) === 'https://openrouter.ai/api/v1/models/user' && request?.method === 'GET' && !request.body) {
       record('metadata ' + key)
-      if (key === 'initial') return new Response('{}', { status: 401 })
+      if (key === 'initial' && ${fixture.startup === 'send' || fixture.startup === 'hold'}) return new Response('{}', { status: 401 })
       return Response.json({ data: [{ id: ${JSON.stringify(model)}, supported_parameters: ['tools'] }] })
     }
     if (String(url) === 'https://openrouter.ai/api/v1/chat/completions' && request?.method === 'POST') {
       const body = JSON.parse(String(request.body))
       const lastUser = body.messages?.findLast(message => message.role === 'user')
-      if (key === 'replacement' && body.model === ${JSON.stringify(model)} && body.stream && lastUser?.content === 'Hello!') {
-        record('inference edited draft')
-        const packet = { model: body.model, choices: [{ index: 0, delta: { content: ${JSON.stringify(repairedResponse)} }, finish_reason: 'stop' }],
-          usage: { prompt_tokens: 10, completion_tokens: 6, total_tokens: 16 } }
-        return new Response('data: ' + JSON.stringify(packet) + '\\n\\ndata: [DONE]\\n\\n', {
-          headers: { 'content-type': 'text/event-stream' },
-        })
+      const user = lastUser?.content
+      if (typeof user === 'string' && body.model === ${JSON.stringify(model)}) {
+        const answer = ${JSON.stringify(mockAnswer)}
+        let text
+        let stage
+        if (surface === 'run' && user === ${JSON.stringify(task)} && key === 'initial') {
+          stage = 'run'
+          text = answer
+        } else if (['plan', 'ask'].includes(surface) && key === 'initial') {
+          const discovery = user.includes('# Babel Lite Read-Only Discovery')
+          stage = discovery ? surface + ' discovery' : surface
+          text = JSON.stringify(discovery ? { actions: [{ type: 'finish', summary: 'Fixture discovery completed', verification: [] }] }
+            : { schema_version: 1, status: surface === 'plan' ? 'PLAN_READY' : 'ANSWER_READY', summary: answer, answer })
+        } else if (!surface && user === ${JSON.stringify(task)} && key === ${JSON.stringify(fixture.startup === 'manual' ? 'initial' : 'replacement')}) {
+          stage = 'chat'
+          text = answer
+        }
+        if (stage) {
+          record('inference ' + stage)
+          const packet = { model: body.model, usage: { prompt_tokens: 10, completion_tokens: 6, total_tokens: 16 } }
+          if (!body.stream) return Response.json({ ...packet, choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }] })
+          packet.choices = [{ index: 0, delta: { content: text }, finish_reason: 'stop' }]
+          return new Response('data: ' + JSON.stringify(packet) + '\\n\\ndata: [DONE]\\n\\n', {
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        }
       }
     }
   }
@@ -275,13 +316,26 @@ globalThis.fetch = async (url, request) => {
 }
 `)
   try {
+    const cli = (args, surface) => {
+      const result = spawnSync(process.execPath, [bin, ...args], {
+        env: { ...env, ...(surface ? { BABEL_FIXTURE_SURFACE: surface } : {}) }, cwd: project, encoding: 'utf8', timeout: 30000,
+      })
+      assert.ifError(result.error)
+      return { status: result.status, output: result.stdout + result.stderr }
+    }
+    const redact = value => value.replaceAll(credential, '[synthetic]').replaceAll(replacement, '[synthetic]')
+    if (fixture.startup === 'manual') {
+      for (const args of [['provider', 'connect', 'openrouter', '--model', model], ['provider', 'use', 'openrouter', '--save', 'user']]) {
+        const result = cli(args)
+        assert.equal(result.status, 0, redact(result.output))
+      }
+      assert.deepEqual(requests(), [], 'manual provider setup sent an unsolicited request')
+    }
     const driver = spawnSync('python3', [
       fileURLToPath(new URL('./pty_driver.py', import.meta.url)), '--ordered',
       '--script', script, '--cwd', project, '--rows', '30', '--cols', '120',
       '--transcript', transcriptPath, '--raw-transcript', rawPath, '--', process.execPath, bin, ...(fixture.startup ? [] : ['setup']),
     ], { env, encoding: 'utf8', timeout: 65000 })
-    const read = path => existsSync(path) ? readFileSync(path, 'utf8') : ''
-    const redact = value => value.replaceAll(credential, '[synthetic]').replaceAll(replacement, '[synthetic]')
     const transcript = read(transcriptPath)
     const result = driver.stdout ? JSON.parse(driver.stdout) : { error: driver.error?.message }
     writeFileSync(join(reports, 'transcript.txt'), redact(transcript))
@@ -290,23 +344,45 @@ globalThis.fetch = async (url, request) => {
     assert.equal(result.exit_code, 0)
     assert.equal(result.tty_mode_restored, true)
     assert.equal(read(rawPath) === redact(read(rawPath)), true, `${fixture.name}: terminal printed a credential`)
-    assert.doesNotMatch(transcript, /Unhandled Rejection|Uncaught Exception/)
-    if (fixture.checkHeadlessSpending) {
-      const headless = spawnSync(process.execPath, [bin, 'run', '--mode', 'chat-headless', '--json', 'Explain this project.'],
-        { env, cwd: project, encoding: 'utf8', timeout: 30000 })
-      assert.ifError(headless.error)
-      assert.notEqual(headless.status, 0)
-      assert.match(headless.stdout + headless.stderr, /SPENDING_DISABLED|Spending is off/)
+    assert.doesNotMatch(transcript, /Unhandled Rejection|Uncaught Exception|Spending is off|settings set budgetUsd/)
+    const expectedRequests = fixture.startup ? ['metadata initial'] : []
+    if (fixture.startup === 'send' || fixture.startup === 'hold') expectedRequests.push('metadata replacement')
+    if (fixture.startup === 'send' || fixture.startup === 'manual') expectedRequests.push('inference chat')
+    const verifyWire = () => {
+      const actual = requests()
+      writeFileSync(join(reports, 'requests.json'), JSON.stringify(actual, null, 2) + '\n')
+      assert.deepEqual(actual, expectedRequests)
     }
-    const requests = read(wire).trim().split('\n').filter(Boolean)
-    writeFileSync(join(reports, 'requests.json'), JSON.stringify(requests, null, 2) + '\n')
-    const expectedRequests = fixture.startup ? ['metadata initial', 'metadata replacement'] : []
-    if (fixture.startup === 'send') expectedRequests.push('inference edited draft')
-    assert.deepEqual(requests, expectedRequests)
+    verifyWire()
     const preferences = read(join(env.BABEL_STATE_DIR, 'preferences.json'))
     assert.equal(preferences === redact(preferences), true, `${fixture.name}: preferences contain a credential`)
     fixture.verify(preferences ? JSON.parse(preferences) : null, read(privatePath), transcript)
-    return { name: fixture.name, exitCode: result.exit_code, ttyModeRestored: true, requests: requests.length }
+    if (fixture.checkHeadless) {
+      for (const args of headlessTasks) {
+        const [surface] = args
+        const headless = cli(args, surface)
+        writeFileSync(join(reports, `${surface}.txt`), redact(headless.output))
+        assert.equal(headless.status, 0, `${surface}: ${redact(headless.output)}`)
+        assert.ok(headless.output.includes(mockAnswer), `${surface} omitted the mocked answer`)
+        if (surface === 'plan' || surface === 'ask') expectedRequests.push(`inference ${surface} discovery`)
+        expectedRequests.push(`inference ${surface}`)
+        verifyWire()
+      }
+      if (!fixture.startup) {
+        const cap = cli(['settings', 'set', 'budgetUsd', '0.25'])
+        assert.equal(cap.status, 0, redact(cap.output))
+        assert.equal(JSON.parse(read(join(env.BABEL_STATE_DIR, 'preferences.json'))).defaults.budgetUsd, 0.25)
+        for (const args of headlessTasks.slice(1)) {
+          const [surface] = args
+          const capped = cli(args, surface)
+          writeFileSync(join(reports, `${surface}-with-cap.txt`), redact(capped.output))
+          assert.notEqual(capped.status, 0)
+          assert.match(capped.output, /BUDGET_UNSUPPORTED/)
+          verifyWire()
+        }
+      }
+    }
+    return { name: fixture.name, exitCode: result.exit_code, ttyModeRestored: true, requests: requests().length }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

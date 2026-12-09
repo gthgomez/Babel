@@ -1,23 +1,6 @@
 /** Reject a saved monetary ceiling only when a lane cannot enforce it. */
-import { readUserSettings, resolveEffectiveSettings, type EffectiveSettings, type UserSettings } from './userSettings.js'
+import { resolveEffectiveSettings } from './userSettings.js'
 import { isOfflineMode, isProviderLocal } from './offlineMode.js'
-
-/** Completed setup still requires a separate explicit hosted spending choice. */
-export const SPENDING_DISABLED = 'Spending is off for hosted inference. Use /settings set budgetUsd <amount|unlimited> or babel-harness settings set budgetUsd <amount|unlimited> to enable it.'
-
-export function isSetupSpendingOff(settings: UserSettings, budget: EffectiveSettings['budgetUsd']['value'], local: boolean): boolean {
-  return settings.setup?.completed === true && budget === null && !local
-}
-
-export function assertRemoteSpendingAuthorized(projectRoot: string, route?: { provider: string; baseUrl?: string | undefined }, env: NodeJS.ProcessEnv = process.env): void {
-  const settings = readUserSettings({ env })
-  const effective = resolveEffectiveSettings({ projectRoot, env, settings })
-  const connection = route ?? effective.connection.value
-  const local = Boolean(connection && isProviderLocal(connection.provider, connection.baseUrl))
-  if (isSetupSpendingOff(settings, effective.budgetUsd.value, local)) {
-    throw new Error(`SPENDING_DISABLED: ${SPENDING_DISABLED}`)
-  }
-}
 
 /**
  * A finite USD preference is a hard-ceiling promise. Standard Work can enforce
@@ -30,7 +13,6 @@ export function assertFiniteBudgetSupported(lane: string, projectRoot = process.
   const raw = env['BABEL_CHAT_MAX_COST']
   const budget = raw === undefined ? resolveEffectiveSettings({ projectRoot, env }).budgetUsd.value : raw.trim().toLowerCase() === 'unlimited' ? 'unlimited' : Number(raw)
   if (typeof budget === 'number' && (!Number.isFinite(budget) || budget <= 0)) throw new Error('Invalid task budget; choose a positive USD amount or unlimited.')
-  if (budget === null && !isOfflineMode(env)) assertRemoteSpendingAuthorized(projectRoot, undefined, env)
   if (typeof budget !== 'number') return
   const selected = resolveEffectiveSettings({ projectRoot, env }).connection.value
   const localRoute = isOfflineMode(env) || Boolean(selected && isProviderLocal(selected.provider, selected.baseUrl))

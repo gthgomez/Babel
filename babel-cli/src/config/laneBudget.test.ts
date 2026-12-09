@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { assertFiniteBudgetSupported, assertRemoteSpendingAuthorized } from './laneBudget.js'
+import { assertFiniteBudgetSupported } from './laneBudget.js'
 import { updateUserSettings } from './userSettings.js'
 
 function isolatedEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -53,20 +53,4 @@ test('a finite saved ceiling remains rejected on a saved remote connection', () 
 test('an invalid budget is rejected without pretending enforcement', () => {
   const env = isolatedEnv({ BABEL_CHAT_MAX_COST: '0' })
   assert.throws(() => assertFiniteBudgetSupported('Plan', process.cwd(), env), /Invalid task budget/)
-})
-
-test('a connected account requires separate spending authorization and honors an explicit project cap', () => {
-  const env = isolatedEnv()
-  const root = env['BABEL_STATE_DIR']!
-  const route = { provider: 'openrouter', connectionId: 'remote' }
-  updateUserSettings({ connections: { remote: { id: 'remote', provider: 'openrouter', model: 'fixture' } },
-    defaults: { connection: 'remote' }, setup: { completed: true } }, { env })
-  assert.throws(() => assertRemoteSpendingAuthorized(root, route, env), /SPENDING_DISABLED/)
-  assert.throws(() => assertFiniteBudgetSupported('Plan', root, env), /SPENDING_DISABLED/)
-  assert.doesNotThrow(() => assertRemoteSpendingAuthorized(root, { provider: 'ollama' }, env))
-  assert.doesNotThrow(() => assertRemoteSpendingAuthorized(root, { provider: 'openai-compatible', baseUrl: 'http://localhost:11434/v1' }, env))
-  updateUserSettings({ projects: { [root]: { budgetUsd: 2 } } }, { env })
-  assert.doesNotThrow(() => assertRemoteSpendingAuthorized(root, route, env))
-  assert.throws(() => assertFiniteBudgetSupported('Plan', root, env), /BUDGET_UNSUPPORTED/)
-  assert.throws(() => assertRemoteSpendingAuthorized(join(root, 'another-project'), route, env), /SPENDING_DISABLED/)
 })

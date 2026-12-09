@@ -149,7 +149,6 @@ import {
   type ChatRunLimiter,
 } from "../config/chatEngineLimits.js";
 import { isProviderLocal } from "../config/offlineMode.js";
-import { assertRemoteSpendingAuthorized } from '../config/laneBudget.js';
 import {
   classifyFailureText,
   projectChatTerminal,
@@ -1083,9 +1082,6 @@ export class ChatEngine {
               ? { babelRoot: process.env["BABEL_ROOT"] }
               : {}),
           });
-    if (modelPolicy && !isOffline) {
-      assertRemoteSpendingAuthorized(options.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? process.cwd(), modelPolicy);
-    }
     this.modelPolicy = modelPolicy;
     // Packet D2: resolve the per-model edit-format session deterministically
     // from model identity; outcomes later adjust it within this session only.

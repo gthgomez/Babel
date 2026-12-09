@@ -143,8 +143,7 @@ try {
   writeFileSync(join(profile, 'preferences.json'), JSON.stringify({
     schemaVersion: 1,
     connections: { openrouter: { id: 'openrouter', provider: 'openrouter', model, apiKeyEnvVar: 'OPENROUTER_API_KEY' } },
-    // The replay authorizes only its synthetic, network-blocked provider.
-    defaults: { connection: 'openrouter', model, budgetUsd: 'unlimited' },
+    defaults: { connection: 'openrouter', model },
     setup: { completed: true },
   }))
   if (warehouse) {

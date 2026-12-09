@@ -251,7 +251,7 @@ async function chooseSetupCredential(credential: SetupCredential, field: SetupFi
   })
 }
 
-/** Save the chosen account and model without changing spending authorization. */
+/** Save the chosen account and model while preserving existing preferences. */
 export async function runProviderSetup(options: {
   env?: NodeJS.ProcessEnv
   interactive?: boolean
@@ -272,7 +272,6 @@ export async function runProviderSetup(options: {
   if (!(options.interactive ?? (process.stdin.isTTY && process.stderr.isTTY && !env['CI']))) {
     write(`${formatManualProviderEnvExample(envFile)}\n`)
     write(`Or use provider list, provider connect <provider> --model <exact-id>, then provider use <connection> --save user.\n`)
-    write(`Use settings set budgetUsd <amount|unlimited> to choose a budget.\n`)
     return current()
   }
   write('Enter /back or press Esc to go back. Enter /cancel or press Ctrl+C to discard the draft.\n')
@@ -447,10 +446,6 @@ export async function runProviderSetup(options: {
       const status = current()
       write(status.state === 'configured_unverified' ? 'Configured, connectivity unverified. No request has been sent.\n'
         : 'Preferences saved. Use /provider status to review the effective connection. No request has been sent.\n')
-      const effective = connectionStatus({}, projectRoot, env)
-      if (effective.budgetUsd.value === null && !effective.offline.provider_local) {
-        write(`Spending is off. To enable hosted inference later, use /settings set budgetUsd <amount|unlimited> or ${CLI_COMMAND} settings set budgetUsd <amount|unlimited>.\n`)
-      }
       return status
     }
   } catch (error) {
