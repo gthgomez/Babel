@@ -4,6 +4,7 @@ import { getActiveExecutionPolicyChoice, getScopedExecutionProfile, resolveExecu
 import { constrainNewSessionPolicy, recordNewSessionPolicy } from '../../config/sessionExecutionPolicy.js';
 import { resolveEffectiveExecutionBoundary } from '../../config/effectiveExecutionBoundary.js';
 import { acquireSessionPolicyLease, type SessionPolicyLease } from '../../config/sessionPolicyLease.js';
+import { isHistoricalVerifierCheck, projectRecordedVerifierChecks } from '../projection/verifierCheckProjection.js';
 import { chatInspectionCoverage } from '../../agent/chatInspectionCoverage.js';
 import { terminalReasonGuidance } from '../../agent/chatTerminalReason.js';
 import { isAmendmentPrompt, isContinuationPrompt, isStatusPrompt } from '../../agent/turnRuntime.js';
@@ -403,7 +404,7 @@ export async function consumeChatStream(
   let toolCalls: ChatResult['toolCalls'] | undefined;
   const accumulatedToolCalls: NonNullable<ChatResult['toolCalls']> = [];
   let runDir: string | undefined;
-  let verifierReceipt: { command: string; exit_code: number; summary: string } | null | undefined;
+  let verifierReceipt: ChatResult['verifierReceipt'];
   let blockedReport: BlockedReport | null | undefined;
   let criticReceipt: ChatResult['criticReceipt'];
   let verifierTampered: boolean | undefined;
@@ -1173,16 +1174,10 @@ export function buildChatRunPayload(
   const turnEvents = journal?.kind === 'valid'
     ? journal.log.events.filter(event => event.turn_id === turnId)
     : [];
-  const settledChecks = new Map<string, { command: string; exit_code: number }>();
-  for (const event of turnEvents) {
-    if (event.kind !== 'verifier_attempt' || !event.tool_call_id ||
-      event.exit_code === undefined || (!event.receipt && !event.failed_execution)) continue;
-    // One check can produce both recovery and verification receipts.
-    settledChecks.set(event.tool_call_id, { command: event.command_preview, exit_code: event.exit_code });
-  }
-  const recordedChecks = [...settledChecks.values()];
+  const recordedChecks = projectRecordedVerifierChecks(turnEvents, verifier);
   const displayedCheck = journal?.kind === 'valid' ? recordedChecks.at(-1)
-    : journal?.kind === 'invalid' ? undefined : verifier;
+    : journal?.kind === 'invalid' || !verifier ? undefined
+      : { ...verifier, historical: isHistoricalVerifierCheck(verifier, false) };
   // Map truthful TerminalOutcome to legacy AskAnswer status.
   // Falls back to old heuristics when outcome is absent (test fixtures).
   const answerStatus = (() => {
@@ -1259,7 +1254,7 @@ export function buildChatRunPayload(
   payload['checks'] = recordedChecks.length
     ? [...new Set(recordedChecks.map(check => check.command))]
     : displayedCheck ? [displayedCheck.command] : [];
-  payload['verifier_receipt_settlement_count'] = turnEvents.length > 0 ? settledChecks.size : null;
+  payload['verifier_receipt_settlement_count'] = turnEvents.length > 0 ? recordedChecks.length : null;
   // Ensure terminal_outcome is always visible on the run payload when known.
   if (result.outcome !== undefined) {
     payload['terminal_outcome'] = result.outcome;
@@ -1279,13 +1274,19 @@ export function buildChatRunPayload(
   if (result.cause_class !== undefined) {
     payload['cause_class'] = result.cause_class;
   }
-  payload['verification'] = displayedCheck
+  const checkResult = displayedCheck && {
+    status: displayedCheck.exit_code === 0 ? 'passed' : 'failed',
+    commands: [displayedCheck.command],
+    exit_code: displayedCheck.exit_code,
+  };
+  payload['verification'] = displayedCheck?.historical
     ? {
-        status: displayedCheck.exit_code === 0 ? 'passed' : 'failed',
-        commands: [displayedCheck.command],
-        exit_code: displayedCheck.exit_code,
+        status: 'skipped',
+        commands: [],
+        skipped_reason: 'Previous check is stale for the current files',
+        historical_check: checkResult,
       }
-    : {
+    : checkResult ?? {
         status: gatePolicy === 'none' || !isExecute ? 'not_required' : 'skipped',
         commands: [],
         skipped_reason: 'No settled verifier receipt was recorded',
@@ -1312,7 +1313,15 @@ export function buildChatRunPayload(
   if (verifier) {
     const isAuth = isAuthoritativeVerifierCommand(verifier.command);
     authority = isAuth;
-    if (!isAuth) {
+    const historical = isHistoricalVerifierCheck(verifier, false) ||
+      (displayedCheck?.historical === true && displayedCheck.receiptId !== undefined &&
+        displayedCheck.receiptId === verifier.receiptId);
+    if (historical) {
+      status = 'not_run';
+      required = gatePolicy === 'required' || gatePolicy === 'strict';
+      reason = `Previous check "${verifier.command}" is stale for the current files.`;
+      verification = verifier;
+    } else if (!isAuth) {
       // Defense in depth: never report pass on install/ad-hoc/probe receipts
       // even if an older engine path leaked them into verifierReceipt.
       status = 'not_run';

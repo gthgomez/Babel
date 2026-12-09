@@ -6,6 +6,7 @@
  */
 
 import type { TerminalOutcome, TerminalReasonCode } from '../../schemas/agentContracts.js';
+import { isRecordedWorkspaceChange } from './verifierCheckProjection.js';
 import type { VerifierReceipt } from '../../agent/completionGatePolicy.js';
 import type { SessionEvent } from '../../agent/sessionEvents.js';
 import {
@@ -111,7 +112,7 @@ export interface VerificationEvaluatedEvent {
   timestamp: number;
   command: string;
   exitCode: number;
-  receipt: VerifierReceipt;
+  receipt: VerifierReceipt | undefined;
   passed: boolean;
 }
 
@@ -210,18 +211,18 @@ export function mapSessionEventToCanonicalTurnEvent(ev: SessionEvent): Canonical
       };
     }
     case 'mutation_batch':
-      return {
+      return isRecordedWorkspaceChange(ev) ? {
         type: 'mutation_batch_recorded',
         timestamp: ts,
         paths: [...ev.paths],
-      };
+      } : null;
     case 'verifier_attempt':
       return {
         type: 'verification_evaluated',
         timestamp: ts,
         command: ev.command_preview,
         exitCode: ev.exit_code ?? -1,
-        receipt: ev.receipt as unknown as VerifierReceipt,
+        receipt: ev.receipt,
         passed: ev.exit_code === 0,
       };
     case 'policy_intervened':

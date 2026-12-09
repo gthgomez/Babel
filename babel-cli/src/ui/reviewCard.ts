@@ -28,6 +28,7 @@ export interface ReviewVerification {
   passed?: boolean | undefined;
   command?: string | undefined;
   exitCode?: number | undefined;
+  historical?: boolean | undefined;
   status?: 'passed' | 'failed' | 'blocked' | 'not_applicable' | 'not_run' | undefined;
 }
 
@@ -91,7 +92,7 @@ const KIND_ORDER: ReviewCardKind[] = [
 export function classifyReviewCard(input: ReviewCardInput): ReviewCardKind {
   const o = (input.outcome ?? '').toString().toUpperCase();
   const status = (input.status ?? '').toString().toLowerCase();
-  const v = input.verification;
+  const v = input.verification?.historical ? undefined : input.verification;
 
   if (o === 'CANCELLED' || status === 'cancelled') return 'CANCELLED';
   if (o === 'BUDGET_EXHAUSTED' || status === 'budget_exhausted') return 'BUDGET_EXHAUSTED';
@@ -314,7 +315,9 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
 
   if (!isVerificationNotApplicable && (!authenticationRejected || hasEngineeringEvidence)) {
     lines.push(dim('Checks'));
-    if (v?.ran && v.passed) {
+    if (v?.historical) {
+      lines.push(`  ${muted('○')} Previous check: ${v.command ?? 'verifier'} (exit ${v.exitCode ?? '?'}) — stale for current files`);
+    } else if (v?.ran && v.passed) {
       lines.push(`  ${success('✓')} ${v.command ?? 'verifier'} (exit ${v.exitCode ?? 0})`);
     } else if (v?.ran && v.passed === false) {
       if (v.status === 'blocked' || v.exitCode === 126 || v.exitCode === 127) {
