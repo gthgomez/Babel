@@ -34,6 +34,16 @@ const repairedResponse = 'Hello from the repaired connection.'
 const openRepair = [
   { send: '\x10' }, wait('Repair provider key (keeps your draft)'), { key: 'enter' }, wait('Paste API key (masked)'),
 ]
+const repairedStartup = [
+  ...openRouter, ...suggested, ...go('unlimited'), ...finish, ...saveKey, ...go(credential), configured,
+  wait('Provider authentication was rejected'), wait('Connection ›'),
+  ...go('Hello?'), wait('Prompt not sent.'),
+  { send: '\x15' }, { send: 'Hello!x' }, wait('Hello!x'),
+  ...openRepair, { key: 'ctrl-c' }, wait('Connection ›'), wait('Hello!x'),
+  ...openRepair, ...go(replacement), wait('Authentication accepted'), wait('Input ›'), wait('Hello!x'),
+  { key: '\x7f' }, { sleep_ms: 300 },
+]
+const closeStartup = [...go('/exit'), wait('Babel session ended')]
 
 function verifySaved(settings, expectedDefaults, limits = {}) {
   assert.deepEqual(settings.defaults, expectedDefaults)
@@ -42,6 +52,12 @@ function verifySaved(settings, expectedDefaults, limits = {}) {
   assert.equal(connection.contextWindow, limits.contextWindow)
   assert.equal(connection.maxOutputTokens, limits.maxOutputTokens)
   assert.equal(settings.setup.completed, true)
+}
+
+function verifyRepairedStartup(settings, privateProfile, transcript) {
+  verifySaved(settings, { ...defaults, budgetUsd: 'unlimited' })
+  assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
+  assert.doesNotMatch(transcript, /Exact model ID|Context capacity in tokens|Output budget in tokens|Context tokens:|Output tokens:/)
 }
 
 const fixtures = [
@@ -165,22 +181,15 @@ const fixtures = [
   },
   {
     name: 'fresh-startup-repairs-credential-with-editable-draft',
-    startup: true,
-    steps: [
-      ...openRouter, ...suggested, ...go('unlimited'), ...finish, ...saveKey, ...go(credential), configured,
-      wait('Provider authentication was rejected'), wait('Connection ›'),
-      { send: 'Hello!x' }, wait('Hello!x'), { key: 'enter' },
-      { sleep_ms: 250 },
-      ...openRepair, { key: 'ctrl-c' }, wait('Connection ›'), wait('Hello!x'),
-      ...openRepair, ...go(replacement), wait('Authentication accepted'), wait('Input ›'), wait('Hello!x'),
-      { key: '\x7f' }, { sleep_ms: 300 }, { key: 'enter' }, wait(repairedResponse),
-      ...go('/exit'), wait('Babel session ended'),
-    ],
-    verify(settings, privateProfile, transcript) {
-      verifySaved(settings, { ...defaults, budgetUsd: 'unlimited' })
-      assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
-      assert.doesNotMatch(transcript, /Exact model ID|Context capacity in tokens|Output budget in tokens|Context tokens:|Output tokens:/)
-    },
+    startup: 'send',
+    steps: [...repairedStartup, { key: 'enter' }, wait(repairedResponse), ...closeStartup],
+    verify: verifyRepairedStartup,
+  },
+  {
+    name: 'fresh-startup-repair-does-not-submit-an-unsent-draft',
+    startup: 'hold',
+    steps: [...repairedStartup, { send: '\x15' }, ...closeStartup],
+    verify: verifyRepairedStartup,
   },
 ]
 
@@ -264,7 +273,9 @@ globalThis.fetch = async (url, request) => {
     assert.doesNotMatch(transcript, /Unhandled Rejection|Uncaught Exception/)
     const requests = read(wire).trim().split('\n').filter(Boolean)
     writeFileSync(join(reports, 'requests.json'), JSON.stringify(requests, null, 2) + '\n')
-    assert.deepEqual(requests, fixture.startup ? ['metadata initial', 'metadata replacement', 'inference edited draft'] : [])
+    const expectedRequests = fixture.startup ? ['metadata initial', 'metadata replacement'] : []
+    if (fixture.startup === 'send') expectedRequests.push('inference edited draft')
+    assert.deepEqual(requests, expectedRequests)
     const preferences = read(join(env.BABEL_STATE_DIR, 'preferences.json'))
     assert.equal(preferences === redact(preferences), true, `${fixture.name}: preferences contain a credential`)
     fixture.verify(preferences ? JSON.parse(preferences) : null, read(privatePath), transcript)
