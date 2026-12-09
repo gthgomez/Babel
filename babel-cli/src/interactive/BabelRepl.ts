@@ -886,9 +886,26 @@ export class BabelRepl {
 
   // ── Command Palette ──────────────────────────────────────────────────────
 
-  private async openCommandPalette(): Promise<void> {
-    await this.withExclusiveTerminal('command-palette', () => CommandPalette.show(this));
-    this.printIdleHeader();
+  private commandPaletteOpen = false;
+
+  async openCommandPalette(): Promise<void> {
+    if (this.commandPaletteOpen) return;
+    this.commandPaletteOpen = true;
+    try {
+      const command = this.connectionReadiness?.repairCommand;
+      const action = command ? { command, description: 'Repair provider key (keeps your draft)', group: 'Connection' } : undefined;
+      const selected = await this.withExclusiveTerminal('command-palette', () => CommandPalette.show(this, action));
+      this.connectionReadiness?.refresh();
+      if (selected && selected === this.connectionReadiness?.repairCommand) {
+        // Run the normal masked credential command outside the palette lease.
+        // Neither surface replaces or submits the composer draft.
+        await handleCommand(this, selected);
+      }
+      if (this.shellHost) this.shellHost.invalidate('command-palette-return');
+      else this.printIdleHeader();
+    } finally {
+      this.commandPaletteOpen = false;
+    }
   }
 
   // ── Exit ─────────────────────────────────────────────────────────────────

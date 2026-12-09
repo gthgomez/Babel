@@ -201,7 +201,9 @@ async function dispatchCommand(ctx: ReplContext, input: string): Promise<void> {
       await handleTheme(ctx, args);
       break;
     case 'palette':
-      if (ctx.withExclusiveTerminal) {
+      if (ctx.openCommandPalette) {
+        await ctx.openCommandPalette();
+      } else if (ctx.withExclusiveTerminal) {
         await ctx.withExclusiveTerminal('command-palette', () => CommandPalette.show(ctx));
       } else {
         await CommandPalette.show(ctx);

@@ -116,6 +116,7 @@ export interface ReplContext {
   beginShellTurn?(turnId: number, input: string): void;
   settleShellTurn?(outcome?: string, sourceEpoch?: number): void;
   clearHostedShell?(): void;
+  openCommandPalette?(): Promise<void>;
   withExclusiveTerminal?<T>(reason: string, work: () => Promise<T>): Promise<T>;
   resolveCurrentTarget(): AgentTargetContext;
   scheduleIndexWarmup(projectRoot: string): void;

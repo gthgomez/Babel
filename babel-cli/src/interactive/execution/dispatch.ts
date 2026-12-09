@@ -46,7 +46,7 @@ export async function executeTask(
   try {
     ctx.connectionReadiness?.refresh();
     if (ctx.connectionReadiness && !ctx.connectionReadiness.canSend) {
-      const message = ctx.connectionReadiness.message;
+      const message = `Prompt not sent. ${ctx.connectionReadiness.message}`;
       if (ctx.shellRuntime) ctx.shellRuntime.appendNotice(message);
       else console.log(message);
       return;
