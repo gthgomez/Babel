@@ -355,7 +355,10 @@ export class BabelRepl {
     if (!readiness) return;
     this.rl.setPrompt(readiness.prompt);
     if (this.shellRuntime) this.shellRuntime.appendNotice(readiness.message);
-    else if (this.startupHydrationComplete && this.legacyExclusiveDepth === 0) OutputBuffer.getInstance().write(`\n  ${readiness.message}\n`);
+    else if (this.startupHydrationComplete && this.legacyExclusiveDepth === 0) {
+      OutputBuffer.getInstance().write(`\n  ${readiness.message}\n`);
+      if (!shouldUsePromptInputV2()) this.rl.prompt(true);
+    }
     this.shellHost?.invalidate('connection-readiness');
   }
 
@@ -903,7 +906,10 @@ export class BabelRepl {
         await handleCommand(this, selected);
       }
       if (this.shellHost) this.shellHost.invalidate('command-palette-return');
-      else this.printIdleHeader();
+      else {
+        this.printIdleHeader();
+        this.rl.prompt(true);
+      }
     } finally {
       this.commandPaletteOpen = false;
     }
