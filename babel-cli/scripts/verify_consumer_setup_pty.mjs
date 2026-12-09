@@ -34,7 +34,7 @@ const fixtures = [
     name: 'fresh-setup-cancelled',
     steps: [
       wait('(number or name):'), ...go('0'), wait('Setup ›'),
-      ...go('Hello?'), wait('Choose a provider and exact model'), ...close,
+      ...go('Hello?'), wait('Choose a provider and default model with /setup'), ...close,
     ],
     fresh: true,
   },
