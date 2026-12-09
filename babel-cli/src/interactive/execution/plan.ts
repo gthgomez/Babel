@@ -69,7 +69,8 @@ export async function executePlanTask(ctx: ReplContext, input: string, task: str
     let saveUnavailable = false
     if (!controller.signal.aborted) {
       try {
-        saved = await savePlanGuarded({ projectRoot: target.targetRoot, task, body, sourceRunId, signal: controller.signal })
+        saved = await savePlanGuarded({ projectRoot: target.targetRoot, task, body, sourceRunId, signal: controller.signal,
+          ...(ctx.state.project ? { project: ctx.state.project } : {}) })
       } catch {
         saveUnavailable = true
       }

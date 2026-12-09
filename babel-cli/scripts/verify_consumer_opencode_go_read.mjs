@@ -1,7 +1,7 @@
 // License: Apache-2.0 — see LICENSE
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { consumerEnvironment } from './consumer_environment.mjs'
@@ -106,9 +106,84 @@ function profile(bin, root) {
     return existsSync(base) ? readdirSync(base).map(name => join(base, name)) : []
   }
   return {
-    cli, configure, runs,
+    cli, configure, runs, project,
     cap: () => JSON.parse(readFileSync(join(env.BABEL_STATE_DIR, 'preferences.json'), 'utf8')).defaults.budgetUsd,
   }
+}
+
+function verifyLatestPlanRecovery(bin, root) {
+  const fixture = profile(bin, root)
+  const read = (args, mode) => {
+    const result = fixture.cli(args, mode)
+    return { ...result, payload: JSON.parse(result.output) }
+  }
+  const inspect = run => read(['continue', run, '--inspect-only', '--json'])
+  const resume = run => read(['resume', run, '--json'])
+  const missing = [inspect('latest'), resume('latest')]
+  function worker(id, chainStatus, time) {
+    const runDir = join(fixture.project, 'runs', 'babel-lite', id)
+    mkdirSync(runDir, { recursive: true })
+    const path = join(runDir, 'worker_chain_manifest.json')
+    writeFileSync(path, JSON.stringify({
+      schema_version: 1, artifact_type: 'babel_lite_worker_chain',
+      session_run_id: id, session_run_dir: runDir, project: null, project_root: fixture.project,
+      task: 'Plan the isolated fixture.', provider: 'mock', chain_status: chainStatus,
+      steps: [], next_verb: chainStatus === 'complete' ? null : 'plan', updated_at: time.toISOString(),
+    }))
+    utimesSync(path, time, time)
+    utimesSync(runDir, time, time)
+    return { runDir, path, before: readFileSync(path, 'utf8') }
+  }
+  const completed = worker('20250101T000000Z-do-completed', 'complete', new Date('2025-01-01T00:00:00Z'))
+  const completedOnly = inspect('latest')
+  const failed = read(['plan', '--json', 'Plan the isolated fixture.'], '401')
+  const failedId = failed.payload.run_dir
+  const receiptPath = join(failedId, 'cost_ledger.json')
+  const receipt = readFileSync(receiptPath, 'utf8')
+  const overCompleted = [inspect('latest'), read(['continue', 'latest', '--json']), resume('latest')]
+  const incomplete = worker('20250102T000000Z-do-incomplete', 'in_progress', new Date('2025-01-02T00:00:00Z'))
+  const overIncomplete = [inspect('latest'), read(['continue', 'latest', '--json']), resume('latest')]
+  const incompleteAfterLatest = readFileSync(incomplete.path, 'utf8')
+  const saved = read(['plan', '--json', 'Plan the isolated fixture.'])
+  const overFailed = [inspect('latest'), read(['continue', 'latest', '--json']), resume('latest')]
+  const explicit = [inspect(failedId), resume(failedId)]
+  const newest = worker('20250103T000000Z-do-updated', 'in_progress', new Date())
+  const newestWorker = [inspect('latest'), resume('latest')]
+  const continuedWorker = read(['continue', 'latest', '--json'])
+
+  for (const result of [...missing, completedOnly, ...overCompleted, ...overIncomplete,
+    ...overFailed, ...explicit, ...newestWorker, continuedWorker]) {
+    assert.deepEqual(result.requests, [], 'Recovery made an unexpected provider request')
+  }
+  assert.ok(missing.every(result => result.payload.status === 'NO_LATEST_RUN'))
+  assert.equal(completedOnly.payload.status, 'CHAIN_COMPLETE')
+  assert.equal(completedOnly.payload.run_dir, completed.runDir)
+  assert.ok(overCompleted.every(result => result.payload.run_dir === failedId), 'New Plan failure must outrank the completed chain')
+  assert.ok(overIncomplete.every(result => result.payload.run_dir === failedId), 'New Plan failure must outrank the incomplete chain')
+  assert.equal(incompleteAfterLatest, incomplete.before)
+  assert.equal(readFileSync(completed.path, 'utf8'), completed.before)
+  assert.equal(failed.requests.length, 2)
+  assert.ok(explicit.every(result => result.payload.run_dir === failedId))
+  assert.equal(explicit[0].payload.recovery.retryable, false)
+  assert.equal(explicit[1].payload.action, null)
+  assert.equal(readFileSync(receiptPath, 'utf8'), receipt, 'Recovery rewrote the frozen cost ledger')
+  assert.equal(saved.status, 0, saved.output)
+  assert.equal(saved.payload.plan_saved, true)
+  assert.equal(saved.requests.length, 2)
+  assert.ok(overFailed.every(result => result.payload.run_dir === saved.payload.run_dir), 'Saved Plan must supersede the old failure')
+  for (const result of overFailed.slice(0, 2)) {
+    assert.equal(result.payload.status, 'CHAIN_COMPLETE')
+    assert.equal(result.payload.recovery.retryable, false)
+    assert.equal(result.payload.recovery.user_status, 'success')
+    assert.ok(result.payload.recovery.available_artifacts.some(artifact => artifact.key === 'lite_plan'))
+  }
+  assert.equal(overFailed[2].payload.action, null)
+  assert.ok(newestWorker.every(result => result.payload.run_dir === newest.runDir))
+  assert.equal(newestWorker[0].payload.next_verb, 'plan')
+  assert.equal(newestWorker[1].payload.action, null)
+  assert.equal(JSON.parse(readFileSync(newest.path, 'utf8')).steps.length, 1, continuedWorker.output)
+  assert.equal(fixture.cap(), undefined)
+  return { noHistory: true, olderChainsPreserved: true, failedPlanSuperseded: true, historicPlanInspectable: true, newestWorkerContinued: true }
 }
 
 export function verifyInstalledOpenCodeGoRead(bin, root) {
@@ -280,6 +355,7 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
   assert.equal(standard.cap(), undefined)
   return { evidence, resolvedGoWithSavedLocalCap: ['plan', 'ask', 'run'], finiteChatRequests: 0,
     localWithCapRequests: local.requests.length, quotaRequests: quota.requests.length,
+    latestRecovery: verifyLatestPlanRecovery(bin, join(root, 'latest recovery')),
     terminalControls: failureEvidence.map(({ command, status, mode, ledger }) => ({ command, status, mode, charges: ledger.entries.length })) }
 }
 

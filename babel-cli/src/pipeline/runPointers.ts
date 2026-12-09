@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { hasFinalEvidence } from '../evidence/runEvidence.js';
@@ -16,6 +16,7 @@ export function writeLatestRunPointers(
   runDir: string,
   project: string,
   metadata: LatestRunPointerMetadata = {},
+  runsDir = BABEL_RUNS_DIR,
 ): void {
   if (!hasFinalEvidence(runDir)) {
     logDetail(
@@ -39,8 +40,9 @@ export function writeLatestRunPointers(
   const safeProject = project.replace(/[^a-zA-Z0-9_-]/g, '_');
 
   try {
-    writeFileSync(join(BABEL_RUNS_DIR, '.latest.json'), serialized, 'utf-8');
-    writeFileSync(join(BABEL_RUNS_DIR, `.latest.${safeProject}.json`), serialized, 'utf-8');
+    mkdirSync(runsDir, { recursive: true });
+    writeFileSync(join(runsDir, '.latest.json'), serialized, 'utf-8');
+    writeFileSync(join(runsDir, `.latest.${safeProject}.json`), serialized, 'utf-8');
   } catch (err) {
     logDetail(
       `[LATEST_RUN_WARNING] Failed to write latest pointers: ` +

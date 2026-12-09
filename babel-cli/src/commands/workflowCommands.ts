@@ -1365,7 +1365,7 @@ async function runLiteCommand(
     if (!source?.contract || !source.sourcePlanText?.trim() || source.sourcePlanText.trim() !== planBody) throw new Error('The complete plan or its source identity is unavailable; inspect the run before applying.');
     let savedPlanId: string | null = null;
     try {
-      const saved = await savePlanGuarded({ projectRoot: resolvedProjectRoot ?? process.cwd(), task, body: planBody, sourceRunId });
+      const saved = await savePlanGuarded({ projectRoot: resolvedProjectRoot ?? process.cwd(), task, body: planBody, sourceRunId, ...(resolvedProject ? { project: resolvedProject } : {}) });
       savedPlanId = saved.id;
     } catch {
       // The Plan text is still usable; canonical persistence is reported as unavailable below.

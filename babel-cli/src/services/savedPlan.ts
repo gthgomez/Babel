@@ -5,7 +5,7 @@ import type { BigIntStats } from 'node:fs'
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path'
 import { runGitCommand, runGitCommandBytes } from '../utils/gitExec.js'
 import { z } from 'zod'
-import { resolveRuntimeUserStateRoot } from '../config/runtimePaths.js'
+import { resolveRuntimeRunsDir, resolveRuntimeUserStateRoot } from '../config/runtimePaths.js'
 import { readRuntimeMode } from '../config/runtimeMode.js'
 import { isReadOnlyChat } from '../agent/chatReadOnly.js'
 import { assertFiniteBudgetSupported } from '../config/laneBudget.js'
@@ -15,6 +15,7 @@ import { acquireEffectDirectoryAnchors } from '../executor/effectDirectoryAnchor
 import { writeNewPlanWithDirectoryGuard } from './guardedPlanWriter.js'
 import { loadEnterprisePolicy } from '../config/enterprisePolicy.js'
 import { redactSecrets } from '../utils/redaction.js'
+import { writeLatestRunPointers } from '../pipeline/runPointers.js'
 
 const planSchema = z.object({ schemaVersion: z.literal(1), id: z.string(), projectRoot: z.string(), task: z.string(), body: z.string().min(1).max(1024 * 1024),
   sourceRunId: z.string().regex(/^\d{8}T\d{6}Z-plan-[a-f0-9]+$/i).optional(),
@@ -112,7 +113,7 @@ export class PlanSaveUncertainError extends Error {
 }
 
 /** Guarded Windows store candidate; user-facing Plan saving remains contained pending qualification. */
-export async function savePlanGuarded(input: { projectRoot: string; task: string; body: string; sourceRunId: string; signal?: AbortSignal }, env: NodeJS.ProcessEnv = process.env): Promise<SavedPlan> {
+export async function savePlanGuarded(input: { projectRoot: string; task: string; body: string; sourceRunId: string; signal?: AbortSignal; project?: string }, env: NodeJS.ProcessEnv = process.env): Promise<SavedPlan> {
   const projectRoot = realpathSync(resolve(input.projectRoot))
   const source = await loadPlanHandoffGuarded({ repoPath: projectRoot, task: input.task, planRunId: input.sourceRunId, includePlanText: true, ...(input.signal ? { signal: input.signal } : {}) })
   if (!source?.contract || !source.sourceFingerprint || !source.sourceProjectIdentity || !source.sourcePlanText?.trim()) throw new Error('The complete Plan source is unavailable or unsafe; its artifacts are retained.')
@@ -136,6 +137,8 @@ export async function savePlanGuarded(input: { projectRoot: string; task: string
   const write = await writeNewPlanWithDirectoryGuard({ stateRoot: resolveRuntimeUserStateRoot(env), planId: plan.id, content: `${JSON.stringify(plan)}\n`, ...(input.signal ? { signal: input.signal } : {}) })
   if (write.status === 'rejected') throw new Error(`Plan saving is unavailable: ${write.reason}`)
   if (write.status === 'unknown') throw new PlanSaveUncertainError(plan.id, write.path, write.stagedPath)
+  writeLatestRunPointers(source.planRunDir, input.project ?? 'global',
+    { status: 'PLAN_READY', targetRoot: projectRoot, command: 'plan' }, resolveRuntimeRunsDir(env))
   return plan
 }
 

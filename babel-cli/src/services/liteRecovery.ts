@@ -8,7 +8,7 @@ import type {
   LiteSessionVerb,
 } from '../agent/contracts.js';
 import { defaultArtifactRoot } from '../agent/liteArtifacts.js';
-import { buildRecoveryAssessment, type RecoveryAssessment } from './recovery.js';
+import { assessRecoveryRun, buildRecoveryAssessment, latestEvidenceRun, type RecoveryAssessment } from './recovery.js';
 
 export const WORKER_CHAIN_VERBS: readonly LiteSessionVerb[] = ['plan', 'propose', 'fix'];
 
@@ -153,31 +153,37 @@ export function readWorkerChainManifest(sessionRunDir: string): WorkerChainManif
   } catch { return null; }
 }
 
-function latestWorkerChainSource(projectRoot: string): string | null {
+function latestWorkerChainSource(projectRoot: string, project?: string): { path: string; activityMs: number } | null {
   const liteRoot = defaultArtifactRoot(projectRoot);
   if (!existsSync(liteRoot)) return null;
-  const sources: Array<{ path: string; mtime: number }> = [];
+  const sources: Array<{ path: string; dirMtime: number; activityMs: number }> = [];
   for (const entry of readdirSync(liteRoot, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) {
       const path = join(liteRoot, entry.name);
       let mtime = Number.POSITIVE_INFINITY;
       try { mtime = lstatSync(path).mtimeMs; } catch { /* Treat uninspectable entries as unsafe. */ }
-      sources.push({ path, mtime });
+      sources.push({ path, dirMtime: mtime, activityMs: mtime });
       continue;
     }
     if (!entry.isDirectory()) continue;
     const path = join(liteRoot, entry.name);
+    let manifestMtime = Number.POSITIVE_INFINITY;
     try {
-      lstatSync(workerChainManifestPath(path));
+      manifestMtime = lstatSync(workerChainManifestPath(path)).mtimeMs;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' || code === 'ENOTDIR') continue;
     }
     let mtime = Number.POSITIVE_INFINITY;
     try { mtime = statSync(path).mtimeMs; } catch { /* Uninspectable candidates fail closed. */ }
-    sources.push({ path, mtime });
+    if (project) {
+      const manifest = readWorkerChainManifest(path);
+      if (manifest && manifest.project !== project) continue;
+    }
+    sources.push({ path, dirMtime: mtime, activityMs: manifestMtime });
   }
-  return sources.sort((left, right) => right.mtime - left.mtime || left.path.localeCompare(right.path))[0]?.path ?? null;
+  return sources.sort((left, right) => right.activityMs - left.activityMs ||
+    right.dirMtime - left.dirMtime || left.path.localeCompare(right.path))[0] ?? null;
 }
 
 function hasManifestOrUninspectable(source: string): boolean {
@@ -204,7 +210,7 @@ export function findLatestWorkerChainManifest(
     return readWorkerChainManifest(source);
   }
   const source = latestWorkerChainSource(projectRoot);
-  return source ? readWorkerChainManifest(source) : null;
+  return source ? readWorkerChainManifest(source.path) : null;
 }
 
 export function nextWorkerChainVerb(manifest: WorkerChainManifest): LiteSessionVerb | null {
@@ -224,7 +230,9 @@ export function buildLiteContinueAssessment(
     options.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? process.cwd(),
   );
   const reference = options.run ?? 'latest';
-  const latestSource = reference === 'latest' ? latestWorkerChainSource(projectRoot) : null;
+  const evidence = reference === 'latest' ? latestEvidenceRun(undefined, options.project) : null;
+  const worker = reference === 'latest' ? latestWorkerChainSource(projectRoot, options.project) : null;
+  const latestSource = worker && (!evidence || worker.activityMs > evidence.activityMs) ? worker.path : null;
   const manifest = reference === 'latest'
     ? (latestSource ? readWorkerChainManifest(latestSource) : null)
     : findLatestWorkerChainManifest(projectRoot, reference);
@@ -303,10 +311,9 @@ export function buildLiteContinueAssessment(
     }
   }
 
-  const recovery = buildRecoveryAssessment({
-    run: options.run ?? 'latest',
-    ...(options.project !== undefined ? { project: options.project } : {}),
-  });
+  const recovery = reference === 'latest'
+    ? assessRecoveryRun(evidence?.runDir ?? null, evidence ? 'latest' : 'none')
+    : buildRecoveryAssessment({ run: reference });
   return {
     status:
       recovery.status === 'CONTINUE_READY' && recovery.classification === null

@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { SESSION_EVENTS_FILENAME } from '../agent/sessionEventSchema.js';
 import { THREAD_EVENT_LOG_FILENAME } from '../agent/threadEventLog.js';
@@ -147,7 +147,7 @@ function findLatestChatRun(runsDir: string): LatestRunCandidate | null {
   }
 }
 
-function resolveLatestByMtime(runsDir: string): string | null {
+function resolveLatestByMtime(runsDir: string): LatestRunCandidate | null {
   if (!existsSync(runsDir)) return null;
   const candidates = readdirSync(runsDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -155,9 +155,9 @@ function resolveLatestByMtime(runsDir: string): string | null {
     .filter((path) => ['01_manifest.json', '04_execution_report.json',
       'terminal_status_summary.json', SESSION_EVENTS_FILENAME, THREAD_EVENT_LOG_FILENAME]
       .some((name) => existsSync(join(path, name))))
-    .map((path) => ({ path, mtimeMs: statSync(path).mtimeMs }))
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return candidates[0]?.path ?? null;
+    .map(runDir => ({ runDir, activityMs: statSync(runDir).mtimeMs }))
+    .sort((a, b) => b.activityMs - a.activityMs || a.runDir.localeCompare(b.runDir));
+  return candidates[0] ?? null;
 }
 
 function readLatestPointerFromRunsDir(runsDir: string, project?: string): LatestRunCandidate | null {
@@ -177,14 +177,18 @@ function readLatestPointerFromRunsDir(runsDir: string, project?: string): Latest
   return null;
 }
 
-/** Resolve journal-backed Chat and pointer-backed pipeline sessions by activity. */
-export function resolveLatestEvidenceRunDir(runsDir: string, project?: string): string | null {
+/** Select the canonical evidence run and its durable activity time. */
+export function latestEvidenceRun(runsDir = BABEL_RUNS_DIR, project?: string): LatestRunCandidate | null {
   const pointer = readLatestPointerFromRunsDir(runsDir, project);
   // A Chat journal on disk does not establish the caller's named project.
-  if (project) return pointer?.runDir ?? null;
+  if (project) return pointer;
   const chat = findLatestChatRun(runsDir);
-  if (chat && (!pointer || chat.activityMs >= pointer.activityMs)) return chat.runDir;
-  return pointer?.runDir ?? resolveLatestByMtime(runsDir);
+  if (chat && (!pointer || chat.activityMs >= pointer.activityMs)) return chat;
+  return pointer ?? resolveLatestByMtime(runsDir);
+}
+
+export function resolveLatestEvidenceRunDir(runsDir: string, project?: string): string | null {
+  return latestEvidenceRun(runsDir, project)?.runDir ?? null;
 }
 
 export interface RecoveryRunReferenceOptions {
@@ -441,7 +445,8 @@ export function buildRecoveryAssessment(
   return assessRecoveryRun(runDir, resolvedFrom);
 }
 
-function assessRecoveryRun(runDir: string | null, resolvedFrom: RecoveryAssessment['resolved_from']): RecoveryAssessment {
+/** Assess a run whose identity has already been selected. */
+export function assessRecoveryRun(runDir: string | null, resolvedFrom: RecoveryAssessment['resolved_from']): RecoveryAssessment {
   if (!runDir) {
     return {
       status: 'NO_LATEST_RUN',
@@ -598,16 +603,23 @@ function assessRecoveryRun(runDir: string | null, resolvedFrom: RecoveryAssessme
       : typeof capsule?.['failed_command'] === 'string'
         ? capsule['failed_command']
         : null;
-  const completeStatus = terminalTruth.success;
-  if (completeStatus) {
+  // A retained Plan can be inspected without replaying it or authorizing Apply.
+  const litePlanPath = join(runDir, 'plan.md');
+  const liteManifest = execution?.['stage_status'] === 'PLAN_COMPLETE' && !capsule
+    ? readJson(join(runDir, 'manifest.json')) : null;
+  const retainedPlan = !truthEstablishesTurn && !terminal && execution?.['status'] === 'PLAN_READY' &&
+    liteManifest?.['command'] === 'plan' && liteManifest['status'] === 'PLAN_READY' &&
+    liteManifest['run_id'] === basename(runDir) && existsSync(litePlanPath);
+  if (terminalTruth.success || retainedPlan) {
+    if (retainedPlan) addOptionalArtifact(available, 'lite_plan', litePlanPath);
     return {
       status: 'CONTINUE_READY',
       run_dir: runDir,
       resolved_from: resolvedFrom,
       classification: null,
       retryable: false,
-      reason: 'The latest run already completed successfully.',
-      next_action: 'No continuation needed.',
+      reason: retainedPlan ? 'The selected Plan has a retained result.' : 'The latest run already completed successfully.',
+      next_action: retainedPlan ? 'Inspect the retained plan.md.' : 'No continuation needed.',
       next_command: null,
       available_artifacts: available,
       missing_artifacts: missing,
@@ -617,8 +629,8 @@ function assessRecoveryRun(runDir: string | null, resolvedFrom: RecoveryAssessme
       failure_code: null,
       failed_command: null,
       terminal_outcome: terminalTruth.outcome,
-      user_status: terminalTruth.user_status,
-      exit_code: terminalTruth.exit_code,
+      user_status: retainedPlan ? 'success' : terminalTruth.user_status,
+      exit_code: retainedPlan ? 0 : terminalTruth.exit_code,
     };
   }
   if (
@@ -698,7 +710,7 @@ export function buildRunFailureRecoveryPayload(
   // Pipeline failure cards report pipeline recovery even if a Chat journal
   // was updated while this command was running.
   const pointer = options.runDir ? null : readLatestPointerFromRunsDir(options.runsDir ?? BABEL_RUNS_DIR, options.project);
-  const runDir = options.runDir ?? pointer?.runDir ?? (!options.project && !options.runsDir ? resolveLatestByMtime(BABEL_RUNS_DIR) : null);
+  const runDir = options.runDir ?? pointer?.runDir ?? (!options.project && !options.runsDir ? resolveLatestByMtime(BABEL_RUNS_DIR)?.runDir ?? null : null);
   const assessment = assessRecoveryRun(runDir, options.runDir ? 'run_dir' : runDir ? 'latest' : 'none');
   const block: Record<string, unknown> = {
     status: assessment.status,
