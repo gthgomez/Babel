@@ -411,6 +411,7 @@ export async function consumeChatStream(
   let turnRouting: ChatResult['turnRouting'];
   let doneOutcome: ChatResult['outcome'];
   let foregroundExecutionObserved: true | undefined;
+  let focusedVerificationNeeded: true | undefined;
   let doneBudgetExceeded = false;
   let doneTurnTelemetry: import('../../agent/chatTurnTelemetry.js').ChatTurnTelemetryRecord | undefined;
   let doneAccountingWarnings: string[] | undefined;
@@ -502,6 +503,7 @@ export async function consumeChatStream(
         turnRouting = event.turnRouting ?? turnRouting;
         doneOutcome = event.outcome;
         foregroundExecutionObserved = event.foregroundExecutionObserved;
+        focusedVerificationNeeded = event.focusedVerificationNeeded;
         doneStatus = event.status;
         doneBudgetExceeded = event.budgetExceeded === true;
         doneTurnTelemetry = event.turnTelemetry ?? doneTurnTelemetry;
@@ -574,6 +576,7 @@ export async function consumeChatStream(
     ...(doneCauseClass !== undefined ? { cause_class: doneCauseClass } : {}),
     ...(doneGatePolicy != null ? { gatePolicy: doneGatePolicy } : {}),
     ...(foregroundExecutionObserved ? { foregroundExecutionObserved } : {}),
+    ...(focusedVerificationNeeded ? { focusedVerificationNeeded } : {}),
     ...(doneToolCallAggregates !== undefined ? { toolCallAggregates: doneToolCallAggregates } : {}),
   });
 }

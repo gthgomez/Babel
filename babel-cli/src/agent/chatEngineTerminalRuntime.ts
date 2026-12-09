@@ -190,11 +190,16 @@ function missingEvidenceHint(
   return ''
 }
 
+function needsBehavioralCheck(item: CriterionEvidenceResultV1): boolean {
+  return item.required && item.status === 'missing' && item.proof_plan === 'propose_focused_check'
+}
+
 function appendCriterionEvidenceSummary(
   answer: string,
   evidence?: readonly CriterionEvidenceResultV1[],
   omitted = 0,
   contract?: TaskContractV1,
+  focusedVerificationNeeded = false,
 ): string {
   if (!evidence?.length) return answer
   const statusText: Record<CriterionEvidenceResultV1['status'], string> = {
@@ -207,9 +212,13 @@ function appendCriterionEvidenceSummary(
   const lines = [
     'Host criterion evidence (per-criterion report; overall completion status is unchanged):',
     ...evidence.map((item) => {
+      const label = `- ${singleLineEvidence(item.description, 180)} [${singleLineEvidence(item.requirement_id, 80)}]`
+      if (focusedVerificationNeeded && needsBehavioralCheck(item)) {
+        return `${label}: A focused check that demonstrates the requested behavior is still needed.`
+      }
       const requirement = contract?.acceptance.find(candidate => candidate.id === item.requirement_id)
       const proof = missingEvidenceHint(item.proof_plan, requirement)
-      return `- ${singleLineEvidence(item.description, 180)} [${singleLineEvidence(item.requirement_id, 80)}]: ${statusText[item.status]}; next: ${proofPlanLabel(item.proof_plan)}${proof}.`
+      return `${label}: ${statusText[item.status]}; next: ${proofPlanLabel(item.proof_plan)}${proof}.`
     }),
   ]
   if (omitted > 0) lines.push(`- ${omitted} additional criterion result(s) omitted.`)
@@ -254,7 +263,7 @@ export function failureExplanationWithKnownVerifierState(
   ].join('\n')
 }
 
-function formatTerminalAnswerForOutcome(input: {
+type TerminalAnswerInput = {
   answer: string
   outcome: TerminalOutcome
   status: ChatResult['status']
@@ -263,6 +272,7 @@ function formatTerminalAnswerForOutcome(input: {
   task: string
   toolCallLog: ChatTerminalSnapshot['evidence']['observability']['toolCallLog']
   verifierReceipt?: BoundChatVerifierReceipt | null | undefined
+  selectedVerifierReceipts?: readonly BoundChatVerifierReceipt[]
   preservedUnverifiedCandidate?: {
     candidate: string
     artifactRefs: readonly string[]
@@ -271,7 +281,63 @@ function formatTerminalAnswerForOutcome(input: {
   acceptanceEvidenceOmitted?: number
   contract?: TaskContractV1
   finalRevision?: FinalRevisionWitnessV1
-}): string {
+}
+
+function formatTerminalDelivery(input: TerminalAnswerInput): { answer: string; focusedVerificationNeeded?: true } {
+  const guidance = input.status === 'completed' && input.outcome === 'UNVERIFIED_PATCH' &&
+    input.hasMutation && input.finalRevision?.status !== 'stale' && input.answer.trim() &&
+    !satisfiesRequestedBareJsonAnswer(input.answer, input.task)
+    ? describeSelectedVerifierResults(input.selectedVerifierReceipts ?? [], input.acceptanceEvidence ?? [])
+    : undefined
+  return {
+    answer: formatTerminalAnswerForOutcome(input, guidance),
+    ...(guidance?.focusedVerificationNeeded ? { focusedVerificationNeeded: true } : {}),
+  }
+}
+
+function describeSelectedVerifierResults(
+  receipts: readonly BoundChatVerifierReceipt[],
+  criteria: readonly CriterionEvidenceResultV1[],
+): { status: string; focusedVerificationNeeded: boolean } | undefined {
+  if (!criteria.some(needsBehavioralCheck)) return undefined
+
+  const completedChecks = new Map<string, string>()
+  const noPassingTests = new Set<string>()
+  for (const receipt of receipts) {
+    if (receipt.authority !== true || receipt.stale !== false || receipt.exit_code !== 0) continue
+    const command = JSON.stringify(singleLineEvidence(redactSecrets(receipt.command), 160))
+    const total = receipt.tests_total
+    const skipped = receipt.tests_skipped
+    const passed = receipt.tests_passed
+    if (passed === 0 || total === 0 || (total !== undefined && total === skipped)) {
+      noPassingTests.add(command)
+      continue
+    }
+    if (total === undefined || skipped === undefined || total <= skipped) continue
+    if (passed === undefined) {
+      // A package-manager receipt can attest the process exit without an exact pass count.
+      completedChecks.set(command, `${command} exited 0 on the current changes. Its receipt does not record a pass count.`)
+    } else if (passed > 0 && passed <= total - skipped && receipt.tests_failed === 0) {
+      completedChecks.set(command, `Passing tests were recorded for ${command} on the current changes.`)
+    }
+  }
+
+  const messages = [...completedChecks.values()]
+  for (const command of noPassingTests) {
+    messages.push(`${command} exited 0 and recorded no passing tests.`)
+  }
+  if (messages.length === 0) return undefined
+  const focusedVerificationNeeded = completedChecks.size > 0 && noPassingTests.size === 0
+  if (focusedVerificationNeeded) {
+    messages.push('Babel could not establish that the checks prove the requested behavior.')
+  }
+  return { status: messages.join(' '), focusedVerificationNeeded }
+}
+
+function formatTerminalAnswerForOutcome(
+  input: TerminalAnswerInput,
+  guidance?: ReturnType<typeof describeSelectedVerifierResults>,
+): string {
   const unverifiedTerminal = input.status === 'completed' && input.outcome === 'UNVERIFIED_PATCH'
   const blockedRecovery = input.status === 'blocked' && input.outcome === 'BLOCKED_POLICY'
   const decisionDeferral = input.outcome === 'NEEDS_HUMAN_DECISION'
@@ -308,6 +374,8 @@ function formatTerminalAnswerForOutcome(input: {
   }
   if ((!unverifiedTerminal && !blockedRecovery) || !input.hasMutation) return input.answer
 
+  const focusedVerificationNeeded = guidance?.focusedVerificationNeeded ?? false
+  const verificationStatus = guidance?.status ?? describeUnverifiedVerifierStatus(input.toolCallLog)
   const artifactRefs = collectConfirmedMutationArtifactPaths(input.toolCallLog)
   const blockedAnswerLabel = input.requiredExecutionBlocked
     ? 'Babel execution status:'
@@ -350,7 +418,8 @@ function formatTerminalAnswerForOutcome(input: {
       'Unverified model response:',
       '---',
       input.answer,
-    ].join('\n'), input.acceptanceEvidence, input.acceptanceEvidenceOmitted, input.contract)
+      ...(guidance ? ['', verificationStatus] : []),
+    ].join('\n'), input.acceptanceEvidence, input.acceptanceEvidenceOmitted, input.contract, focusedVerificationNeeded)
   }
   const recoveryOnly = isRecoveryOnlyPlaceholder(input.answer)
   const lines = [
@@ -370,14 +439,14 @@ function formatTerminalAnswerForOutcome(input: {
   if (recoveryOnly) {
     lines.push('', 'Host-grounded delivery summary:',
       `The host recorded confirmed file changes to: ${artifactRefs.map(path => JSON.stringify(singleLineEvidence(path))).join(', ')}.`,
-      describeUnverifiedVerifierStatus(input.toolCallLog))
+      verificationStatus)
   } else {
     if (unverifiedTerminal) lines.push('', 'Unverified model response:', '---', input.answer)
     else lines.push('', blockedAnswerLabel, '---', input.answer)
-    lines.push('', 'Verification status:', describeUnverifiedVerifierStatus(input.toolCallLog))
+    lines.push('', 'Verification status:', verificationStatus)
   }
   return unverifiedTerminal || blockedRecovery
-    ? appendCriterionEvidenceSummary(lines.join('\n'), input.acceptanceEvidence, input.acceptanceEvidenceOmitted, input.contract)
+    ? appendCriterionEvidenceSummary(lines.join('\n'), input.acceptanceEvidence, input.acceptanceEvidenceOmitted, input.contract, focusedVerificationNeeded)
     : lines.join('\n')
 }
 
@@ -447,7 +516,10 @@ export interface ChatTerminalEffects {
     hasMutation: boolean,
     /** Publication-time final-revision witness for no-change/read-only claims. */
     finalRevision?: FinalRevisionWitnessV1,
-  ) => ReturnType<ExecutorKernel['completion']['decide']>
+  ) => ReturnType<ExecutorKernel['completion']['decide']> & {
+    /** Presentation-only receipts selected as current proof of the required commands. */
+    selectedVerifierReceipts?: readonly BoundChatVerifierReceipt[]
+  }
   settleActiveExecution: () => void
   finalizeTurn: (
     outcome: TerminalOutcome | undefined,
@@ -761,7 +833,7 @@ export function completeChatStream(
         ? 'budget_exhausted'
         : 'completed',
   })
-  const deliveredAnswer = formatTerminalAnswerForOutcome({
+  const delivery = formatTerminalDelivery({
     answer,
     outcome: terminal.outcome!,
     status: terminal.status,
@@ -776,9 +848,11 @@ export function completeChatStream(
     ...(decision.acceptanceEvidenceOmitted !== undefined
       ? { acceptanceEvidenceOmitted: decision.acceptanceEvidenceOmitted }
       : {}),
+    ...(decision.selectedVerifierReceipts ? { selectedVerifierReceipts: decision.selectedVerifierReceipts } : {}),
     ...(snapshot.context.taskContract ? { contract: snapshot.context.taskContract } : {}),
     ...(decision.finalRevision ? { finalRevision: decision.finalRevision } : {}),
   })
+  const deliveredAnswer = delivery.answer
   replaceLastMatchingAssistantAnswer(
     snapshot.presentation.conversation,
     originalAnswer,
@@ -818,7 +892,7 @@ export function completeChatStream(
     event.session_id === snapshot.evidence.sessionEvents.session_id && event.tool_name === 'run_command' &&
     event.exit_code === 0 && !event.preDispatchNoEffect && event.foreground_effect !== undefined &&
     event.command_digest === event.foreground_effect.command_digest)
-  return buildStreamDone(snapshot.evidence.observability, deliveredAnswer, {
+  const event = buildStreamDone(snapshot.evidence.observability, deliveredAnswer, {
     outcome: terminal.outcome!,
     status: terminal.status,
     ...(foregroundExecutionObserved ? { foregroundExecutionObserved: true } : {}),
@@ -840,6 +914,7 @@ export function completeChatStream(
       ? { gatePolicy: snapshot.outcome.gatePolicy }
       : {}),
   })
+  return delivery.focusedVerificationNeeded ? { ...event, focusedVerificationNeeded: true } : event
 }
 
 /** Project failed streams without inventing unknown terminal causes. */
@@ -1308,11 +1383,8 @@ export function assembleChatResult(
     ...(projectedOutcome !== undefined ? { outcome: projectedOutcome } : {}),
     status: finalStatus,
   })
-  const deliveredAnswer = answer === undefined
-    ? undefined
-    : answerAlreadyFormattedByStream || superseded
-      ? answer
-      : formatTerminalAnswerForOutcome({
+  const delivery = answer !== undefined && !answerAlreadyFormattedByStream && !superseded
+    ? formatTerminalDelivery({
         answer,
         outcome: terminal.outcome ?? outcome ?? 'AGENT_FAILURE',
         status: terminal.status,
@@ -1326,8 +1398,11 @@ export function assembleChatResult(
         ...(kernelDecision?.acceptanceEvidenceOmitted !== undefined
           ? { acceptanceEvidenceOmitted: kernelDecision.acceptanceEvidenceOmitted }
           : {}),
+        ...(kernelDecision?.selectedVerifierReceipts ? { selectedVerifierReceipts: kernelDecision.selectedVerifierReceipts } : {}),
         ...(kernelDecision?.finalRevision ? { finalRevision: kernelDecision.finalRevision } : {}),
       })
+    : undefined
+  const deliveredAnswer = delivery?.answer ?? answer
   if (!superseded && answer !== undefined && deliveredAnswer !== undefined) {
     replaceLastMatchingAssistantAnswer(
       snapshot.presentation.conversation,
@@ -1372,6 +1447,7 @@ export function assembleChatResult(
     ...(kernelDecision?.finalOutcome === 'PLAN_COMPLETE'
       ? { planOutcome: 'PLAN_COMPLETE' as const }
       : {}),
+    ...(finalizeResult.committed && delivery?.focusedVerificationNeeded ? { focusedVerificationNeeded: true } : {}),
     answer: deliveredAnswer ?? '',
     usage: globalCostTracker.getSessionSummary(),
     lastRequestPromptTokens: snapshot.presentation.lastRequestPromptTokens,

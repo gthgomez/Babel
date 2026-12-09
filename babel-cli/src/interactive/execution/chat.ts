@@ -339,6 +339,11 @@ export async function executeChatTask(
         : undefined;
     const review = renderProjectedReviewCard(projectedState, {
       foregroundExecutionObserved: result.foregroundExecutionObserved,
+      focusedVerificationNeeded: result.focusedVerificationNeeded,
+      verifierReportedNoPasses: result.verifierReceipt?.tests_passed === 0 ||
+        result.verifierReceipt?.tests_total === 0 ||
+        (result.verifierReceipt?.tests_total !== undefined &&
+          result.verifierReceipt.tests_total === result.verifierReceipt.tests_skipped),
       verificationPolicy:
         result.gatePolicy ??
         (activeProfile ? getChatTaskTune(activeProfile).verificationPolicy : undefined),
