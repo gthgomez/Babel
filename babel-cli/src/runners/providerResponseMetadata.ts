@@ -46,6 +46,13 @@ export interface OpenRouterResponseMetadata {
   pipeline?: unknown;
 }
 
+/** The two supported reasoning spellings describe the same counter in a usage frame. */
+export function hasConflictingOpenRouterReasoningCounts(usage: NonNullable<ChatResponse['usage']>): boolean {
+  const top = normalizeTokenCount(usage.reasoning_tokens);
+  const nested = normalizeTokenCount(usage.completion_tokens_details?.reasoning_tokens);
+  return top !== null && nested !== null && top !== nested;
+}
+
 /**
  * Usage frames report counters, not increments. A sparse OpenRouter frame
  * replaces only explicitly reported fields (including zero or explicit null).

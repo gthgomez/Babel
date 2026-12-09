@@ -51,6 +51,7 @@ import {
 } from '../providerResponseStream.js';
 import {
   buildInvocationMetadata,
+  hasConflictingOpenRouterReasoningCounts,
   mergeOpenRouterUsage,
   routerMetadataProvenance,
   safeProviderFinishReason,
@@ -593,6 +594,7 @@ async *executeWithToolsStream(
     let hasText = false;
     let generationId: string | null = null;
     let conflictingGenerationId = false;
+    let conflictingReasoningCounts = false;
     const responseDetails = { status: response.status, providerRequestId: providerRequestIdFromResponse(response) };
 
     const streamState: StreamingState = {
@@ -618,7 +620,11 @@ async *executeWithToolsStream(
         this.providerId, this.model, Date.now() - startedAt, streamState, sentOutputBudget,
       );
       this.lastInvocationMetadata = this.providerId === 'openrouter'
-        ? { ...metadata, provider_generation_id: conflictingGenerationId ? null : generationId }
+        ? {
+            ...metadata,
+            provider_generation_id: conflictingGenerationId ? null : generationId,
+            ...(conflictingReasoningCounts ? { actual_reasoning_tokens: null } : {}),
+          }
         : metadata;
       notifyCompleted(
         failure ? 'failed' : 'delivered',
@@ -684,7 +690,11 @@ async *executeWithToolsStream(
             const id = safeProviderDiagnosticId(json['id']);
             if (id && /^gen-[A-Za-z0-9._-]+$/.test(id)) {
               if (generationId === null) generationId = id;
-              else if (generationId !== id) conflictingGenerationId = true;
+              else if (generationId !== id) {
+                // This attempt can no longer attribute any of its usage to one generation.
+                conflictingGenerationId = true;
+                streamState.usage = null;
+              }
             }
           }
           recordObservedModelId(streamState, json.model);
@@ -695,9 +705,15 @@ async *executeWithToolsStream(
           });
           if (upstreamProvider) streamState.upstreamProvider = upstreamProvider;
           if (router) streamState.routerMetadata = router;
-          if (json.usage) streamState.usage = this.providerId === 'openrouter'
-            ? mergeOpenRouterUsage(streamState.usage, json.usage)
-            : json.usage;
+          if (json.usage && !conflictingGenerationId) {
+            if (this.providerId === 'openrouter') {
+              // A later sparse frame cannot resolve contradictory aliases.
+              conflictingReasoningCounts ||= hasConflictingOpenRouterReasoningCounts(json.usage);
+              streamState.usage = mergeOpenRouterUsage(streamState.usage, json.usage);
+            } else {
+              streamState.usage = json.usage;
+            }
+          }
           if (json.error) {
             const apiErrorCode = providerErrorCodeFromBody(data);
             const errMessage = `[${this.providerId}] Provider stream error${apiErrorCode ? ` [${apiErrorCode}]` : ''}`;

@@ -76,10 +76,18 @@ function runFixture(bin, root, scenario) {
         openrouter_metadata: { endpoints: { available: [{ selected: true, endpoint: 'fixture-endpoint', provider: 'Fixture upstream' }] },
           ...(scenario === 'missing' ? {} : { attempts: [{ provider: 'Fixture upstream', endpoint: 'fixture-endpoint', status: 200 }] }),
           route: { private: 'SYNTHETIC_ROUTER_BODY_CANARY' } },
-        ...(scenario === 'missing' && !step ? {} : { usage }) }]
-      if (!step && !positive && scenario !== 'missing') {
+        ...(scenario === 'missing' && !step ? {} : { usage: scenario === 'generation-conflict' ? { prompt_tokens: 12 } : usage }) }]
+      if (scenario === 'generation-conflict') {
+        chunks.push({ id: id + '-different', usage: { completion_tokens: 51, cost: 0.00021 }, choices: [] })
+        // Neither an anonymous update nor a repetition of the first ID resolves the contradiction.
+        chunks.push({ usage: { completion_tokens_details: { reasoning_tokens: 9 } }, choices: [] },
+          { id, usage: { total_tokens: 63 }, choices: [] })
+      } else if (scenario === 'reasoning-conflict') {
+        chunks.push({ id, usage: { reasoning_tokens: 23, completion_tokens_details: { reasoning_tokens: 27 } }, choices: [] },
+          { usage: { completion_tokens_details: { reasoning_tokens: 0 } }, choices: [] })
+      } else if (!step && !positive && scenario !== 'missing') {
         const reasoning = scenario === 'zero' ? 0 : 11
-        chunks.push({ usage: { completion_tokens_details: { reasoning_tokens: reasoning } }, choices: [] })
+        chunks.push({ id, usage: { completion_tokens_details: { reasoning_tokens: reasoning } }, choices: [] })
         // A sparse update of an unrelated detail must keep the accumulated count and charge.
         chunks.push({ usage: { completion_tokens_details: { audio_tokens: 0 } }, choices: [] })
       }
@@ -122,6 +130,7 @@ function runFixture(bin, root, scenario) {
   assert.equal(wire.length, steps.length + 1, JSON.stringify(result))
   assert.equal(deliveries.length, wire.length)
   const frozen = charges()
+  const rows = Object.values(frozen).flatMap(entry => entry.chargeObservations)
   const next = (result.next ?? []).join(' ')
   const initialEvidence = {
     outcome: terminal?.outcome, reason: terminal?.reason_detail, starts: initial.filter(event => event.kind === 'tool_started').map(event => event.tool_name),
@@ -130,11 +139,11 @@ function runFixture(bin, root, scenario) {
     routerAttempts: last.openrouter_router_attempt ?? null, reasoning: last.actual_reasoning_tokens,
     sentCap: last.sent_output_budget, observedCap: last.provider_effective_output_budget,
     sentEffort: last.sent_reasoning_effort, observedEffort: last.observed_reasoning_effort,
-    failure: last.failure_class, retryable: last.retryable, usage: result.usage, next,
+    failure: last.failure_class, retryable: last.retryable, usage: result.usage, chargeObservations: rows, next,
   }
   writeFileSync(join(root, 'initial-evidence.json'), JSON.stringify(initialEvidence, null, 2) + '\n')
   assert.equal(last.provider_request_id, 'http-fixture-initial-' + wire.length)
-  assert.equal(last.provider_generation_id, 'gen-fixture-initial-' + wire.length)
+  assert.equal(last.provider_generation_id, scenario === 'generation-conflict' ? null : 'gen-fixture-initial-' + wire.length)
   assert.equal(last.http_status, 200)
   assert.equal(last.actual_endpoint_id, 'fixture-endpoint')
   assert.equal(last.openrouter_router_attempt, scenario === 'missing' ? null : 1)
@@ -157,7 +166,6 @@ function runFixture(bin, root, scenario) {
   assert.equal(last.failure_receipt.http_status, 200)
   assert.equal(last.failure_receipt.failure_class, 'INCOMPLETE_STREAM')
   assert.equal(last.retryable, false)
-  assert.equal(last.actual_reasoning_tokens, scenario === 'zero' ? 0 : scenario === 'missing' ? null : 11)
   assert.equal(initial.some(event => event.kind === 'tool_started' && event.tool_call_id === 'incomplete-edit'), false)
   assert.equal(readFileSync(join(project, 'math.js'), 'utf8'), scenario === 'settled' ? corrected : original)
   assert.match(next, /enter Continue on its own/)
@@ -167,13 +175,26 @@ function runFixture(bin, root, scenario) {
     assert.ok(initial.some(event => event.kind === 'tool_started' && event.tool_name === 'run_command'))
     assert.doesNotMatch(next, /made no file changes/)
   }
-  const rows = Object.values(frozen).flatMap(entry => entry.chargeObservations)
-  if (scenario === 'missing') {
-    assert.ok(Object.values(frozen).some(entry => entry.unknownChargeCount === 1))
+  if (scenario === 'missing' || scenario === 'generation-conflict') {
+    assert.equal(result.usage.unknownChargeCount, 1)
+    assert.equal(result.usage.completeCostUSD, null)
+    assert.equal(result.usage.actualCostUSD, null)
+    assert.equal(result.usage.costComplete, false)
+    assert.equal(result.usage.usageComplete, false)
+    const [observation] = rows
+    assert.equal(rows.length, 1)
+    assert.equal(observation.usageKnown, false)
+    assert.equal(observation.usageComplete, false)
+    assert.equal(observation.inputTokens, 0)
+    assert.equal(observation.outputTokens, 0)
+    assert.equal(observation.knownCostUSD, null)
+    assert.equal(observation.reportedCostUSD ?? null, null)
   } else {
     assert.ok(rows.some(row => row.inputTokens === 13 && row.outputTokens === 17 &&
       row.reportedCostUSD === (scenario === 'zero' ? 0 : 0.00001)))
   }
+  const expectedReasoning = scenario === 'zero' ? 0 : ['settled', 'uncertain'].includes(scenario) ? 11 : null
+  assert.equal(last.actual_reasoning_tokens, expectedReasoning)
   const reopened = cli(['session', 'resume', result.run_dir, '--json'], 'inspect')
   assert.equal(reopened.run_dir, result.run_dir)
   assert.equal(reopened.session.terminal_outcome, terminal.outcome)
@@ -196,7 +217,7 @@ function runFixture(bin, root, scenario) {
 }
 
 export function verifyInstalledOpenRouterCutoff(bin, root) {
-  const scenarios = ['zero', 'missing', 'settled', 'positive']
+  const scenarios = ['zero', 'missing', 'settled', 'positive', 'generation-conflict', 'reasoning-conflict']
   if (process.platform !== 'win32') scenarios.push('uncertain')
   return scenarios.map(scenario => runFixture(bin, join(root, scenario), scenario))
 }
