@@ -7,7 +7,7 @@ import { createBdnsObservationBus } from '../diagnostics/bdns/observationBus.js'
 import { PROVIDER_IDS } from '../runners/providerRegistry.js';
 import { validateContextManifest, type ContextManifestV1 } from './contextManifest.js';
 import { validateModelRouteReceipt, type ModelRouteReceiptV1 } from './modelRouteReceipt.js';
-import { validateProviderFailureReceipt } from '../runners/providerFailureReceipt.js';
+import { safeProviderDiagnosticId, validateProviderFailureReceipt } from '../runners/providerFailureReceipt.js';
 import {
   SESSION_EVENT_SCHEMA_VERSION,
   type CapabilityBindingLifecycleEvent,
@@ -351,11 +351,26 @@ export function parseSessionEventLog(
           throw new Error(`Invalid session event at line ${index + 1}: ${field} is invalid`)
         }
       }
-      for (const field of ['http_status', 'actual_attempt', 'max_attempts', 'tool_call_count'] as const) {
+      for (const field of ['http_status', 'actual_attempt', 'max_attempts', 'tool_call_count', 'actual_reasoning_tokens', 'openrouter_router_attempt'] as const) {
         const value = ev[field];
         if (value !== undefined && value !== null && (!Number.isInteger(value) || (value as number) < 0)) {
           throw new Error(`Invalid session event at line ${index + 1}: ${field} is invalid`)
         }
+      }
+      for (const field of ['provider_generation_id', 'actual_endpoint_id'] as const) {
+        const value = ev[field];
+        if (value != null && safeProviderDiagnosticId(value) === null) {
+          throw new Error(`Invalid session event at line ${index + 1}: ${field} is invalid`)
+        }
+      }
+      for (const field of ['sent_reasoning_effort', 'observed_reasoning_effort', 'failure_attribution'] as const) {
+        const value = ev[field];
+        if (value != null && (typeof value !== 'string' || !/^[a-z_]{1,80}$/i.test(value))) {
+          throw new Error(`Invalid session event at line ${index + 1}: ${field} is invalid`)
+        }
+      }
+      if (ev['fallback_status'] != null && !['none', 'occurred', 'unknown'].includes(ev['fallback_status'] as string)) {
+        throw new Error(`Invalid session event at line ${index + 1}: fallback_status is invalid`)
       }
       for (const field of ['stream', 'inference_started', 'partial_model_output', 'retryable'] as const) {
         const value = ev[field];
@@ -383,7 +398,7 @@ export function parseSessionEventLog(
           throw new Error(`Invalid session event at line ${index + 1}: ${field} is invalid`)
         }
       }
-      for (const field of ['wire_policy_hash', 'execution_envelope_hash'] as const) {
+      for (const field of ['wire_policy_hash', 'execution_envelope_hash', 'router_metadata_hash'] as const) {
         const value = ev[field];
         if (
           value !== undefined && value !== null &&

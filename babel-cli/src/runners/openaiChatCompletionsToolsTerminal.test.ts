@@ -70,6 +70,21 @@ test('OpenRouter blank stop without observed identity is never marked retryable'
   assert.equal(error?.type === 'error' && error.retryableBlankStop, undefined);
 });
 
+test('conflicting OpenRouter body ids leave correlation unknown without changing length disposition', async () => {
+  const runner = new FixtureRunner(
+    'data: {"id":"gen-first"}\n\ndata: {"id":"gen-other"}\n\n' + frame({}, 'length') + done, 'openrouter',
+  );
+  const completions: ProviderInvocationCompleted[] = [];
+  const events = [];
+  for await (const event of runner.executeWithToolsStream([{ role: 'user', content: 'Inspect this fixture.' }],
+    tools, undefined, undefined, undefined, { onInvocationCompleted: result => completions.push(result) })) events.push(event);
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0]?.usage_metadata?.provider_generation_id, null);
+  assert.equal(completions[0]?.failure_receipt?.http_status, 200);
+  assert.equal(completions[0]?.failure_receipt?.retryable, false);
+  assert.equal(events.at(-1)?.type, 'error');
+});
+
 function frame(delta: Record<string, unknown>, finishReason: string | null): string {
   return `data: ${JSON.stringify({
     model: 'fixture-model',

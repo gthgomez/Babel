@@ -29,6 +29,7 @@ import { confirmedMutationPaths, isConfirmedMutation } from '../../agent/mutatio
 import { hydrateResumedThreadToScreen } from '../../services/threadStore/index.js';
 import {
   buildChatRunPayload,
+  chatLengthStopActions,
   compileIntentPlanUserMessage,
   gatherChatPreflightContext,
   runChatEngineOnce,
@@ -338,6 +339,7 @@ export async function executeChatTask(
         ? chatInspectionCoverage(result.toolCalls)
         : undefined;
     const review = renderProjectedReviewCard(projectedState, {
+      nextActions: chatLengthStopActions(result),
       foregroundExecutionObserved: result.foregroundExecutionObserved,
       focusedVerificationNeeded: result.focusedVerificationNeeded,
       verifierReportedNoPasses: result.verifierReceipt?.tests_passed === 0 ||

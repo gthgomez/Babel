@@ -21,6 +21,7 @@ import {
   buildProviderFailureReceipt,
   providerErrorCodeFromBody,
   providerRequestIdFromResponse,
+  safeProviderDiagnosticId,
   type ProviderFailureDetails,
 } from '../providerFailureReceipt.js';
 import {
@@ -50,6 +51,7 @@ import {
 } from '../providerResponseStream.js';
 import {
   buildInvocationMetadata,
+  mergeOpenRouterUsage,
   routerMetadataProvenance,
   safeProviderFinishReason,
   type OpenRouterResponseMetadata,
@@ -215,9 +217,9 @@ async *executeWithToolsStream(
         output_digest: createHash('sha256').update(outputText).digest('hex'),
         ...(router === null ? {} : {
           actual_endpoint_id: router.selectedEndpoint,
-          fallback_status: router.fallbackOccurred ? 'occurred' as const : 'none' as const,
+          fallback_status: usage?.fallback_status ?? 'unknown' as const,
           router_metadata_hash: router.hash,
-          openrouter_router_attempt: router.attemptCount,
+          openrouter_router_attempt: usage?.openrouter_router_attempt ?? null,
         }),
         normalized_finish_reason: finish.normalized,
         failure_attribution: finish.attribution.kind,
@@ -226,6 +228,13 @@ async *executeWithToolsStream(
         effective_output_budget: this.maxTokens,
         sent_output_budget: options.inferenceStarted === false ? null : sentOutputBudget,
         provider_effective_output_budget: null,
+        ...(status === 'delivered' && this.providerId === 'openrouter' && options.details?.status !== undefined ? {
+          http_status: options.details.status,
+          provider_request_id: options.details.providerRequestId ?? null,
+          actual_attempt: lastAttempt,
+          max_attempts: maxAttempts,
+          stream: true,
+        } : {}),
         ...(this.executionEnvelope
           ? {
               wire_policy_hash: this.lastWirePolicyHash,
@@ -564,7 +573,7 @@ async *executeWithToolsStream(
       notifyPhase('provider_error', undefined, 'missing_stream_body');
       notifyCompleted('failed', null, '', null, null, null, this.maxTokens, {
         actualAttempt: lastAttempt,
-        details: { status: response.status, message: 'missing streaming response body' },
+        details: { status: response.status, providerRequestId: providerRequestIdFromResponse(response), message: 'missing streaming response body' },
         failureStage: 'stream',
       });
       yield { type: 'error', message: `[${this.providerId}] Streaming response had no body.` };
@@ -582,6 +591,9 @@ async *executeWithToolsStream(
     let partialModelOutput = false;
     let responseValidationFailed = false;
     let hasText = false;
+    let generationId: string | null = null;
+    let conflictingGenerationId = false;
+    const responseDetails = { status: response.status, providerRequestId: providerRequestIdFromResponse(response) };
 
     const streamState: StreamingState = {
       ttftMs: null,
@@ -602,17 +614,20 @@ async *executeWithToolsStream(
       errorKind?: 'protocol' | 'provider' | 'none';
       interrupted?: boolean;
     }): void => {
-      this.lastInvocationMetadata = buildStreamingInvocationMetadata(
+      const metadata = buildStreamingInvocationMetadata(
         this.providerId, this.model, Date.now() - startedAt, streamState, sentOutputBudget,
       );
+      this.lastInvocationMetadata = this.providerId === 'openrouter'
+        ? { ...metadata, provider_generation_id: conflictingGenerationId ? null : generationId }
+        : metadata;
       notifyCompleted(
         failure ? 'failed' : 'delivered',
         streamState.observedModelId, outputReceipt, streamState.upstreamProvider, streamState.routerMetadata,
         streamState.finishReason, this.maxTokens,
         failure ? {
           details: {
+            ...responseDetails,
             message: failure.message,
-            providerRequestId: providerRequestIdFromResponse(response),
             ...(failure.apiErrorCode !== undefined ? { apiErrorCode: failure.apiErrorCode } : {}),
           },
           failureStage: failure.stage,
@@ -620,7 +635,7 @@ async *executeWithToolsStream(
           toolCallCount: pendingToolCalls.size,
           ...(failure.errorKind ? { errorKind: failure.errorKind } : {}),
           ...(failure.interrupted ? { interrupted: true } : {}),
-        } : {},
+        } : { details: responseDetails },
       );
     };
 
@@ -664,6 +679,14 @@ async *executeWithToolsStream(
             break;
           }
           const json = parseChatCompletionsStreamFrame(data);
+          if (this.providerId === 'openrouter') {
+            // OpenRouter exposes its generation lookup identifier as the body id.
+            const id = safeProviderDiagnosticId(json['id']);
+            if (id && /^gen-[A-Za-z0-9._-]+$/.test(id)) {
+              if (generationId === null) generationId = id;
+              else if (generationId !== id) conflictingGenerationId = true;
+            }
+          }
           recordObservedModelId(streamState, json.model);
           const router = json.openrouter_metadata as OpenRouterResponseMetadata | null | undefined;
           const upstreamProvider = upstreamProviderFromResponse({
@@ -672,7 +695,9 @@ async *executeWithToolsStream(
           });
           if (upstreamProvider) streamState.upstreamProvider = upstreamProvider;
           if (router) streamState.routerMetadata = router;
-          if (json.usage) streamState.usage = json.usage;
+          if (json.usage) streamState.usage = this.providerId === 'openrouter'
+            ? mergeOpenRouterUsage(streamState.usage, json.usage)
+            : json.usage;
           if (json.error) {
             const apiErrorCode = providerErrorCodeFromBody(data);
             const errMessage = `[${this.providerId}] Provider stream error${apiErrorCode ? ` [${apiErrorCode}]` : ''}`;

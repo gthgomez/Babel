@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util'
 import { consumerEnvironment } from './consumer_environment.mjs'
 import { verifyInstalledSetupPty } from './verify_consumer_setup_pty.mjs'
 import { verifyInstalledOpenCodeGoRead } from './verify_consumer_opencode_go_read.mjs'
+import { verifyInstalledOpenRouterCutoff } from './verify_consumer_openrouter_cutoff.mjs'
 import { verifyInstalledGuidedSetupPty } from './verify_consumer_guided_setup_pty.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -557,6 +558,10 @@ async function verifyConsumer() {
 
   records.push({ check: 'mocked OpenCode Go task grants through installed CLI', status: 'pass',
     evidence: verifyInstalledOpenCodeGoRead(bin, join(scratch, 'OpenCode Go read controls')) })
+  records.push({ check: 'mocked OpenRouter SSE cutoff through installed CLI', status: 'pass',
+    evidence: verifyInstalledOpenRouterCutoff(bin, join(scratch, 'OpenRouter cutoff controls')) })
+  if (isWin) records.push({ check: 'OpenRouter cutoff with a pending background shell', status: 'not qualified',
+    reason: 'Babel denies background shell execution on Windows before spawning the process.' })
 
   const setupPty = 'installed interactive setup in a real terminal'
   if (process.platform === 'linux') {

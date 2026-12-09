@@ -45,6 +45,8 @@ export interface TerminalReasonGuidance {
   nextActions: string[];
 }
 
+export type LengthStopEffects = 'no_change' | 'retained_change' | 'unsettled';
+
 const GUIDANCE: Record<TerminalReasonCode, TerminalReasonGuidance> = {
   recovery_exhausted: {
     message: 'No progress after recovery; inspect diagnostics / narrow scope',
@@ -119,6 +121,7 @@ const GUIDANCE: Record<TerminalReasonCode, TerminalReasonGuidance> = {
 export function terminalReasonGuidance(
   code: TerminalReasonCode,
   detail?: string,
+  lengthStopEffects?: LengthStopEffects,
 ): TerminalReasonGuidance {
   const providerGuidance: Record<string, TerminalReasonGuidance> = {
     credential_missing: { message: 'Provider setup is incomplete', nextActions: ['Run /setup or babel-harness setup', 'Use /provider status to inspect the selected connection'] },
@@ -133,8 +136,15 @@ export function terminalReasonGuidance(
     output_truncated: {
       message: 'Provider reported an output length stop before completing the response',
       nextActions: [
-        'Review retained changes and pending checks. In this conversation, enter Continue on its own to request continuation under the existing task limits. Reopen a closed conversation with babel-harness conversation resume <session-id>.',
-        'If unresolved charges block continuation, inspect the retained changes and run any outstanding checks locally while you reconcile the provider charges.',
+        lengthStopEffects === 'no_change'
+          ? 'This turn made no file changes.'
+          : lengthStopEffects === 'retained_change'
+            ? 'Review the retained changes and check which verification is still needed.'
+            : 'Inspect the workspace and reconcile any uncertain or in-flight effects before continuing.',
+        'When ready, enter Continue on its own to request continuation under the existing task limits. Reopen a closed conversation with babel-harness conversation resume <session-id>.',
+        lengthStopEffects === 'retained_change'
+          ? 'If unresolved charges block continuation, you can review and verify retained changes locally while you reconcile the provider charges.'
+          : 'If unresolved charges block continuation, reconcile the provider charges first.',
       ],
     },
   };

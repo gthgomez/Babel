@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildInvocationMetadata } from './providerResponseMetadata.js'
+import { buildInvocationMetadata, mergeOpenRouterUsage } from './providerResponseMetadata.js'
+
+test('sparse usage preserves reported counters and handles a later reasoning alias without double counting', () => {
+  const early = { prompt_tokens: 4, completion_tokens: 8, total_tokens: 12, reasoning_tokens: 6, cost: 0 }
+  const late = mergeOpenRouterUsage(early, { completion_tokens_details: { reasoning_tokens: 0 } })
+  const sparse = mergeOpenRouterUsage(late, { completion_tokens_details: {} })
+  const meta = buildInvocationMetadata('openrouter', 'fixture', 1, sparse)
+  assert.equal(meta.actual_reasoning_tokens, 0)
+  assert.equal(meta.prompt_tokens, 4)
+  assert.equal(meta.completion_tokens, 8)
+  assert.equal(meta.total_tokens, 12)
+  assert.equal(meta.provider_reported_total_charge_usd, 0)
+  const withheld = buildInvocationMetadata('openrouter', 'fixture', 1, mergeOpenRouterUsage(sparse, { cost: null }))
+  assert.equal(withheld.provider_reported_total_charge_usd, null)
+  assert.equal(withheld.actual_reasoning_tokens, 0)
+  assert.equal(buildInvocationMetadata('openrouter', 'fixture', 1, mergeOpenRouterUsage(null, {})).actual_reasoning_tokens, null)
+})
 
 test('OpenRouter reported billing supports an unpriced model without substituting zero', () => {
   for (const cost of [0, 0.007]) {
