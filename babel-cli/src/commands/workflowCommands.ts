@@ -530,9 +530,13 @@ function buildRunCommandFailurePayload(input: {
   status: TerminalStatus;
   message: string;
   project?: string | undefined;
+  runDir?: string;
 }): Record<string, unknown> {
   const { assessment: recovery, block: recoveryBlock } =
-    buildRunFailureRecoveryPayload(input.project !== undefined ? { project: input.project } : {});
+    buildRunFailureRecoveryPayload({
+      ...(input.project !== undefined ? { project: input.project } : {}),
+      ...(input.runDir ? { runDir: input.runDir } : {}),
+    });
   const executionReport =
     recovery.available_artifacts.find((artifact) => artifact.key === 'execution_report')?.path ??
     null;
@@ -1005,7 +1009,7 @@ function getRecoverableErrorFields(error: unknown): Record<string, unknown> {
   return {
     run_dir: runDir,
     support_path: typeof record['supportPath'] === 'string' ? record['supportPath'] : runDir,
-    recoverable: true,
+    recoverable: record['recoverable'] !== false,
     next: [
       typeof record['nextCommand'] === 'string' ? record['nextCommand'] : 'babel continue latest',
     ],
@@ -2463,24 +2467,29 @@ Notes:
             return;
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
+            const runDir = err instanceof Error && 'runDir' in err && typeof err.runDir === 'string' ? err.runDir : null;
+            const failure = buildRunCommandFailurePayload({
+              status: 'EXECUTOR_HALTED', message, project: resolvedProject,
+              ...(runDir ? { runDir } : {}),
+            });
             if (outputFormat === 'stream-json') {
               writeNdjson(
                 makeRunStreamEvent('run_error', {
                   error: message,
                   status: 'EXECUTOR_HALTED',
-                  result: buildRunCommandFailurePayload({ status: 'EXECUTOR_HALTED', message, project: resolvedProject }),
+                  result: failure,
                 }),
               );
             } else if (outputFormat === 'json') {
-              writeJson(buildRunCommandFailurePayload({ status: 'EXECUTOR_HALTED', message, project: resolvedProject }));
+              writeJson(failure);
             } else {
               process.stdout.write(
                 `${formatRunResultHuman({
-                  ...buildRunCommandFailurePayload({ status: 'EXECUTOR_HALTED', message, project: resolvedProject }),
+                  ...failure,
                   command: 'run',
                   task,
                   project: resolvedProject ?? null,
-                  run_dir: null,
+                  run_dir: runDir,
                   changed_files: [],
                   verification: {
                     status: 'failed',
@@ -2499,8 +2508,8 @@ Notes:
                     inspect_command: null,
                   },
                   evidence: {
-                    run_dir: null,
-                    support_path: null,
+                    run_dir: runDir,
+                    support_path: runDir,
                     artifacts: [],
                   },
                 })}\n`,

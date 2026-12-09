@@ -1,7 +1,7 @@
 // License: Apache-2.0 — see LICENSE
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { consumerEnvironment } from './consumer_environment.mjs'
@@ -52,7 +52,16 @@ function profile(bin, root) {
         stream: body.stream, valid,
       }) + '\\n');
       if (!valid) throw new Error('Unexpected mock request');
-      if (process.env.BABEL_FIXTURE_GO_RESPONSE === 'quota') return new Response('{}', { status: 429 });
+      const failure = process.env.BABEL_FIXTURE_GO_RESPONSE;
+      if (failure === 'quota') return new Response('{}', { status: 429 });
+      if (stage === 'discovery' && failure === 'discovery-auth') return new Response('{}', { status: 401 });
+      if (stage === 'plan') planAttempts++;
+      if (stage === 'plan' && failure === 'retry-then-quota' && planAttempts === 2) {
+        return new Response('{}', { status: 429 });
+      }
+      if (stage !== 'discovery' && /^(401|404|429)$/.test(failure ?? '')) {
+        return new Response('{}', { status: Number(failure) });
+      }
       const output = stage === 'discovery'
         ? { actions: [{ type: 'finish', summary: 'Synthetic discovery complete.', verification: [] }] }
         : stage === 'plan'
@@ -61,7 +70,7 @@ function profile(bin, root) {
           : { schema_version: 1, status: 'ANSWER_READY', summary: ${JSON.stringify(answerText)},
               answer: ${JSON.stringify(answerText)}, facts: [], assumptions: [], evidence: [], next: [] };
       const content = stage === 'chat' ? ${JSON.stringify(answerText)}
-        : stage === 'plan' && ++planAttempts === 1 && process.env.BABEL_FIXTURE_GO_RESPONSE === 'retry'
+        : stage === 'plan' && planAttempts === 1 && (failure === 'retry' || failure === 'retry-then-quota')
           ? 'mock invalid JSON' : JSON.stringify(output);
       const completion = { role: 'assistant', content };
       const packet = { id: 'fixture', model: body.model, choices: [{ index: 0,
@@ -92,8 +101,12 @@ function profile(bin, root) {
   }
   configure('provider', 'connect', 'opencode-go', '--model', goModel)
   configure('provider', 'use', 'opencode-go', '--save', 'user')
+  function runs() {
+    const base = join(env.BABEL_RUNS_DIR, 'babel-lite')
+    return existsSync(base) ? readdirSync(base).map(name => join(base, name)) : []
+  }
   return {
-    cli, configure,
+    cli, configure, runs,
     cap: () => JSON.parse(readFileSync(join(env.BABEL_STATE_DIR, 'preferences.json'), 'utf8')).defaults.budgetUsd,
   }
 }
@@ -152,13 +165,102 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
     sessions.add(session)
     evidence.push({ label, stages, oneSession: true })
   }
+  const failureEvidence = []
+  const operatorActions = {
+    401: /check.*OpenCode Go.*API key/i,
+    404: /choose.*available.*OpenCode Go model/i,
+    429: /check.*OpenCode Go.*quota.*rate limit/i,
+  }
+  const cases = [
+    ...['ask', 'run'].flatMap(command => [401, 404, 429].map(status => [command, 'What is this project?', status])),
+    ['run', 'What is this project?', 401, 'discovery-auth'],
+    ['plan', 'Plan a small change.', 429],
+    ['plan', 'Plan a small change.', 429, 'retry-then-quota'],
+  ]
+  for (const [command, task, status, mode] of cases) {
+    const before = new Set(standard.runs())
+    const result = standard.cli([command, '--json', task], mode ?? String(status))
+    assert.notEqual(result.status, 0, result.output)
+    const synthesis = command === 'plan' ? 'plan' : 'ask'
+    const stages = mode === 'discovery-auth' ? ['discovery']
+      : mode === 'retry-then-quota' ? ['discovery', synthesis, synthesis]
+        : ['discovery', synthesis]
+    assert.deepEqual(result.requests.map(request => request.stage), stages, command)
+    assert.ok(result.requests.every(request => request.session === result.requests[0].session), command)
+    const [runDir] = standard.runs().filter(path => !before.has(path))
+    assert.ok(runDir, command)
+    const artifact = name => {
+      const path = join(runDir, name)
+      return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null
+    }
+    const ledger = artifact('cost_ledger.json')
+    const waterfall = artifact('05_waterfall_telemetry.json')
+    const fixture = { command, status, mode, ledger, waterfall }
+    if (command !== 'plan') {
+      const inspect = standard.cli(['continue', runDir, '--inspect-only', '--json'])
+      const continued = standard.cli(['continue', runDir, '--json'])
+      const resume = standard.cli(['resume', runDir, '--json'])
+      const human = standard.cli(['continue', runDir, '--inspect-only'])
+      assert.deepEqual([...inspect.requests, ...continued.requests, ...resume.requests, ...human.requests], [], 'Recovery dispatched')
+      fixture.capsule = artifact('ask_failure_capsule.json')
+      fixture.terminal = artifact('terminal_status_summary.json')
+      fixture.usage = artifact('ask_usage.json')
+      fixture.initial = JSON.parse(result.output)
+      fixture.inspect = JSON.parse(inspect.output).recovery
+      fixture.continued = JSON.parse(continued.output).recovery
+      fixture.resume = JSON.parse(resume.output)
+      fixture.human = human.output
+    }
+    failureEvidence.push(fixture)
+  }
+  for (const fixture of failureEvidence) {
+    const { command, status, mode, ledger, waterfall } = fixture
+    assert.ok(ledger && waterfall, command + ': expected durable provider attempts')
+    const outcomes = mode === 'discovery-auth' ? [false] : mode === 'retry-then-quota' ? [true, false, false] : [true, false]
+    assert.deepEqual(waterfall.flatMap(entry => entry.attempts_detail).map(attempt => attempt.succeeded), outcomes, command)
+    assert.equal(ledger.entries.length, outcomes.length, command)
+    assert.equal(new Set(ledger.entries.map(entry => entry.charge_id)).size, outcomes.length, command)
+    assert.ok(ledger.entries.every(entry => entry.charge_id && entry.provider === 'opencode-go' && entry.model_id === goModel), command)
+    assert.deepEqual(ledger.entries.map(entry => entry.charge_id), waterfall.flatMap(entry => entry.attempts_detail).map(attempt => attempt.charge_id), command)
+    if (mode !== 'discovery-auth') {
+      assert.equal(ledger.entries[0].prompt_tokens, 12, command)
+      assert.equal(ledger.entries[0].completion_tokens, 4, command)
+    }
+    const rejected = ledger.entries.at(-1)
+    assert.equal(rejected.prompt_tokens, null, command)
+    assert.equal(rejected.completion_tokens, null, command)
+    assert.equal(rejected.estimated_cost_usd, null, command)
+    assert.equal(rejected.cost_precision, 'unknown', command)
+    if (command === 'plan') continue
+    assert.match(fixture.initial.error, operatorActions[status], command)
+    assert.equal(fixture.initial.recovery.classification, 'requires_user_decision', command)
+    assert.equal(fixture.initial.recovery.retryable, false, command)
+    assert.match(fixture.initial.recovery.next_command, /--inspect-only$/, command)
+    assert.equal(fixture.capsule.retryable, false, command)
+    assert.match(fixture.capsule.next_recommended_operator_action, operatorActions[status], command)
+    assert.equal(fixture.terminal.next_recommended_operator_action, fixture.capsule.next_recommended_operator_action, command)
+    assert.equal(fixture.inspect.classification, 'requires_user_decision', command)
+    assert.equal(fixture.inspect.retryable, false, command)
+    assert.match(fixture.inspect.reason, operatorActions[status], command)
+    assert.match(fixture.inspect.next_command, /--inspect-only$/, command)
+    assert.equal(fixture.continued.classification, fixture.inspect.classification, command)
+    assert.equal(fixture.continued.retryable, false, command)
+    assert.match(fixture.human, operatorActions[status], command)
+    assert.equal(fixture.resume.status, 'RESUME_NOT_RESUMABLE', command)
+    assert.equal(fixture.resume.action, null, command)
+    assert.match(fixture.resume.reason, operatorActions[status], command)
+    assert.equal(fixture.usage.unknownChargeCount, 1, command)
+    assert.equal(fixture.usage.totalTokens, mode === 'discovery-auth' ? 0 : 16, command)
+    assert.equal(fixture.usage.actualCostUSD, null, command)
+  }
   const quota = standard.cli(['plan', '--json', readCommands[0][1]], 'quota')
   assert.notEqual(quota.status, 0, quota.output)
   assert.match(quota.output, /quota or rate limit exhausted/i)
   assert.deepEqual(quota.requests.map(request => request.stage), ['discovery'])
   assert.equal(standard.cap(), undefined)
   return { evidence, resolvedGoWithSavedLocalCap: ['plan', 'ask', 'run'], finiteChatRequests: 0,
-    localWithCapRequests: local.requests.length, quotaRequests: quota.requests.length }
+    localWithCapRequests: local.requests.length, quotaRequests: quota.requests.length,
+    terminalControls: failureEvidence.map(({ command, status, mode, ledger }) => ({ command, status, mode, charges: ledger.entries.length })) }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

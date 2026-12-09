@@ -7,7 +7,7 @@ import { basename, join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 import { BABEL_RUNS_DIR, BABEL_ROOT } from '../cli/constants.js';
-import type { EvidenceBundle } from '../evidence.js';
+import { EvidenceBundle } from '../evidence.js';
 import {
   beginLiteEvidenceSession,
   resolveLiteRepoRoot,
@@ -35,7 +35,7 @@ import {
   type AskAnswer,
 } from '../schemas/agentContracts.js';
 import { globalCostTracker, type SessionUsageSummary } from './costTracker.js';
-import { buildCostLedger, usageSummaryFromCostLedger } from './costLedger.js';
+import { buildCostLedger, COST_LEDGER_FILENAME, usageSummaryFromCostLedger } from './costLedger.js';
 import { logDetail, BabelEventBus } from '../pipeline/logging.js';
 import { readLiteProjectContext } from './liteProjectContext.js';
 import { targetBasename } from './targetResolver.js';
@@ -83,6 +83,21 @@ interface RecoverableRunError extends Error {
   runDir: string;
   supportPath: string;
   nextCommand: string;
+  recoverable?: false;
+}
+
+function goReadFailure(error: unknown): { code: string; action: string } {
+  const code = error instanceof OpenCodeGoError ? error.code : 'GO_READ_FAILED';
+  switch (code) {
+    case 'AUTH_FAILURE':
+      return { code, action: 'Check the OpenCode Go API key for the selected connection, then start a new request.' };
+    case 'MODEL_UNAVAILABLE':
+      return { code, action: 'Choose an available OpenCode Go model before starting a new request.' };
+    case 'GO_QUOTA_EXHAUSTED':
+      return { code, action: 'Check the OpenCode Go quota and rate limit before starting a new request.' };
+    default:
+      return { code, action: 'Inspect the retained run evidence before starting a new OpenCode Go request.' };
+  }
 }
 
 function askUsesLiveProvider(options: RunAskAnswerPathOptions): boolean {
@@ -452,11 +467,13 @@ function appendDirectRunnerTelemetry(
 function makeRecoverableRunError(
   message: string,
   runDir: string,
+  inspectOnly = false,
 ): RecoverableRunError {
   const error = new Error(message) as RecoverableRunError;
   error.runDir = runDir;
   error.supportPath = runDir;
-  error.nextCommand = 'babel continue latest';
+  error.nextCommand = inspectOnly ? `babel continue "${runDir}" --inspect-only` : 'babel continue latest';
+  if (inspectOnly) error.recoverable = false;
   return error;
 }
 
@@ -571,21 +588,21 @@ function createFastPathErrorDir(task: string): string {
   return runDir;
 }
 
-function writeFastPathErrorArtifacts(runDir: string, error: unknown): void {
+function writeFastPathErrorArtifacts(runDir: string, error: unknown, goFailure?: ReturnType<typeof goReadFailure>): void {
   try {
     const message = error instanceof Error ? error.message : String(error);
-    const failureCode = failureCodeForError(error);
+    const failureCode = goFailure?.code ?? failureCodeForError(error);
     writeFileSync(
       join(runDir, 'ask_failure_capsule.json'),
       JSON.stringify(
         {
           schema_version: 1,
           failure_capsule_id: `ask_fast_fail_${Date.now()}`,
-          category: failureCode,
+          category: goFailure ? 'opencode_go_read_terminal' : failureCode,
           failure_code: failureCode,
-          retryable: true,
+          retryable: !goFailure,
           condition: message,
-          next_recommended_operator_action:
+          next_recommended_operator_action: goFailure?.action ??
             'Retry with babel ask --deep <task> for the full discovery path.',
         },
         null,
@@ -631,6 +648,7 @@ async function runAdmittedFastAsk(
 
   let answer: AskAnswer;
   let errorRunDir: string | null = null;
+  const goEvidence = goTask ? EvidenceBundle.inMemory('AskAnswerSchema') : undefined;
 
   try {
     const isDirectApi =
@@ -638,11 +656,11 @@ Boolean(modelPolicy && isProviderId(modelPolicy.provider));
 
     if (goTask) {
       try {
-        answer = await runGoAsk(prompt, goTask, options, options.onChunk);
+        answer = await runGoAsk(prompt, goTask, options, options.onChunk, goEvidence);
       } catch (error: unknown) {
         if (!options.onChunk || failureCodeForError(error) !== 'provider_schema_invalid') throw error;
         options.onStreamReset?.();
-        answer = await runGoAsk(prompt, goTask, options);
+        answer = await runGoAsk(prompt, goTask, options, undefined, goEvidence);
       }
     } else if (isDirectApi) {
       // Direct API call — structured JSON with schema validation
@@ -698,7 +716,13 @@ Boolean(modelPolicy && isProviderId(modelPolicy.provider));
   } catch (error: unknown) {
     // Only create evidence artifacts on error — debugging support
     errorRunDir = createFastPathErrorDir(options.task);
-    writeFastPathErrorArtifacts(errorRunDir, error);
+    const goFailure = goTask ? goReadFailure(error) : undefined;
+    writeFastPathErrorArtifacts(errorRunDir, error, goFailure);
+    if (goEvidence) {
+      const retained = EvidenceBundle.fromExistingRun(errorRunDir);
+      for (const outcome of goEvidence.getWaterfallLogSnapshot()) retained.appendWaterfallLog(outcome);
+      writeAskUsageEvidence(retained, options.task, goTask);
+    }
 
     let message = error instanceof Error ? error.message : String(error);
     if (!goTask && (
@@ -713,7 +737,8 @@ Boolean(modelPolicy && isProviderId(modelPolicy.provider));
     } else if (!goTask) {
       message = `${message}\n\n[Recovery Hint] Fast ask path failed. Retry with babel ask --deep <task> for the full discovery path (includes automated backup routes).`;
     }
-    throw makeRecoverableRunError(message, errorRunDir);
+    if (goFailure) message += ` ${goFailure.action}`;
+    throw makeRecoverableRunError(message, errorRunDir, Boolean(goFailure));
   }
 
   // Apply grounding review for structured JSON answers
@@ -733,6 +758,18 @@ Boolean(modelPolicy && isProviderId(modelPolicy.provider));
     sessionLoopSteps: [], // No discovery loop — no steps to report
     ...(modelPolicy !== undefined ? { modelPolicy } : {}),
   };
+}
+
+
+function writeAskUsageEvidence(evidence: EvidenceBundle, task: string, goTask?: OpenCodeGoReadTask): void {
+  if (!goTask || !existsSync(join(evidence.runDir, COST_LEDGER_FILENAME))) {
+    evidence.writeWaterfallTelemetry();
+    evidence.writeCostLedger(buildCostLedger({
+      runId: evidence.runId, task, lane: 'ask', waterfallEntries: evidence.getWaterfallLogSnapshot(),
+    }));
+  }
+  const usage = goTask ? globalCostTracker.getTaskSummary(goTask.ownerId) : globalCostTracker.getSessionSummary();
+  evidence.writeDebugFile('ask_usage.json', `${JSON.stringify(usage, null, 2)}\n`);
 }
 
 export async function runAskAnswerPath(
@@ -762,39 +799,43 @@ async function runAdmittedAsk(
   const litePlan = runLitePlan({ repoPath, task: options.task });
   const useDeterministicDiscovery =
     options.provider === 'mock' || process.env['BABEL_LITE_OFFLINE'] === '1';
-  const discovery = await runReadOnlyAgentLoop({
-    verb: 'ask',
-    task: options.task,
-    projectRoot: repoPath,
-    seedPaths: litePlan.contract.required_reads,
-    toolContext: buildReadOnlyToolContext({
-      verb: 'ask',
-      runId: evidence.runId,
-      runDir: evidence.runDir,
-    }),
-    evidence,
-    ...(options.provider === 'mock' || options.provider === 'live'
-      ? { provider: options.provider }
-      : {}),
-    ...(options.model !== undefined ? { model: options.model } : {}),
-    useDeterministicMock: useDeterministicDiscovery,
-    ...(goTask ? { openCodeGoReadTask: goTask, model: goTask.model } : {}),
-    ...(options.signal ? { abortSignal: options.signal } : {}),
-    ...(options.toolStream !== undefined
-      ? { toolStream: options.toolStream }
-      : {}),
-  });
-  const prompt = await buildAskPrompt(options, discovery.observations);
-  if (!goTask) globalCostTracker.resetSession();
-  evidence.writeCompiledContext('ask', prompt);
-
-  const modelPolicy = resolveAskModelPolicyWithLiveGate(
-    options,
-    askUsesLiveProvider(options),
-  );
-
+  let discovery: Awaited<ReturnType<typeof runReadOnlyAgentLoop>>;
+  let modelPolicy: ResolvedModelPolicy | undefined;
   let answer: AskAnswer;
+  let synthesisStarted = false;
   try {
+    discovery = await runReadOnlyAgentLoop({
+      verb: 'ask',
+      task: options.task,
+      projectRoot: repoPath,
+      seedPaths: litePlan.contract.required_reads,
+      toolContext: buildReadOnlyToolContext({
+        verb: 'ask',
+        runId: evidence.runId,
+        runDir: evidence.runDir,
+      }),
+      evidence,
+      ...(options.provider === 'mock' || options.provider === 'live'
+        ? { provider: options.provider }
+        : {}),
+      ...(options.model !== undefined ? { model: options.model } : {}),
+      useDeterministicMock: useDeterministicDiscovery,
+      ...(goTask ? { openCodeGoReadTask: goTask, model: goTask.model } : {}),
+      ...(options.signal ? { abortSignal: options.signal } : {}),
+      ...(options.toolStream !== undefined
+        ? { toolStream: options.toolStream }
+        : {}),
+    });
+    const prompt = await buildAskPrompt(options, discovery.observations);
+    if (!goTask) globalCostTracker.resetSession();
+    evidence.writeCompiledContext('ask', prompt);
+
+    modelPolicy = resolveAskModelPolicyWithLiveGate(
+      options,
+      askUsesLiveProvider(options),
+    );
+
+    synthesisStarted = true;
     const runAsk = (onChunk?: (chunk: string) => void) => {
       if (goTask) return runGoAsk(prompt, goTask, options, onChunk, evidence);
       return modelPolicy && isProviderId(modelPolicy.provider)
@@ -840,6 +881,7 @@ async function runAdmittedAsk(
       }
     }
   } catch (error: unknown) {
+    if (!goTask && !synthesisStarted) throw error;
     let message = error instanceof Error ? error.message : String(error);
     if (!goTask && (
       message.includes('deepseek') ||
@@ -853,7 +895,10 @@ async function runAdmittedAsk(
     } else if (!goTask) {
       message = `${message}\n\n[Recovery Hint] Stage execution failed under 'primary_only' policy. Please ensure the primary provider API key is set, or run in Full Babel mode (governed mode) to allow backup cascades.`;
     }
-    const failureCode = failureCodeForError(error);
+    const goFailure = goTask ? goReadFailure(error) : undefined;
+    if (goFailure) message += ` ${goFailure.action}`;
+    const failureCode = goFailure?.code ?? failureCodeForError(error);
+    const nextAction = goFailure?.action ?? 'Retry the same ask or run babel continue latest to inspect recovery evidence.';
     const failureCapsulePath = join(
       evidence.runDir,
       'ask_failure_capsule.json',
@@ -864,12 +909,11 @@ async function runAdmittedAsk(
         {
           schema_version: 1,
           failure_capsule_id: `ask_${evidence.runId}`,
-          category: failureCode,
+          category: goFailure ? 'opencode_go_read_terminal' : failureCode,
           failure_code: failureCode,
-          retryable: true,
+          retryable: !goFailure,
           condition: message,
-          next_recommended_operator_action:
-            'Retry the same ask or run babel continue latest to inspect recovery evidence.',
+          next_recommended_operator_action: nextAction,
         },
         null,
         2,
@@ -899,8 +943,7 @@ async function runAdmittedAsk(
           change_disposition: 'none',
           rollback_mode: 'none',
           failure_capsule_path: failureCapsulePath,
-          next_recommended_operator_action:
-            'Retry the same ask or run babel continue latest to inspect recovery evidence.',
+          next_recommended_operator_action: nextAction,
           parseable_json_stdout_required: true,
           attempt_safety_summary_path: null,
           repair_attempt_timeline_path: null,
@@ -911,21 +954,9 @@ async function runAdmittedAsk(
         2,
       )}\n`,
     );
-    evidence.writeWaterfallTelemetry();
-    evidence.writeCostLedger(
-      buildCostLedger({
-        runId: evidence.runId,
-        task: options.task,
-        lane: 'ask',
-        waterfallEntries: evidence.getWaterfallLogSnapshot(),
-      }),
-    );
+    writeAskUsageEvidence(evidence, options.task, goTask);
     writeLatestRunPointer(evidence.runDir, options.project);
-    evidence.writeDebugFile(
-      'ask_usage.json',
-      `${JSON.stringify(goTask ? globalCostTracker.getTaskSummary(goTask.ownerId) : globalCostTracker.getSessionSummary(), null, 2)}\n`,
-    );
-    throw makeRecoverableRunError(message, evidence.runDir);
+    throw makeRecoverableRunError(message, evidence.runDir, Boolean(goFailure));
   }
   const actStatus: 'pass' | 'fail' | 'blocked' =
     answer.status === 'ANSWER_READY'

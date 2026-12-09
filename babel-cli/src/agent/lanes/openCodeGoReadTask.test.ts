@@ -31,7 +31,7 @@ test('a fresh Go read grant is route-bound and revoked at exit, cancellation or 
   const route = resolveModelByKey({ key: model })
   const other = resolveModelByKey({ key: `connection/b/${modelId}` })
   const controller = new AbortController()
-  const input = { model, projectRoot: root, signal: controller.signal, freshOpenCodeGoReadTask: true }
+  const input = { task: 'Inspect', model, projectRoot: root, signal: controller.signal, freshOpenCodeGoReadTask: true }
 
   await withOpenCodeGoReadTask('Plan', { ...input, freshOpenCodeGoReadTask: false }, async task => {
     assert.equal(task, undefined)

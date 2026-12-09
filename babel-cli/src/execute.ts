@@ -1,4 +1,5 @@
-import { createProviderRunner } from './runners/providerEngine.js'
+import { createProviderRunner, ProviderEngine } from './runners/providerEngine.js'
+import { buildCostLedger } from './services/costLedger.js'
 import { assertFiniteBudgetSupported } from './config/laneBudget.js'
 import { isProviderId, providerSupportsOperation } from './runners/providerRegistry.js'
 import { ProviderHttpError } from './runners/providerHttpError.js'
@@ -945,6 +946,7 @@ async function runWaterfall<T>(
   onUsageRecorded?: (metadata: RunnerInvocationMetadata) => void,
   usageAttribution?: Pick<UsageAttribution, 'taskOwnerId' | 'parentTaskOwnerId' | 'projectRoot' | 'projectRootVersion'>,
   goTask?: OpenCodeGoReadTask,
+  attemptsDetail: WaterfallAttemptOutcome[] = [],
 ): Promise<WaterfallRunResult<T>> {
   if (goTask) goTask.assertCurrent();
   else if (!budgetGuard || !usageAttribution?.taskOwnerId) assertFiniteBudgetSupported('This pipeline lane', usageAttribution?.projectRoot);
@@ -958,7 +960,6 @@ async function runWaterfall<T>(
   const startedAtMs = Date.now();
   let lastError: Error | null = null;
   const tiersSkipped: string[] = [];
-  const attemptsDetail: WaterfallAttemptOutcome[] = [];
   const schemaFailureEntryIds: string[] = [];
   const pendingSchemaFailureEntryIds: string[] = [];
   const pendingSchemaFailureEntries: SchemaFailureLedgerEntry[] = [];
@@ -1005,11 +1006,15 @@ async function runWaterfall<T>(
     if (limiter) throw new RunBudgetExceededError(limiter);
     if (signal?.aborted) throw new Error('Aborted by user or parent');
   };
-  const recordRunnerUsage = (runner: LlmRunner, dispatchedChargeId?: string | null): RunnerInvocationMetadata | null => {
-    const metadata = getRunnerInvocationMetadata(runner);
+  const recordRunnerUsage = (runner: LlmRunner, dispatchedChargeId?: string | null, goDispatchModel?: string): RunnerInvocationMetadata | null => {
+    if (goTask && !goDispatchModel) return null;
+    const metadata = getRunnerInvocationMetadata(runner) ?? (goDispatchModel ? {
+      provider: 'opencode-go', provider_model_id: goDispatchModel, latency_ms: null,
+      prompt_tokens: null, completion_tokens: null, total_tokens: null, estimated_cost_usd: null,
+    } : null);
     if (
       metadata?.provider_model_id &&
-      ((metadata.prompt_tokens !== null && metadata.completion_tokens !== null) ||
+      (goDispatchModel || (metadata.prompt_tokens !== null && metadata.completion_tokens !== null) ||
         metadata.provider_reported_total_charge_usd !== undefined)
     ) {
       const update = globalCostTracker.settleUsage(
@@ -1084,6 +1089,10 @@ async function runWaterfall<T>(
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       let dispatchedChargeId: string | null = `${settlementAttribution.taskOwnerId}:${label}:${++usageAttempt}:${randomUUID()}`;
       let chargePersistenceFailed = false;
+      const goRunner = goTask && runner instanceof ProviderEngine ? runner : undefined;
+      const previousGoDispatches = goRunner?.getOpenCodeGoDispatchCount() ?? 0;
+      const settleAttempt = () => recordRunnerUsage(runner, dispatchedChargeId,
+        goRunner && goRunner.getOpenCodeGoDispatchCount() > previousGoDispatches ? goRunner.getPinnedModelId() : undefined);
       try {
         ensureBudgetAvailable();
         const remainingMs = ensureTimeRemaining(
@@ -1094,7 +1103,9 @@ async function runWaterfall<T>(
           ...(campaignMeter ? { campaignMeter } : {}),
           ...(campaignMeter && campaignRunControl ? { runControl: campaignRunControl } : {}),
           onInvocationPhase: (event) => {
-            if (event.phase !== 'request_dispatched') return;
+            // Go emits this phase before its asynchronous reservation check.
+            // Scoped Go reads settle from the physical fetch count instead.
+            if (goTask || event.phase !== 'request_dispatched') return;
             dispatchedChargeId = `${settlementAttribution.taskOwnerId}:${label}:${++usageAttempt}:${randomUUID()}`;
             const update = globalCostTracker.settleUsage(event.model, 0, 0, null, null, {
               ...settlementAttribution, chargeId: dispatchedChargeId,
@@ -1156,7 +1167,7 @@ async function runWaterfall<T>(
           systemPrompt,
           signal,
         );
-        const invocationMetadata = recordRunnerUsage(runner, dispatchedChargeId);
+        const invocationMetadata = settleAttempt();
         ensureBudgetAvailable();
 
         const recoveryEntry = appendSchemaFailureRecoveryIfNeeded({
@@ -1177,7 +1188,7 @@ async function runWaterfall<T>(
           pendingSchemaFailureEntries.length = 0;
         }
 
-        attemptsDetail.push(
+        if (!goTask || invocationMetadata) attemptsDetail.push(
           buildAttemptOutcome(
             spec,
             tier,
@@ -1248,9 +1259,9 @@ async function runWaterfall<T>(
         if (isAggregateWaterfallTimeoutError(lastError)) {
           throw lastError;
         }
-        const invocationMetadata = recordRunnerUsage(runner, dispatchedChargeId);
+        const invocationMetadata = settleAttempt();
         lastFailureMetadata = invocationMetadata;
-        ensureBudgetAvailable();
+        if (!goTask) ensureBudgetAvailable();
         let schemaFailureEntryId: string | null = null;
         let schemaRetryPrompt: string | null = null;
         const schemaFailed = isStructuredOutputFailure(lastError) ||
@@ -1291,7 +1302,7 @@ async function runWaterfall<T>(
             pendingSchemaFailureEntries.push(entry);
           }
         }
-        attemptsDetail.push(
+        if (!goTask || invocationMetadata) attemptsDetail.push(
           buildAttemptOutcome(
             spec,
             tier,
@@ -1309,6 +1320,7 @@ async function runWaterfall<T>(
           throw lastError;
         }
 
+        if (goTask) ensureBudgetAvailable();
         if (lastError instanceof ProviderHttpError && (lastError.status === 401 || lastError.status === 403)) throw lastError;
 
         if (schemaFailed && attempt < maxAttempts) {
@@ -1650,27 +1662,48 @@ export async function runWithFallback<T>(
     orderedWaterfall = filtered;
   }
 
-  const waterfallResult = await runWaterfall(
-    label,
-    schemaName,
-    orderedWaterfall,
-    prompt,
-    schema,
-    maxAttempts,
-    aggregateTimeoutMs,
-    options.evidence,
-    options.onChunk,
-    options.eventBus,
-    options.systemPrompt,
-    options.signal,
-    options.budgetGuard,
-    options.onUsageRecorded,
-    goTask ? { taskOwnerId: goTask.ownerId, projectRoot: goTask.projectRoot } : options.usageAttribution,
-    goTask,
-  );
+  const goAttempts: WaterfallAttemptOutcome[] = [];
+  let waterfallResult: WaterfallRunResult<T>;
+  try {
+    waterfallResult = await runWaterfall(
+      label,
+      schemaName,
+      orderedWaterfall,
+      prompt,
+      schema,
+      maxAttempts,
+      aggregateTimeoutMs,
+      options.evidence,
+      options.onChunk,
+      options.eventBus,
+      options.systemPrompt,
+      options.signal,
+      options.budgetGuard,
+      options.onUsageRecorded,
+      goTask ? { taskOwnerId: goTask.ownerId, projectRoot: goTask.projectRoot } : options.usageAttribution,
+      goTask,
+      goAttempts,
+    );
+  } catch (error) {
+    if (goTask) {
+      if (goAttempts.length > 0) evidence.appendWaterfallLog({
+        stage: label, ts: new Date().toISOString(), tier_succeeded: '', tier_index: -1,
+        attempts: goAttempts.length, tiers_skipped: [], cascade_reason: 'Go waterfall ended without a validated result.',
+        attempts_detail: goAttempts,
+      } satisfies WaterfallOutcome);
+      const waterfallEntries = evidence.getWaterfallLogSnapshot();
+      if (waterfallEntries.length > 0) {
+        evidence.writeCostLedger(buildCostLedger({
+          runId: evidence.runId, task: goTask.task, lane: goTask.command, waterfallEntries,
+        }));
+        evidence.writeWaterfallTelemetry();
+      }
+    }
+    throw error;
+  }
 
   // Record to evidence bundle for 05_waterfall_telemetry.json.
-  if (evidence) {
+  if (evidence && (!goTask || waterfallResult.outcome.attempts_detail?.length)) {
     evidence.appendWaterfallLog({
       ...waterfallResult.outcome,
       stage: label,

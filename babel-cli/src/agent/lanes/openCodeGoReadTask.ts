@@ -12,6 +12,8 @@ export interface OpenCodeGoReadTask {
   model: string
   ownerId: string
   projectRoot: string
+  task: string
+  command: 'plan' | 'ask'
   assertCurrent(): void
   runnerOptions(route: ResolvedModelPolicy): { budget: OpenCodeGoBudget; sessionId: string }
 }
@@ -19,7 +21,7 @@ export interface OpenCodeGoReadTask {
 /** Bind a fresh read command's exact Go connection to one uncapped task grant. */
 export async function withOpenCodeGoReadTask<T>(
   lane: string,
-  input: { projectRoot?: string; model?: string; signal?: AbortSignal; freshOpenCodeGoReadTask?: boolean },
+  input: { task: string; projectRoot?: string; model?: string; signal?: AbortSignal; freshOpenCodeGoReadTask?: boolean },
   run: (task?: OpenCodeGoReadTask) => Promise<T>,
 ): Promise<T> {
   const { model } = input
@@ -59,6 +61,8 @@ export async function withOpenCodeGoReadTask<T>(
       model: route.resolvedBackendKey,
       ownerId,
       projectRoot,
+      task: input.task,
+      command: lane === 'Plan' ? 'plan' : 'ask',
       assertCurrent,
       runnerOptions(current) {
         assertCurrent()

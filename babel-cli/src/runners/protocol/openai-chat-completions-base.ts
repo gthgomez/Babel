@@ -286,9 +286,12 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
   }
 
   /** Dispatch unchanged by default; specialized transports may gate every request. */
-  protected dispatchFetch(url: string, init: RequestInit, control?: RunControl, operationId = 'provider_fetch'): Promise<Response> {
+  protected dispatchFetch(url: string, init: RequestInit, control?: RunControl, operationId = 'provider_fetch', onDispatch?: () => void): Promise<Response> {
     assertOfflineEndpointAllowed(url, this.transportEnvironment)
-    return dispatchRunOperation(control, 'model', operationId, () => fetch(url, init));
+    return dispatchRunOperation(control, 'model', operationId, () => {
+      onDispatch?.();
+      return fetch(url, init);
+    });
   }
 
   // ── Shared request/response logic ──────────────────────────────────────────

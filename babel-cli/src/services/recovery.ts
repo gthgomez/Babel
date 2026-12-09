@@ -287,6 +287,16 @@ function classifyRecovery(input: {
       nextCommand: 'babel run "<task>" --mode chat' };
   }
 
+  if (capsuleCategory === 'opencode_go_read_terminal' && capsuleRetryable === false) {
+    const action = input.capsule?.['next_recommended_operator_action'];
+    return {
+      classification: 'requires_user_decision',
+      retryable: false,
+      reason: typeof action === 'string' ? action : 'Inspect the retained OpenCode Go run before starting a new request.',
+      nextCommand: 'babel continue "<run_dir>" --inspect-only',
+    };
+  }
+
   // (1) User-decision checks — approval, permission, ambiguous contracts
   if (
     fieldHas(
@@ -680,16 +690,16 @@ function assessRecoveryRun(runDir: string | null, resolvedFrom: RecoveryAssessme
  * `exit_code`). Extracted so the over-budget run-command file does not grow.
  */
 export function buildRunFailureRecoveryPayload(
-  options: RecoveryRunReferenceOptions = {},
+  options: RecoveryRunReferenceOptions & { runDir?: string } = {},
 ): {
   assessment: RecoveryAssessment;
   block: Record<string, unknown>;
 } {
   // Pipeline failure cards report pipeline recovery even if a Chat journal
   // was updated while this command was running.
-  const pointer = readLatestPointerFromRunsDir(options.runsDir ?? BABEL_RUNS_DIR, options.project);
-  const runDir = pointer?.runDir ?? (!options.project && !options.runsDir ? resolveLatestByMtime(BABEL_RUNS_DIR) : null);
-  const assessment = assessRecoveryRun(runDir, runDir ? 'latest' : 'none');
+  const pointer = options.runDir ? null : readLatestPointerFromRunsDir(options.runsDir ?? BABEL_RUNS_DIR, options.project);
+  const runDir = options.runDir ?? pointer?.runDir ?? (!options.project && !options.runsDir ? resolveLatestByMtime(BABEL_RUNS_DIR) : null);
+  const assessment = assessRecoveryRun(runDir, options.runDir ? 'run_dir' : runDir ? 'latest' : 'none');
   const block: Record<string, unknown> = {
     status: assessment.status,
     classification: assessment.classification,
