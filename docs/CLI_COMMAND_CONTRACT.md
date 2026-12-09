@@ -34,6 +34,12 @@ OpenRouter. `provider list/connect/use/status`, `model list/use/show`, and
 `settings show/set` share application handlers with the TUI. See
 [package first-run and defaults](../babel-cli/README.md#first-run-connections-and-defaults).
 
+**Output migration.** The `provider`, `model`, and `settings` commands use readable
+text by default, including when stdout is piped or redirected. Scripts that parse
+their output must pass `--json`, for example `babel-harness provider status --json`.
+Use `babel-harness settings show --json` for detailed runtime limits, permissions,
+model identity, persistence, and instruction ownership.
+
 Public workflow vocabulary is Work, Plan, and Work with thorough review.
 `work` maps to internal Chat; `work --review thorough` maps to Deep. Internal mode
 IDs and advanced operator aliases remain for compatibility. Planning never grants
