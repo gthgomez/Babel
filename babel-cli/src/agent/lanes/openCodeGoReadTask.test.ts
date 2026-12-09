@@ -36,7 +36,7 @@ test('a fresh Go read grant is route-bound and revoked at exit, cancellation or 
   await withOpenCodeGoReadTask('Plan', { ...input, freshOpenCodeGoReadTask: false }, async task => {
     assert.equal(task, undefined)
   })
-  await runWithExecutionContext({ threadId: 'parent', turnId: null, root }, async () =>
+  await runWithExecutionContext({ threadId: 'parent', turnId: null, root, indexWritePolicy: 'deny' }, async () =>
     withOpenCodeGoReadTask('Plan', input, async task => { assert.equal(task, undefined) }))
   const budget = await withOpenCodeGoReadTask('Plan', input, async task => {
     assert.ok(task)
