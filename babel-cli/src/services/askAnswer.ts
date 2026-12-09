@@ -18,6 +18,7 @@ import { writeLiteTextArtifact } from '../lite/artifacts.js';
 import { runWithPrimaryOnlyFallback } from '../execute.js';
 import { withOpenCodeGoReadTask, type OpenCodeGoReadTask } from '../agent/lanes/openCodeGoReadTask.js';
 import { OpenCodeGoError } from '../runners/openCodeGoApi.js';
+import { goReadFailure, OPEN_CODE_GO_READ_TERMINAL_CATEGORY, retainOpenCodeGoReadFailure } from './openCodeGoReadRecovery.js';
 import {
   LIVE_OPENROUTER_DEEPSEEK_BACKEND_KEYS,
   resolveFamilyModelPolicy,
@@ -84,20 +85,6 @@ interface RecoverableRunError extends Error {
   supportPath: string;
   nextCommand: string;
   recoverable?: false;
-}
-
-function goReadFailure(error: unknown): { code: string; action: string } {
-  const code = error instanceof OpenCodeGoError ? error.code : 'GO_READ_FAILED';
-  switch (code) {
-    case 'AUTH_FAILURE':
-      return { code, action: 'Check the OpenCode Go API key for the selected connection, then start a new request.' };
-    case 'MODEL_UNAVAILABLE':
-      return { code, action: 'Choose an available OpenCode Go model before starting a new request.' };
-    case 'GO_QUOTA_EXHAUSTED':
-      return { code, action: 'Check the OpenCode Go quota and rate limit before starting a new request.' };
-    default:
-      return { code, action: 'Inspect the retained run evidence before starting a new OpenCode Go request.' };
-  }
 }
 
 function askUsesLiveProvider(options: RunAskAnswerPathOptions): boolean {
@@ -598,7 +585,7 @@ function writeFastPathErrorArtifacts(runDir: string, error: unknown, goFailure?:
         {
           schema_version: 1,
           failure_capsule_id: `ask_fast_fail_${Date.now()}`,
-          category: goFailure ? 'opencode_go_read_terminal' : failureCode,
+          category: goFailure ? OPEN_CODE_GO_READ_TERMINAL_CATEGORY : failureCode,
           failure_code: failureCode,
           retryable: !goFailure,
           condition: message,
@@ -881,24 +868,26 @@ async function runAdmittedAsk(
       }
     }
   } catch (error: unknown) {
-    if (!goTask && !synthesisStarted) throw error;
+    if (goTask) {
+      writeAskUsageEvidence(evidence, options.task, goTask);
+      throw retainOpenCodeGoReadFailure(evidence, 'ask', error, options.project);
+    }
+    if (!synthesisStarted) throw error;
     let message = error instanceof Error ? error.message : String(error);
-    if (!goTask && (
+    if (
       message.includes('deepseek') ||
       message.includes('DeepSeek') ||
       message.includes('DEEPSEEK_API_KEY')
-    )) {
+    ) {
       const routeHint = modelPolicy?.provider === 'openrouter'
         ? 'OpenRouter DeepSeek request failed. Please check your OPENROUTER_API_KEY.'
         : 'Direct DeepSeek request failed. Please check the configured direct-provider credential.';
       message = `${message}\n\n[Recovery Hint] ${routeHint} Choose another configured connection explicitly if needed.`;
-    } else if (!goTask) {
+    } else {
       message = `${message}\n\n[Recovery Hint] Stage execution failed under 'primary_only' policy. Please ensure the primary provider API key is set, or run in Full Babel mode (governed mode) to allow backup cascades.`;
     }
-    const goFailure = goTask ? goReadFailure(error) : undefined;
-    if (goFailure) message += ` ${goFailure.action}`;
-    const failureCode = goFailure?.code ?? failureCodeForError(error);
-    const nextAction = goFailure?.action ?? 'Retry the same ask or run babel continue latest to inspect recovery evidence.';
+    const failureCode = failureCodeForError(error);
+    const nextAction = 'Retry the same ask or run babel continue latest to inspect recovery evidence.';
     const failureCapsulePath = join(
       evidence.runDir,
       'ask_failure_capsule.json',
@@ -909,9 +898,9 @@ async function runAdmittedAsk(
         {
           schema_version: 1,
           failure_capsule_id: `ask_${evidence.runId}`,
-          category: goFailure ? 'opencode_go_read_terminal' : failureCode,
+          category: failureCode,
           failure_code: failureCode,
-          retryable: !goFailure,
+          retryable: true,
           condition: message,
           next_recommended_operator_action: nextAction,
         },
@@ -954,9 +943,9 @@ async function runAdmittedAsk(
         2,
       )}\n`,
     );
-    writeAskUsageEvidence(evidence, options.task, goTask);
+    writeAskUsageEvidence(evidence, options.task);
     writeLatestRunPointer(evidence.runDir, options.project);
-    throw makeRecoverableRunError(message, evidence.runDir, Boolean(goFailure));
+    throw makeRecoverableRunError(message, evidence.runDir);
   }
   const actStatus: 'pass' | 'fail' | 'blocked' =
     answer.status === 'ANSWER_READY'

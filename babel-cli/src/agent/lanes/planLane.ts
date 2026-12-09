@@ -1,5 +1,7 @@
 import { selectedConnectionModel } from '../../services/connectionSettings.js';
 import { assertFiniteBudgetSupported } from '../../config/laneBudget.js';
+import { OpenCodeGoError } from '../../runners/openCodeGoApi.js';
+import { retainOpenCodeGoReadFailure } from '../../services/openCodeGoReadRecovery.js';
 import { withOpenCodeGoReadTask, type OpenCodeGoReadTask } from './openCodeGoReadTask.js';
 import { join, resolve } from 'node:path';
 
@@ -18,6 +20,7 @@ import {
   resolveLiteRepoRoot,
   writeLiteManifest,
   writeLiteRequest,
+  type LiteEvidenceSession,
 } from '../liteArtifacts.js';
 import { writeLiteJsonArtifact, writeLiteTextArtifact } from '../../lite/artifacts.js';
 import { buildCostLedger, usageSummaryFromCostLedger } from '../../services/costLedger.js';
@@ -137,7 +140,24 @@ export async function runPlanLane(context: AgentLaneContext): Promise<PlanLaneRe
 async function runAdmittedPlan(context: AgentLaneContext, goTask?: OpenCodeGoReadTask): Promise<PlanLaneResult> {
   const repoPath = resolveLiteRepoRoot(context.projectRoot);
   const plan = runLitePlan({ repoPath, task: context.task });
-  const { run: artifacts, evidence } = beginLiteEvidenceSession({ command: 'plan', repoPath });
+  const session = beginLiteEvidenceSession({ command: 'plan', repoPath });
+  try {
+    return await buildAdmittedPlan(context, repoPath, plan, session, goTask);
+  } catch (error) {
+    if (goTask && error instanceof OpenCodeGoError) {
+      throw retainOpenCodeGoReadFailure(session.evidence, 'plan', error, context.project);
+    }
+    throw error;
+  }
+}
+
+async function buildAdmittedPlan(
+  context: AgentLaneContext,
+  repoPath: string,
+  plan: ReturnType<typeof runLitePlan>,
+  { run: artifacts, evidence }: LiteEvidenceSession,
+  goTask?: OpenCodeGoReadTask,
+): Promise<PlanLaneResult> {
   writeLiteJsonArtifact(artifacts, 'contract.json', plan.contract);
   const planText = formatLiteContractText(plan.contract);
   const projectContext = await readLiteProjectContext({

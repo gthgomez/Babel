@@ -174,7 +174,8 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
   const cases = [
     ...['ask', 'run'].flatMap(command => [401, 404, 429].map(status => [command, 'What is this project?', status])),
     ['run', 'What is this project?', 401, 'discovery-auth'],
-    ['plan', 'Plan a small change.', 429],
+    ...[401, 404, 429].map(status => ['plan', 'Plan a small change.', status]),
+    ['plan', 'Plan a small change.', 401, 'discovery-auth'],
     ['plan', 'Plan a small change.', 429, 'retry-then-quota'],
   ]
   for (const [command, task, status, mode] of cases) {
@@ -196,20 +197,26 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
     const ledger = artifact('cost_ledger.json')
     const waterfall = artifact('05_waterfall_telemetry.json')
     const fixture = { command, status, mode, ledger, waterfall }
-    if (command !== 'plan') {
-      const inspect = standard.cli(['continue', runDir, '--inspect-only', '--json'])
-      const continued = standard.cli(['continue', runDir, '--json'])
-      const resume = standard.cli(['resume', runDir, '--json'])
-      const human = standard.cli(['continue', runDir, '--inspect-only'])
-      assert.deepEqual([...inspect.requests, ...continued.requests, ...resume.requests, ...human.requests], [], 'Recovery dispatched')
-      fixture.capsule = artifact('ask_failure_capsule.json')
-      fixture.terminal = artifact('terminal_status_summary.json')
-      fixture.usage = artifact('ask_usage.json')
-      fixture.initial = JSON.parse(result.output)
-      fixture.inspect = JSON.parse(inspect.output).recovery
-      fixture.continued = JSON.parse(continued.output).recovery
-      fixture.resume = JSON.parse(resume.output)
-      fixture.human = human.output
+    const inspect = standard.cli(['continue', runDir, '--inspect-only', '--json'])
+    const continued = standard.cli(['continue', runDir, '--json'])
+    const resume = standard.cli(['resume', runDir, '--json'])
+    const human = standard.cli(['continue', runDir, '--inspect-only'])
+    assert.deepEqual([...inspect.requests, ...continued.requests, ...resume.requests, ...human.requests], [], 'Recovery dispatched')
+    fixture.runDir = runDir
+    fixture.capsule = artifact(`${command === 'plan' ? 'plan' : 'ask'}_failure_capsule.json`)
+    fixture.terminal = artifact('terminal_status_summary.json')
+    fixture.usage = artifact('ask_usage.json')
+    fixture.initial = JSON.parse(result.output)
+    fixture.inspect = JSON.parse(inspect.output).recovery
+    fixture.continued = JSON.parse(continued.output).recovery
+    fixture.resume = JSON.parse(resume.output)
+    fixture.human = human.output
+    if (command === 'plan') {
+      const latestContinue = standard.cli(['continue', 'latest', '--json'])
+      const latestResume = standard.cli(['resume', 'latest', '--json'])
+      assert.deepEqual([...latestContinue.requests, ...latestResume.requests], [], 'Latest recovery dispatched')
+      fixture.latestContinue = JSON.parse(latestContinue.output).recovery
+      fixture.latestResume = JSON.parse(latestResume.output)
     }
     failureEvidence.push(fixture)
   }
@@ -231,7 +238,6 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
     assert.equal(rejected.completion_tokens, null, command)
     assert.equal(rejected.estimated_cost_usd, null, command)
     assert.equal(rejected.cost_precision, 'unknown', command)
-    if (command === 'plan') continue
     assert.match(fixture.initial.error, operatorActions[status], command)
     assert.equal(fixture.initial.recovery.classification, 'requires_user_decision', command)
     assert.equal(fixture.initial.recovery.retryable, false, command)
@@ -249,6 +255,20 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
     assert.equal(fixture.resume.status, 'RESUME_NOT_RESUMABLE', command)
     assert.equal(fixture.resume.action, null, command)
     assert.match(fixture.resume.reason, operatorActions[status], command)
+    if (command === 'plan') {
+      assert.equal(fixture.initial.run_dir, fixture.runDir)
+      assert.equal(fixture.terminal.failed_command, 'plan')
+      assert.equal(fixture.terminal.status, 'PLAN_FAILED')
+      for (const latest of [fixture.latestContinue, fixture.latestResume]) {
+        assert.equal(latest.run_dir, fixture.runDir)
+        assert.equal(latest.classification, 'requires_user_decision')
+        assert.match(latest.reason, operatorActions[status])
+      }
+      assert.equal(fixture.latestContinue.retryable, false)
+      assert.equal(fixture.latestResume.status, 'RESUME_NOT_RESUMABLE')
+      assert.equal(fixture.latestResume.action, null)
+      continue
+    }
     assert.equal(fixture.usage.unknownChargeCount, 1, command)
     assert.equal(fixture.usage.totalTokens, mode === 'discovery-auth' ? 0 : 16, command)
     assert.equal(fixture.usage.actualCostUSD, null, command)
