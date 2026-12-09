@@ -4,6 +4,7 @@ import { verifyArchivePayload, verifyConsumerArchive, verifyConsumerContents, ve
 import { parseArgs } from 'node:util'
 import { consumerEnvironment } from './consumer_environment.mjs'
 import { verifyInstalledSetupPty } from './verify_consumer_setup_pty.mjs'
+import { verifyInstalledGuidedSetupPty } from './verify_consumer_guided_setup_pty.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -550,6 +551,8 @@ async function verifyConsumer() {
   if (process.platform === 'linux') {
     records.push({ check: setupPty, status: 'pass',
       evidence: verifyInstalledSetupPty(bin, join(output, 'setup-pty')) })
+    records.push({ check: 'installed guided setup from a clean profile', status: 'pass',
+      evidence: verifyInstalledGuidedSetupPty(bin, join(output, 'setup-pty', 'guided')) })
   } else {
     records.push({ check: setupPty, status: 'not qualified',
       reason: 'This runner has the Linux PTY driver only. Windows ConPTY requires a native driver and separate evidence.' })

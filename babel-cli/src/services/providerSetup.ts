@@ -9,7 +9,7 @@ import { connectionStatus, type SelectionSession } from './connectionSettings.js
 import { getProviderSpec, listProviderSpecs, resolveProviderSetupId, type ProviderId } from '../runners/providerRegistry.js'
 import { CLI_COMMAND } from '../cli/commandName.js'
 import { formatManualProviderEnvExample } from '../cli/firstRunText.js'
-import { getAvailableModels } from '../modelPolicy.js'
+import { getAvailableModels, type ModelPolicyModelEntry } from '../modelPolicy.js'
 import { validateProviderBaseUrl } from '../runners/providerEndpoint.js'
 import { sanitizeUntrustedTerminalField } from '../ui/sanitize.js'
 
@@ -36,9 +36,8 @@ const backChoice = '/back'
 const featured = new Map<ProviderId, string>([
   ['openrouter', 'OpenRouter'], ['command-code', 'Command Code'], ['opencode-go', 'OpenCode'],
 ])
-const setupDefaultModelKeys = new Map<ProviderId, string>([
-  ['openrouter', 'deepseek-v4.1-flash-openrouter'],
-  ['command-code', 'command-code/deepseek-v4.1-flash'],
+const setupRecommendations = new Map<ProviderId, { key: string; name: string }>([
+  ['openrouter', { key: 'deepseek-v4.1-flash-openrouter', name: 'DeepSeek Flash 4.1' }],
 ])
 
 type FieldResult<T> = { kind: 'value'; value: T } | { kind: 'invalid'; message: string }
@@ -72,11 +71,40 @@ type SetupSelection = {
   authentication?: Connection['authentication']
 }
 
+type SetupModels = ReturnType<typeof getAvailableModels>
+type SetupCredential = {
+  variable: string
+  present: boolean
+  source: string
+  file: string
+  editable: boolean
+  accounts: string[]
+}
+
+function isExactSetupModelId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0 && id.length <= 500 &&
+    !id.startsWith('/') && !/[\u0000-\u0020\u007f]/.test(id)
+}
+
+function isTokenLimit(value: number | undefined): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0
+}
+
+function recommendedSetupModel(provider: ProviderId, models: SetupModels): { entry: ModelPolicyModelEntry; name: string } | undefined {
+  const recommendation = setupRecommendations.get(provider)
+  const entry = models.find(({ key }) => key === recommendation?.key)?.entry
+  if (!recommendation || !entry || entry.experimental || entry.native_tool_use_unverified || !isTokenLimit(entry.context_window) ||
+    !entry.source_url?.startsWith('https://') || !entry.verified_at || !entry.expires_at) return undefined
+  const today = new Date().toISOString().slice(0, 10)
+  if (!Number.isFinite(Date.parse(entry.verified_at)) || entry.verified_at > today ||
+    !Number.isFinite(Date.parse(entry.expires_at)) || entry.expires_at < today) return undefined
+  return { entry, name: recommendation.name }
+}
+
 function chooseSetupModel(
-  provider: ProviderId, remembered: string | undefined, field: SetupField, write: (text: string) => void,
+  provider: ProviderId, models: SetupModels, remembered: string | undefined, field: SetupField, write: (text: string) => void,
 ): Promise<Answer<string>> {
-  const known = [...new Set(getAvailableModels().filter(({ entry }) => entry.provider === provider &&
-    entry.enabled !== false && (entry.native_tool_use !== false || provider === 'ollama')).map(({ entry }) => entry.model_id))]
+  const known = [...new Set(models.map(({ entry }) => entry.model_id))]
   let query = ''
   let shown: string[] = []
   return field(() => {
@@ -94,7 +122,7 @@ function chooseSetupModel(
       return model ? valid(model) : invalid('Choose a displayed model number.')
     }
     const id = answer || remembered
-    if (!id || id.startsWith('/') || id.length > 500 || /[\u0000-\u0020\u007f]/.test(id)) {
+    if (!isExactSetupModelId(id)) {
       return invalid('Enter an exact model ID, choose a displayed number, or use /search.')
     }
     if (!known.includes(id)) write('Using a custom exact model ID (unverified). Use /search to look for bundled models.\n')
@@ -104,8 +132,28 @@ function chooseSetupModel(
 
 async function reviewSetupSelection(
   connection: Connection, draft: SetupSelection, field: SetupField, write: (text: string) => void,
-  credential: { variable: string; present: boolean; source: string; file: string; editable: boolean; accounts: string[] } | undefined,
+  credential: SetupCredential | undefined, isNewAccount: boolean,
 ): Promise<Answer<boolean>> {
+  let models: SetupModels = []
+  try {
+    models = getAvailableModels().filter(({ entry }) => entry.provider === connection.provider &&
+      isExactSetupModelId(entry.model_id) && entry.enabled !== false &&
+      (entry.native_tool_use !== false || connection.provider === 'ollama'))
+  } catch {
+    write('The bundled model policy could not be read. Use provider status to check local prerequisites before sending a task.\n')
+  }
+  const recommendation = recommendedSetupModel(connection.provider, models)
+  const currentModel = () => isExactSetupModelId(draft.model) ? draft.model : undefined
+  const preferred = () => currentModel() ?? recommendation?.entry.model_id
+  const catalogLimits = (id: string) => {
+    const entry = models.find(({ entry }) => entry.model_id === id)?.entry
+    return {
+      context: isTokenLimit(entry?.context_window) ? entry.context_window : undefined,
+      output: isTokenLimit(entry?.max_output_tokens) ? entry.max_output_tokens : undefined,
+    }
+  }
+  const knownKey = isNewAccount && credential?.present ? credential : undefined
+  let advanced = false
   const readTokens = (raw: string, previous: number | undefined): FieldResult<number | undefined> => {
     if (!raw) return valid(previous)
     const count = parseTokenCount(raw)
@@ -141,7 +189,39 @@ async function reviewSetupSelection(
   const steps = [
     ...endpointSteps,
     async () => {
-      const result = await chooseSetupModel(connection.provider, draft.model || undefined, field, write)
+      if (!knownKey) return valid(true)
+      const result = await field(`Use the API key from ${knownKey.source} (${knownKey.variable}) for this connection? [y/N]: `, raw => {
+        if (/^(?:y|yes)$/i.test(raw)) return valid(true)
+        if (/^(?:n|no)?$/i.test(raw)) return valid(false)
+        return invalid('Enter yes to use this source or no to cancel.')
+      })
+      return result.kind === 'value' && !result.value ? { kind: 'cancel' as const } : result
+    },
+    async () => {
+      const model = preferred()
+      if (!model) {
+        write('No bundled model is recommended for this connection.\n')
+      } else {
+        const limits = catalogLimits(model)
+        const name = model === recommendation?.entry.model_id ? recommendation.name : sanitizeUntrustedTerminalField(model)
+        const label = currentModel() ? 'current selection' : 'recommended by Babel'
+        const context = draft.contextWindow ?? limits.context ?? 'unknown'
+        const output = draft.maxOutputTokens ?? limits.output ?? 'Babel runtime default'
+        write(`${name} (${label}). Context tokens: ${context}. Output tokens: ${output}. Account access is unverified.\n`)
+      }
+      const result = await field(model ? 'Model setup [Enter to use this model, a for Advanced]: '
+        : 'Model setup [Enter for the model picker and manual settings]: ', raw => {
+        if (!raw) return valid(!model)
+        if (/^(?:a|advanced)$/i.test(raw)) return valid(true)
+        return invalid(model ? 'Press Enter to use this model or enter a for Advanced.' : 'Press Enter to browse bundled models or enter an exact model ID.')
+      })
+      if (result.kind !== 'value') return result
+      advanced = result.value
+      if (!advanced && model) draft.model = model
+      return valid(true)
+    },
+    async () => {
+      const result = await chooseSetupModel(connection.provider, models, preferred(), field, write)
       if (result.kind !== 'value') return result
       if (result.value !== draft.model) {
         draft.contextWindow = connection.contextWindow
@@ -151,16 +231,21 @@ async function reviewSetupSelection(
       return valid(true)
     },
     async () => {
-      const result = await field(`Context capacity in tokens${draft.contextWindow ? ` [${draft.contextWindow}]` : ' (blank if unknown)'}: `,
+      const context = catalogLimits(draft.model).context
+      const fallback = context ? ` (blank for catalog default of ${context})` : ' (blank if unknown)'
+      const result = await field(`Context capacity in tokens${draft.contextWindow ? ` [${draft.contextWindow}]` : fallback}: `,
         raw => readTokens(raw, draft.contextWindow))
       if (result.kind !== 'value') return result
       draft.contextWindow = result.value
       return valid(true)
     },
     async () => {
-      const result = await field(`Output budget in tokens${draft.maxOutputTokens ? ` [${draft.maxOutputTokens}]` : ' (blank for transport default)'}: `, raw => {
+      const limits = catalogLimits(draft.model)
+      const fallback = limits.output ? ` (blank for catalog default of ${limits.output})` : ' (blank for transport default)'
+      const result = await field(`Output budget in tokens${draft.maxOutputTokens ? ` [${draft.maxOutputTokens}]` : fallback}: `, raw => {
         const parsed = readTokens(raw, draft.maxOutputTokens)
-        if (parsed.kind === 'value' && parsed.value !== undefined && draft.contextWindow !== undefined && parsed.value >= draft.contextWindow) {
+        const context = draft.contextWindow ?? limits.context
+        if (parsed.kind === 'value' && parsed.value !== undefined && context !== undefined && parsed.value >= context) {
           return invalid('Output budget must be smaller than context capacity.')
         }
         return parsed
@@ -180,7 +265,16 @@ async function reviewSetupSelection(
       return valid(true)
     },
   ]
-  let index = 0
+  const credentialStep = endpointSteps.length
+  const modelStep = credentialStep + 1
+  const budgetStep = steps.length - 1
+  const move = (index: number, direction: -1 | 1): number => {
+    let next = index + direction
+    if (!advanced && next > modelStep && next < budgetStep) next = direction === 1 ? budgetStep : modelStep
+    if (next === credentialStep && (!knownKey || draft.authentication === 'none')) next += direction
+    return next
+  }
+  let index = move(-1, 1)
   for (;;) {
     if (index === steps.length) {
       write(`Connection: ${sanitizeUntrustedTerminalField(connection.id)} (${featured.get(connection.provider) ?? connection.provider}); model: ${sanitizeUntrustedTerminalField(draft.model)}; budget: ${draft.budget === 'unlimited' ? 'unlimited' : `$${draft.budget} per task`}.\n`)
@@ -214,12 +308,13 @@ async function reviewSetupSelection(
         return confirmation
       }
       draft.replaceKey = false
-      index = endpointSteps.length
+      index = advanced ? modelStep + 1 : modelStep
       continue
     }
     const result = await steps[index]!()
-    if (result.kind === 'cancel' || (result.kind === 'back' && index === 0)) return result
-    index += result.kind === 'back' ? -1 : 1
+    if (result.kind === 'cancel') return result
+    index = move(index, result.kind === 'back' ? -1 : 1)
+    if (index < 0) return { kind: 'back' }
   }
 }
 
@@ -239,7 +334,7 @@ export async function runProviderSetup(options: {
   const current = () => getSetupStatus(env, {}, projectRoot)
   const cancelled = () => ({ ...current(), cancelled: true as const })
   write('\nBabel is a coding agent that can inspect your project, make requested changes, and verify the result using the model provider you choose.\n')
-  write('Setup sends no model requests. Credentials stay in your private profile; preferences never contain API keys.\n')
+  write('Setup sends no model requests. Preferences never contain API keys.\n')
   write(`Private provider file: ${envFile}\n`)
   if (!(options.interactive ?? (process.stdin.isTTY && process.stderr.isTTY && !env['CI']))) {
     write(`${formatManualProviderEnvExample(envFile)}\n`)
@@ -338,17 +433,14 @@ export async function runProviderSetup(options: {
       if (!sameAccount || !draft) {
         const remembered = (previous.defaults?.connection === id ? previous.defaults.model : undefined)
           ?? previous.defaults?.modelsByConnection?.[id] ?? saved?.model
-        const defaultKey = setupDefaultModelKeys.get(connection.provider)
-        const suggestedModel = remembered ?? (defaultKey && getAvailableModels().find(({ key, entry }) =>
-          key === defaultKey && entry.provider === connection.provider && entry.enabled !== false && entry.native_tool_use !== false)?.entry.model_id)
-        draft = { model: suggestedModel ?? '', contextWindow: connection.contextWindow, maxOutputTokens: connection.maxOutputTokens, budget: previous.defaults?.budgetUsd,
+        draft = { model: remembered ?? '', contextWindow: connection.contextWindow, maxOutputTokens: connection.maxOutputTokens, budget: previous.defaults?.budgetUsd,
           baseUrl: connection.baseUrl, authentication: connection.authentication }
       }
       const variable = connection.apiKeyEnvVar ?? spec.credentialEnvVar
       const reviewed = await reviewSetupSelection(connection, draft, field, write, spec.requiresCredential && variable ? {
         variable, present: Boolean(env[variable]?.trim()), source: getCredentialSource(env, variable), file: envFile, editable: isEditableCredentialName(variable),
         accounts: credentialAccountIds(previous, variable),
-      } : undefined)
+      } : undefined, !saved)
       if (reviewed.kind === 'back') continue
       if (reviewed.kind === 'cancel' || (reviewed.kind === 'value' && !reviewed.value)) {
         write(`Setup left your active connection unchanged. Run ${CLI_COMMAND} setup to try again.\n`)

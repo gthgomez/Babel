@@ -20,7 +20,7 @@ const setup = [
   ...go('/setup'), wait(`${intro} that can inspect`), wait('(number or name):'),
 ]
 const fields = [
-  ...go(''), wait('Connection name'), ...go(''), wait('Exact model ID'),
+  ...go(''), wait('Connection name'), ...go(''), wait('Model setup'), ...go('a'), wait('Exact model ID'),
   ...go(''), wait('Context capacity in tokens'), ...go(''), wait('Output budget in tokens'),
   ...go(''), wait(budgetPrompt),
 ]
@@ -54,7 +54,7 @@ const fixtures = [
     name: 'rejected-credential-then-new-account',
     steps: [
       ...startup, ...go('/provider check'), wait('provider rejected the credential'),
-      ...setup, ...go(''), wait('Connection name'), ...go('pty-recovery'), wait('Exact model ID'),
+      ...setup, ...go(''), wait('Connection name'), ...go('pty-recovery'), wait('Model setup'), ...go('a'), wait('Exact model ID'),
       ...go(model), wait('Context capacity in tokens'), ...go(''), wait('Output budget in tokens'),
       ...go(''), wait(budgetPrompt), ...go('unlimited'), wait('Save this connection and budget'),
       ...go('y'), wait('Save a key to your private profile'), ...go('y'), wait('Paste API key (masked)'),
