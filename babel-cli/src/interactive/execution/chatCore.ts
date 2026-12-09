@@ -722,12 +722,17 @@ export interface RunChatEngineOnceInput {
   externalProtocolTurn?: { threadId: string; turnId: number; isCancelled: () => boolean };
 }
 
-export function runChatEngineOnce(input: RunChatEngineOnceInput): Promise<ChatResult> {
+type ChatRunResult = ChatResult & {
+  /** Headless presentation evidence when a length stop bypasses the completion gate. */
+  requiredVerifierAtLengthStop?: true;
+};
+
+export function runChatEngineOnce(input: RunChatEngineOnceInput): Promise<ChatRunResult> {
   const policy=(input.engine && typeof input.engine.getExecutionPolicy==='function' ? input.engine.getExecutionPolicy() : undefined) ?? input.executionPolicy;
   return policy ? withExecutionPolicyChoice(policy,()=>runChatEngineOnceScoped(input)) : runChatEngineOnceScoped(input);
 }
 
-async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<ChatResult> {
+async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<ChatRunResult> {
   const assertExternalTurnActive = () => {
     if (input.externalProtocolTurn?.isCancelled()) throw new Error('PROTOCOL_TURN_CANCELLED_BEFORE_DISPATCH');
   };
@@ -1143,6 +1148,10 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
     recordAcceptanceArtifacts(result.runDir, acceptanceBundle);
   }
 
+  if (input.runtimeMode === 'headless' && result.reason_detail === 'output_truncated' &&
+      result.gatePolicy === undefined && engine.getResolvedRequiredVerifiers().length > 0) {
+    return { ...result, requiredVerifierAtLengthStop: true };
+  }
   return result;
   } finally {
     if (!input.engine && typeof engine.closeAdmissionStore === 'function') engine.closeAdmissionStore();
@@ -1153,7 +1162,7 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
  * Map ChatResult to a `run --mode chat` payload (chat_engine orchestrator).
  */
 export function buildChatRunPayload(
-  result: ChatResult,
+  result: ChatRunResult,
   context: {
     task: string;
     project?: string;
@@ -1166,7 +1175,7 @@ export function buildChatRunPayload(
   opts?: { taskIntent?: TaskIntent },
 ): Record<string, unknown> {
   const verifier = result.verifierReceipt;
-  const gatePolicy = result.gatePolicy;
+  const gatePolicy = result.gatePolicy ?? (result.requiredVerifierAtLengthStop ? 'required' : undefined);
   const turnId = result.turnTelemetry?.turnId;
   const journal = result.runDir && turnId
     ? inspectSessionEventLogFromDir(result.runDir, path.basename(result.runDir))
@@ -1348,7 +1357,9 @@ export function buildChatRunPayload(
   } else if (gatePolicy === 'required' || gatePolicy === 'strict') {
     status = 'not_run';
     required = true;
-    reason = `Verification policy is "${gatePolicy}" but no verifier was executed.`;
+    reason = result.requiredVerifierAtLengthStop
+      ? 'Required verification was left incomplete by the provider length stop.'
+      : `Verification policy is "${gatePolicy}" but no verifier was executed.`;
     verification = null;
   } else {
     status = 'not_required';

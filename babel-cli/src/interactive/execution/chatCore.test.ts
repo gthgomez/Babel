@@ -327,6 +327,41 @@ test('runChatEngineOnce streaming path uses submitMessageStream via engineFactor
   assert.deepEqual(chatEvents.map((event) => event.type), ['answer_chunk', 'done']);
 });
 
+test('headless length stop reports existing verifier obligations without inventing a receipt', async () => {
+  for (const required of [true, false]) {
+    const task = required ? 'Fix the calculation and run npm test.' : 'Fix the calculation. Do not run tests.';
+    const target = makeTarget('/tmp/project');
+    const engine = {
+      getResolvedRequiredVerifiers: () => required ? ['npm test'] : [],
+      submitMessageStream: async function* () {
+        yield {
+          type: 'failed', error: 'Incomplete tool call: finish_reason: length',
+          outcome: 'INFRA_FAILURE', reason_code: 'provider_failure', reason_detail: 'output_truncated',
+        } as ChatEvent;
+      },
+      cancel: () => undefined,
+    } as unknown as ChatEngine;
+
+    const result = await runChatEngineOnce({
+      task, target, engineFactory: () => engine, runtimeMode: 'headless',
+      useStreaming: true, preflightContext: '',
+    });
+    const payload = buildChatRunPayload(result, { task, projectRoot: target.targetRoot }, { taskIntent: 'execute' });
+    assert.equal(result.gatePolicy, undefined);
+    assert.equal(payload['terminal_outcome'], 'INFRA_FAILURE');
+    assert.equal(payload['verifier_receipt'], undefined);
+    assert.deepEqual(payload['completion_verification'], {
+      schema_version: 1,
+      status: required ? 'not_run' : 'not_required',
+      reason: required ? 'Required verification was left incomplete by the provider length stop.'
+        : 'Completion verification is not required for chat engine runs.',
+      required,
+      verification: null,
+      authority: null,
+    });
+  }
+});
+
 test('runChatEngineOnce headless defaults to streaming when BABEL_STREAM_TOOLS=0', async () => {
   const target = makeTarget('/tmp/project');
   const prev = process.env['BABEL_STREAM_TOOLS'];
