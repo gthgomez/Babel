@@ -217,6 +217,7 @@ test('UX-09: project-scoped recovery never falls back to another project run', (
     assert.equal(scoped.run_dir, null);
 
     const mine = terminalRun(root, 'my-project-run', 'VERIFIED_COMPLETE', 'completed');
+    writeFileSync(join(mine, '01_manifest.json'), JSON.stringify({ target_project: 'my-project' }));
     writeFileSync(
       join(root, '.latest.my-project.json'),
       `${JSON.stringify({ run_dir: mine, project: 'my-project' })}\n`,

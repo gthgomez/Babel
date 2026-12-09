@@ -81,6 +81,7 @@ export interface AgentSessionOptions {
   showModelPolicy?: boolean;
   /** `mock` enables offline demo fix (lite-trust-demo fixture scope only). */
   provider?: SmallFixProvider;
+  freshOpenCodeGoReadTask?: boolean;
   executionProfile?: ExecutionProfileName;
   liteOnly?: boolean;
   agentsMode?: 'off' | 'read-only' | 'live';
@@ -167,6 +168,7 @@ export interface AgentLaneContext {
   showModelPolicy?: boolean;
   /** Workflow provider: live | mock (mock = offline demo). */
   provider?: string;
+  freshOpenCodeGoReadTask?: boolean;
   routeDecision?: LiteRouteMetadata;
   sparkSynthesis?: SparkSynthesis;
   sparkReview?: SparkParallelReviewResult;

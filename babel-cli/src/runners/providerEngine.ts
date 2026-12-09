@@ -184,6 +184,11 @@ export class ProviderEngine implements LlmRunner {
     return adapter.getLastOpenCodeSessionId?.() ?? null
   }
 
+  /** Return physical dispatch evidence for Go's structured read lanes. */
+  getOpenCodeGoDispatchCount(): number {
+    return this.adapter instanceof OpenCodeGoApiRunner ? this.adapter.getPhysicalDispatchCount() : 0
+  }
+
   /** Preserve the explicit task-owned Go allowance across cached construction. */
   usesBudget(budget: OpenCodeGoBudget): boolean {
     return this.adapter instanceof OpenCodeGoApiRunner && this.adapter.usesBudget(budget)

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { executeTool } from '../localTools.js';
 import { runAskAnswerPath } from './askAnswer.js';
 import { buildRecoveryAssessment, type RecoveryAssessment } from './recovery.js';
+import { buildLiteContinueAssessment } from './liteRecovery.js';
 import {
   findRuntimeEventLogInRunDir,
   RESUME_HEURISTIC_FALLBACK_FLAG,
@@ -294,10 +295,23 @@ async function retrySavedDirectPath(
 export async function resumeExecution(
   options: ResumeExecutionOptions = {},
 ): Promise<ResumeExecutionResult> {
-  const assessment = buildRecoveryAssessment({
-    run: options.run ?? 'latest',
-    ...(options.project ? { project: options.project } : {}),
-  });
+  const run = options.run ?? 'latest';
+  const latest = run === 'latest'
+    ? buildLiteContinueAssessment(options.project ? { project: options.project } : {})
+    : null;
+  if (latest?.source === 'worker_chain') {
+    return {
+      status: 'RESUME_NOT_RESUMABLE',
+      run_dir: latest.run_dir,
+      classification: latest.status === 'CHAIN_COMPLETE' ? null : 'requires_user_decision',
+      reason: `${latest.reason} Use Continue to inspect the worker chain.`,
+      action: null,
+      changed_files: [],
+      checks: [],
+      recovery: { available_artifacts: [], missing_artifacts: [], failure_code: null, failed_command: null },
+    };
+  }
+  const assessment = latest?.recovery ?? buildRecoveryAssessment({ run });
 
   // Packet A4: replay-first. Hydrate from the conversation's runtime EventLog
   // when one exists; the pre-A4 artifact-availability heuristic remains only

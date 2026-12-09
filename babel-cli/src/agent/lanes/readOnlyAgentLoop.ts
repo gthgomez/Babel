@@ -19,6 +19,7 @@ import {
 } from '../../services/discoveryAnchors.js';
 import type { EvidenceBundle } from '../../evidence.js';
 import { runWithPrimaryOnlyFallback } from '../../execute.js';
+import type { OpenCodeGoReadTask } from './openCodeGoReadTask.js';
 import type { ToolCallLog } from '../../schemas/agentContracts.js';
 import type { ToolContext, ToolResult } from '../../localTools.js';
 import { runWithProjectRoot } from '../../localTools.js';
@@ -83,6 +84,7 @@ export interface ReadOnlyAgentLoopInput {
   toolStream?: LiteToolStreamSink;
   /** P-5: Model override for sub-agent LLM calls (e.g. 'deepseek-v4-flash'). */
   model?: string;
+  openCodeGoReadTask?: OpenCodeGoReadTask;
   /** Optional abort signal from the parent ChatEngine. */
   abortSignal?: AbortSignal;
   /** Optional deterministic action resolver for tests / scripted turns. */
@@ -431,6 +433,7 @@ async function resolveLiveActionTurn(
   onUsageRecorded?: () => void,
   inheritedAllowance?: InheritedChildAllowance,
   projectRoot?: string,
+  openCodeGoReadTask?: OpenCodeGoReadTask,
 ): Promise<AgentAction[]> {
   const envelope = await runWithPrimaryOnlyFallback(prompt, AgentActionsEnvelopeSchema, {
     ...(evidence !== undefined ? { evidence } : {}),
@@ -438,6 +441,7 @@ async function resolveLiveActionTurn(
     schemaName: 'AgentActionsEnvelopeSchema',
     maxCliAttempts: 2,
     ...(model ? { model } : {}),
+    ...(openCodeGoReadTask ? { openCodeGoReadTask } : {}),
     ...(abortSignal ? { signal: abortSignal } : {}),
     ...(budgetGuard ? { budgetGuard } : {}),
     ...(onUsageRecorded ? { onUsageRecorded } : {}),
@@ -660,9 +664,11 @@ export async function runReadOnlyAgentLoop(
           input.onUsageRecorded,
           input.inheritedAllowance,
           input.projectRoot,
+          input.openCodeGoReadTask,
         );
       }
     } catch (err) {
+      if (input.openCodeGoReadTask) throw err;
       degraded = true;
       const message = err instanceof Error ? err.message : String(err);
       inheritedBudgetLimiter = budgetController.limiter() ?? undefined;

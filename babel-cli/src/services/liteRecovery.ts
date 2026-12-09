@@ -8,7 +8,7 @@ import type {
   LiteSessionVerb,
 } from '../agent/contracts.js';
 import { defaultArtifactRoot } from '../agent/liteArtifacts.js';
-import { buildRecoveryAssessment, type RecoveryAssessment } from './recovery.js';
+import { assessRecoveryRun, buildRecoveryAssessment, latestEvidenceRun, resolveRecoveryProjectRoot, type RecoveryAssessment } from './recovery.js';
 
 export const WORKER_CHAIN_VERBS: readonly LiteSessionVerb[] = ['plan', 'propose', 'fix'];
 
@@ -25,7 +25,7 @@ export interface WorkerChainManifest {
   steps: AgentWorkerLoopStep[];
   next_verb: LiteSessionVerb | null;
   failed_step?: LiteSessionVerb;
-  updated_at: string;
+  updated_at?: string;
 }
 
 export interface LiteContinueAssessment {
@@ -119,8 +119,7 @@ export function parseWorkerChainManifest(raw: Record<string, unknown>): WorkerCh
     steps,
     next_verb: nextVerb,
     ...(failedStep !== undefined ? { failed_step: failedStep } : {}),
-    updated_at:
-      typeof raw['updated_at'] === 'string' ? raw['updated_at'] : new Date().toISOString(),
+    ...(typeof raw['updated_at'] === 'string' ? { updated_at: raw['updated_at'] } : {}),
   };
 }
 
@@ -153,31 +152,40 @@ export function readWorkerChainManifest(sessionRunDir: string): WorkerChainManif
   } catch { return null; }
 }
 
-function latestWorkerChainSource(projectRoot: string): string | null {
+function latestWorkerChainSource(projectRoot: string, project?: string): { path: string; activityMs: number } | null {
   const liteRoot = defaultArtifactRoot(projectRoot);
   if (!existsSync(liteRoot)) return null;
-  const sources: Array<{ path: string; mtime: number }> = [];
+  const sources: Array<{ path: string; dirMtime: number; activityMs: number }> = [];
   for (const entry of readdirSync(liteRoot, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) {
       const path = join(liteRoot, entry.name);
       let mtime = Number.POSITIVE_INFINITY;
       try { mtime = lstatSync(path).mtimeMs; } catch { /* Treat uninspectable entries as unsafe. */ }
-      sources.push({ path, mtime });
+      sources.push({ path, dirMtime: mtime, activityMs: mtime });
       continue;
     }
     if (!entry.isDirectory()) continue;
     const path = join(liteRoot, entry.name);
+    let manifestMtime = Number.POSITIVE_INFINITY;
     try {
-      lstatSync(workerChainManifestPath(path));
+      manifestMtime = lstatSync(workerChainManifestPath(path)).mtimeMs;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' || code === 'ENOTDIR') continue;
     }
     let mtime = Number.POSITIVE_INFINITY;
     try { mtime = statSync(path).mtimeMs; } catch { /* Uninspectable candidates fail closed. */ }
-    sources.push({ path, mtime });
+    const manifest = readWorkerChainManifest(path);
+    if (project && manifest && manifest.project !== project) continue;
+    const updatedAt = Date.parse(manifest?.updated_at ?? '');
+    // Moving or restoring a valid manifest does not advance the worker chain.
+    // Legacy manifests and uninspectable sources still use filesystem evidence.
+    sources.push(Number.isFinite(updatedAt)
+      ? { path, dirMtime: 0, activityMs: updatedAt }
+      : { path, dirMtime: mtime, activityMs: manifestMtime });
   }
-  return sources.sort((left, right) => right.mtime - left.mtime || left.path.localeCompare(right.path))[0]?.path ?? null;
+  return sources.sort((left, right) => right.activityMs - left.activityMs ||
+    right.dirMtime - left.dirMtime || left.path.localeCompare(right.path))[0] ?? null;
 }
 
 function hasManifestOrUninspectable(source: string): boolean {
@@ -204,7 +212,7 @@ export function findLatestWorkerChainManifest(
     return readWorkerChainManifest(source);
   }
   const source = latestWorkerChainSource(projectRoot);
-  return source ? readWorkerChainManifest(source) : null;
+  return source ? readWorkerChainManifest(source.path) : null;
 }
 
 export function nextWorkerChainVerb(manifest: WorkerChainManifest): LiteSessionVerb | null {
@@ -220,11 +228,13 @@ export function nextWorkerChainVerb(manifest: WorkerChainManifest): LiteSessionV
 export function buildLiteContinueAssessment(
   options: LiteContinueOptions = {},
 ): LiteContinueAssessment {
-  const projectRoot = resolve(
-    options.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? process.cwd(),
-  );
+  const rootOverride = options.projectRoot ?? process.env['BABEL_PROJECT_ROOT'];
+  const projectRoot = resolve(rootOverride ?? process.cwd());
+  const evidenceRoot = resolveRecoveryProjectRoot(options.project, rootOverride);
   const reference = options.run ?? 'latest';
-  const latestSource = reference === 'latest' ? latestWorkerChainSource(projectRoot) : null;
+  const evidence = reference === 'latest' ? latestEvidenceRun(undefined, options.project, evidenceRoot) : null;
+  const worker = reference === 'latest' ? latestWorkerChainSource(projectRoot, options.project) : null;
+  const latestSource = worker && (!evidence || worker.activityMs > evidence.activityMs) ? worker.path : null;
   const manifest = reference === 'latest'
     ? (latestSource ? readWorkerChainManifest(latestSource) : null)
     : findLatestWorkerChainManifest(projectRoot, reference);
@@ -303,10 +313,9 @@ export function buildLiteContinueAssessment(
     }
   }
 
-  const recovery = buildRecoveryAssessment({
-    run: options.run ?? 'latest',
-    ...(options.project !== undefined ? { project: options.project } : {}),
-  });
+  const recovery = reference === 'latest'
+    ? assessRecoveryRun(evidence?.runDir ?? null, evidence ? 'latest' : 'none')
+    : buildRecoveryAssessment({ run: reference });
   return {
     status:
       recovery.status === 'CONTINUE_READY' && recovery.classification === null

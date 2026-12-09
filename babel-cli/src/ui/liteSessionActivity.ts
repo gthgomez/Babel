@@ -189,7 +189,7 @@ export function formatWorkerChainStatusHuman(manifest: WorkerChainManifest): str
       lines.push(`  ${step.verb} ${step.status} (exit ${step.exit_code})${runDir}`);
     }
   }
-  lines.push(`Updated: ${manifest.updated_at}`);
+  if (manifest.updated_at) lines.push(`Updated: ${manifest.updated_at}`);
   return lines.join('\n');
 }
 

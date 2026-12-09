@@ -1,4 +1,5 @@
-import { createProviderRunner } from './runners/providerEngine.js'
+import { createProviderRunner, ProviderEngine } from './runners/providerEngine.js'
+import { buildCostLedger } from './services/costLedger.js'
 import { assertFiniteBudgetSupported } from './config/laneBudget.js'
 import { isProviderId, providerSupportsOperation } from './runners/providerRegistry.js'
 import { ProviderHttpError } from './runners/providerHttpError.js'
@@ -99,6 +100,9 @@ import {
   type SchemaFailureLedgerEntry,
 } from './services/schemaFailureLedger.js';
 import { redactSecrets } from './utils/redaction.js';
+import type { OpenCodeGoReadTask } from './agent/lanes/openCodeGoReadTask.js';
+import { OpenCodeGoError } from './runners/openCodeGoApi.js';
+import { OpenCodeGoBudgetError } from './runners/openCodeGoBudget.js';
 
 export type { TargetModel };
 
@@ -110,7 +114,7 @@ export function getPipelineSelectedModel(): string | undefined {
   return pipelineModelRoute.getStore()?.model;
 }
 
-function explicitModelTier(model: string, liveOnly: boolean, allowExpensive = false): TierSpec {
+function explicitModelTier(model: string, liveOnly: boolean, allowExpensive = false, goTask?: OpenCodeGoReadTask): TierSpec {
   if (liveOnly && !model.startsWith('connection/')) assertLiveModelId(model, 'live pipeline selection');
   const resolved = resolveModelByKey({key:model, liveOnly, allowExpensive, bindStagesToSelectedModel:true});
   const selectedProvider = process.env['BABEL_DESKTOP_PROVIDER'];
@@ -120,7 +124,7 @@ function explicitModelTier(model: string, liveOnly: boolean, allowExpensive = fa
   if (!isProviderId(resolved.provider) || !providerSupportsOperation(resolved.provider, 'structured')) throw new Error('Selected provider does not support Plan or thorough Work.')
   const provider = resolved.provider
   return { kind: 'api', name: resolved.resolvedBackendKey, provider, backendKey: resolved.resolvedBackendKey,
-    factory: () => createProviderRunner({ provider, modelId: resolved.providerModelId,
+    factory: () => createProviderRunner({ provider, modelId: resolved.providerModelId, ...goTask?.runnerOptions(resolved),
       ...(resolved.contextWindow ? { contextWindowTokens: resolved.contextWindow } : {}), ...(resolved.authentication ? { authentication: resolved.authentication } : {}), ...(resolved.requestedOutputTokens ? { sampling: { maxTokens: resolved.requestedOutputTokens } } : {}), ...(resolved.apiKeyEnvVar ? { apiKeyEnvVar: resolved.apiKeyEnvVar } : {}), ...(resolved.baseUrl ? { baseUrl: resolved.baseUrl } : {}) }) }
 
 }
@@ -262,6 +266,7 @@ export type PipelineStage = 'orchestrator' | 'planning' | 'qa' | 'executor';
 export type RunMode = 'structural' | 'reasoning';
 
 export interface RunOptions {
+  openCodeGoReadTask?: OpenCodeGoReadTask;
   /**
    * Which pipeline stage is running. Takes priority over `mode` when set.
    * Selects the dedicated per-stage waterfall.
@@ -940,8 +945,11 @@ async function runWaterfall<T>(
   budgetGuard?: () => RunBudgetLimiter | null,
   onUsageRecorded?: (metadata: RunnerInvocationMetadata) => void,
   usageAttribution?: Pick<UsageAttribution, 'taskOwnerId' | 'parentTaskOwnerId' | 'projectRoot' | 'projectRootVersion'>,
+  goTask?: OpenCodeGoReadTask,
+  attemptsDetail: WaterfallAttemptOutcome[] = [],
 ): Promise<WaterfallRunResult<T>> {
-  if (!budgetGuard || !usageAttribution?.taskOwnerId) assertFiniteBudgetSupported('This pipeline lane', usageAttribution?.projectRoot);
+  if (goTask) goTask.assertCurrent();
+  else if (!budgetGuard || !usageAttribution?.taskOwnerId) assertFiniteBudgetSupported('This pipeline lane', usageAttribution?.projectRoot);
   // Capture the parent's external cell gate once. All tiers/retries retain the
   // same boundary; child task-cost attribution remains independently owned.
   const campaignContext = getExecutionContext();
@@ -952,7 +960,6 @@ async function runWaterfall<T>(
   const startedAtMs = Date.now();
   let lastError: Error | null = null;
   const tiersSkipped: string[] = [];
-  const attemptsDetail: WaterfallAttemptOutcome[] = [];
   const schemaFailureEntryIds: string[] = [];
   const pendingSchemaFailureEntryIds: string[] = [];
   const pendingSchemaFailureEntries: SchemaFailureLedgerEntry[] = [];
@@ -994,15 +1001,20 @@ async function runWaterfall<T>(
   };
 
   const ensureBudgetAvailable = (): void => {
+    goTask?.assertCurrent();
     const limiter = budgetGuard?.();
     if (limiter) throw new RunBudgetExceededError(limiter);
     if (signal?.aborted) throw new Error('Aborted by user or parent');
   };
-  const recordRunnerUsage = (runner: LlmRunner, dispatchedChargeId?: string | null): RunnerInvocationMetadata | null => {
-    const metadata = getRunnerInvocationMetadata(runner);
+  const recordRunnerUsage = (runner: LlmRunner, dispatchedChargeId?: string | null, goDispatchModel?: string): RunnerInvocationMetadata | null => {
+    if (goTask && !goDispatchModel) return null;
+    const metadata = getRunnerInvocationMetadata(runner) ?? (goDispatchModel ? {
+      provider: 'opencode-go', provider_model_id: goDispatchModel, latency_ms: null,
+      prompt_tokens: null, completion_tokens: null, total_tokens: null, estimated_cost_usd: null,
+    } : null);
     if (
       metadata?.provider_model_id &&
-      ((metadata.prompt_tokens !== null && metadata.completion_tokens !== null) ||
+      (goDispatchModel || (metadata.prompt_tokens !== null && metadata.completion_tokens !== null) ||
         metadata.provider_reported_total_charge_usd !== undefined)
     ) {
       const update = globalCostTracker.settleUsage(
@@ -1046,6 +1058,7 @@ async function runWaterfall<T>(
     try {
       runner = spec.factory();
     } catch (err) {
+      if (goTask) throw err;
       lastError = err instanceof Error ? err : new Error(String(err));
       tiersSkipped.push(spec.name);
       if (next) {
@@ -1076,6 +1089,10 @@ async function runWaterfall<T>(
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       let dispatchedChargeId: string | null = `${settlementAttribution.taskOwnerId}:${label}:${++usageAttempt}:${randomUUID()}`;
       let chargePersistenceFailed = false;
+      const goRunner = goTask && runner instanceof ProviderEngine ? runner : undefined;
+      const previousGoDispatches = goRunner?.getOpenCodeGoDispatchCount() ?? 0;
+      const settleAttempt = () => recordRunnerUsage(runner, dispatchedChargeId,
+        goRunner && goRunner.getOpenCodeGoDispatchCount() > previousGoDispatches ? goRunner.getPinnedModelId() : undefined);
       try {
         ensureBudgetAvailable();
         const remainingMs = ensureTimeRemaining(
@@ -1086,7 +1103,9 @@ async function runWaterfall<T>(
           ...(campaignMeter ? { campaignMeter } : {}),
           ...(campaignMeter && campaignRunControl ? { runControl: campaignRunControl } : {}),
           onInvocationPhase: (event) => {
-            if (event.phase !== 'request_dispatched') return;
+            // Go emits this phase before its asynchronous reservation check.
+            // Scoped Go reads settle from the physical fetch count instead.
+            if (goTask || event.phase !== 'request_dispatched') return;
             dispatchedChargeId = `${settlementAttribution.taskOwnerId}:${label}:${++usageAttempt}:${randomUUID()}`;
             const update = globalCostTracker.settleUsage(event.model, 0, 0, null, null, {
               ...settlementAttribution, chargeId: dispatchedChargeId,
@@ -1110,12 +1129,14 @@ async function runWaterfall<T>(
             const limiter = budgetGuard?.();
             if (limiter) throw new RunBudgetExceededError(limiter);
           },
-          onChunk: (chunk: string) => {
-            // Heartbeat: each content chunk extends the waterfall deadline so
-            // actively-streaming models aren't hard-killed mid-generation.
-            extendDeadlineIfActive();
-            if (onChunk) onChunk(chunk);
-          },
+          // Go Ask preserves the direct Ask path's non-streaming retry.
+          ...(goTask && label === 'orchestrator' && !onChunk ? {} : {
+            onChunk: (chunk: string) => {
+              // Active content extends the deadline while the model is generating.
+              extendDeadlineIfActive();
+              onChunk?.(chunk);
+            },
+          }),
           onThought: (thought: string) => {
             // Reasoning content also counts as activity — the model is working.
             extendDeadlineIfActive();
@@ -1146,7 +1167,7 @@ async function runWaterfall<T>(
           systemPrompt,
           signal,
         );
-        const invocationMetadata = recordRunnerUsage(runner, dispatchedChargeId);
+        const invocationMetadata = settleAttempt();
         ensureBudgetAvailable();
 
         const recoveryEntry = appendSchemaFailureRecoveryIfNeeded({
@@ -1167,7 +1188,7 @@ async function runWaterfall<T>(
           pendingSchemaFailureEntries.length = 0;
         }
 
-        attemptsDetail.push(
+        if (!goTask || invocationMetadata) attemptsDetail.push(
           buildAttemptOutcome(
             spec,
             tier,
@@ -1238,12 +1259,14 @@ async function runWaterfall<T>(
         if (isAggregateWaterfallTimeoutError(lastError)) {
           throw lastError;
         }
-        const invocationMetadata = recordRunnerUsage(runner, dispatchedChargeId);
+        const invocationMetadata = settleAttempt();
         lastFailureMetadata = invocationMetadata;
-        ensureBudgetAvailable();
+        if (!goTask) ensureBudgetAvailable();
         let schemaFailureEntryId: string | null = null;
         let schemaRetryPrompt: string | null = null;
-        if (isStructuredOutputFailure(lastError)) {
+        const schemaFailed = isStructuredOutputFailure(lastError) ||
+          (goTask && lastError instanceof OpenCodeGoError && lastError.code === 'MALFORMED_RESPONSE');
+        if (schemaFailed) {
           const willRetry = attempt < maxAttempts;
           const shadowHints = evidence
             ? readSchemaShadowHints({
@@ -1279,7 +1302,7 @@ async function runWaterfall<T>(
             pendingSchemaFailureEntries.push(entry);
           }
         }
-        attemptsDetail.push(
+        if (!goTask || invocationMetadata) attemptsDetail.push(
           buildAttemptOutcome(
             spec,
             tier,
@@ -1292,9 +1315,15 @@ async function runWaterfall<T>(
           ),
         );
 
+        if (goTask && (lastError instanceof OpenCodeGoBudgetError ||
+            (lastError instanceof OpenCodeGoError && lastError.code !== 'MALFORMED_RESPONSE'))) {
+          throw lastError;
+        }
+
+        if (goTask) ensureBudgetAvailable();
         if (lastError instanceof ProviderHttpError && (lastError.status === 401 || lastError.status === 403)) throw lastError;
 
-        if (isStructuredOutputFailure(lastError) && attempt < maxAttempts) {
+        if (schemaFailed && attempt < maxAttempts) {
           promptForTier =
             schemaRetryPrompt ??
             buildStructuredOutputRetryPrompt(prompt, lastError, {
@@ -1439,8 +1468,13 @@ export async function runWithFallback<T>(
     throw new Error('A stage cannot override the selected pipeline model.');
   }
   const explicitModel = selectedRoute?.model ?? options.model;
+  const goTask = options.openCodeGoReadTask;
+  if (goTask && (options.fallbackPolicy !== 'primary_only' || explicitModel !== goTask.model ||
+      options.usageAttribution || getExecutionContext()?.taskOwnerId)) {
+    throw new OpenCodeGoBudgetError();
+  }
   let waterfall = explicitModel
-    ? [explicitModelTier(explicitModel, liveOnly, selectedRoute?.allowExpensive)]
+    ? [explicitModelTier(explicitModel, liveOnly, selectedRoute?.allowExpensive, goTask)]
     : resolveWaterfall(options.stage, options.mode, liveOnly);
   if (options.fallbackPolicy === 'primary_only') waterfall = waterfall.slice(0, 1);
   if (liveOnly) {
@@ -1628,26 +1662,48 @@ export async function runWithFallback<T>(
     orderedWaterfall = filtered;
   }
 
-  const waterfallResult = await runWaterfall(
-    label,
-    schemaName,
-    orderedWaterfall,
-    prompt,
-    schema,
-    maxAttempts,
-    aggregateTimeoutMs,
-    options.evidence,
-    options.onChunk,
-    options.eventBus,
-    options.systemPrompt,
-    options.signal,
-    options.budgetGuard,
-    options.onUsageRecorded,
-    options.usageAttribution,
-  );
+  const goAttempts: WaterfallAttemptOutcome[] = [];
+  let waterfallResult: WaterfallRunResult<T>;
+  try {
+    waterfallResult = await runWaterfall(
+      label,
+      schemaName,
+      orderedWaterfall,
+      prompt,
+      schema,
+      maxAttempts,
+      aggregateTimeoutMs,
+      options.evidence,
+      options.onChunk,
+      options.eventBus,
+      options.systemPrompt,
+      options.signal,
+      options.budgetGuard,
+      options.onUsageRecorded,
+      goTask ? { taskOwnerId: goTask.ownerId, projectRoot: goTask.projectRoot } : options.usageAttribution,
+      goTask,
+      goAttempts,
+    );
+  } catch (error) {
+    if (goTask) {
+      if (goAttempts.length > 0) evidence.appendWaterfallLog({
+        stage: label, ts: new Date().toISOString(), tier_succeeded: '', tier_index: -1,
+        attempts: goAttempts.length, tiers_skipped: [], cascade_reason: 'Go waterfall ended without a validated result.',
+        attempts_detail: goAttempts,
+      } satisfies WaterfallOutcome);
+      const waterfallEntries = evidence.getWaterfallLogSnapshot();
+      if (waterfallEntries.length > 0) {
+        evidence.writeCostLedger(buildCostLedger({
+          runId: evidence.runId, task: goTask.task, lane: goTask.command, waterfallEntries,
+        }));
+        evidence.writeWaterfallTelemetry();
+      }
+    }
+    throw error;
+  }
 
   // Record to evidence bundle for 05_waterfall_telemetry.json.
-  if (evidence) {
+  if (evidence && (!goTask || waterfallResult.outcome.attempts_detail?.length)) {
     evidence.appendWaterfallLog({
       ...waterfallResult.outcome,
       stage: label,

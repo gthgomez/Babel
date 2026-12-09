@@ -59,14 +59,18 @@ test('repairStaleLatestPointers removes pointers to incomplete and missing runs'
   assert.equal(existsSync(join(runsDir, '.latest.false-flag.json')), false);
 });
 
-test('listLatestPointerFiles matches .latest and .latest.project.json', () => {
+test('listLatestPointerFiles includes current and legacy pointer filenames', () => {
   const runsDir = mkdtempSync(join(tmpdir(), 'babel-run-evidence-'));
   writePointer(runsDir, '.latest.json', { run_dir: '/tmp/a', project: 'global' });
   writePointer(runsDir, '.latest.demo.json', { run_dir: '/tmp/b', project: 'demo' });
+  const scoped = `.latest-project-${'a'.repeat(64)}.json`;
+  writePointer(runsDir, scoped, { run_dir: '/tmp/b', project: 'demo' });
+  writePointer(runsDir, '.latest-run.json', { run_dir: '/tmp/b', project: 'demo' });
+  writePointer(runsDir, '.latest.docs.v2.json', { run_dir: '/tmp/c', project: 'docs.v2' });
   writeFileSync(join(runsDir, 'not-a-pointer.json'), '{}\n', 'utf8');
 
   const files = listLatestPointerFiles(runsDir).map((file) => file.split(/[/\\]/).pop());
-  assert.deepEqual(files.sort(), ['.latest.demo.json', '.latest.json']);
+  assert.deepEqual(files.sort(), [scoped, '.latest-run.json', '.latest.demo.json', '.latest.docs.v2.json', '.latest.json']);
 });
 
 test('isStaleLatestPointer treats evidence_complete false as stale even with final artifacts', () => {

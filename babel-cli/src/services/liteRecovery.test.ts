@@ -217,14 +217,52 @@ test('latest worker-chain inspection does not silently select an older valid man
     const oldRun = join(root, 'runs', 'babel-lite', '20260605T120000Z-do-old');
     const newRun = join(root, 'runs', 'babel-lite', '20260605T130000Z-do-new');
     mkdirSync(oldRun, { recursive: true }); mkdirSync(newRun, { recursive: true });
-    writeWorkerChainManifest(oldRun, { schema_version: 1, artifact_type: 'babel_lite_worker_chain', session_run_id: 'old', session_run_dir: oldRun, task: 'fixture', project: null, project_root: root, chain_status: 'failed', steps: [], next_verb: 'fix', updated_at: '2026-11-07T00:00:00.000Z' });
-    writeFileSync(join(newRun, 'worker_chain_manifest.json'), '{"schema_version":999}');
-    utimesSync(oldRun, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
-    utimesSync(newRun, new Date('2026-02-01T00:00:00Z'), new Date('2026-02-01T00:00:00Z'));
+    const oldTime = new Date('2026-01-01T00:00:00Z');
+    const newTime = new Date('2026-02-01T00:00:00Z');
+    const oldPath = writeWorkerChainManifest(oldRun, { schema_version: 1, artifact_type: 'babel_lite_worker_chain', session_run_id: 'old', session_run_dir: oldRun, task: 'fixture', project: null, project_root: root, chain_status: 'failed', steps: [], next_verb: 'fix', updated_at: oldTime.toISOString() });
+    const newPath = join(newRun, 'worker_chain_manifest.json');
+    writeFileSync(newPath, '{"schema_version":999}');
+    utimesSync(oldPath, oldTime, oldTime);
+    utimesSync(newPath, newTime, newTime);
     const assessment = buildLiteContinueAssessment({ projectRoot: root });
     assert.equal(assessment.status, 'CONTINUE_BLOCKED');
     assert.equal(assessment.run_dir, newRun);
     assert.match(assessment.reason, /invalid|unsafe/i);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('worker selection uses durable activity and falls back to mtime for older manifests', () => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-worker-latest-durable-'));
+  const project = 'durable-worker-fixture';
+  const options = { projectRoot: root, project };
+  try {
+    const worker = (id: string, time?: string) => {
+      const run = join(root, 'runs', 'babel-lite', id);
+      mkdirSync(run, { recursive: true });
+      const path = join(run, 'worker_chain_manifest.json');
+      writeFileSync(path, JSON.stringify({
+        schema_version: 1, artifact_type: 'babel_lite_worker_chain', session_run_id: id,
+        session_run_dir: run, task: 'Read the project', project, project_root: root,
+        chain_status: 'in_progress', steps: [], next_verb: 'plan', updated_at: time,
+      }));
+      return { run, path };
+    };
+    const old = worker('old', '2026-01-01T00:00:00Z');
+    const newer = worker('newer', '2026-02-01T00:00:00Z');
+    const restored = new Date('2026-03-01T00:00:00Z');
+    const prior = new Date('2026-02-01T00:00:00Z');
+    utimesSync(old.path, restored, restored);
+    utimesSync(newer.path, prior, prior);
+    assert.equal(buildLiteContinueAssessment(options).run_dir, newer.run);
+    assert.equal(buildLiteContinueAssessment({ ...options, run: old.run }).run_dir, old.run);
+
+    const legacy = worker('legacy');
+    const oldest = new Date('2025-12-01T00:00:00Z');
+    utimesSync(legacy.path, oldest, oldest);
+    assert.equal(buildLiteContinueAssessment(options).run_dir, newer.run);
+    const newest = new Date('2026-04-01T00:00:00Z');
+    utimesSync(legacy.path, newest, newest);
+    assert.equal(buildLiteContinueAssessment(options).run_dir, legacy.run);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

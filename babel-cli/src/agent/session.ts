@@ -335,6 +335,7 @@ export class AgentSession {
 
   private laneContext() {
     return {
+      ...(this.options.freshOpenCodeGoReadTask ? { freshOpenCodeGoReadTask: true } : {}),
       task: this.options.task,
       ...(this.options.diagnosticDraft === true ? { diagnosticDraft: true } : {}),
       ...(this.options.signal !== undefined ? { signal: this.options.signal } : {}),
@@ -412,6 +413,8 @@ export class AgentSession {
     }
 
     const askResult = await runAskAnswerFastPath({
+      ...(this.options.freshOpenCodeGoReadTask ? { freshOpenCodeGoReadTask: true } : {}),
+      ...(this.options.signal ? { signal: this.options.signal } : {}),
       task: this.options.task,
       ...(this.options.project !== undefined ? { project: this.options.project } : {}),
       ...(this.options.projectRoot !== undefined ? { projectRoot: this.options.projectRoot } : {}),

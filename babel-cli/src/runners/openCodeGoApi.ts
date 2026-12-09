@@ -129,6 +129,7 @@ function classifyError(error: unknown): OpenCodeGoError {
  */
 export class OpenCodeGoApiRunner extends OpenAiCompatibleRunner {
   private readonly budget: OpenCodeGoBudget | undefined
+  private physicalDispatches = 0
   private readonly outputTokenLimit: number
   private readonly pinnedModel: OpenCodeGoTransportModel
   private readonly sessionId: string
@@ -196,7 +197,12 @@ export class OpenCodeGoApiRunner extends OpenAiCompatibleRunner {
     if (control?.stop()) throw new RunStoppedError(control.stop()!)
     if (init.signal?.aborted) throw new OpenCodeGoError('ABORTED', 'OpenCode Go request was interrupted.')
     this.budget?.assertCurrentAuthority()
-    return super.dispatchFetch(url, init, control, operationId)
+    return super.dispatchFetch(url, init, control, operationId, () => { this.physicalDispatches++ })
+  }
+
+  /** Count requests that reached fetch after Go admission and cancellation checks. */
+  getPhysicalDispatchCount(): number {
+    return this.physicalDispatches
   }
 
   /** Return the stable session header assigned to this runner. */

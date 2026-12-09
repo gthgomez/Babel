@@ -126,6 +126,7 @@ test('BL-14: session latest surfaces an unfinished turn as INTERRUPTED', async (
     // cannot displace the latest durable Chat turn.
     const pipelineRun = join(root, 'pipeline-run');
     mkdirSync(pipelineRun);
+    writeFileSync(join(pipelineRun, '01_manifest.json'), JSON.stringify({ target_project: 'pipeline' }));
     const emptyChat = join(root, 'chat-sessions', 'chat-without-turn');
     mkdirSync(emptyChat);
     await persistThreadEventLog(emptyChat, createThreadEventLog('chat-without-turn'));

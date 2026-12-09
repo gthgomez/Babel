@@ -20,7 +20,7 @@ export function listLatestPointerFiles(runsDir: string): string[] {
     return [];
   }
   return readdirSync(runsDir)
-    .filter((name) => /^\.latest(?:\.[^.]+)?\.json$/.test(name))
+    .filter((name) => /^\.latest(?:(?:\..+)|-run|-project-[a-f0-9]{64})?\.json$/.test(name))
     .map((name) => join(runsDir, name));
 }
 

@@ -195,10 +195,12 @@ export class ActionableCommandError extends Error {
 export function resolveRunForReadOnlyCommand(
   run: string | undefined,
   project: string | undefined,
+  projectRoot?: string,
 ): string {
   return resolveInspectRunDir({
     run: run ?? "latest",
     project,
+    projectRoot,
     babelRunsDir: BABEL_RUNS_DIR,
   });
 }

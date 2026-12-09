@@ -95,6 +95,7 @@ import { writeTextRunPrelude } from '../ui/runPrelude.js';
 import { runCliChatTask } from '../interactive/execution/chatCore.js';
 import type { ChatStreamEvent } from '../interactive/execution/chatEventDispatch.js';
 import { runAskAnswerPath } from '../services/askAnswer.js';
+import { OpenCodeGoReadTerminalError } from '../services/openCodeGoReadRecovery.js';
 import { buildRecoveryAssessment, buildRunFailureRecoveryPayload, formatRecoveryAssessmentHuman } from '../services/recovery.js';
 import {
   buildLiteContinueAssessment,
@@ -530,9 +531,13 @@ function buildRunCommandFailurePayload(input: {
   status: TerminalStatus;
   message: string;
   project?: string | undefined;
+  runDir?: string;
 }): Record<string, unknown> {
   const { assessment: recovery, block: recoveryBlock } =
-    buildRunFailureRecoveryPayload(input.project !== undefined ? { project: input.project } : {});
+    buildRunFailureRecoveryPayload({
+      ...(input.project !== undefined ? { project: input.project } : {}),
+      ...(input.runDir ? { runDir: input.runDir } : {}),
+    });
   const executionReport =
     recovery.available_artifacts.find((artifact) => artifact.key === 'execution_report')?.path ??
     null;
@@ -642,6 +647,7 @@ async function runReadOnlyQuestionAsRun(input: {
   showModelPolicy?: boolean;
 }): Promise<Record<string, unknown>> {
   const ask = await runAskAnswerPath({
+    freshOpenCodeGoReadTask: true,
     task: input.task,
     ...(input.project !== undefined ? { project: input.project } : {}),
     projectRoot: input.projectRoot,
@@ -1004,7 +1010,7 @@ function getRecoverableErrorFields(error: unknown): Record<string, unknown> {
   return {
     run_dir: runDir,
     support_path: typeof record['supportPath'] === 'string' ? record['supportPath'] : runDir,
-    recoverable: true,
+    recoverable: record['recoverable'] !== false,
     next: [
       typeof record['nextCommand'] === 'string' ? record['nextCommand'] : 'babel continue latest',
     ],
@@ -1251,6 +1257,7 @@ async function runLiteCommand(
     ...(options.toolStream!==undefined?{toolStream:options.toolStream}:{}),
     task,
     verb: toSessionVerb(verb),
+    ...(verb === 'plan' || verb === 'ask' ? { freshOpenCodeGoReadTask: true } : {}),
     ...(resolvedProject !== undefined ? { project: resolvedProject } : {}),
     ...(resolvedProjectRoot !== undefined ? { projectRoot: resolvedProjectRoot } : {}),
     ...(resolvedWorkspaceRoot !== null ? { workspaceRoot: resolvedWorkspaceRoot } : {}),
@@ -1358,7 +1365,7 @@ async function runLiteCommand(
     if (!source?.contract || !source.sourcePlanText?.trim() || source.sourcePlanText.trim() !== planBody) throw new Error('The complete plan or its source identity is unavailable; inspect the run before applying.');
     let savedPlanId: string | null = null;
     try {
-      const saved = await savePlanGuarded({ projectRoot: resolvedProjectRoot ?? process.cwd(), task, body: planBody, sourceRunId });
+      const saved = await savePlanGuarded({ projectRoot: resolvedProjectRoot ?? process.cwd(), task, body: planBody, sourceRunId, ...(resolvedProject ? { project: resolvedProject } : {}) });
       savedPlanId = saved.id;
     } catch {
       // The Plan text is still usable; canonical persistence is reported as unavailable below.
@@ -2461,24 +2468,29 @@ Notes:
             return;
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
+            const runDir = err instanceof Error && 'runDir' in err && typeof err.runDir === 'string' ? err.runDir : null;
+            const failure = buildRunCommandFailurePayload({
+              status: 'EXECUTOR_HALTED', message, project: resolvedProject,
+              ...(runDir ? { runDir } : {}),
+            });
             if (outputFormat === 'stream-json') {
               writeNdjson(
                 makeRunStreamEvent('run_error', {
                   error: message,
                   status: 'EXECUTOR_HALTED',
-                  result: buildRunCommandFailurePayload({ status: 'EXECUTOR_HALTED', message, project: resolvedProject }),
+                  result: failure,
                 }),
               );
             } else if (outputFormat === 'json') {
-              writeJson(buildRunCommandFailurePayload({ status: 'EXECUTOR_HALTED', message, project: resolvedProject }));
+              writeJson(failure);
             } else {
               process.stdout.write(
                 `${formatRunResultHuman({
-                  ...buildRunCommandFailurePayload({ status: 'EXECUTOR_HALTED', message, project: resolvedProject }),
+                  ...failure,
                   command: 'run',
                   task,
                   project: resolvedProject ?? null,
-                  run_dir: null,
+                  run_dir: runDir,
                   changed_files: [],
                   verification: {
                     status: 'failed',
@@ -2497,8 +2509,8 @@ Notes:
                     inspect_command: null,
                   },
                   evidence: {
-                    run_dir: null,
-                    support_path: null,
+                    run_dir: runDir,
+                    support_path: runDir,
                     artifacts: [],
                   },
                 })}\n`,
@@ -2942,6 +2954,7 @@ Notes:
             await withSavedPlanApplication(saved.id, { projectRoot: saved.projectRoot,
               execute: async plan => applySavedPlanDeep(plan, options) });
           } catch (err: unknown) {
+            if (err instanceof OpenCodeGoReadTerminalError) handleLiteFatalError(err, 'plan', options);
             const message = err instanceof Error ? err.message : String(err);
             if (options.json === true) {
               writeJson({ status: 'LITE_FAILED', command: 'plan', error: message });

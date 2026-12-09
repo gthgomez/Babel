@@ -239,7 +239,7 @@ export function resolveInspectRunDir(options) {
     }
   }
   if (!runInput || runInput.toLowerCase() === 'latest') {
-    const latest = resolveLatestEvidenceRunDir(options.babelRunsDir, options.project);
+    const latest = resolveLatestEvidenceRunDir(options.babelRunsDir, options.project, options.projectRoot);
     if (!latest) {
       throw new Error(
         `No latest run pointer found${options.project ? ` for project ${options.project}` : ''}.`,
