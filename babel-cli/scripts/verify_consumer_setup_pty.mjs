@@ -53,7 +53,8 @@ const fixtures = [
   {
     name: 'rejected-credential-then-new-account',
     steps: [
-      wait('Authentication rejected'), ...go('/provider check'), wait('provider rejected the credential'),
+      wait('Provider authentication was rejected'), wait('Connection ›'),
+      ...go('/provider check'), wait('provider rejected the credential'),
       ...setup, ...go(''), wait('Connection name'), ...go('pty-recovery'), wait('Exact model ID'),
       ...go(model), wait('Context capacity in tokens'), ...go(''), wait('Output budget in tokens'),
       ...go(''), wait(budgetPrompt), ...go('unlimited'), wait('Save this connection and budget'),
@@ -135,7 +136,7 @@ globalThis.fetch = async (url, request) => {
     const positions = [...raw.matchAll(/Babel is a coding agent/g)].map(match => match.index)
     assert.equal(positions.length, repeated ? 2 : 1, `${name}: each setup opens exactly once`)
     for (const offset of positions) {
-      const entry = raw.slice(raw.lastIndexOf('Input ›', offset), offset)
+      const entry = raw.slice(Math.max(raw.lastIndexOf('Input ›', offset), raw.lastIndexOf('Connection ›', offset)), offset)
       assert.match(entry, /\x1b\[\?25h\x1b\[2J\x1b\[H\r?\n$/, `${name}: clean viewport and visible cursor before setup`)
     }
     assert.equal(driver.status, 0, `${name}: ${redact(result.error ?? result.transcript_tail ?? driver.stderr)}`)

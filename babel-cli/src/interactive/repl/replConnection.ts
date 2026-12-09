@@ -33,7 +33,7 @@ export class InteractiveConnectionReadiness {
   private selection: Selection | undefined
   private state: Readiness = 'setup'
   private repair: string | undefined
-  private readonly rejections = new Map<string | null, { selection: Selection; command: string }>()
+  private readonly rejections = new Map<string | null, { selection: Selection; command: string; inference: boolean }>()
 
   constructor(
     private readonly getSelection: () => { session: SelectionSession; root: string },
@@ -67,7 +67,7 @@ export class InteractiveConnectionReadiness {
 
   get message(): string {
     switch (this.state) {
-      case 'setup': return 'Choose a provider and exact model with /setup, or use /help or /exit.'
+      case 'setup': return 'Choose a provider and exact model with /setup or select a saved account with /provider use. /help and /exit are available.'
       case 'missing': return 'The selected connection needs a credential. Use /provider key or /setup.'
       case 'blocked': return 'The selected model is blocked or unavailable. Use /provider status, /model use, or /setup.'
       case 'offline': return 'Offline mode blocks the selected hosted connection. Use /provider use to choose a local route.'
@@ -144,6 +144,8 @@ export class InteractiveConnectionReadiness {
         result.connection !== selected.status.connection || result.provider !== selected.status.provider ||
         selected.status.reason !== 'ready_unverified' || this.state === 'local') return
     if (result.status === 'authenticated') {
+      const rejection = this.rejections.get(selected.status.connection)
+      if (rejection?.inference && matchesRoute(rejection.selection, selected)) return
       this.rejections.delete(selected.status.connection)
       this.repair = undefined
       this.show('accepted')
@@ -154,11 +156,15 @@ export class InteractiveConnectionReadiness {
     }
   }
 
-  private reject(selection: Selection): void {
+  private reject(selection: Selection, inference = false): void {
     const source = selection.credential?.source
     const session = source === 'environment' || source === 'opted_in_project' || source === 'legacy_profile' || source === 'session'
     this.repair = session ? '/provider key --session' : '/provider key'
-    this.rejections.set(selection.status.connection, { selection, command: this.repair })
+    const previous = this.rejections.get(selection.status.connection)
+    this.rejections.set(selection.status.connection, {
+      selection, command: this.repair,
+      inference: inference || Boolean(previous?.inference && matchesRoute(previous.selection, selection)),
+    })
     this.show('rejected')
   }
 
@@ -168,7 +174,7 @@ export class InteractiveConnectionReadiness {
     return route => {
       if (selected && this.isCurrent(selected) && selected.status.credential.required &&
           route.connection === selected.status.connection && route.provider === selected.status.provider) {
-        this.reject(selected)
+        this.reject(selected, true)
       }
     }
   }

@@ -241,8 +241,9 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
 
     if (input.startsWith('/')) {
       if (ctx.shellHost) {
-        const command = input.slice(1).split(/\s+/)[0]?.toLowerCase() ?? '';
-        if (capturesShellCommandOutput(command)) {
+        const [name, subcommand] = input.slice(1).split(/\s+/);
+        const command = name?.toLowerCase() ?? '';
+        if (capturesShellCommandOutput(command, subcommand)) {
           // Print-only commands write with console.log at the composer's
           // cursor position, which overwrote the fixed shell frame (UX-11).
           // Capture that text and show it in the conversation pane instead.
@@ -256,7 +257,9 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
         } else {
           await handleCommand(ctx, input);
           // A command such as /exit may tear the hosted shell down while it runs.
-          ctx.shellHost?.holdRepaint();
+          // Setup and masked key entry already return through the terminal
+          // lease. Let the asynchronous readiness result repaint immediately.
+          if (!(command === 'setup' || (command === 'provider' && subcommand === 'key'))) ctx.shellHost?.holdRepaint();
         }
       } else if (ctx.withExclusiveTerminal) {
         await ctx.withExclusiveTerminal('command', () => handleCommand(ctx, input));
