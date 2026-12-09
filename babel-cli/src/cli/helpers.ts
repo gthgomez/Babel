@@ -16,6 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath }
 
 import { renderDryRunSummary } from '../ui/renderers.js';
 import { BABEL_ROOT, BABEL_RUNS_DIR, type ValidProject } from './constants.js';
+import { findLatestRunPointer, type LatestRunPointer } from '../pipeline/runPointers.js';
 
 export interface RuntimeFlagsFile {
   schemaVersion?: number;
@@ -29,16 +30,6 @@ export interface DryRunState {
   effective: boolean;
   runtimeFlagsPath: string;
   source: 'default' | 'persisted' | 'session';
-}
-
-export interface LatestRunPointer {
-  run_dir: string;
-  project: string;
-  created_at: string;
-  status?: string;
-  target_root?: string;
-  command?: string;
-  evidence_complete?: boolean;
 }
 
 let stdoutTeeInstalled = false;
@@ -349,30 +340,9 @@ export function printDryRunState(state: DryRunState, json: boolean): void {
   console.log(renderDryRunSummary(state));
 }
 
+/** Read the latest retained pointer for the requested project or the unscoped run. */
 export function readLatestRunPointer(project?: string): LatestRunPointer | null {
-  const scoped = project ? join(BABEL_RUNS_DIR, `.latest.${project}.json`) : null;
-  const fallback = join(BABEL_RUNS_DIR, '.latest.json');
-  const candidates = scoped ? [scoped, fallback] : [fallback];
-
-  for (const candidate of candidates) {
-    if (!existsSync(candidate)) {
-      continue;
-    }
-    try {
-      const parsed = JSON.parse(readFileSync(candidate, 'utf-8')) as LatestRunPointer;
-      if (
-        typeof parsed.run_dir === 'string' &&
-        parsed.run_dir.length > 0 &&
-        existsSync(parsed.run_dir)
-      ) {
-        return parsed;
-      }
-    } catch {
-      continue;
-    }
-  }
-
-  return null;
+  return findLatestRunPointer(BABEL_RUNS_DIR, project)?.pointer ?? null;
 }
 
 function escapePowerShellSingleQuoted(value: string): string {

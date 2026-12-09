@@ -25,7 +25,7 @@ export interface WorkerChainManifest {
   steps: AgentWorkerLoopStep[];
   next_verb: LiteSessionVerb | null;
   failed_step?: LiteSessionVerb;
-  updated_at: string;
+  updated_at?: string;
 }
 
 export interface LiteContinueAssessment {
@@ -119,8 +119,7 @@ export function parseWorkerChainManifest(raw: Record<string, unknown>): WorkerCh
     steps,
     next_verb: nextVerb,
     ...(failedStep !== undefined ? { failed_step: failedStep } : {}),
-    updated_at:
-      typeof raw['updated_at'] === 'string' ? raw['updated_at'] : new Date().toISOString(),
+    ...(typeof raw['updated_at'] === 'string' ? { updated_at: raw['updated_at'] } : {}),
   };
 }
 
@@ -176,11 +175,14 @@ function latestWorkerChainSource(projectRoot: string, project?: string): { path:
     }
     let mtime = Number.POSITIVE_INFINITY;
     try { mtime = statSync(path).mtimeMs; } catch { /* Uninspectable candidates fail closed. */ }
-    if (project) {
-      const manifest = readWorkerChainManifest(path);
-      if (manifest && manifest.project !== project) continue;
-    }
-    sources.push({ path, dirMtime: mtime, activityMs: manifestMtime });
+    const manifest = readWorkerChainManifest(path);
+    if (project && manifest && manifest.project !== project) continue;
+    const updatedAt = Date.parse(manifest?.updated_at ?? '');
+    // Moving or restoring a valid manifest does not advance the worker chain.
+    // Legacy manifests and uninspectable sources still use filesystem evidence.
+    sources.push(Number.isFinite(updatedAt)
+      ? { path, dirMtime: 0, activityMs: updatedAt }
+      : { path, dirMtime: mtime, activityMs: manifestMtime });
   }
   return sources.sort((left, right) => right.activityMs - left.activityMs ||
     right.dirMtime - left.dirMtime || left.path.localeCompare(right.path))[0] ?? null;

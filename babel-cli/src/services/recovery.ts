@@ -5,6 +5,7 @@ import { SESSION_EVENTS_FILENAME } from '../agent/sessionEventSchema.js';
 import { THREAD_EVENT_LOG_FILENAME } from '../agent/threadEventLog.js';
 import { BABEL_RUNS_DIR } from '../cli/constants.js';
 import { chatSessionsDir } from '../cli/runsLayout.js';
+import { findLatestRunPointer } from '../pipeline/runPointers.js';
 import type { TerminalOutcome } from '../schemas/agentContracts.js';
 import type { UserFacingStatus } from '../cli/userFacingStatus.js';
 import { readDurableTerminalTruth } from './durableTerminalTruth.js';
@@ -160,26 +161,10 @@ function resolveLatestByMtime(runsDir: string): LatestRunCandidate | null {
   return candidates[0] ?? null;
 }
 
-function readLatestPointerFromRunsDir(runsDir: string, project?: string): LatestRunCandidate | null {
-  const fallback = join(runsDir, '.latest.json');
-  const scoped = project ? join(runsDir, `.latest.${project}.json`) : null;
-  for (const candidate of scoped ? [scoped, fallback] : [fallback]) {
-    const parsed = readJson(candidate);
-    const runDir = parsed?.['run_dir'];
-    if (typeof runDir !== 'string' || runDir.length === 0 || !existsSync(runDir)) continue;
-    if (project && parsed?.['project'] !== project &&
-        (candidate === fallback || parsed?.['project'] !== undefined)) continue;
-    const createdAt = parsed?.['created_at'];
-    const timestamp = typeof createdAt === 'string' ? Date.parse(createdAt) : NaN;
-    const activityMs = Number.isFinite(timestamp) ? timestamp : statSync(candidate, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    return { runDir, activityMs };
-  }
-  return null;
-}
-
 /** Select the canonical evidence run and its durable activity time. */
 export function latestEvidenceRun(runsDir = BABEL_RUNS_DIR, project?: string): LatestRunCandidate | null {
-  const pointer = readLatestPointerFromRunsDir(runsDir, project);
+  const retained = findLatestRunPointer(runsDir, project);
+  const pointer = retained ? { runDir: retained.pointer.run_dir, activityMs: retained.activityMs } : null;
   // A Chat journal on disk does not establish the caller's named project.
   if (project) return pointer;
   const chat = findLatestChatRun(runsDir);
@@ -709,8 +694,8 @@ export function buildRunFailureRecoveryPayload(
 } {
   // Pipeline failure cards report pipeline recovery even if a Chat journal
   // was updated while this command was running.
-  const pointer = options.runDir ? null : readLatestPointerFromRunsDir(options.runsDir ?? BABEL_RUNS_DIR, options.project);
-  const runDir = options.runDir ?? pointer?.runDir ?? (!options.project && !options.runsDir ? resolveLatestByMtime(BABEL_RUNS_DIR)?.runDir ?? null : null);
+  const retained = options.runDir ? null : findLatestRunPointer(options.runsDir ?? BABEL_RUNS_DIR, options.project);
+  const runDir = options.runDir ?? retained?.pointer.run_dir ?? (!options.project && !options.runsDir ? resolveLatestByMtime(BABEL_RUNS_DIR)?.runDir ?? null : null);
   const assessment = assessRecoveryRun(runDir, options.runDir ? 'run_dir' : runDir ? 'latest' : 'none');
   const block: Record<string, unknown> = {
     status: assessment.status,

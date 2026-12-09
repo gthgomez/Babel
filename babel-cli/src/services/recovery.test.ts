@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import { buildRecoveryAssessment, buildRecoverySummary, buildRunFailureRecoveryPayload, formatRecoveryAssessmentHuman, resolveRecoveryRunDir } from './recovery.js';
 import { resumeExecution } from './resumeExecution.js';
+import { writeLatestRunPointers } from '../pipeline/runPointers.js';
 
 const originalFetch = globalThis.fetch;
 const originalApiKey = process.env['DEEPINFRA_API_KEY'];
@@ -588,6 +589,45 @@ test('exported recovery summary resolution never crosses projects for scoped lat
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('scoped latest round-trips distinct project names that previously shared a pointer filename', () => {
+  const root = makeRoot();
+  try {
+    const projects = ['docs.v2', 'docs_v2', 'Docs_v2'];
+    const runs = projects.map((project, index) => {
+      const runDir = makeRun(root, `run-${index}`);
+      writeJson(join(runDir, 'manifest.json'), { target_project: project });
+      writeLatestRunPointers(runDir, project, {}, root);
+      return runDir;
+    });
+    for (const [index, project] of projects.entries()) {
+      assert.equal(resolveRecoveryRunDir('latest', { project, runsDir: root }), runs[index], project);
+    }
+    assert.equal(resolveRecoveryRunDir('latest', { runsDir: root }), runs.at(-1));
+    assert.equal(resolveRecoveryRunDir('latest', { project: 'missing', runsDir: root }), null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('legacy normalized and literal project pointers must establish exact project identity', () => {
+  const root = makeRoot();
+  try {
+    const legacyRun = makeRun(root, 'legacy-run');
+    const olderAsk = makeRun(root, 'legacy-ask');
+    writeJson(join(root, '.latest.docs_v2.json'), {
+      run_dir: legacyRun, project: 'docs.v2', created_at: '2026-03-02T04:00:00Z',
+    });
+    writeJson(join(root, '.latest.docs.v2.json'), {
+      run_dir: olderAsk, project: 'docs.v2', created_at: '2026-03-01T04:00:00Z',
+    });
+    assert.equal(resolveRecoveryRunDir('latest', { project: 'docs.v2', runsDir: root }), legacyRun);
+    assert.equal(resolveRecoveryRunDir('latest', { project: 'docs_v2', runsDir: root }), null);
+    const current = makeRun(root, 'current-run');
+    writeJson(join(current, 'manifest.json'), { target_project: 'docs_v2' });
+    writeLatestRunPointers(current, 'docs_v2', {}, root);
+    assert.equal(resolveRecoveryRunDir('latest', { project: 'docs.v2', runsDir: root }), olderAsk);
+    assert.equal(resolveRecoveryRunDir('latest', { project: 'docs_v2', runsDir: root }), current);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('run failure recovery payload carries durable terminal truth and project scope', () => {

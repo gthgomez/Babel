@@ -1,7 +1,7 @@
 // License: Apache-2.0 — see LICENSE
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { consumerEnvironment } from './consumer_environment.mjs'
@@ -81,11 +81,11 @@ function profile(bin, root) {
         : Response.json(packet);
     };
   `)
-  function cli(args, mode) {
+  function cli(args, mode, projectRoot = project) {
     writeFileSync(wire, '')
     const result = spawnSync(process.execPath, [bin, ...args], {
-      env: { ...env, ...(mode ? { BABEL_FIXTURE_GO_RESPONSE: mode } : {}) },
-      cwd: project, encoding: 'utf8', timeout: 45_000, windowsHide: true,
+      env: { ...env, BABEL_PROJECT_ROOT: projectRoot, ...(mode ? { BABEL_FIXTURE_GO_RESPONSE: mode } : {}) },
+      cwd: projectRoot, encoding: 'utf8', timeout: 45_000, windowsHide: true,
     })
     assert.ifError(result.error)
     const output = result.stdout + result.stderr
@@ -141,9 +141,18 @@ function verifyLatestPlanRecovery(bin, root) {
   const receiptPath = join(failedId, 'cost_ledger.json')
   const receipt = readFileSync(receiptPath, 'utf8')
   const overCompleted = [inspect('latest'), read(['continue', 'latest', '--json']), resume('latest')]
-  const incomplete = worker('20250102T000000Z-do-incomplete', 'in_progress', new Date('2025-01-02T00:00:00Z'))
+  const oldTime = new Date('2025-01-02T00:00:00Z')
+  const incomplete = worker('20250102T000000Z-do-incomplete', 'in_progress', oldTime)
   const overIncomplete = [inspect('latest'), read(['continue', 'latest', '--json']), resume('latest')]
+  const lastMtime = statSync(incomplete.path).mtimeMs
+  const restoredTime = new Date(Date.now() + 60_000)
+  writeFileSync(incomplete.path, incomplete.before)
+  utimesSync(incomplete.path, restoredTime, restoredTime)
+  assert.ok(statSync(incomplete.path).mtimeMs > lastMtime)
+  const overRestored = [inspect('latest'), read(['continue', 'latest', '--json']), resume('latest')]
+  const historicWorker = inspect(incomplete.runDir)
   const incompleteAfterLatest = readFileSync(incomplete.path, 'utf8')
+  utimesSync(incomplete.path, oldTime, oldTime)
   const saved = read(['plan', '--json', 'Plan the isolated fixture.'])
   const overFailed = [inspect('latest'), read(['continue', 'latest', '--json']), resume('latest')]
   const explicit = [inspect(failedId), resume(failedId)]
@@ -151,7 +160,7 @@ function verifyLatestPlanRecovery(bin, root) {
   const newestWorker = [inspect('latest'), resume('latest')]
   const continuedWorker = read(['continue', 'latest', '--json'])
 
-  for (const result of [...missing, completedOnly, ...overCompleted, ...overIncomplete,
+  for (const result of [...missing, completedOnly, ...overCompleted, ...overIncomplete, ...overRestored, historicWorker,
     ...overFailed, ...explicit, ...newestWorker, continuedWorker]) {
     assert.deepEqual(result.requests, [], 'Recovery made an unexpected provider request')
   }
@@ -160,6 +169,10 @@ function verifyLatestPlanRecovery(bin, root) {
   assert.equal(completedOnly.payload.run_dir, completed.runDir)
   assert.ok(overCompleted.every(result => result.payload.run_dir === failedId), 'New Plan failure must outrank the completed chain')
   assert.ok(overIncomplete.every(result => result.payload.run_dir === failedId), 'New Plan failure must outrank the incomplete chain')
+  assert.deepEqual(overRestored.map(result => result.payload.run_dir), [failedId, failedId, failedId],
+    'Restoring a byte-identical worker manifest must not outrank newer terminal Plan evidence')
+  assert.equal(historicWorker.payload.run_dir, incomplete.runDir)
+  assert.equal(historicWorker.payload.next_verb, 'plan')
   assert.equal(incompleteAfterLatest, incomplete.before)
   assert.equal(readFileSync(completed.path, 'utf8'), completed.before)
   assert.equal(failed.requests.length, 2)
@@ -183,7 +196,36 @@ function verifyLatestPlanRecovery(bin, root) {
   assert.equal(newestWorker[1].payload.action, null)
   assert.equal(JSON.parse(readFileSync(newest.path, 'utf8')).steps.length, 1, continuedWorker.output)
   assert.equal(fixture.cap(), undefined)
-  return { noHistory: true, olderChainsPreserved: true, failedPlanSuperseded: true, historicPlanInspectable: true, newestWorkerContinued: true }
+  return { noHistory: true, olderChainsPreserved: true, restoredWorkerPreserved: true, failedPlanSuperseded: true, historicPlanInspectable: true, newestWorkerContinued: true }
+}
+
+function verifyScopedPlanRecovery(bin, root) {
+  const fixture = profile(bin, root)
+  const runs = new Map()
+  for (const name of ['docs.v2', 'docs_v2']) {
+    const projectRoot = join(root, name)
+    mkdirSync(projectRoot)
+    writeFileSync(join(projectRoot, 'README.md'), '# Synthetic project scope\n')
+    const saved = fixture.cli(['plan', '--project', name, '--json', 'Plan a small change.'], undefined, projectRoot)
+    assert.equal(saved.status, 0, saved.output)
+    assert.equal(saved.requests.length, 2)
+    const payload = JSON.parse(saved.output)
+    assert.equal(payload.plan_saved, true)
+    runs.set(name, { runDir: payload.run_dir, projectRoot })
+  }
+  for (const [name, { runDir, projectRoot }] of runs) {
+    const modes = [['continue', '--inspect-only'], ['continue'], ['resume']]
+    const results = modes.map(([command, ...flags]) =>
+      fixture.cli([command, 'latest', '--project', name, '--json', ...flags], undefined, projectRoot))
+    for (const { requests } of results) assert.deepEqual(requests, [], 'Scoped recovery dispatched')
+    assert.deepEqual(results.map(result => JSON.parse(result.output).run_dir), [runDir, runDir, runDir],
+      `Scoped recovery must resolve the saved ${name} Plan even after another project saves`)
+  }
+  const unknown = fixture.cli(['continue', 'latest', '--project', 'no-such-project', '--inspect-only', '--json'])
+  assert.deepEqual(unknown.requests, [])
+  assert.equal(JSON.parse(unknown.output).status, 'NO_LATEST_RUN')
+  assert.equal(fixture.cap(), undefined)
+  return { dottedProject: true, underscoreProject: true, unknownProjectIsolated: true }
 }
 
 export function verifyInstalledOpenCodeGoRead(bin, root) {
@@ -356,6 +398,7 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
   return { evidence, resolvedGoWithSavedLocalCap: ['plan', 'ask', 'run'], finiteChatRequests: 0,
     localWithCapRequests: local.requests.length, quotaRequests: quota.requests.length,
     latestRecovery: verifyLatestPlanRecovery(bin, join(root, 'latest recovery')),
+    scopedRecovery: verifyScopedPlanRecovery(bin, join(root, 'scoped recovery')),
     terminalControls: failureEvidence.map(({ command, status, mode, ledger }) => ({ command, status, mode, charges: ledger.entries.length })) }
 }
 

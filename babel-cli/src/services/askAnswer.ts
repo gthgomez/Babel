@@ -37,7 +37,8 @@ import {
 } from '../schemas/agentContracts.js';
 import { globalCostTracker, type SessionUsageSummary } from './costTracker.js';
 import { buildCostLedger, COST_LEDGER_FILENAME, usageSummaryFromCostLedger } from './costLedger.js';
-import { logDetail, BabelEventBus } from '../pipeline/logging.js';
+import type { BabelEventBus } from '../pipeline/logging.js';
+import { recordLatestRunPointers } from '../pipeline/runPointers.js';
 import { readLiteProjectContext } from './liteProjectContext.js';
 import { targetBasename } from './targetResolver.js';
 import { runLitePlan } from '../agent/provider/textProviderLane.js';
@@ -368,34 +369,6 @@ export function ensureUsableAskAnswer(answer: AskAnswer): AskAnswer {
   };
 }
 
-function writeLatestRunPointer(runDir: string, project?: string): void {
-  const payload = `${JSON.stringify(
-    {
-      run_dir: runDir,
-      project: project ?? 'global',
-      created_at: new Date().toISOString(),
-    },
-    null,
-    2,
-  )}\n`;
-  try {
-    mkdirSync(BABEL_RUNS_DIR, { recursive: true });
-    writeFileSync(join(BABEL_RUNS_DIR, '.latest.json'), payload, 'utf-8');
-    if (project) {
-      writeFileSync(
-        join(BABEL_RUNS_DIR, `.latest.${project}.json`),
-        payload,
-        'utf-8',
-      );
-    }
-  } catch (err) {
-    logDetail(
-      `[LATEST_RUN_WARNING] Failed to write latest pointers: ` +
-        `${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-}
-
 function appendDirectRunnerTelemetry(
   evidence: EvidenceBundle,
   metadata: RunnerInvocationMetadata | null,
@@ -596,7 +569,7 @@ function writeFastPathErrorArtifacts(runDir: string, error: unknown, goFailure?:
         2,
       ) + '\n',
     );
-    writeLatestRunPointer(runDir);
+    recordLatestRunPointers(runDir);
   } catch {
     // Don't mask the original error
   }
@@ -944,7 +917,7 @@ async function runAdmittedAsk(
       )}\n`,
     );
     writeAskUsageEvidence(evidence, options.task);
-    writeLatestRunPointer(evidence.runDir, options.project);
+    recordLatestRunPointers(evidence.runDir, options.project);
     throw makeRecoverableRunError(message, evidence.runDir);
   }
   const actStatus: 'pass' | 'fail' | 'blocked' =
@@ -1048,7 +1021,7 @@ async function runAdmittedAsk(
     'response.md',
     answer.answer || answer.summary,
   );
-  writeLatestRunPointer(evidence.runDir, options.project);
+  recordLatestRunPointers(evidence.runDir, options.project);
 
   const usageSummary =
     costLedger.entries.length > 0
