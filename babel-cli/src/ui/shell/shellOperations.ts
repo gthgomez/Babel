@@ -133,7 +133,7 @@ export function createShellCommandOperations(
       const outcome = await resume(ctx, id)
       if (outcome.ok) {
         host.onSessionChanged(ctx.chatEngine?.getEngineRunId() ?? id)
-        ctx.shellRuntime?.appendNotice(formatResumedTerminalNotice(outcome.terminal, outcome.missingAcceptanceCriteria))
+        ctx.shellRuntime?.appendNotice(formatResumedTerminalNotice(outcome.terminal, outcome.missingAcceptanceCriteria, outcome.verifierFreshness))
         return { ok: true }
       }
       return { ok: false, message: outcome.message }

@@ -522,7 +522,7 @@ export async function executeChatTask(
       workspace_root: target.workspaceRoot,
       changed_files: [],
       verification: verificationData.status === 'completed'
-        ? `exit ${verificationData.exit_code}: ${verificationData.commands.join(', ')}`
+        ? `${projectedState.reviewCard.verifierHistorical ? 'Historical check — stale for current files, ' : ''}exit ${verificationData.exit_code}: ${verificationData.commands.join(', ')}`
         : 'not_run',
       next: ctx.lastAssistantNext,
       ...(result.turnTelemetry !== undefined ? { turn_telemetry: result.turnTelemetry } : {}),
