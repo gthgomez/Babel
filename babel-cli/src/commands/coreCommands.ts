@@ -300,7 +300,7 @@ export function registerCoreCommands(program: Command): void {
     if (['run', 'plan', 'deep'].includes(action.name()) && !action.opts()['model'] && !action.opts()['manual'] &&
       !process.env['BABEL_DESKTOP_PROVIDER'] && process.env['BABEL_PIPELINE_V9_OFFLINE'] !== '1' &&
       process.env['BABEL_LITE_OFFLINE'] !== '1' && !offlineRequested) {
-      throw new Error(`SETUP_REQUIRED: Run ${CLI_COMMAND} setup to choose a provider connection and exact model before starting work.`);
+      throw new Error(`SETUP_REQUIRED: Run ${CLI_COMMAND} setup to choose a provider and default model before starting work.`);
     }
   });
   registerCoreStartupCommands(program);

@@ -53,7 +53,7 @@ export async function executeTask(
       return;
     }
     if (!ctx.connectionReadiness && (ctx.state.readinessState === 'setup_required' || ctx.state.readinessState === 'action_required')) {
-      console.log('Action required: run /setup to select a provider, exact model and credential before starting a task. Use /provider status for details.');
+      console.log('Action required: run /setup to choose a provider, enter a key if needed, and pick a default model. Use /provider status for details.');
       return;
     }
     const explicitDailyCommand = parseInteractiveDailyCommand(input);

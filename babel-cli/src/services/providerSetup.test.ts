@@ -137,7 +137,7 @@ test('advanced setup saves explicit model and overrides without a cap or key in 
   assert.equal(JSON.stringify(settings).includes(env.OPENROUTER_API_KEY), false)
 })
 
-test('fresh OpenRouter setup confirms the key source and uses the recommended model without token overrides', async t => {
+test('fresh OpenRouter setup confirms the key source and accepts the recommended model with Enter', async t => {
   pinCatalogDate(t)
   const { getSetupStatus, runProviderSetup } = await import('./providerSetup.js')
   const { readUserSettings } = await import('../config/userSettings.js')
@@ -149,7 +149,7 @@ test('fresh OpenRouter setup confirms the key source and uses the recommended mo
   const answers = [
     [/^Provider/, 'openrouter'],
     [/^Use the API key from the environment \(OPENROUTER_API_KEY\)/, 'yes'],
-    [/^Default model/, '#1'],
+    [/^Default model.*\[Enter for DeepSeek Flash 4\.1\]/, ''],
   ] as const
   let step = 0
   let output = ''
@@ -177,11 +177,11 @@ test('an expired catalog entry remains listed without a recommendation', async t
   const { runProviderSetup } = await import('./providerSetup.js')
   const directory = mkdtempSync(join(tmpdir(), 'babel-setup-expired-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const answers = ['openrouter', 'yes', '/search deepseek-v4.1-flash-1017', '/cancel']
+  const answers = ['openrouter', 'yes', '/search deepseek-v4.1-flash-1017', '', '/cancel']
   let output = ''
   const result = await runProviderSetup({
     env: { BABEL_STATE_DIR: directory, BABEL_CONFIG_DIR: directory, OPENROUTER_API_KEY: 'fixture-only' }, interactive: true,
-    question: async () => { assert.ok(answers.length); return answers.shift()! },
+    question: async prompt => { assert.ok(answers.length); assert.doesNotMatch(prompt, /Enter for/); return answers.shift()! },
     write: text => { output += text },
   })
   assert.equal(answers.length, 0)
@@ -189,6 +189,7 @@ test('an expired catalog entry remains listed without a recommendation', async t
   assert.match(output, /Bundled models for OpenRouter/)
   assert.match(output, /#1\. deepseek\/deepseek-v4\.1-flash-1017/)
   assert.doesNotMatch(output, /recommended by Babel/)
+  assert.match(output, /Choose a displayed model number/)
 })
 
 for (const legacy of [false, true]) {
@@ -235,7 +236,7 @@ test('fresh setup can skip to the composer without creating a profile or sending
   assert.match(output, /0\. Skip setup/)
 })
 
-test('the bundled model chooser searches its selected provider and saves the exact ID', async t => {
+test('search can hide the recommendation and an alternate model requires explicit selection', async t => {
   pinCatalogDate(t)
   const { getSetupStatus, runProviderSetup } = await import('./providerSetup.js')
   const { readUserSettings } = await import('../config/userSettings.js')
@@ -243,15 +244,24 @@ test('the bundled model chooser searches its selected provider and saves the exa
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const env = { BABEL_STATE_DIR: directory, OPENROUTER_API_KEY: 'synthetic-key' }
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
-  const answers = ['1', 'yes', '/search deepseek-v4.1-flash-1017', '#1']
+  const alternate = 'xiaomi/mimo-v2.6-flash'
+  const answers = ['1', 'yes', '/search mimo-v2.6-flash', '', '#1']
+  const prompts: string[] = []
   let output = ''
-  const result = await runProviderSetup({ env, interactive: true, question: async () => answers.shift()!, write: text => { output += text } })
+  const result = await runProviderSetup({ env, interactive: true, question: async prompt => {
+    assert.ok(answers.length)
+    prompts.push(prompt)
+    return answers.shift()!
+  }, write: text => { output += text } })
 
   assert.equal(answers.length, 0)
   assert.match(output, /1\. OpenRouter\n2\. Command Code\n3\. OpenCode\n/)
-  assert.match(output, /#1\. DeepSeek Flash 4\.1 .*deepseek\/deepseek-v4\.1-flash-1017/)
+  assert.match(prompts[2]!, /Enter for DeepSeek Flash 4\.1/)
+  assert.ok(prompts.slice(3).every(prompt => !prompt.includes('Enter for')))
+  assert.match(output, /#1\. xiaomi\/mimo-v2\.6-flash/)
+  assert.match(output, /Choose a displayed model number/)
   assert.equal(result.connection, 'openrouter')
-  assert.equal(getSetupStatus(env).model, 'deepseek/deepseek-v4.1-flash-1017')
+  assert.equal(getSetupStatus(env).model, alternate)
   assert.equal(readUserSettings({ env }).defaults?.budgetUsd, undefined)
   assert.equal(fetch.mock.callCount(), 0)
 })

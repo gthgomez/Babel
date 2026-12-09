@@ -153,9 +153,11 @@ async function reviewSetupModel(
   const providerName = featured.get(connection.provider) ?? connection.provider
   let query = ''
   let shown: string[] = []
+  let visibleRecommendation: typeof recommendation
   for (;;) {
     const selected = await field<string | null>(() => {
       shown = choices.filter(id => id.toLowerCase().includes(query)).slice(0, 8)
+      visibleRecommendation = recommendedId && shown.includes(recommendedId) ? recommendation : undefined
       if (shown.length) {
         write(`${catalogLabel} models for ${providerName}. Account access is unverified.\n`)
         write(shown.map((id, index) => {
@@ -166,13 +168,15 @@ async function reviewSetupModel(
         write(query ? 'No matching models. Search again or use /advanced.\n'
           : `No ${catalogLabel.toLowerCase()} coding models are available for ${providerName}. Use /advanced for an exact model ID.\n`)
       }
-      return 'Default model (#number, /search text, or /advanced): '
+      const enterHint = visibleRecommendation ? ` [Enter for ${visibleRecommendation.name}]` : ''
+      return `Default model (#number, /search text, or /advanced)${enterHint}: `
     }, raw => {
       if (raw === '/search' || raw.startsWith('/search ')) {
         query = raw.slice('/search'.length).trim().toLowerCase()
         return invalid('')
       }
       if (raw === '/advanced') return valid(null)
+      if (!raw && visibleRecommendation) return valid(visibleRecommendation.entry.model_id)
       const id = /^#?\d+$/.test(raw) ? shown[Number(raw.replace(/^#/, '')) - 1] : undefined
       return id ? valid(id) : invalid('Choose a displayed model number, use /search, or open /advanced.')
     })

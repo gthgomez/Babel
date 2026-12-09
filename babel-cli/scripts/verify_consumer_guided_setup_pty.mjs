@@ -20,7 +20,9 @@ const privateKeySource = [
   wait('y to use existing, a to enter another, /cancel'),
 ]
 const modelPrompt = wait('Default model (#number')
-const suggested = [wait('DeepSeek Flash 4.1 (recommended by Babel)'), modelPrompt, ...go('#1')]
+const recommended = [wait('DeepSeek Flash 4.1 (recommended by Babel)'), wait('[Enter for DeepSeek Flash 4.1]')]
+const suggested = [...recommended, ...go('')]
+const explicitModelRequired = wait('Choose a displayed model number')
 const masked = wait('Paste API key (masked)')
 const configured = wait('Configured, connectivity unverified. No request has been sent.')
 const defaults = { connection: 'openrouter', model, modelsByConnection: { openrouter: model } }
@@ -63,7 +65,7 @@ function verifyRepairedStartup(settings, privateProfile, transcript) {
 
 const fixtures = [
   {
-    name: 'confirm-environment-and-pick-recommendation',
+    name: 'confirm-environment-and-accept-recommendation-with-enter',
     ambientKey: 'OPENROUTER_API_KEY',
     checkHeadless: true,
     steps: [...openRouter, keySource, ...go('y'), ...suggested, configured],
@@ -76,11 +78,22 @@ const fixtures = [
     },
   },
   {
-    name: 'save-masked-key-and-pick-model-after-invalid-key',
+    name: 'save-masked-key-and-accept-recommendation-with-enter',
     steps: [...openRouter, masked, ...go('short'), wait('Enter a valid API key'), masked, ...go(credential), ...suggested, configured],
     verify(settings, privateProfile) {
       verifySaved(settings, defaults)
       assert.equal(privateProfile === initialProfile, true)
+    },
+  },
+  {
+    name: 'search-hides-the-default-and-an-alternate-requires-selection',
+    steps: [...openRouter, masked, ...go(credential), ...recommended, ...go('/search mimo-v2.6-flash'),
+      wait('#1. xiaomi/mimo-v2.6-flash'), modelPrompt, ...go(''), explicitModelRequired, modelPrompt, ...go('#1'), configured],
+    verify(settings, privateProfile, transcript) {
+      const alternate = 'xiaomi/mimo-v2.6-flash'
+      verifySaved(settings, { ...defaults, model: alternate, modelsByConnection: { openrouter: alternate } })
+      assert.equal(privateProfile === initialProfile, true)
+      assert.doesNotMatch(transcript.slice(transcript.indexOf('#1. xiaomi/mimo-v2.6-flash')), /Enter for|Exact model ID|Context capacity|Output budget/)
     },
   },
   {
@@ -132,12 +145,13 @@ const fixtures = [
     name: 'provider-without-recommendation-picks-bundled-model-directly',
     ambientKey: 'COMMAND_CODE_API_KEY',
     steps: [...provider('2'), wait('Use the API key from the environment (COMMAND_CODE_API_KEY)'), ...go('y'),
-      modelPrompt, ...go('/search deepseek-v4.1-flash'), wait('#1. deepseek/deepseek-v4.1-flash'), modelPrompt, ...go('#1'), configured],
+      modelPrompt, ...go(''), explicitModelRequired, modelPrompt, ...go('/search deepseek-v4.1-flash'),
+      wait('#1. deepseek/deepseek-v4.1-flash'), modelPrompt, ...go('#1'), configured],
     verify(settings, privateProfile, transcript) {
       const picked = 'deepseek/deepseek-v4.1-flash'
       verifySaved(settings, { connection: 'command-code', model: picked, modelsByConnection: { 'command-code': picked } })
       assert.equal(privateProfile, '')
-      assert.doesNotMatch(transcript, /recommended by Babel|Exact model ID|Context capacity in tokens|Output budget in tokens|z-ai\/glm-5\.3-flash/)
+      assert.doesNotMatch(transcript, /recommended by Babel|Enter for|Exact model ID|Context capacity in tokens|Output budget in tokens|z-ai\/glm-5\.3-flash/)
     },
   },
   ...[
@@ -148,11 +162,12 @@ const fixtures = [
     name: policyOverride.name,
     ambientKey: 'OPENROUTER_API_KEY',
     policyOverride,
-    steps: [...openRouter, keySource, ...go('y'), wait(`#1. ${policyOverride.modelId}`), modelPrompt, ...go('#1'), configured],
+    steps: [...openRouter, keySource, ...go('y'), wait(`#1. ${policyOverride.modelId}`), modelPrompt,
+      ...go(''), explicitModelRequired, modelPrompt, ...go('#1'), configured],
     verify(settings, privateProfile, transcript) {
       verifySaved(settings, { ...defaults, model: policyOverride.modelId, modelsByConnection: { openrouter: policyOverride.modelId } })
       assert.equal(privateProfile, '')
-      assert.doesNotMatch(transcript, /recommended by Babel|other-provider\/model|unverified\/model|disabled\/model|Bundled models for|Exact model ID|Context capacity|Output budget/)
+      assert.doesNotMatch(transcript, /recommended by Babel|Enter for|other-provider\/model|unverified\/model|disabled\/model|Bundled models for|Exact model ID|Context capacity|Output budget/)
     },
   })),
   {
@@ -175,12 +190,12 @@ const fixtures = [
   {
     name: 'keyless-empty-catalog-goes-to-advanced-only-on-request',
     steps: [...provider('ollama'), wait('No bundled coding models are available for ollama'), modelPrompt,
-      ...go('/advanced'), wait('Exact model ID'), ...go('fixture-local'), wait('Context capacity'), ...go(''),
+      ...go(''), explicitModelRequired, modelPrompt, ...go('/advanced'), wait('Exact model ID'), ...go('fixture-local'), wait('Context capacity'), ...go(''),
       wait('Output budget'), ...go(''), wait('Save this model'), ...go('y'), configured],
     verify(settings, privateProfile, transcript) {
       verifySaved(settings, { connection: 'ollama', model: 'fixture-local', modelsByConnection: { ollama: 'fixture-local' } })
       assert.equal(privateProfile, '')
-      assert.doesNotMatch(transcript, /Paste API key|Per-task budget/)
+      assert.doesNotMatch(transcript, /Paste API key|Per-task budget|Enter for/)
     },
   },
   {
