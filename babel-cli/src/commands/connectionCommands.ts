@@ -17,11 +17,53 @@ interface CommandHost {
   session?: SelectionSession
   projectRoot?: string
   interactive?: boolean
-  emit?: (value: unknown) => void
+  emit?: (text: string) => void
+  structuredEvidence?: () => object
   select?: (selection: SelectionSession) => void
   editCredential?: (edit: () => Promise<void>) => Promise<void>
   isCurrentSelection?: () => boolean
   refreshCredential?: () => void
+}
+
+interface OutputOptions { json?: boolean }
+
+function statusLines(result: ReturnType<typeof connectionStatus>): string[] {
+  const reasons: Record<string, string> = {
+    model_policy_unavailable: 'Model policy is unavailable',
+    enterprise_policy_blocked: 'Model is blocked by policy',
+    setup_required: 'Provider or model setup required',
+    offline_blocked: 'Selected connection is unavailable offline',
+    credential_missing: 'Required credential is missing',
+    ready_unverified: 'Configured',
+  }
+  const credential = result.credential
+  return [
+    `Connection: ${result.connection ?? 'none selected'}${result.provider ? ` (${result.provider}, ${result.selectionSource})` : ''}`,
+    `Model: ${result.model ?? 'none selected'} (${result.modelSource})`,
+    credential.required ? `Credential: ${credential.variable ?? 'required'} · ${credential.present ? credential.source ?? 'present' : 'missing'}` : 'Credential: not required for the current selection',
+    `${reasons[result.reason] ?? "Selection needs attention"}. Connectivity and inference unverified.`,
+    `Next: ${result.nextCommand}`,
+  ]
+}
+
+function checkLines(result: Awaited<ReturnType<typeof checkSelectedConnection>>, interactive: boolean): string[] {
+  const messages = {
+    setup_required: 'Select a connection before checking provider metadata.',
+    unavailable: 'Provider metadata could not be verified.',
+    offline: 'Provider metadata check unavailable in offline mode.',
+    superseded: 'The connection or credential changed during the metadata check.',
+    rejected: 'The provider rejected the credential at its metadata endpoint.',
+    authenticated: 'The metadata endpoint accepted the credential.',
+    public_catalog: 'Public catalog available. Authentication remains unverified.',
+  }
+  const next = 'nextCommand' in result ? result.nextCommand : undefined
+  return [
+    `Metadata check: ${result.connection ?? 'no connection selected'}`,
+    messages[result.status],
+    ...('models' in result ? [`Catalog: ${result.models.length} models · selected model ${result.modelVisibility === 'listed' ? 'listed' : 'visibility unverified'}.`] : []),
+    'Inference unverified.',
+    ...(next ? [interactive ? `Next: ${next}` : 'Next: Run babel-harness provider status to inspect the credential source, then update that source or repair the key from inside Babel.'] : []),
+  ]
 }
 
 function scope(value: string | undefined): SaveScope | undefined {
@@ -42,18 +84,35 @@ function authorizeCredentialAccounts(variable: string, accounts: readonly string
 
 /** Register the same grammar on a real CLI or a temporary slash parser. */
 export function registerConnectionCommands(program: Command, host: CommandHost = {}): void {
-  const emit = host.emit ?? (value => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`))
+  const write = host.emit ?? (text => process.stdout.write(`${text}\n`))
+  const emit = (options: OutputOptions, value: object, human: () => string[]): void => {
+    write(options.json
+      ? JSON.stringify({ ...value, ...host.structuredEvidence?.() }, null, 2)
+      : human().map(line => line.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')).join('\n'))
+  }
+  const jsonOption = (command: Command) => command.option('--json', 'Emit structured JSON')
   const selectionOptions = (command: Command) => command.option('--save <scope>', 'Persist explicitly: user or project').option('--json', 'Emit structured JSON')
   const requireScope = (save: SaveScope | undefined): void => {
     if (!host.interactive && !save) throw new Error('Use --save user|project to retain a CLI selection. Inside Babel, /provider use and /model use change only the current session.')
   }
   const provider = program.command('provider').description('Manage provider connections and credential references')
-  provider.command('list').description('List providers, capabilities and configured connections').option('--json').action(() => emit(listConnections()))
-  provider.command('status').description('Show exact selection and local prerequisites; no network request').option('--json').action(() => emit(connectionStatus(host.session, host.projectRoot)))
-  provider.command('check').description('Request account or public catalog metadata for the selected connection').option('--json')
-    .action(async () => {
+  jsonOption(provider.command('list').description('List providers, capabilities and configured connections')).action((options: OutputOptions) => {
+    const result = listConnections()
+    emit(options, result, () => [
+      'Configured connections',
+      ...(result.connections.length ? result.connections.map(item => `  ${item.id} · ${item.provider} · ${item.model ?? 'no default model'}`) : ['  None. Run setup to add one.']),
+      `Providers: ${result.providers.map(item => item.id).join(', ')}`,
+    ])
+  })
+  const showStatus = (options: OutputOptions) => {
+    const result = connectionStatus(host.session, host.projectRoot)
+    emit(options, result, () => statusLines(result))
+  }
+  jsonOption(provider.command('status').description('Show exact selection and local prerequisites; no network request')).action(showStatus)
+  jsonOption(provider.command('check').description('Request account or public catalog metadata for the selected connection'))
+    .action(async (options: OutputOptions) => {
       const result = await checkSelectedConnection(host.session, host.projectRoot, process.env, host.isCurrentSelection)
-      if (!host.interactive || result.status !== 'superseded') emit(result)
+      if (!host.interactive || result.status !== 'superseded') emit(options, result, () => checkLines(result, host.interactive === true))
     })
   if (!host.interactive) {
     provider.command('key <provider>').description('Add or replace a provider’s default key in your private CLI profile using masked entry')
@@ -128,35 +187,65 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
     .option('--no-auth', 'Explicitly use a custom compatible endpoint without authentication; price remains unknown')
     .option('--context-window <tokens>', 'Declared context capacity', Number)
     .option('--max-output-tokens <tokens>', 'Output token budget', Number)
-    .action((providerId: string, options: { name?: string; model?: string; baseUrl?: string; apiKeyEnv?: string; contextWindow?: number; maxOutputTokens?: number; auth?: boolean }) => {
-      const connection = connectProvider(providerId, { ...options, ...(options.auth === false ? { authentication: 'none' as const } : {}), ...(options.apiKeyEnv ? { apiKeyEnvVar: options.apiKeyEnv } : {}) })
-      emit({ saved: true, connection: connection.id, provider: connection.provider, model: connection.model ?? null,
-        nextCommand: `babel-harness provider use ${connection.id} --save user`, connectivity: 'unverified' })
+    .option('--json', 'Emit structured JSON')
+    .action((providerId: string, options: OutputOptions & { name?: string; model?: string; baseUrl?: string; apiKeyEnv?: string; contextWindow?: number; maxOutputTokens?: number; auth?: boolean }) => {
+      const { json, ...connectionOptions } = options
+      const connection = connectProvider(providerId, { ...connectionOptions, ...(options.auth === false ? { authentication: 'none' as const } : {}), ...(options.apiKeyEnv ? { apiKeyEnvVar: options.apiKeyEnv } : {}) })
+      const nextCommand = host.interactive ? `/provider use ${connection.id}` : `babel-harness provider use ${connection.id} --save user`
+      emit(json ? { json } : {}, { saved: true, connection: connection.id, provider: connection.provider, model: connection.model ?? null,
+        nextCommand: `babel-harness provider use ${connection.id} --save user`, connectivity: 'unverified' }, () => [
+        `Saved user connection ${connection.id} (${connection.provider}) · ${connection.model ?? 'no default model'}.`,
+        'Connectivity unverified.', `Next: ${nextCommand}`,
+      ])
     })
   selectionOptions(provider.command('use <connection>').description('Select a configured connection; save scope is explicit'))
-    .action((id: string, options: { save?: string }) => {
+    .action((id: string, options: OutputOptions & { save?: string }) => {
       const save = scope(options.save)
       requireScope(save)
       const next = selectConnection(id, host.session ?? {}, { ...(save ? { save } : {}), ...(host.projectRoot ? { projectRoot: host.projectRoot } : {}) })
       host.select?.(next)
-      emit({ selected: next.connection, model: next.model ?? null, scope: save ?? 'session', connectivity: 'unverified' })
+      emit(options, { selected: next.connection, model: next.model ?? null, scope: save ?? 'session', connectivity: 'unverified' }, () => [
+        `Selected connection ${next.connection} · ${next.model ?? 'no model selected'} (${save ?? 'session'} scope).`,
+        'Connectivity unverified.',
+      ])
     })
   const model = program.command('model').description('Choose an exact model on the selected connection')
-  model.command('list').description('List known models; manual exact IDs are accepted').option('--json').action(() => emit(listConnectionModels(host.session, host.projectRoot)))
-  model.command('show').description('Show requested model, provider and selection source').option('--json').action(() => emit(connectionStatus(host.session, host.projectRoot)))
+  jsonOption(model.command('list').description('List known models; manual exact IDs are accepted')).action((options: OutputOptions) => {
+    const result = listConnectionModels(host.session, host.projectRoot)
+    emit(options, result, () => [
+      `Local model catalog · ${result.connection ?? 'no connection selected'}`,
+      ...(result.models.length ? result.models.map(item => `  ${item.id}`) : ['  No known models.']),
+      `Use an exact model ID with ${host.interactive ? '/model use <exact-model-id>' : 'babel-harness model use <exact-model-id> --save user|project'}.`,
+    ])
+  })
+  jsonOption(model.command('show').description('Show requested model, provider and selection source')).action(showStatus)
   selectionOptions(model.command('use <model>').description('Select an exact model ID without changing provider'))
-    .action((id: string, options: { save?: string }) => {
+    .action((id: string, options: OutputOptions & { save?: string }) => {
       const save = scope(options.save)
       requireScope(save)
       const next = selectModel(id, host.session ?? {}, { ...(save ? { save } : {}), ...(host.projectRoot ? { projectRoot: host.projectRoot } : {}) })
       host.select?.(next)
-      emit({ selected: next.model, connection: next.connection, scope: save ?? 'session', observedModel: null })
+      emit(options, { selected: next.model, connection: next.connection, scope: save ?? 'session', observedModel: null }, () => [
+        `Selected model ${next.model} on ${next.connection} (${save ?? 'session'} scope). Inference unverified.`,
+      ])
     })
   const settings = program.command('settings').description('Inspect effective settings and save explicit preferences')
-  settings.command('show').description('Show values, source and scope').option('--json').action(() => emit(inspectDefaults(host.session, host.projectRoot)))
+  jsonOption(settings.command('show').description('Show values, source and scope')).action((options: OutputOptions) => {
+    const result = inspectDefaults(host.session, host.projectRoot)
+    const { connection, model, workflow, review, autoApply, budgetUsd } = result.effective
+    emit(options, result, () => [
+      `Connection: ${connection.value?.id ?? 'none selected'} (${connection.source})`,
+      `Model: ${model.value ?? 'none selected'} (${model.source})`,
+      `Workflow: ${workflow.value} (${workflow.source}) · review: ${review.value} (${review.source})`,
+      `Plan auto-apply: ${autoApply.value ? 'on' : 'off'} (${autoApply.source})`,
+      `Budget: ${budgetUsd.value === null ? 'unset' : typeof budgetUsd.value === 'number' ? `USD ${budgetUsd.value}` : budgetUsd.value} (${budgetUsd.source})`,
+      `Use ${host.interactive ? '/settings show --json' : 'babel-harness settings show --json'} for runtime limits and other details.`,
+    ])
+  })
   settings.command('set <key> <value>').description('Save workflow, review, plans.autoApply or budgetUsd in private preferences')
     .option('--save <scope>', 'Save scope: user or project', 'user')
-    .action((key: string, value: string, options: { save: string }) => {
+    .option('--json', 'Emit structured JSON')
+    .action((key: string, value: string, options: OutputOptions & { save: string }) => {
       const save = scope(options.save)!
       if (key === 'workflow') {
         if (value !== 'work' && value !== 'plan') throw new Error('workflow must be work or plan.')
@@ -172,7 +261,7 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
         if (budget === undefined) throw new Error('budgetUsd must be a positive number or unlimited.')
         savePreferences({ budgetUsd: budget }, save, host.projectRoot)
       } else throw new Error('Unknown setting. Use workflow, review, plans.autoApply or budgetUsd; provider/model have their own commands.')
-      emit({ saved: key, value, scope: save })
+      emit(options, { saved: key, value, scope: save }, () => [`Saved ${key} = ${value} (${save} scope).`])
     })
 }
 
@@ -227,12 +316,10 @@ export async function handleConnectionCommand(ctx: ReplContext, name: 'provider'
     interactive: true, session, projectRoot,
     isCurrentSelection: () => isDeepStrictEqual(connectionSession(ctx), initialSelection) &&
       (ctx.resolveCurrentTarget().targetRoot ?? process.cwd()) === projectRoot,
-    emit: value => {
-      const evidence = name === 'settings' && (!args.length || args[0] === 'show')
-        ? { runInstructionManifest: ctx.chatEngine?.getInstructionManifest() ?? null }
-        : name !== 'settings' ? { lastInvocation: ctx.chatEngine?.getProviderSelectionStatus() ?? null } : {};
-      console.log(JSON.stringify(value && typeof value === 'object' ? { ...value, ...evidence } : value, null, 2));
-    },
+    emit: text => console.log(text),
+    structuredEvidence: () => name === 'settings' && (!args.length || args[0] === 'show')
+      ? { runInstructionManifest: ctx.chatEngine?.getInstructionManifest() ?? null }
+      : name !== 'settings' ? { lastInvocation: ctx.chatEngine?.getProviderSelectionStatus() ?? null } : {},
     // Both provider forms use line-oriented/foreign terminal input and share
     // the setup lease's viewport preparation and synchronous return frame.
     editCredential: edit => ctx.withExclusiveTerminal
