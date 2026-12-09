@@ -201,6 +201,7 @@ function applyHarnessFields(evidence: ImplementorShipEvidence, raw: Record<strin
 
     const cv = raw['completion_verification'] as {
       status?: string;
+      required?: boolean;
       authority?: boolean;
       verification?: { command?: string; exit_code?: number; stale?: boolean; authority?: boolean } | null;
     } | undefined;
@@ -210,6 +211,7 @@ function applyHarnessFields(evidence: ImplementorShipEvidence, raw: Record<strin
     if (cv && typeof check?.command === 'string' && check.command.trim() &&
         (!Object.hasOwn(check, 'stale') || check.stale === false) &&
         (!Object.hasOwn(check, 'authority') || check.authority === true) &&
+        (!Object.hasOwn(cv, 'required') || cv.required === true) &&
         (!Object.hasOwn(cv, 'authority') || cv.authority === true) &&
         typeof exitCode === 'number' && Number.isInteger(exitCode) &&
         ((cv.status === 'pass' && exitCode === 0 && permitsCompletionPass(raw) && permitsCompletionPass(cli)) ||

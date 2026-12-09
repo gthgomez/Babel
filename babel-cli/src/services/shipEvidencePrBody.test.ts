@@ -91,6 +91,9 @@ describe('shipEvidencePrBody (W3.1)', () => {
       { label: 'current failure', payload: { terminal_outcome: 'UNVERIFIED_PATCH' }, gate: { status: 'fail' }, receipt: { exit_code: 1 }, expected: 'failed' },
       { label: 'non-boolean freshness', receipt: { stale: 'false' } },
       { label: 'denied receipt', receipt: { authority: false } },
+      { label: 'explicitly optional', gate: { required: false } },
+      { label: 'non-boolean requirement', gate: { required: 'false' } },
+      { label: 'explicitly optional failed observation', gate: { status: 'fail', required: false }, receipt: { exit_code: 1 } },
       { label: 'malformed receipt authority', receipt: { authority: null } },
       { label: 'non-boolean gate authority', gate: { authority: 'true' } },
       { label: 'length stop', payload: { terminal_outcome: 'INFRA_FAILURE', reason_detail: 'output_truncated' } },
@@ -104,7 +107,7 @@ describe('shipEvidencePrBody (W3.1)', () => {
       const verification = { command: 'npm test', exit_code: 0, ...(current ? { stale: false, authority: true } : {}), ...receipt };
       const artifact = JSON.stringify({
         ...payload,
-        completion_verification: { status: 'pass', ...(current ? { authority: true } : {}), ...gate, verification },
+        completion_verification: { status: 'pass', ...(current ? { required: true, authority: true } : {}), ...gate, verification },
       });
       writeFileSync(join(dir, 'cli_payload.json'), artifact);
       const verdict = expected ? [{ command: 'npm test', status: expected, exit_code: verification.exit_code }] : undefined;
