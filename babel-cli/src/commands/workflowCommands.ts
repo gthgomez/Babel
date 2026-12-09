@@ -642,6 +642,7 @@ async function runReadOnlyQuestionAsRun(input: {
   showModelPolicy?: boolean;
 }): Promise<Record<string, unknown>> {
   const ask = await runAskAnswerPath({
+    freshOpenCodeGoReadTask: true,
     task: input.task,
     ...(input.project !== undefined ? { project: input.project } : {}),
     projectRoot: input.projectRoot,
@@ -1251,6 +1252,7 @@ async function runLiteCommand(
     ...(options.toolStream!==undefined?{toolStream:options.toolStream}:{}),
     task,
     verb: toSessionVerb(verb),
+    ...(verb === 'plan' || verb === 'ask' ? { freshOpenCodeGoReadTask: true } : {}),
     ...(resolvedProject !== undefined ? { project: resolvedProject } : {}),
     ...(resolvedProjectRoot !== undefined ? { projectRoot: resolvedProjectRoot } : {}),
     ...(resolvedWorkspaceRoot !== null ? { workspaceRoot: resolvedWorkspaceRoot } : {}),

@@ -9,12 +9,17 @@ import { isOfflineMode, isProviderLocal } from './offlineMode.js'
  * treating the cap as advisory. Local-only execution cannot spend remote money,
  * so offline/Ollama/loopback runs are exempt from that rejection.
  */
-export function assertFiniteBudgetSupported(lane: string, projectRoot = process.env['BABEL_PROJECT_ROOT'] ?? process.cwd(), env: NodeJS.ProcessEnv = process.env): void {
+export function assertFiniteBudgetSupported(
+  lane: string,
+  projectRoot = process.env['BABEL_PROJECT_ROOT'] ?? process.cwd(),
+  env: NodeJS.ProcessEnv = process.env,
+  route?: { provider: string; baseUrl?: string },
+): void {
   const raw = env['BABEL_CHAT_MAX_COST']
   const budget = raw === undefined ? resolveEffectiveSettings({ projectRoot, env }).budgetUsd.value : raw.trim().toLowerCase() === 'unlimited' ? 'unlimited' : Number(raw)
   if (typeof budget === 'number' && (!Number.isFinite(budget) || budget <= 0)) throw new Error('Invalid task budget; choose a positive USD amount or unlimited.')
   if (typeof budget !== 'number') return
-  const selected = resolveEffectiveSettings({ projectRoot, env }).connection.value
+  const selected = route ?? resolveEffectiveSettings({ projectRoot, env }).connection.value
   const localRoute = isOfflineMode(env) || Boolean(selected && isProviderLocal(selected.provider, selected.baseUrl))
   if (localRoute) return
   throw new Error(

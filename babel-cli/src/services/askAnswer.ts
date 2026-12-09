@@ -16,6 +16,8 @@ import {
 } from '../agent/liteArtifacts.js';
 import { writeLiteTextArtifact } from '../lite/artifacts.js';
 import { runWithPrimaryOnlyFallback } from '../execute.js';
+import { withOpenCodeGoReadTask, type OpenCodeGoReadTask } from '../agent/lanes/openCodeGoReadTask.js';
+import { OpenCodeGoError } from '../runners/openCodeGoApi.js';
 import {
   LIVE_OPENROUTER_DEEPSEEK_BACKEND_KEYS,
   resolveFamilyModelPolicy,
@@ -53,6 +55,8 @@ export interface RunAskAnswerPathOptions {
   projectRoot?: string;
   workspaceRoot?: string | null;
   provider?: SmallFixProvider;
+  freshOpenCodeGoReadTask?: boolean;
+  signal?: AbortSignal;
   model?: string;
   modelTier?: string;
   allowExpensive?: boolean;
@@ -457,6 +461,7 @@ function makeRecoverableRunError(
 }
 
 function failureCodeForError(error: unknown): string {
+  if (error instanceof OpenCodeGoError && error.code === 'MALFORMED_RESPONSE') return 'provider_schema_invalid';
   const message = error instanceof Error ? error.message : String(error);
   if (/timeout/i.test(message)) {
     return 'provider_timeout';
@@ -512,6 +517,40 @@ async function runDirectAsk(
     );
     throw error;
   }
+}
+
+function withAskReadTask(
+  lane: string,
+  options: RunAskAnswerPathOptions,
+  run: (task?: OpenCodeGoReadTask) => Promise<AskAnswerPathResult>,
+): Promise<AskAnswerPathResult> {
+  if (!askUsesLiveProvider(options) || process.env['BABEL_LITE_OFFLINE'] === '1') {
+    assertFiniteBudgetSupported(lane, options.projectRoot);
+    return run();
+  }
+  const model = options.model?.startsWith('connection/') ? options.model
+    : selectedConnectionModel(options.model ? { model: options.model } : {}, options.projectRoot);
+  return withOpenCodeGoReadTask(lane, { ...options, ...(model ? { model } : {}) }, run);
+}
+
+function runGoAsk(
+  prompt: string,
+  task: OpenCodeGoReadTask,
+  options: RunAskAnswerPathOptions,
+  onChunk?: (chunk: string) => void,
+  evidence?: EvidenceBundle,
+): Promise<AskAnswer> {
+  return runWithPrimaryOnlyFallback(prompt, AskAnswerSchema, {
+    openCodeGoReadTask: task,
+    model: task.model,
+    stage: 'orchestrator',
+    schemaName: 'AskAnswerSchema',
+    maxCliAttempts: onChunk ? 1 : 2,
+    ...(onChunk ? { onChunk } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.eventBus ? { eventBus: options.eventBus } : {}),
+    ...(evidence ? { evidence } : {}),
+  });
 }
 
 // ─── Fast path: single model call, no discovery loop ──────────────────────
@@ -572,7 +611,13 @@ function writeFastPathErrorArtifacts(runDir: string, error: unknown): void {
 export async function runAskAnswerFastPath(
   options: RunAskAnswerPathOptions,
 ): Promise<AskAnswerPathResult> {
-  assertFiniteBudgetSupported('Fast Ask compatibility lane', options.projectRoot);
+  return withAskReadTask('Fast Ask compatibility lane', options, task => runAdmittedFastAsk(options, task));
+}
+
+async function runAdmittedFastAsk(
+  options: RunAskAnswerPathOptions,
+  goTask?: OpenCodeGoReadTask,
+): Promise<AskAnswerPathResult> {
   const repoPath = resolveLiteRepoRoot(options.projectRoot);
 
   // Build prompt with project context — no discovery loop, no evidence session
@@ -591,7 +636,15 @@ export async function runAskAnswerFastPath(
     const isDirectApi =
 Boolean(modelPolicy && isProviderId(modelPolicy.provider));
 
-    if (isDirectApi) {
+    if (goTask) {
+      try {
+        answer = await runGoAsk(prompt, goTask, options, options.onChunk);
+      } catch (error: unknown) {
+        if (!options.onChunk || failureCodeForError(error) !== 'provider_schema_invalid') throw error;
+        options.onStreamReset?.();
+        answer = await runGoAsk(prompt, goTask, options);
+      }
+    } else if (isDirectApi) {
       // Direct API call — structured JSON with schema validation
       const runner = createAskRunner(
         modelPolicy!,
@@ -648,16 +701,16 @@ Boolean(modelPolicy && isProviderId(modelPolicy.provider));
     writeFastPathErrorArtifacts(errorRunDir, error);
 
     let message = error instanceof Error ? error.message : String(error);
-    if (
+    if (!goTask && (
       message.includes('deepseek') ||
       message.includes('DeepSeek') ||
       message.includes('DEEPSEEK_API_KEY')
-    ) {
+    )) {
       const routeHint = modelPolicy?.provider === 'openrouter'
         ? 'OpenRouter DeepSeek request failed. Please check your OPENROUTER_API_KEY.'
         : 'Direct DeepSeek request failed. Please check the configured direct-provider credential.';
       message = `${message}\n\n[Recovery Hint] ${routeHint} Alternatively, run with babel ask --deep <task> for the full discovery path.`;
-    } else {
+    } else if (!goTask) {
       message = `${message}\n\n[Recovery Hint] Fast ask path failed. Retry with babel ask --deep <task> for the full discovery path (includes automated backup routes).`;
     }
     throw makeRecoverableRunError(message, errorRunDir);
@@ -670,7 +723,7 @@ Boolean(modelPolicy && isProviderId(modelPolicy.provider));
   });
   answer = ensureUsableAskAnswer(grounding.answer);
 
-  const usageSummary = globalCostTracker.getSessionSummary();
+  const usageSummary = goTask ? globalCostTracker.getTaskSummary(goTask.ownerId) : globalCostTracker.getSessionSummary();
 
   return {
     status: answer.status,
@@ -685,7 +738,13 @@ Boolean(modelPolicy && isProviderId(modelPolicy.provider));
 export async function runAskAnswerPath(
   options: RunAskAnswerPathOptions,
 ): Promise<AskAnswerPathResult> {
-  assertFiniteBudgetSupported('Ask compatibility lane', options.projectRoot);
+  return withAskReadTask('Ask compatibility lane', options, task => runAdmittedAsk(options, task));
+}
+
+async function runAdmittedAsk(
+  options: RunAskAnswerPathOptions,
+  goTask?: OpenCodeGoReadTask,
+): Promise<AskAnswerPathResult> {
   const repoPath = resolveLiteRepoRoot(options.projectRoot);
   const { run: liteRun, evidence } = beginLiteEvidenceSession({
     command: 'ask',
@@ -719,12 +778,14 @@ export async function runAskAnswerPath(
       : {}),
     ...(options.model !== undefined ? { model: options.model } : {}),
     useDeterministicMock: useDeterministicDiscovery,
+    ...(goTask ? { openCodeGoReadTask: goTask, model: goTask.model } : {}),
+    ...(options.signal ? { abortSignal: options.signal } : {}),
     ...(options.toolStream !== undefined
       ? { toolStream: options.toolStream }
       : {}),
   });
   const prompt = await buildAskPrompt(options, discovery.observations);
-  globalCostTracker.resetSession();
+  if (!goTask) globalCostTracker.resetSession();
   evidence.writeCompiledContext('ask', prompt);
 
   const modelPolicy = resolveAskModelPolicyWithLiveGate(
@@ -734,8 +795,9 @@ export async function runAskAnswerPath(
 
   let answer: AskAnswer;
   try {
-    const runAsk = (onChunk?: (chunk: string) => void) =>
-modelPolicy && isProviderId(modelPolicy.provider)
+    const runAsk = (onChunk?: (chunk: string) => void) => {
+      if (goTask) return runGoAsk(prompt, goTask, options, onChunk, evidence);
+      return modelPolicy && isProviderId(modelPolicy.provider)
         ? runDirectAsk(
             prompt,
             modelPolicy,
@@ -750,6 +812,7 @@ modelPolicy && isProviderId(modelPolicy.provider)
             maxCliAttempts: 1,
             ...(onChunk ? { onChunk } : {}),
           });
+    };
     try {
       answer = await runAsk(options.onChunk);
     } catch (error: unknown) {
@@ -778,16 +841,16 @@ modelPolicy && isProviderId(modelPolicy.provider)
     }
   } catch (error: unknown) {
     let message = error instanceof Error ? error.message : String(error);
-    if (
+    if (!goTask && (
       message.includes('deepseek') ||
       message.includes('DeepSeek') ||
       message.includes('DEEPSEEK_API_KEY')
-    ) {
+    )) {
       const routeHint = modelPolicy?.provider === 'openrouter'
         ? 'OpenRouter DeepSeek request failed. Please check your OPENROUTER_API_KEY.'
         : 'Direct DeepSeek request failed. Please check the configured direct-provider credential.';
       message = `${message}\n\n[Recovery Hint] ${routeHint} Choose another configured connection explicitly if needed.`;
-    } else {
+    } else if (!goTask) {
       message = `${message}\n\n[Recovery Hint] Stage execution failed under 'primary_only' policy. Please ensure the primary provider API key is set, or run in Full Babel mode (governed mode) to allow backup cascades.`;
     }
     const failureCode = failureCodeForError(error);
@@ -860,7 +923,7 @@ modelPolicy && isProviderId(modelPolicy.provider)
     writeLatestRunPointer(evidence.runDir, options.project);
     evidence.writeDebugFile(
       'ask_usage.json',
-      `${JSON.stringify(globalCostTracker.getSessionSummary(), null, 2)}\n`,
+      `${JSON.stringify(goTask ? globalCostTracker.getTaskSummary(goTask.ownerId) : globalCostTracker.getSessionSummary(), null, 2)}\n`,
     );
     throw makeRecoverableRunError(message, evidence.runDir);
   }
@@ -970,7 +1033,7 @@ modelPolicy && isProviderId(modelPolicy.provider)
   const usageSummary =
     costLedger.entries.length > 0
       ? usageSummaryFromCostLedger(costLedger)
-      : globalCostTracker.getSessionSummary();
+      : goTask ? globalCostTracker.getTaskSummary(goTask.ownerId) : globalCostTracker.getSessionSummary();
   evidence.writeDebugFile(
     'ask_usage.json',
     `${JSON.stringify(usageSummary, null, 2)}\n`,

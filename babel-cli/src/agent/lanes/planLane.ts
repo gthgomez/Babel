@@ -1,5 +1,6 @@
 import { selectedConnectionModel } from '../../services/connectionSettings.js';
 import { assertFiniteBudgetSupported } from '../../config/laneBudget.js';
+import { withOpenCodeGoReadTask, type OpenCodeGoReadTask } from './openCodeGoReadTask.js';
 import { join, resolve } from 'node:path';
 
 import {
@@ -121,12 +122,19 @@ function buildLocalMockPlanAnswer(
 
 export async function runPlanLane(context: AgentLaneContext): Promise<PlanLaneResult> {
   context.signal?.throwIfAborted();
-  if (context.provider !== 'mock') assertFiniteBudgetSupported('Plan', context.projectRoot);
   if (context.provider !== 'mock' && process.env['BABEL_LITE_OFFLINE'] !== '1' && !context.model) {
     const selected = selectedConnectionModel({}, context.projectRoot);
-    if (!selected) throw new Error('SETUP_REQUIRED: Choose a provider connection and exact model with babel-harness setup.');
+    if (!selected) {
+      assertFiniteBudgetSupported('Plan', context.projectRoot);
+      throw new Error('SETUP_REQUIRED: Choose a provider connection and exact model with babel-harness setup.');
+    }
     context = { ...context, model: selected };
   }
+  if (context.provider === 'mock') return runAdmittedPlan(context);
+  return withOpenCodeGoReadTask('Plan', context, task => runAdmittedPlan(context, task));
+}
+
+async function runAdmittedPlan(context: AgentLaneContext, goTask?: OpenCodeGoReadTask): Promise<PlanLaneResult> {
   const repoPath = resolveLiteRepoRoot(context.projectRoot);
   const plan = runLitePlan({ repoPath, task: context.task });
   const { run: artifacts, evidence } = beginLiteEvidenceSession({ command: 'plan', repoPath });
@@ -154,6 +162,7 @@ export async function runPlanLane(context: AgentLaneContext): Promise<PlanLaneRe
       : {}),
     ...(context.model !== undefined ? { model: context.model } : {}),
     useDeterministicMock: useLocalMockPlan,
+    ...(goTask ? { openCodeGoReadTask: goTask, model: goTask.model } : {}),
     ...(context.signal !== undefined ? { abortSignal: context.signal } : {}),
     ...(context.toolStream !== undefined ? { toolStream: context.toolStream } : {}),
   });
@@ -200,6 +209,7 @@ export async function runPlanLane(context: AgentLaneContext): Promise<PlanLaneRe
         maxCliAttempts: 2,
         ...(context.signal !== undefined ? { signal: context.signal } : {}),
         ...(context.model !== undefined ? { model: context.model } : {}),
+        ...(goTask ? { openCodeGoReadTask: goTask, model: goTask.model } : {}),
       });
   context.signal?.throwIfAborted();
   const schemaNormalizations = consumeLiteSchemaNormalizations();
