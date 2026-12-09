@@ -166,6 +166,13 @@ export function loadImplementorShipEvidenceFromArtifacts(artifacts: ReadonlyMap<
   return evidence;
 }
 
+function permitsCompletionPass(payload: Record<string, unknown>): boolean {
+  const outcome = payload['terminal_outcome'];
+  const detail = payload['reason_detail'];
+  return (!Object.hasOwn(payload, 'terminal_outcome') || outcome === 'VERIFIED_COMPLETE' || outcome === 'NO_CHANGE_REQUIRED') &&
+    (!Object.hasOwn(payload, 'reason_detail') || (typeof detail === 'string' && detail !== 'output_truncated'));
+}
+
 function applyHarnessFields(evidence: ImplementorShipEvidence, raw: Record<string, unknown>): void {
     const cli = (raw['cli_payload'] as Record<string, unknown> | undefined) ?? raw;
     if (typeof raw['status'] === 'string') evidence.status = raw['status'];
@@ -194,15 +201,19 @@ function applyHarnessFields(evidence: ImplementorShipEvidence, raw: Record<strin
 
     const cv = raw['completion_verification'] as {
       status?: string;
-      authority?: boolean | null;
-      verification?: { command?: string; exit_code?: number; stale?: boolean } | null;
+      authority?: boolean;
+      verification?: { command?: string; exit_code?: number; stale?: boolean; authority?: boolean } | null;
     } | undefined;
     const check = cv?.verification;
     const exitCode = check?.exit_code;
-    // An observed exit code can belong to a previous state or an unfinished task.
-    if (typeof check?.command === 'string' && check.command.trim() && check.stale !== true &&
-        cv?.authority !== false && typeof exitCode === 'number' && Number.isInteger(exitCode) &&
-        ((cv?.status === 'pass' && exitCode === 0) || (cv?.status === 'fail' && exitCode !== 0))) {
+    // Legacy artifacts can omit these fields, but present fields must affirm the verdict.
+    if (cv && typeof check?.command === 'string' && check.command.trim() &&
+        (!Object.hasOwn(check, 'stale') || check.stale === false) &&
+        (!Object.hasOwn(check, 'authority') || check.authority === true) &&
+        (!Object.hasOwn(cv, 'authority') || cv.authority === true) &&
+        typeof exitCode === 'number' && Number.isInteger(exitCode) &&
+        ((cv.status === 'pass' && exitCode === 0 && permitsCompletionPass(raw) && permitsCompletionPass(cli)) ||
+         (cv.status === 'fail' && exitCode !== 0))) {
       evidence.verification = [
         {
           command: check.command,

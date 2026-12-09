@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -78,6 +78,39 @@ describe('shipEvidencePrBody (W3.1)', () => {
       });
       const evidence = loadImplementorShipEvidenceFromArtifacts(new Map([['cli_payload.json', artifact]]));
       assert.deepEqual(evidence.verification, expected ? [{ command: 'npm test', status: expected, exit_code }] : undefined);
+    }
+  });
+
+  test('ship completion pass rejects explicit contradictions and malformed evidence', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'babel-ev-verdict-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    for (const { label, payload, gate, receipt, expected } of [
+      { label: 'legacy pass', expected: 'passed' },
+      { label: 'current pass', payload: { terminal_outcome: 'VERIFIED_COMPLETE' }, expected: 'passed' },
+      { label: 'current no change', payload: { cli_payload: { terminal_outcome: 'NO_CHANGE_REQUIRED' } }, expected: 'passed' },
+      { label: 'current failure', payload: { terminal_outcome: 'UNVERIFIED_PATCH' }, gate: { status: 'fail' }, receipt: { exit_code: 1 }, expected: 'failed' },
+      { label: 'non-boolean freshness', receipt: { stale: 'false' } },
+      { label: 'denied receipt', receipt: { authority: false } },
+      { label: 'malformed receipt authority', receipt: { authority: null } },
+      { label: 'non-boolean gate authority', gate: { authority: 'true' } },
+      { label: 'length stop', payload: { terminal_outcome: 'INFRA_FAILURE', reason_detail: 'output_truncated' } },
+      { label: 'malformed outcome', payload: { terminal_outcome: false } },
+      { label: 'length without outcome', payload: { reason_detail: 'output_truncated' } },
+      { label: 'malformed reason', payload: { reason_detail: false } },
+      { label: 'nested failure', payload: { terminal_outcome: 'VERIFIED_COMPLETE', cli_payload: { terminal_outcome: 'INFRA_FAILURE' } } },
+      { label: 'outer failure', payload: { terminal_outcome: 'INFRA_FAILURE', cli_payload: { terminal_outcome: 'VERIFIED_COMPLETE' } } },
+    ]) {
+      const current = label !== 'legacy pass';
+      const verification = { command: 'npm test', exit_code: 0, ...(current ? { stale: false, authority: true } : {}), ...receipt };
+      const artifact = JSON.stringify({
+        ...payload,
+        completion_verification: { status: 'pass', ...(current ? { authority: true } : {}), ...gate, verification },
+      });
+      writeFileSync(join(dir, 'cli_payload.json'), artifact);
+      const verdict = expected ? [{ command: 'npm test', status: expected, exit_code: verification.exit_code }] : undefined;
+      assert.deepEqual(loadImplementorShipEvidenceFromRunDir(dir).verification, verdict, `${label} from run directory`);
+      assert.deepEqual(loadImplementorShipEvidenceFromArtifacts(new Map([['cli_payload.json', artifact]])).verification,
+        verdict, `${label} from exported artifacts`);
     }
   });
 });
