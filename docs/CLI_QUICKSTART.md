@@ -27,7 +27,7 @@ babel-harness context preview @file README.md --json
 
 ## Connect a provider with your own API key
 
-Run `babel-harness setup` in a terminal. Choose a provider, select or enter an exact model ID, and review your per-task budget. Review the instructions your installed version shows for adding a key. Setup sends no model requests. Get your key from the provider's own account page. Babel uses the key directly without a provider sign-in flow.
+Run `babel-harness setup` in a terminal. Choose a provider, enter a masked API key or choose an existing key source when required, and select a default model from the provider’s Babel catalog. Advanced setup accepts an exact model ID if the catalog is unavailable or you use a custom route. Setup sends no model requests. With a fresh setup, hosted spending stays off. To enable it later, use `babel-harness settings set budgetUsd <amount|unlimited>` or `/settings set budgetUsd <amount|unlimited>` inside the terminal. A finite amount is a per-task cap supported by standard Work. Get your key from the provider's own account page. Babel uses the key directly without a provider sign-in flow.
 
 | Provider to select | CLI setup name | Private environment variable | Which account pays |
 | --- | --- | --- | --- |

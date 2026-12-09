@@ -3,6 +3,7 @@ import { connectionModelSelector } from '../../config/connectionModelPolicy.js'
 import { checkSelectedConnection, connectionStatus, type SelectionSession } from '../../services/connectionSettings.js'
 import { hasAuthenticatedSetupMetadata, setupMetadataEndpoint } from '../../services/providerSetupCatalog.js'
 import { isProviderId } from '../../runners/providerRegistry.js'
+import { SPENDING_DISABLED } from '../../config/laneBudget.js'
 
 type ConnectionStatus = ReturnType<typeof connectionStatus>
 type CheckResult = Awaited<ReturnType<typeof checkSelectedConnection>>
@@ -45,7 +46,15 @@ export class InteractiveConnectionReadiness {
   ) {}
 
   get canSend(): boolean {
+    return this.routeUsable && !this.spendingOff
+  }
+
+  private get routeUsable(): boolean {
     return this.state === 'accepted' || this.state === 'local' || this.state === 'unverified'
+  }
+
+  private get spendingOff(): boolean {
+    return this.selection?.status.spendingOff === true
   }
 
   /** Exact existing credential command for the blocked selection. */
@@ -60,6 +69,7 @@ export class InteractiveConnectionReadiness {
   }
 
   get label(): string {
+    if (this.routeUsable && this.spendingOff) return 'Spending off'
     switch (this.state) {
       case 'setup': return 'Setup required'
       case 'missing': return 'Credential missing'
@@ -75,6 +85,7 @@ export class InteractiveConnectionReadiness {
   }
 
   get message(): string {
+    if (this.routeUsable && this.spendingOff) return SPENDING_DISABLED
     switch (this.state) {
       case 'setup': return 'Choose a provider and exact model with /setup or select a saved account with /provider use. /help and /exit are available.'
       case 'missing': return `The selected connection needs a credential. Press ${this.repairShortcut} and choose Repair provider key to keep your draft, or use /provider key or /setup.`
@@ -118,7 +129,14 @@ export class InteractiveConnectionReadiness {
   /** Refresh local prerequisites and start at most one bounded probe per effective selection. */
   refresh(): void {
     const next = this.read()
-    if (next && this.selection && matchesSelection(this.selection, next)) return
+    if (next && this.selection && matchesSelection(this.selection, next)) {
+      if (next.status.spendingOff !== this.selection.status.spendingOff) {
+        // Keep the in-flight authentication check bound to the same selection.
+        this.selection.status = next.status
+        this.onChange()
+      }
+      return
+    }
     this.selection = next
     const status = next?.status
     if (!next || !status || status.reason === 'setup_required') return this.show('setup')

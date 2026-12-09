@@ -31,7 +31,7 @@ babel-harness doctor
 babel-harness setup
 ```
 
-The package installs `babel`, `babel-agent`, and `babel-harness` as aliases of the same executable. `setup` guides you through choosing a provider, model, and budget without sending a model request. Keep any provider key in your private Babel profile. [Provider setup](docs/CLI_QUICKSTART.md#connect-a-provider-with-your-own-api-key) covers the credential path and commands available in each build.
+The package installs `babel`, `babel-agent`, and `babel-harness` as aliases of the same executable. `setup` guides you through choosing a provider, entering a masked key when needed, and picking a default model. Hosted spending stays off until you enable it separately. Keep any provider key in your private Babel profile. [Provider setup](docs/CLI_QUICKSTART.md#connect-a-provider-with-your-own-api-key) covers the credential path and commands available in each build.
 
 `doctor` reports the effective execution boundary and marks Docker optional for the default `host_native` profile.
 

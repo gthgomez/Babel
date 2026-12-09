@@ -23,6 +23,7 @@ test('interactive checks bind to their credential and a metadata success cannot 
   updateUserSettings({
     connections: { primary: { id: 'primary', provider: 'deepseek', model: 'deepseek-v4-pro', apiKeyEnvVar: 'BABEL_TEST_METADATA_KEY' } },
     defaults: { connection: 'primary' },
+    setup: { completed: true },
   })
   const catalogue = () => Response.json({ object: 'list', data: [{ id: 'deepseek-v4-pro', object: 'model' }] })
   let rejectOld!: (response: Response) => void
@@ -52,11 +53,17 @@ test('interactive checks bind to their credential and a metadata success cannot 
   readiness.refresh()
   await new Promise<void>(resolve => { seeChange = resolve })
   seeChange = undefined
-  assert.equal(readiness.label, 'Authentication accepted')
+  assert.equal(readiness.label, 'Spending off')
+  assert.equal(readiness.canSend, false)
+  assert.match(readiness.message, /settings set budgetUsd/)
   rejectOld(new Response(null, { status: 401 }))
   await new Promise(resolve => setImmediate(resolve))
+  assert.equal(readiness.canSend, false)
+  updateUserSettings({ defaults: { budgetUsd: 2 } })
+  readiness.refresh()
   assert.equal(readiness.canSend, true)
-  assert.deepEqual(changes, ['Checking authentication', 'Authentication accepted'])
+  assert.equal(fetch.mock.callCount(), 2, 'authorizing spending does not probe or send a task')
+  assert.deepEqual(changes, ['Checking authentication', 'Spending off', 'Authentication accepted'])
 
   const rejectInference = readiness.captureRejection()
   rejectInference({ connection: 'elsewhere', provider: 'deepseek' })

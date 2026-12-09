@@ -163,7 +163,7 @@ export function installedSetupChecklist(options: { paths?: ReturnType<typeof res
   }, first_five_minutes: [
     { step: 'diagnose_installation', command: `${CLI_COMMAND} doctor --json` },
     { step: 'preview_project_context', command: `${CLI_COMMAND} context preview @file README.md --json`, note: 'Run inside your target project, with an existing file.' },
-    { step: 'configure_provider', command: `${CLI_COMMAND} setup`, note: 'Choose a provider connection, exact model and budget. Guided credentials are masked; diagnostics never send provider requests.' },
+    { step: 'configure_provider', command: `${CLI_COMMAND} setup`, note: 'Choose a provider, enter a masked key if needed and pick a default model. Diagnostics never send provider requests.' },
     { step: 'start_safe_execution', command: `${CLI_COMMAND} interactive`, note: `Ordinary Chat defaults to host_native: project commands run with your OS user's authority, which is not an OS sandbox. Select safe_repo to require a Docker container instead. On Windows, Babel Desktop Setup can prepare the image; on macOS and Linux, run ${CLI_COMMAND} sandbox prepare after Docker is installed.` },
   ], next_command: `${CLI_COMMAND} doctor --json`, mutates_workspace: false, remote_side_effects: false }
 }

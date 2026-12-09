@@ -123,7 +123,7 @@ export const INTERACTIVE_COMMAND_GROUPS = [
   {
     title: 'Daily',
     commands: [
-      ['/setup', 'Connect a provider, model and budget'],
+      ['/setup', 'Connect a provider and pick a default model'],
       ['/provider list|connect|use|status', 'Manage provider accounts and current selection'],
       ['/provider continue', 'Allow chat when a metadata check leaves authentication unverified.'],
       ['/provider key [connection]', 'Repair a credential with masked entry. Use --session for a session-only replacement.'],

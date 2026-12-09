@@ -4,9 +4,9 @@ import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { isDeepStrictEqual } from 'node:util'
-import { credentialAccountIds, isConnectionName, parseBudgetUsd, parseTokenCount, prepareUserSettingsUpdate, readUserSettings, updateUserSettings, type Connection, type UserSettings } from '../config/userSettings.js'
+import { credentialAccountIds, isConnectionName, parseTokenCount, prepareUserSettingsUpdate, readUserSettings, updateUserSettings, type Connection, type UserSettings } from '../config/userSettings.js'
 import { describeCredentialEdit, editProviderCredential, isEditableCredentialName, type CredentialEditResult, type InteractiveCredentialOptions } from '../config/interactiveCredential.js'
-import { getCredentialSource, resolvePrivateCredentialEnvPath, type CredentialSource } from '../config/envBootstrap.js'
+import { captureCredentialGeneration, resolvePrivateCredentialEnvPath, type CredentialSource } from '../config/envBootstrap.js'
 import { resolveRuntimePaths } from '../config/runtimePaths.js'
 import { connectionStatus, type SelectionSession } from './connectionSettings.js'
 import { getProviderSpec, listProviderSpecs, resolveProviderSetupId, type ProviderId } from '../runners/providerRegistry.js'
@@ -44,7 +44,7 @@ const setupRecommendations = new Map<ProviderId, { key: string; modelId: string;
 ])
 
 type FieldResult<T> = { kind: 'value'; value: T } | { kind: 'invalid'; message: string }
-type Navigation = { kind: 'back' | 'cancel' }
+type Navigation = { kind: 'back' } | { kind: 'cancel' }
 type Answer<T> = { kind: 'value'; value: T } | Navigation
 
 const valid = <T>(value: T): { kind: 'value'; value: T } => ({ kind: 'value', value })
@@ -68,8 +68,6 @@ type SetupSelection = {
   model: string
   contextWindow?: number | undefined
   maxOutputTokens?: number | undefined
-  budget?: number | 'unlimited' | undefined
-  replaceKey?: boolean
   baseUrl?: string | undefined
   authentication?: Connection['authentication']
 }
@@ -80,7 +78,6 @@ type SetupCredential = {
   variable: string
   present: boolean
   source: CredentialSource
-  file: string
   editable: boolean
   accounts: string[]
 }
@@ -135,251 +132,126 @@ function recommendedSetupModel(provider: ProviderId, models: SetupModels): { ent
   return { entry, name: recommendation.name }
 }
 
-function chooseSetupModel(
-  provider: ProviderId, catalogLabel: SetupCatalogLabel, models: SetupModels, remembered: string | undefined, advanced: boolean,
-  field: SetupField, write: (text: string) => void,
-): Promise<Answer<string>> {
-  const known = [...new Set(models.map(({ entry }) => entry.model_id))]
-  let query = ''
-  let shown: string[] = []
-  return field(() => {
-    shown = known.filter(id => id.toLowerCase().includes(query)).slice(0, 8)
-    if (shown.length) write(`${catalogLabel} models for ${featured.get(provider) ?? provider} (unverified):\n${shown.map((id, index) => `#${index + 1}. ${sanitizeUntrustedTerminalField(id)}\n`).join('')}`)
-    else if (query) write(advanced ? 'No matching models. Search again or enter an exact model ID.\n'
-      : 'No matching models. Search again, or go back to choose Advanced.\n')
-    if (!advanced) return `${catalogLabel} model (#number or /search text): `
-    return `Exact model ID${remembered ? ` [${sanitizeUntrustedTerminalField(remembered)}]` : ''} (#number or /search text): `
-  }, answer => {
-    if (answer === '/search' || answer.startsWith('/search ')) {
-      query = answer.slice('/search'.length).trim().toLowerCase()
-      return invalid('')
-    }
-    if (/^#\d+$/.test(answer)) {
-      const model = shown[Number(answer.slice(1)) - 1]
-      return model ? valid(model) : invalid('Choose a displayed model number.')
-    }
-    if (!advanced) return invalid('Choose a displayed number or use /search. Go back and choose Advanced to enter an exact ID.')
-    const id = answer || remembered
-    if (!isExactSetupModelId(id)) {
-      return invalid('Enter an exact model ID, choose a displayed number, or use /search.')
-    }
-    if (!known.includes(id)) write(`Using a custom exact model ID (unverified). Use /search to look for ${catalogLabel.toLowerCase()} models.\n`)
-    return valid(id)
-  })
-}
-
-async function reviewSetupSelection(
+async function reviewSetupModel(
   connection: Connection, draft: SetupSelection, field: SetupField, write: (text: string) => void,
-  credential: SetupCredential | undefined, isNewAccount: boolean,
-): Promise<Answer<boolean>> {
+): Promise<Answer<true>> {
   let models: SetupModels = []
   let catalogLabel: SetupCatalogLabel = 'Configured'
   try {
     const catalog = getAvailableModelCatalog()
     models = catalog.models.filter(({ entry }) => entry.provider === connection.provider &&
-      isExactSetupModelId(entry.model_id) && entry.enabled !== false &&
-      (entry.native_tool_use !== false || connection.provider === 'ollama'))
+      isExactSetupModelId(entry.model_id) && entry.enabled !== false)
     if (isBundledSetupPolicy(catalog.path)) catalogLabel = 'Bundled'
   } catch {
-    write('The model policy could not be read. Use provider status to check local prerequisites before sending a task.\n')
+    write('The model catalog could not be read. Use /advanced for an exact model ID or /back to choose another provider.\n')
   }
-  const pickerModels = models.filter(({ entry }) => entry.native_tool_use_unverified !== true)
-  const recommendation = catalogLabel === 'Bundled' ? recommendedSetupModel(connection.provider, models) : undefined
-  const currentModel = () => isExactSetupModelId(draft.model) ? draft.model : undefined
-  const preferred = () => currentModel() ?? recommendation?.entry.model_id
-  const catalogLimits = (id: string) => {
-    const entry = models.find(({ entry }) => entry.model_id === id)?.entry
-    return {
-      context: isTokenLimit(entry?.context_window) ? entry.context_window : undefined,
-      output: isTokenLimit(entry?.max_output_tokens) ? entry.max_output_tokens : undefined,
-    }
-  }
-  const knownKey = isNewAccount && credential?.present ? credential : undefined
-  const canReplaceKey = credential?.source === 'private_profile' && credential.editable && credential.accounts.length < 2
-  type ModelPath = 'use' | 'picker' | 'advanced'
-  let modelPath: ModelPath = 'use'
-  const readTokens = (raw: string, previous: number | undefined): FieldResult<number | undefined> => {
-    if (!raw) return valid(previous)
-    const count = parseTokenCount(raw)
-    return count === undefined ? invalid('Enter a positive whole number of tokens.') : valid(count)
-  }
-  const endpointSteps = connection.provider === 'openai-compatible' ? [
-    async () => {
-      const result = await field(`Compatible API base URL${draft.baseUrl ? ` [${sanitizeUntrustedTerminalField(draft.baseUrl)}]` : ''}: `, raw => {
-        try {
-          const url = raw || draft.baseUrl || ''
-          validateProviderBaseUrl(url)
-          return valid(url)
-        } catch {
-          return invalid('Enter an HTTPS or loopback HTTP API URL without credentials, query or fragment.')
-        }
-      })
-      if (result.kind !== 'value') return result
-      draft.baseUrl = result.value
-      return valid(true)
-    },
-    async () => {
-      const result = await field(`Does this endpoint require an API key? ${draft.authentication === 'none' ? '[y/N]' : '[Y/n]'}: `, raw => {
-        if (!raw) return valid(draft.authentication ?? 'api-key')
-        if (/^(?:y|yes)$/i.test(raw)) return valid('api-key' as const)
-        if (/^(?:n|no)$/i.test(raw)) return valid('none' as const)
-        return invalid('Enter yes or no.')
-      })
-      if (result.kind !== 'value') return result
-      draft.authentication = result.value
-      return valid(true)
-    },
-  ] : []
-  const steps = [
-    ...endpointSteps,
-    async () => {
-      if (!knownKey) return valid(true)
-      if (!canReplaceKey) write(`${credentialChangeHint(knownKey)}\n`)
-      const options = canReplaceKey ? 'y to use existing, a to enter another, Enter to cancel' : 'y to use existing, Enter to cancel'
-      const result = await field(`Use the API key from ${credentialSourceLabels[knownKey.source]} (${knownKey.variable})? [${options}]: `, raw => {
-        if (/^(?:y|yes)$/i.test(raw)) return valid('existing' as const)
-        if (canReplaceKey && /^(?:a|another)$/i.test(raw)) return valid('another' as const)
-        if (/^(?:n|no)?$/i.test(raw)) return valid('cancel' as const)
-        return invalid(canReplaceKey ? 'Enter y to use the existing key, a for another key, or /cancel.' : 'Enter y to use the existing key or /cancel.')
-      })
-      if (result.kind !== 'value') return result
-      if (result.value === 'cancel') return { kind: 'cancel' as const }
-      draft.replaceKey = result.value === 'another'
-      return valid(true)
-    },
-    async () => {
-      const model = preferred()
-      const hasPicker = pickerModels.length > 0
-      if (model) {
-        const name = model === recommendation?.entry.model_id ? recommendation.name : sanitizeUntrustedTerminalField(model)
-        const label = currentModel() ? 'current selection' : 'recommended by Babel'
-        write(`${name} (${label}). Account access is unverified.\n`)
-      } else {
-        write(hasPicker ? 'No bundled model is recommended for this connection.\n' : 'No bundled model is available for this connection.\n')
-      }
-      const browse = `browse ${catalogLabel.toLowerCase()} models`
-      const options = model ? `Enter to use this model, ${hasPicker ? `p to ${browse}, ` : ''}a for Advanced`
-        : hasPicker ? `Enter to ${browse}, a for Advanced` : 'a for Advanced to enter an exact model ID'
-      const result = await field<ModelPath>(`Model setup [${options}]: `, raw => {
-        if (!raw && model) return valid('use')
-        if (hasPicker && (!raw || /^(?:p|picker)$/i.test(raw))) return valid('picker')
-        if (/^(?:a|advanced)$/i.test(raw)) return valid('advanced')
-        return invalid(`Choose an available option (${options}).`)
-      })
-      if (result.kind !== 'value') return result
-      modelPath = result.value
-      if (modelPath === 'use' && model) draft.model = model
-      return valid(true)
-    },
-    async () => {
-      const advanced = modelPath === 'advanced'
-      const result = await chooseSetupModel(connection.provider, catalogLabel, advanced ? models : pickerModels, preferred(), advanced, field, write)
-      if (result.kind !== 'value') return result
-      if (result.value !== draft.model) {
-        draft.contextWindow = connection.contextWindow
-        draft.maxOutputTokens = connection.maxOutputTokens
-      }
-      draft.model = result.value
-      return valid(true)
-    },
-    async () => {
-      const context = catalogLimits(draft.model).context
-      const fallback = context ? ` (blank for catalog default of ${context})` : ' (blank if unknown)'
-      const result = await field(`Context capacity in tokens${draft.contextWindow ? ` [${draft.contextWindow}]` : fallback}: `,
-        raw => readTokens(raw, draft.contextWindow))
-      if (result.kind !== 'value') return result
-      draft.contextWindow = result.value
-      return valid(true)
-    },
-    async () => {
-      const limits = catalogLimits(draft.model)
-      const fallback = limits.output ? ` (blank for catalog default of ${limits.output})` : ' (blank for transport default)'
-      const result = await field(`Output budget in tokens${draft.maxOutputTokens ? ` [${draft.maxOutputTokens}]` : fallback}: `, raw => {
-        const parsed = readTokens(raw, draft.maxOutputTokens)
-        const context = draft.contextWindow ?? limits.context
-        if (parsed.kind === 'value' && parsed.value !== undefined && context !== undefined && parsed.value >= context) {
-          return invalid('Output budget must be smaller than context capacity.')
-        }
-        return parsed
-      })
-      if (result.kind !== 'value') return result
-      draft.maxOutputTokens = result.value
-      return valid(true)
-    },
-    async () => {
-      write('Finite USD caps are supported by standard Work with conservative per-request preauthorization. Plan, thorough review and Apply currently reject finite caps before inference; offline/local routes are exempt because they cannot spend remote money. Choosing unlimited explicitly permits those lanes without a dollar ceiling.\n')
-      const budget = await field(`Per-task budget in USD, or unlimited${draft.budget === undefined ? ' (explicit choice required)' : ` [${draft.budget}]`}: `, raw => {
-        const value = parseBudgetUsd(raw || String(draft.budget ?? ''))
-        return value === undefined ? invalid('Choose a positive budget or unlimited.') : valid(value)
-      })
-      if (budget.kind !== 'value') return budget
-      draft.budget = budget.value
-      return valid(true)
-    },
-  ]
-  const credentialStep = endpointSteps.length
-  const modelStep = credentialStep + 1
-  const pickerStep = modelStep + 1
-  const budgetStep = steps.length - 1
-  const shouldAsk = (step: number): boolean => {
-    if (step === credentialStep) return Boolean(knownKey && draft.authentication !== 'none')
-    if (step === pickerStep) return modelPath !== 'use'
-    if (step > pickerStep && step < budgetStep) return modelPath === 'advanced'
-    return true
-  }
-  const move = (index: number, direction: -1 | 1): number => {
-    let next = index + direction
-    while (!shouldAsk(next)) next += direction
-    return next
-  }
-  let index = move(-1, 1)
+  const ordinary = models.filter(({ entry }) => entry.native_tool_use_unverified !== true &&
+    (entry.native_tool_use !== false || connection.provider === 'ollama'))
+  const recommendation = catalogLabel === 'Bundled' ? recommendedSetupModel(connection.provider, ordinary) : undefined
+  const recommendedId = recommendation?.entry.model_id
+  const choices = [...new Set([...(recommendedId ? [recommendedId] : []), ...ordinary.map(({ entry }) => entry.model_id)])]
+  const providerName = featured.get(connection.provider) ?? connection.provider
+  let query = ''
+  let shown: string[] = []
   for (;;) {
-    if (index === steps.length) {
-      write(`Connection: ${sanitizeUntrustedTerminalField(connection.id)} (${featured.get(connection.provider) ?? connection.provider}); model: ${sanitizeUntrustedTerminalField(draft.model)}; budget: ${draft.budget === 'unlimited' ? 'unlimited' : `$${draft.budget} per task`}.\n`)
-      write("Plan is read-only by default. Ordinary Chat execution defaults to host_native, which runs eligible commands with your OS user's authority and is not an OS sandbox. Selecting a container profile such as safe_repo requires Docker and a usable sandbox image.\n")
-      write('Press Esc or enter /back to revisit the model.\n')
-      const usesKey = credential && draft.authentication !== 'none'
-      const needsKey = usesKey && !credential.present && credential.editable && credential.accounts.length < 2
-      if (usesKey) {
-        write(`Credential: ${credential.variable} (effective source: ${credentialSourceLabels[credential.source]}).${draft.replaceKey ? ' A masked prompt will ask for the replacement key.' : ''}\n`)
-        if (credential.accounts.length > 1) {
-          write(`This key is shared by ${credential.accounts.join(', ')}. Use /provider key ${connection.id} --shared ${credential.accounts.join(',')} to replace their shared key, or create a separate named account.\n`)
-        }
+    const selected = await field<string | null>(() => {
+      shown = choices.filter(id => id.toLowerCase().includes(query)).slice(0, 8)
+      if (shown.length) {
+        write(`${catalogLabel} models for ${providerName}. Account access is unverified.\n`)
+        write(shown.map((id, index) => {
+          const name = recommendation && id === recommendedId ? `${recommendation.name} (recommended by Babel) — ${id}` : id
+          return `#${index + 1}. ${sanitizeUntrustedTerminalField(name)}${id === draft.model ? ' (current)' : ''}\n`
+        }).join(''))
+      } else {
+        write(query ? 'No matching models. Search again or use /advanced.\n'
+          : `No ${catalogLabel.toLowerCase()} coding models are available for ${providerName}. Use /advanced for an exact model ID.\n`)
       }
-      if (usesKey && canReplaceKey && !knownKey) write('Enter key to review saving a replacement in your private profile.\n')
-      if (usesKey && credential.present && !canReplaceKey && !knownKey && credential.accounts.length < 2) {
-        write(`${credentialChangeHint(credential)}\n`)
+      return 'Default model (#number, /search text, or /advanced): '
+    }, raw => {
+      if (raw === '/search' || raw.startsWith('/search ')) {
+        query = raw.slice('/search'.length).trim().toLowerCase()
+        return invalid('')
       }
-      const confirmation = await field('Save this connection and budget as your user default? [y/N]: ', raw => {
-        if (usesKey && canReplaceKey && !knownKey && raw.toLowerCase() === 'key') {
-          draft.replaceKey = true
-          return valid(true)
-        }
-        if (/^(?:y|yes)$/i.test(raw)) return valid(true)
-        if (/^(?:n|no)?$/i.test(raw)) return valid(false)
-        return invalid('Enter yes to save, no to cancel, or /back to edit.')
-      })
-      if (confirmation.kind === 'cancel' || (confirmation.kind === 'value' && !confirmation.value)) return confirmation
-      if (confirmation.kind === 'value' && usesKey && (needsKey || (canReplaceKey && draft.replaceKey))) {
-        write(`A masked prompt can save ${credential.variable} in ${credential.file}.\n`)
-        const consent = await field('Save a key to your private profile using masked entry? [y/N]: ', raw =>
-          /^(?:y|yes|n|no)?$/i.test(raw) ? valid(/^(?:y|yes)$/i.test(raw)) : invalid('Enter yes to continue or no to cancel.'))
-        if (consent.kind !== 'back') return consent
-      } else if (confirmation.kind === 'value') {
-        return confirmation
-      }
-      if (!knownKey) draft.replaceKey = false
-      index = modelPath === 'use' ? modelStep : pickerStep
-      continue
+      if (raw === '/advanced') return valid(null)
+      const id = /^#?\d+$/.test(raw) ? shown[Number(raw.replace(/^#/, '')) - 1] : undefined
+      return id ? valid(id) : invalid('Choose a displayed model number, use /search, or open /advanced.')
+    })
+    if (selected.kind !== 'value') return selected
+    if (selected.value !== null) {
+      draft.model = selected.value
+      return valid(true)
     }
-    const result = await steps[index]!()
-    if (result.kind === 'cancel') return result
-    index = move(index, result.kind === 'back' ? -1 : 1)
-    if (index < 0) return { kind: 'back' }
+    const model = await field(`Exact model ID${isExactSetupModelId(draft.model) ? ` [${sanitizeUntrustedTerminalField(draft.model)}]` : ''}: `, raw => {
+      const id = raw || draft.model
+      return isExactSetupModelId(id) ? valid(id) : invalid('Enter an exact model ID.')
+    })
+    if (model.kind === 'back') continue
+    if (model.kind === 'cancel') return model
+    const entry = models.find(({ entry }) => entry.model_id === model.value)?.entry
+    const limit = (raw: string, previous: number | undefined): FieldResult<number | undefined> => {
+      if (!raw) return valid(previous)
+      const tokens = parseTokenCount(raw)
+      return tokens === undefined ? invalid('Enter a positive whole number of tokens.') : valid(tokens)
+    }
+    const context = await field(`Context capacity in tokens${draft.contextWindow ? ` [${draft.contextWindow}]` : ' (optional)'}: `,
+      raw => limit(raw, draft.contextWindow))
+    if (context.kind === 'back') continue
+    if (context.kind === 'cancel') return context
+    const output = await field(`Output budget in tokens${draft.maxOutputTokens ? ` [${draft.maxOutputTokens}]` : ' (optional)'}: `, raw => {
+      const parsed = limit(raw, draft.maxOutputTokens)
+      const capacity = context.value ?? entry?.context_window
+      if (parsed.kind === 'value' && parsed.value !== undefined && capacity !== undefined && parsed.value >= capacity) {
+        return invalid('Output budget must be smaller than context capacity.')
+      }
+      return parsed
+    })
+    if (output.kind === 'back') continue
+    if (output.kind === 'cancel') return output
+    const confirmed = await field('Save this model as your default? [y/N]: ', raw =>
+      /^(?:y|yes)$/i.test(raw) ? valid(true) : /^(?:n|no)?$/i.test(raw) ? valid(false) : invalid('Enter yes to save or no to cancel.'))
+    if (confirmed.kind === 'back') continue
+    if (confirmed.kind === 'cancel' || !confirmed.value) return { kind: 'cancel' }
+    Object.assign(draft, { model: model.value, contextWindow: context.value, maxOutputTokens: output.value })
+    return valid(true)
   }
 }
 
-/** Publish the selected account, exact model and default budget only on confirmation. */
+async function reviewCustomEndpoint(draft: SetupSelection, field: SetupField): Promise<Answer<true>> {
+  const endpoint = await field(`Compatible API base URL${draft.baseUrl ? ` [${sanitizeUntrustedTerminalField(draft.baseUrl)}]` : ''}: `, raw => {
+    try {
+      const url = raw || draft.baseUrl || ''
+      validateProviderBaseUrl(url)
+      return valid(url)
+    } catch {
+      return invalid('Enter an HTTPS or loopback HTTP API URL without credentials, query or fragment.')
+    }
+  })
+  if (endpoint.kind !== 'value') return endpoint
+  const authentication = await field(`Does this endpoint require an API key? ${draft.authentication === 'none' ? '[y/N]' : '[Y/n]'}: `, raw => {
+    if (!raw) return valid(draft.authentication ?? 'api-key')
+    if (/^(?:y|yes)$/i.test(raw)) return valid('api-key' as const)
+    if (/^(?:n|no)$/i.test(raw)) return valid('none' as const)
+    return invalid('Enter yes or no.')
+  })
+  if (authentication.kind !== 'value') return authentication
+  Object.assign(draft, { baseUrl: endpoint.value, authentication: authentication.value })
+  return valid(true)
+}
+
+async function chooseSetupCredential(credential: SetupCredential, field: SetupField, write: (text: string) => void): Promise<Answer<boolean>> {
+  if (!credential.present) return valid(true)
+  const canReplace = credential.source === 'private_profile' && credential.editable && credential.accounts.length < 2
+  if (!canReplace) write(`${credentialChangeHint(credential)}\n`)
+  const options = canReplace ? 'y to use existing, a to enter another, /cancel' : 'y to use existing, /cancel'
+  return field(`Use the API key from ${credentialSourceLabels[credential.source]} (${credential.variable})? [${options}]: `, raw => {
+    if (/^(?:y|yes)$/i.test(raw)) return valid(false)
+    if (canReplace && /^(?:a|another)$/i.test(raw)) return valid(true)
+    if (/^(?:n|no)?$/i.test(raw)) return invalid('Use /cancel to leave setup without changing preferences.')
+    return invalid(canReplace ? 'Enter y to use the existing key, a for another key, or /cancel.' : 'Enter y to use the existing key or /cancel.')
+  })
+}
+
+/** Save the chosen account and model without changing spending authorization. */
 export async function runProviderSetup(options: {
   env?: NodeJS.ProcessEnv
   interactive?: boolean
@@ -395,7 +267,7 @@ export async function runProviderSetup(options: {
   const current = () => getSetupStatus(env, {}, projectRoot)
   const cancelled = () => ({ ...current(), cancelled: true as const })
   write('\nBabel is a coding agent that can inspect your project, make requested changes, and verify the result using the model provider you choose.\n')
-  write('Setup sends no model requests. Preferences never contain API keys.\n')
+  write('Pick a provider and default model. A new API key is saved to your private profile when you pick a model. No model requests are sent.\n')
   write(`Private provider file: ${envFile}\n`)
   if (!(options.interactive ?? (process.stdin.isTTY && process.stderr.isTTY && !env['CI']))) {
     write(`${formatManualProviderEnvExample(envFile)}\n`)
@@ -443,136 +315,144 @@ export async function runProviderSetup(options: {
     write(`${codingProviders.map((spec, index) => `${index + 1}. ${featured.get(spec.id) ?? spec.id}\n`).join('')}0. Skip setup\n`)
     write(`Other registered providers, not yet qualified for coding: ${providers.filter(spec => !codingProviders.includes(spec) && resolveProviderSetupId(spec.id) === spec.id).map(spec => spec.id).join(', ')}. Use provider list for capabilities.\n`)
     const field = setupFields(ask, write)
-    let selected: ProviderId | undefined
-    let id = ''
-    let saved: Connection | undefined
-    let connection: Connection
-    let draft: SetupSelection | undefined
-    let draftConnection: string | undefined
     for (;;) {
-      if (!selected) {
-        const provider = await field(`Provider${old ? ` [${featured.get(old.provider) ?? old.provider}]` : ''} (number or name): `, raw => {
-          if (raw === '0' || (!raw && !old)) return valid(undefined)
-          const choice = /^\d+$/.test(raw) ? codingProviders[Number(raw) - 1]?.id
-            : raw ? resolveProviderSetupId(raw) : old?.provider
-          if (!choice) return invalid('Choose a provider by name or displayed number.')
-          if (!codingProviders.some(spec => spec.id === choice)) return invalid(`${choice} is not yet qualified for coding. Choose one of the coding providers above.`)
-          return valid(choice)
-        })
-        if (provider.kind === 'cancel' || (provider.kind === 'value' && !provider.value)) return cancelled()
-        if (provider.kind !== 'value') continue
-        selected = provider.value
-      }
-      const accounts = Object.values(previous.connections).filter(account => account.provider === selected)
-      if (accounts.length) write(`Saved ${selected} accounts: ${accounts.map(account => account.id).join(', ')}\n`)
-      if (!selected) return cancelled()
-      const suggested = draftConnection === selected ? id : old?.provider === selected ? old.id : accounts[0]?.id ?? selected
-      const name = await field(`Connection name [${suggested}]: `, raw => {
-        const value = raw || suggested
-        if (!isConnectionName(value)) return invalid('Use a connection name containing letters, digits, dots, underscores or hyphens and starting with a letter or digit.')
-        const existing = Object.hasOwn(previous.connections, value) ? previous.connections[value] : undefined
-        if (existing && existing.provider !== selected) return invalid('That connection name belongs to another provider. Choose another name.')
-        if (value === '__proto__' || value === 'constructor' || value === 'prototype') return invalid('Choose another connection name.')
-        return valid(value)
+      const provider = await field(`Provider${old ? ` [${featured.get(old.provider) ?? old.provider}]` : ''} (number or name): `, raw => {
+        if (raw === '0' || (!raw && !old)) return valid(undefined)
+        const choice = /^\d+$/.test(raw) ? codingProviders[Number(raw) - 1]?.id
+          : raw ? resolveProviderSetupId(raw) : old?.provider
+        if (!choice) return invalid('Choose a provider by name or displayed number.')
+        if (!codingProviders.some(spec => spec.id === choice)) return invalid(`${choice} is not yet qualified for coding. Choose one of the coding providers above.`)
+        return valid(choice)
       })
-      if (name.kind === 'cancel') return cancelled()
-      if (name.kind !== 'value') {
-        selected = undefined
-        continue
+      if (provider.kind === 'cancel' || (provider.kind === 'value' && !provider.value)) return cancelled()
+      if (provider.kind !== 'value') continue
+      const selected = provider.value!
+      const accounts = Object.values(previous.connections).filter(account => account.provider === selected)
+      let id = old?.provider === selected ? old.id : accounts[0]?.id ?? selected
+      if (accounts.length || (Object.hasOwn(previous.connections, id) && previous.connections[id]?.provider !== selected)) {
+        if (accounts.length) write(`Saved ${selected} accounts: ${accounts.map(account => account.id).join(', ')}\n`)
+        const suggested = id
+        const name = await field(`Connection name [${suggested}]: `, raw => {
+          const value = raw || suggested
+          if (!isConnectionName(value) || ['__proto__', 'constructor', 'prototype'].includes(value)) return invalid('Choose another connection name.')
+          const existing = Object.hasOwn(previous.connections, value) ? previous.connections[value] : undefined
+          if (existing && existing.provider !== selected) return invalid('That connection name belongs to another provider. Choose another name.')
+          return valid(value)
+        })
+        if (name.kind === 'cancel') return cancelled()
+        if (name.kind !== 'value') continue
+        id = name.value
       }
-      const sameAccount = draftConnection === selected && name.value === id
-      draftConnection = selected
-      id = name.value
       const spec = getProviderSpec(selected)
-      saved = Object.hasOwn(previous.connections, id) ? previous.connections[id] : undefined
-      // A new named account must not replace a different account's credential.
+      const saved = Object.hasOwn(previous.connections, id) ? previous.connections[id] : undefined
       const usesDefault = spec.credentialEnvVar && credentialAccountIds(previous, spec.credentialEnvVar).length > 0
       const accountKey = !saved && (accounts.length > 0 || usesDefault) && spec.requiresCredential
         ? `BABEL_ACCOUNT_${createHash('sha256').update(`${selected}\0${id}`).digest('hex').slice(0, 32).toUpperCase()}_API_KEY`
         : undefined
-      connection = { ...saved, id, provider: selected, ...(accountKey ? { apiKeyEnvVar: accountKey } : {}) }
-      if (!sameAccount || !draft) {
-        const remembered = (previous.defaults?.connection === id ? previous.defaults.model : undefined)
-          ?? previous.defaults?.modelsByConnection?.[id] ?? saved?.model
-        draft = { model: remembered ?? '', contextWindow: connection.contextWindow, maxOutputTokens: connection.maxOutputTokens, budget: previous.defaults?.budgetUsd,
-          baseUrl: connection.baseUrl, authentication: connection.authentication }
+      const connection: Connection = { ...saved, id, provider: selected, ...(accountKey ? { apiKeyEnvVar: accountKey } : {}) }
+      const remembered = (previous.defaults?.connection === id ? previous.defaults.model : undefined)
+        ?? previous.defaults?.modelsByConnection?.[id] ?? saved?.model
+      const draft: SetupSelection = { model: remembered ?? '', contextWindow: connection.contextWindow, maxOutputTokens: connection.maxOutputTokens,
+        baseUrl: connection.baseUrl, authentication: connection.authentication }
+      if (selected === 'openai-compatible') {
+        const endpoint = await reviewCustomEndpoint(draft, field)
+        if (endpoint.kind === 'cancel') return cancelled()
+        if (endpoint.kind === 'back') continue
+      }
+      const settingsChange = (latest: UserSettings): Partial<UserSettings> => {
+        if (!isDeepStrictEqual(Object.hasOwn(latest.connections, id) ? latest.connections[id] : undefined, saved) ||
+          !isDeepStrictEqual(latest.defaults, previous.defaults)) {
+          throw new Error('Connection or default preferences changed during setup. Run setup again to review the latest settings.')
+        }
+        const { model, contextWindow, maxOutputTokens, baseUrl, authentication } = draft
+        const updated = { ...connection, model, ...(baseUrl ? { baseUrl } : {}), ...(authentication ? { authentication } : {}),
+          ...(contextWindow !== undefined ? { contextWindow } : {}), ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}) }
+        if (!saved && authentication === 'none') delete updated.apiKeyEnvVar
+        return {
+          connections: { [id]: updated },
+          defaults: { connection: id, model, modelsByConnection: { [id]: model } },
+          setup: { completed: true, step: 'complete', connection: id },
+        }
       }
       const variable = connection.apiKeyEnvVar ?? spec.credentialEnvVar
-      const reviewed = await reviewSetupSelection(connection, draft, field, write, spec.requiresCredential && variable ? {
-        variable, present: Boolean(env[variable]?.trim()), source: getCredentialSource(env, variable), file: envFile, editable: isEditableCredentialName(variable),
+      const generation = draft.authentication !== 'none' && spec.requiresCredential && variable ? captureCredentialGeneration(env, variable) : undefined
+      const credential: SetupCredential | undefined = generation && variable ? {
+        variable, present: Boolean(env[variable]?.trim()), source: generation.source, editable: isEditableCredentialName(variable),
         accounts: credentialAccountIds(previous, variable),
-      } : undefined, !saved)
-      if (reviewed.kind === 'back') continue
-      if (reviewed.kind === 'cancel' || (reviewed.kind === 'value' && !reviewed.value)) {
-        write(`Setup left your active connection unchanged. Run ${CLI_COMMAND} setup to try again.\n`)
-        return cancelled()
+      } : undefined
+      let reviewed: Answer<true> | undefined
+      const reviewModel = async (): Promise<boolean> => {
+        reviewed = await reviewSetupModel(connection, draft, field, write)
+        if (reviewed.kind !== 'value') return false
+        prepareUserSettingsUpdate(readUserSettings({ env }), settingsChange)
+        return true
       }
-      break
-    }
-    const { model, contextWindow, maxOutputTokens, budget, replaceKey, baseUrl, authentication } = draft
-    const updated = { ...connection, model, ...(baseUrl ? { baseUrl } : {}), ...(authentication ? { authentication } : {}), ...(contextWindow !== undefined ? { contextWindow } : {}), ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}) }
-    if (!saved && authentication === 'none') delete updated.apiKeyEnvVar
-    const settingsChange = (latest: UserSettings): Partial<UserSettings> => {
-      if (!isDeepStrictEqual(latest.connections[id], saved) || !isDeepStrictEqual(latest.defaults, previous.defaults)) {
-        throw new Error('Connection or default preferences changed during setup. Run setup again to review the latest settings.')
-      }
-      return {
-        connections: { [id]: updated },
-        defaults: { connection: id, model, budgetUsd: budget, modelsByConnection: { [id]: model } },
-        setup: { completed: true, step: 'complete', connection: id },
-      }
-    }
-    const spec = getProviderSpec(connection.provider)
-    const variable = updated.apiKeyEnvVar ?? spec.credentialEnvVar
-    let credentialChange: Extract<CredentialEditResult, { source: string }> | undefined
-    prepareUserSettingsUpdate(readUserSettings({ env }), settingsChange)
-    if (updated.authentication !== 'none' && spec.requiresCredential && variable && (replaceKey || !env[variable]?.trim())) {
-      const accounts = credentialAccountIds(previous, variable)
-      if (accounts.length > 1) return cancelled()
-      if (replaceKey && getCredentialSource(env, variable) !== 'private_profile') {
-        write('The credential source changed during setup. Reopen setup to review the effective source.\n')
-        return cancelled()
-      }
-      rl?.off('close', onClose).close()
-      rl = undefined
-      for (;;) {
-        const edited = await editProviderCredential(variable, env, {
-          ...options.credentialInput, destination: 'private_profile', replace: replaceKey === true, approvedAccounts: accounts,
-        })
-        if (edited.kind === 'invalid') {
-          write('Enter a valid API key, or press Ctrl+C to cancel.\n')
-          continue
+      let credentialChange: Extract<CredentialEditResult, { source: string }> | undefined
+      if (credential) {
+        const choice = await chooseSetupCredential(credential, field, write)
+        if (choice.kind === 'cancel') return cancelled()
+        if (choice.kind === 'back') continue
+        if (choice.value) {
+          if (credential.accounts.length > 1 || !credential.editable) {
+            write('Use /provider key to review the credential source and affected accounts before retrying setup.\n')
+            return cancelled()
+          }
+          write(`Enter the API key for ${credential.variable}. Your key is masked and saved only when you pick a default model.\n`)
+          rl?.off('close', onClose).close()
+          rl = undefined
+          for (;;) {
+            const edited = await editProviderCredential(credential.variable, env, {
+              ...options.credentialInput, destination: 'private_profile', replace: credential.present, approvedAccounts: credential.accounts,
+              confirmBeforeSaving: reviewModel,
+            })
+            if (edited.kind === 'invalid') {
+              write('Enter a valid API key, or press Ctrl+C to cancel.\n')
+              continue
+            }
+            if (edited.kind === 'scope_changed') {
+              write('Credential account scope changed. Use /provider status and reopen setup.\n')
+              return cancelled()
+            }
+            if (!('source' in edited)) {
+              if (reviewed?.kind === 'back') break
+              write(edited.kind === 'unavailable' ? 'Masked key entry is unavailable or the key source changed. Review the credential source and retry.\n'
+                : 'Setup cancelled. No preferences or credentials were saved.\n')
+              return cancelled()
+            }
+            credentialChange = edited
+            write(`${describeCredentialEdit(credential.variable, edited)}\n`)
+            break
+          }
+        } else {
+          await reviewModel()
+          if (generation?.isCurrent() === false) {
+            write('The API key changed during setup. Review the effective source and reopen setup.\n')
+            return cancelled()
+          }
         }
-        if (edited.kind === 'scope_changed') {
-          write(`Credential account scope changed. Review affected accounts and retry: ${edited.accounts.join(', ') || '(none)'}.\n`)
-          return cancelled()
+      } else await reviewModel()
+      if (reviewed?.kind === 'back') continue
+      if (reviewed?.kind !== 'value') return cancelled()
+      try {
+        updateUserSettings(settingsChange, { env })
+      } catch (error) {
+        if (!credentialChange?.profileChanged) throw error
+        write(`Credential saved to your private Babel profile. The preference write could not be confirmed. Inspect /provider status before rerunning ${CLI_COMMAND} setup.\n`)
+        return {
+          state: 'action_required', connection: previousId ?? null, provider: old?.provider ?? null,
+          model: previous.defaults?.model ?? old?.model ?? null,
+          partial: { credential: 'saved_to_private_profile', preferences: 'write_unconfirmed' },
         }
-        if (!('source' in edited)) {
-          write(edited.kind === 'unavailable' ? 'Masked key entry is unavailable. Set the key in the intended credential source and retry.\n'
-            : 'Setup cancelled. No preferences or credentials were saved.\n')
-          return cancelled()
-        }
-        credentialChange = edited
-        write(`${describeCredentialEdit(variable, edited)}\n`)
-        break
       }
-    }
-    try {
-      updateUserSettings(settingsChange, { env })
-    } catch (error) {
-      if (!credentialChange?.profileChanged) throw error
-      write(`Credential saved to your private Babel profile. The preference write could not be confirmed. Inspect /provider status before rerunning ${CLI_COMMAND} setup.\n`)
-      return {
-        state: 'action_required', connection: previousId ?? null, provider: old?.provider ?? null,
-        model: previous.defaults?.model ?? old?.model ?? null,
-        partial: { credential: 'saved_to_private_profile', preferences: 'write_unconfirmed' },
+      const status = current()
+      write(status.state === 'configured_unverified' ? 'Configured, connectivity unverified. No request has been sent.\n'
+        : 'Preferences saved. Use /provider status to review the effective connection. No request has been sent.\n')
+      const effective = connectionStatus({}, projectRoot, env)
+      if (effective.budgetUsd.value === null && !effective.offline.provider_local) {
+        write(`Spending is off. To enable hosted inference later, use /settings set budgetUsd <amount|unlimited> or ${CLI_COMMAND} settings set budgetUsd <amount|unlimited>.\n`)
       }
+      return status
     }
-    const status = current()
-    write(status.state === 'configured_unverified' ? 'Configured, connectivity unverified. No request has been sent.\n'
-      : 'Preferences saved. Use /provider status to review the effective connection and local prerequisites. No request has been sent.\n')
-    write(`Next: ${CLI_COMMAND} doctor for execution prerequisites, then ${CLI_COMMAND} work "Explain this project".\nCommands: /provider status, /provider key, /provider check, /model use <id>, /mode plan, /settings show, /help.\n`)
-    return status
   } catch (error) {
     if (!cancellation.signal.aborted) throw error
     write(`\nSetup cancelled. Run ${CLI_COMMAND} setup or /setup to continue.\n`)

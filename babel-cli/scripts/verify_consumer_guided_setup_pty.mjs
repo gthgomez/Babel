@@ -12,38 +12,33 @@ const replacement = 'synthetic-guided-replacement-key'
 const model = 'deepseek/deepseek-v4.1-flash-1017'
 const wait = text => ({ wait_for: text, timeout_ms: 12000 })
 const go = text => [...(text ? [{ send: text }] : []), { key: 'enter' }]
-const provider = key => [wait('(number or name):'), ...go(key), wait('Connection name'), ...go('')]
+const provider = key => [wait('(number or name):'), ...go(key)]
 const openRouter = provider('1')
 const keySource = wait('Use the API key from the environment (OPENROUTER_API_KEY)')
 const privateKeySource = [
   wait('Use the API key from your private profile (OPENROUTER_API_KEY)'),
-  wait('y to use existing, a to enter another, Enter to cancel'),
+  wait('y to use existing, a to enter another, /cancel'),
 ]
-const suggested = [
-  wait('DeepSeek Flash 4.1 (recommended by Babel). Account access is unverified.'),
-  wait('Model setup'), ...go(''), wait('Per-task budget in USD'),
-]
-const finish = [wait('Save this connection and budget'), ...go('y')]
-const saveKey = [
-  wait('Save a key to your private profile'), ...go('y'), wait('Paste API key (masked)'),
-]
+const modelPrompt = wait('Default model (#number')
+const suggested = [wait('DeepSeek Flash 4.1 (recommended by Babel)'), modelPrompt, ...go('#1')]
+const masked = wait('Paste API key (masked)')
 const configured = wait('Configured, connectivity unverified. No request has been sent.')
-const defaults = { connection: 'openrouter', model, budgetUsd: 0.25, modelsByConnection: { openrouter: model } }
+const defaults = { connection: 'openrouter', model, modelsByConnection: { openrouter: model } }
 const initialProfile = `OPENROUTER_API_KEY=${credential}\n`
 const overriddenModel = 'fixture/different-openrouter-model'
 const repairedResponse = 'Hello from the repaired connection.'
 const openRepair = [
-  { send: '\x10' }, wait('Repair provider key (keeps your draft)'), { key: 'enter' }, wait('Paste API key (masked)'),
+  { send: '\x10' }, wait('Repair provider key (keeps your draft)'), { key: 'enter' }, masked,
 ]
 const repairedStartup = [
-  ...openRouter, ...suggested, ...go('unlimited'), ...finish, ...saveKey, ...go(credential), configured,
+  ...openRouter, masked, ...go(credential), ...suggested, configured,
   wait('Provider authentication was rejected'), wait('Connection ›'),
-  ...go('Hello?'), wait('Prompt not sent.'),
-  { send: '\x15' }, { send: 'Hello!x' }, wait('Hello!x'),
+  { send: 'Hello!x' }, wait('Hello!x'),
   ...openRepair, { key: 'ctrl-c' }, wait('Connection ›'), wait('Hello!x'),
-  ...openRepair, ...go(replacement), wait('Authentication accepted'), wait('Input ›'), wait('Hello!x'),
-  { key: '\x7f' }, { sleep_ms: 300 },
+  ...openRepair, ...go(replacement), wait('Spending is off for hosted inference'), wait('Hello!x'),
+  { key: '\x7f' }, { key: 'enter' }, wait('Prompt not sent. Spending is off'), wait('Hello!'),
 ]
+const authorize = [{ send: '\x15' }, ...go('/settings set budgetUsd unlimited'), wait('Saved budgetUsd = unlimited'), wait('Input ›')]
 const closeStartup = [...go('/exit'), wait('Babel session ended')]
 
 function verifySaved(settings, expectedDefaults, limits = {}) {
@@ -55,31 +50,29 @@ function verifySaved(settings, expectedDefaults, limits = {}) {
   assert.equal(settings.setup.completed, true)
 }
 
-function verifyRepairedStartup(settings, privateProfile, transcript) {
-  verifySaved(settings, { ...defaults, budgetUsd: 'unlimited' })
+function verifyRepairedStartup(settings, privateProfile, transcript, budget = undefined) {
+  verifySaved(settings, { ...defaults, ...(budget !== undefined ? { budgetUsd: budget } : {}) })
   assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
-  assert.doesNotMatch(transcript, /Exact model ID|Context capacity in tokens|Output budget in tokens|Context tokens:|Output tokens:/)
+  assert.doesNotMatch(transcript, /Exact model ID|Context capacity in tokens|Output budget in tokens|Per-task budget in USD/)
 }
 
 const fixtures = [
   {
-    name: 'confirm-environment-and-use-recommendation',
+    name: 'confirm-environment-and-pick-recommendation',
     ambientKey: 'OPENROUTER_API_KEY',
-    steps: [
-      ...openRouter, keySource, ...go('y'), ...suggested,
-      ...go(''), wait('Choose a positive budget or unlimited.'), wait('Per-task budget in USD'),
-      ...go('0.25'), ...finish, configured,
-    ],
+    checkHeadlessSpending: true,
+    steps: [...openRouter, keySource, ...go('y'), ...suggested, configured, wait('Spending is off')],
     verify(settings, privateProfile, transcript) {
       verifySaved(settings, defaults)
       assert.equal(privateProfile, '')
-      assert.doesNotMatch(transcript, /Exact model ID|Context capacity in tokens|Output budget in tokens|Context tokens:|Output tokens:/)
-      assert.match(transcript, /Plan, thorough review and Apply currently reject finite caps before inference/)
+      assert.match(transcript, /Bundled models for OpenRouter/)
+      assert.match(transcript, /#2\./)
+      assert.doesNotMatch(transcript, /Connection name|Exact model ID|Context capacity|Output budget|Per-task budget/)
     },
   },
   {
-    name: 'save-masked-key-and-use-recommendation',
-    steps: [...openRouter, ...suggested, ...go('0.25'), ...finish, ...saveKey, ...go(credential), configured],
+    name: 'save-masked-key-and-pick-model-after-invalid-key',
+    steps: [...openRouter, masked, ...go('short'), wait('Enter a valid API key'), masked, ...go(credential), ...suggested, configured],
     verify(settings, privateProfile) {
       verifySaved(settings, defaults)
       assert.equal(privateProfile === initialProfile, true)
@@ -88,23 +81,17 @@ const fixtures = [
   {
     name: 'replace-effective-private-profile-key-for-new-connection',
     seedProfile: initialProfile,
-    steps: [
-      ...openRouter, ...privateKeySource, ...go('a'), ...suggested, ...go('0.25'),
-      wait('A masked prompt will ask for the replacement key'), ...finish, ...saveKey, ...go(replacement),
-      wait('Credential saved to your private Babel profile. Authentication and inference are unverified.'), configured,
-    ],
+    steps: [...openRouter, ...privateKeySource, ...go('a'), masked, ...go(replacement), ...suggested, configured],
     verify(settings, privateProfile) {
       verifySaved(settings, defaults)
       assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
     },
   },
   {
-    name: 'cancel-private-profile-replacement',
+    name: 'cancel-at-model-list-discards-masked-replacement',
     seedProfile: initialProfile,
-    steps: [
-      ...openRouter, ...privateKeySource, ...go('a'), ...suggested, ...go('0.25'), ...finish, ...saveKey,
-      { send: replacement }, { key: 'ctrl-c' }, wait('No preferences or credentials were saved'),
-    ],
+    steps: [...openRouter, ...privateKeySource, ...go('a'), masked, ...go(replacement), modelPrompt,
+      ...go('/cancel'), wait('No preferences or credentials were saved')],
     verify(settings, privateProfile) {
       assert.equal(settings, null)
       assert.equal(privateProfile === initialProfile, true)
@@ -114,28 +101,21 @@ const fixtures = [
     name: 'explain-environment-precedence-with-a-shadowed-private-key',
     ambientKey: 'OPENROUTER_API_KEY',
     seedProfile: `OPENROUTER_API_KEY=${replacement}\n`,
-    steps: [
-      ...openRouter, wait('update OPENROUTER_API_KEY in the environment and restart Babel'), keySource,
-      ...go('a'), wait('Enter y to use the existing key or /cancel'), keySource, ...go('y'),
-      ...suggested, ...go('0.25'), wait('Save this connection and budget'),
-      ...go('key'), wait('Enter yes to save'), ...finish, configured,
-    ],
+    steps: [...openRouter, wait('update OPENROUTER_API_KEY in the environment and restart Babel'), keySource,
+      ...go('a'), wait('Enter y to use the existing key or /cancel'), keySource, ...go('y'), ...suggested, configured],
     verify(settings, privateProfile, transcript) {
       verifySaved(settings, defaults)
       assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
-      assert.doesNotMatch(transcript, /a to enter another|Paste API key|Save a key to your private profile/)
+      assert.doesNotMatch(transcript, /a to enter another|Paste API key/)
     },
   },
   {
     name: 'enter-advanced-model-and-correct-limits',
     ambientKey: 'OPENROUTER_API_KEY',
-    steps: [
-      ...openRouter, keySource, ...go('y'), wait('Model setup'), ...go('a'), wait('Exact model ID'),
-      ...go('vendor/example'), wait('custom exact model ID (unverified)'), wait('Context capacity in tokens'),
+    steps: [...openRouter, keySource, ...go('y'), modelPrompt, ...go('/advanced'), wait('Exact model ID'),
+      ...go('vendor/example'), wait('Context capacity in tokens'),
       ...go('10000'), wait('Output budget in tokens'), ...go('10000'), wait('smaller than context capacity'),
-      wait('Output budget in tokens'), ...go('800'), wait('Per-task budget in USD'),
-      ...go('0.25'), ...finish, configured,
-    ],
+      wait('Output budget in tokens'), ...go('800'), wait('Save this model'), ...go('y'), configured],
     verify(settings, privateProfile) {
       const custom = 'vendor/example'
       verifySaved(settings, { ...defaults, model: custom, modelsByConnection: { openrouter: custom } },
@@ -144,17 +124,13 @@ const fixtures = [
     },
   },
   {
-    name: 'provider-without-recommendation-saves-a-bundled-model-directly',
+    name: 'provider-without-recommendation-picks-bundled-model-directly',
     ambientKey: 'COMMAND_CODE_API_KEY',
-    steps: [
-      ...provider('2'), wait('Use the API key from the environment (COMMAND_CODE_API_KEY)'), ...go('y'),
-      wait('No bundled model is recommended'), wait('Model setup'), ...go(''), wait('Bundled model (#number'),
-      ...go('/search deepseek-v4.1-flash'), wait('#1. deepseek/deepseek-v4.1-flash'), wait('Bundled model (#number'),
-      ...go('#1'), wait('Per-task budget in USD'), ...go('0.25'), ...finish, configured,
-    ],
+    steps: [...provider('2'), wait('Use the API key from the environment (COMMAND_CODE_API_KEY)'), ...go('y'),
+      modelPrompt, ...go('/search deepseek-v4.1-flash'), wait('#1. deepseek/deepseek-v4.1-flash'), modelPrompt, ...go('#1'), configured],
     verify(settings, privateProfile, transcript) {
       const picked = 'deepseek/deepseek-v4.1-flash'
-      verifySaved(settings, { connection: 'command-code', model: picked, modelsByConnection: { 'command-code': picked }, budgetUsd: 0.25 })
+      verifySaved(settings, { connection: 'command-code', model: picked, modelsByConnection: { 'command-code': picked } })
       assert.equal(privateProfile, '')
       assert.doesNotMatch(transcript, /recommended by Babel|Exact model ID|Context capacity in tokens|Output budget in tokens|z-ai\/glm-5\.3-flash/)
     },
@@ -167,49 +143,55 @@ const fixtures = [
     name: policyOverride.name,
     ambientKey: 'OPENROUTER_API_KEY',
     policyOverride,
-    steps: [
-      ...openRouter, keySource, ...go('y'), wait('No bundled model is recommended'), wait('Model setup'), ...go(''),
-      wait(`#1. ${policyOverride.modelId}`), wait('Configured model (#number'), ...go('#1'),
-      wait('Per-task budget in USD'), ...go('0.25'), ...finish, configured,
-    ],
+    steps: [...openRouter, keySource, ...go('y'), wait(`#1. ${policyOverride.modelId}`), modelPrompt, ...go('#1'), configured],
     verify(settings, privateProfile, transcript) {
       verifySaved(settings, { ...defaults, model: policyOverride.modelId, modelsByConnection: { openrouter: policyOverride.modelId } })
       assert.equal(privateProfile, '')
-      assert.doesNotMatch(transcript, /recommended by Babel|Bundled models for|Exact model ID|Context capacity in tokens|Output budget in tokens/)
+      assert.doesNotMatch(transcript, /recommended by Babel|other-provider\/model|unverified\/model|disabled\/model|Bundled models for|Exact model ID|Context capacity|Output budget/)
     },
   })),
   {
-    name: 'decline-unconfirmed-environment-source',
-    ambientKey: 'OPENROUTER_API_KEY',
-    steps: [...openRouter, keySource, ...go(''), wait('Setup left your active connection unchanged')],
+    name: 'decline-unconfirmed-environment-source', ambientKey: 'OPENROUTER_API_KEY',
+    steps: [...openRouter, keySource, ...go('/cancel')],
     verify(settings, privateProfile, transcript) {
       assert.equal(settings, null)
       assert.equal(privateProfile, '')
-      assert.doesNotMatch(transcript, /Model setup|Save this connection/)
+      assert.doesNotMatch(transcript, /Default model|Paste API key/)
     },
   },
   {
     name: 'cancel-masked-entry-without-saving',
-    steps: [
-      ...openRouter, ...suggested, ...go('0.25'), ...finish, ...saveKey,
-      { send: credential }, { key: 'ctrl-c' }, wait('No preferences or credentials were saved'),
-    ],
+    steps: [...openRouter, masked, { send: credential }, { key: 'ctrl-c' }, wait('No preferences or credentials were saved')],
     verify(settings, privateProfile) {
       assert.equal(settings, null)
       assert.equal(privateProfile, '')
     },
   },
   {
-    name: 'fresh-startup-repairs-credential-with-editable-draft',
-    startup: 'send',
-    steps: [...repairedStartup, { key: 'enter' }, wait(repairedResponse), ...closeStartup],
+    name: 'keyless-empty-catalog-goes-to-advanced-only-on-request',
+    steps: [...provider('ollama'), wait('No bundled coding models are available for ollama'), modelPrompt,
+      ...go('/advanced'), wait('Exact model ID'), ...go('fixture-local'), wait('Context capacity'), ...go(''),
+      wait('Output budget'), ...go(''), wait('Save this model'), ...go('y'), configured],
+    verify(settings, privateProfile, transcript) {
+      verifySaved(settings, { connection: 'ollama', model: 'fixture-local', modelsByConnection: { ollama: 'fixture-local' } })
+      assert.equal(privateProfile, '')
+      assert.doesNotMatch(transcript, /Paste API key|Per-task budget|Spending is off/)
+    },
+  },
+  {
+    name: 'fresh-startup-repairs-credential-and-sends-only-after-spending-authorization', startup: 'send',
+    steps: [...repairedStartup, ...authorize, ...go('Hello!'), wait(repairedResponse), ...closeStartup],
+    verify: (settings, profile, transcript) => verifyRepairedStartup(settings, profile, transcript, 'unlimited'),
+  },
+  {
+    name: 'fresh-startup-retains-edited-draft-with-spending-off', startup: 'hold',
+    steps: [...repairedStartup, { send: '\x15' }, ...closeStartup],
     verify: verifyRepairedStartup,
   },
   {
-    name: 'fresh-startup-repair-does-not-submit-an-unsent-draft',
-    startup: 'hold',
-    steps: [...repairedStartup, { send: '\x15' }, ...closeStartup],
-    verify: verifyRepairedStartup,
+    name: 'explicit-spending-authorization-does-not-submit-the-draft', startup: 'authorize',
+    steps: [...repairedStartup, ...authorize, ...closeStartup],
+    verify: (settings, profile, transcript) => verifyRepairedStartup(settings, profile, transcript, 'unlimited'),
   },
 ]
 
@@ -243,6 +225,9 @@ function runFixture(bin, artifacts, fixture) {
           native_tool_use: true, context_window: 1000000, source_url: 'https://example.invalid/models',
           verified_at: '2026-10-30', expires_at: '2027-01-28',
         },
+        other: { provider: 'command-code', model_id: 'other-provider/model', tier: 'standard' },
+        unverified: { provider: 'openrouter', model_id: 'unverified/model', tier: 'standard', native_tool_use_unverified: true },
+        disabled: { provider: 'openrouter', model_id: 'disabled/model', tier: 'standard', enabled: false },
       },
     }))
     if (fixture.policyOverride.source === 'explicit') env.BABEL_MODEL_POLICY_PATH = policyPath
@@ -306,6 +291,13 @@ globalThis.fetch = async (url, request) => {
     assert.equal(result.tty_mode_restored, true)
     assert.equal(read(rawPath) === redact(read(rawPath)), true, `${fixture.name}: terminal printed a credential`)
     assert.doesNotMatch(transcript, /Unhandled Rejection|Uncaught Exception/)
+    if (fixture.checkHeadlessSpending) {
+      const headless = spawnSync(process.execPath, [bin, 'run', '--mode', 'chat-headless', '--json', 'Explain this project.'],
+        { env, cwd: project, encoding: 'utf8', timeout: 30000 })
+      assert.ifError(headless.error)
+      assert.notEqual(headless.status, 0)
+      assert.match(headless.stdout + headless.stderr, /SPENDING_DISABLED|Spending is off/)
+    }
     const requests = read(wire).trim().split('\n').filter(Boolean)
     writeFileSync(join(reports, 'requests.json'), JSON.stringify(requests, null, 2) + '\n')
     const expectedRequests = fixture.startup ? ['metadata initial', 'metadata replacement'] : []

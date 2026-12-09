@@ -11,7 +11,6 @@ const credential = 'synthetic-pty-setup-credential'
 const replacement = 'synthetic-pty-replacement-credential'
 const model = 'deepseek/deepseek-v4.1-flash-1017'
 const intro = 'Babel is a coding agent'
-const budgetPrompt = 'Per-task budget in USD'
 const go = text => [...(text ? [{ send: text }] : []), { key: 'enter' }]
 const wait = text => ({ wait_for: text, timeout_ms: 12000 })
 
@@ -20,12 +19,13 @@ const setup = [
   ...go('/setup'), wait(`${intro} that can inspect`), wait('(number or name):'),
 ]
 const fields = [
-  ...go(''), wait('Connection name'), ...go(''), wait('Model setup'), ...go('a'), wait('Exact model ID'),
+  ...go(''), wait('Connection name'), ...go(''), wait('Use the API key'), ...go('y'),
+  wait('Default model (#number'), ...go('/advanced'), wait('Exact model ID'),
   ...go(''), wait('Context capacity in tokens'), ...go(''), wait('Output budget in tokens'),
-  ...go(''), wait(budgetPrompt),
+  ...go(''), wait('Save this model'),
 ]
 const close = [
-  ...go('/help setup'), wait('Help for "/setup"'),
+  { send: '\x15' }, ...go('/help setup'), wait('Help for "/setup"'),
   ...go('/exit'), wait('Babel session ended'),
 ]
 
@@ -41,8 +41,9 @@ const fixtures = [
   {
     name: 'save-after-resize',
     steps: [
-      ...startup, ...setup, ...fields, { resize: [34, 120] },
-      ...go('0.25'), wait('Save this connection and budget'), ...go('y'),
+      ...startup, ...go('/settings set budgetUsd 0.25'), wait('Saved budgetUsd = 0.25'),
+      ...setup, ...fields, { resize: [34, 120] }, { sleep_ms: 200 },
+      ...go('?'), wait('Enter yes to save or no to cancel.'), wait('Save this model'), ...go('y'),
       wait('Configured, connectivity unverified'), wait('Input ›'), ...close,
     ],
     budgetUsd: 0.25,
@@ -63,11 +64,9 @@ const fixtures = [
     steps: [
       wait('Provider authentication was rejected'), wait('Connection ›'),
       ...go('/provider check'), wait('provider rejected the credential'),
-      ...setup, ...go(''), wait('Connection name'), ...go('pty-recovery'), wait('Model setup'), ...go('a'), wait('Exact model ID'),
-      ...go(model), wait('Context capacity in tokens'), ...go(''), wait('Output budget in tokens'),
-      ...go(''), wait(budgetPrompt), ...go('unlimited'), wait('Save this connection and budget'),
-      ...go('y'), wait('Save a key to your private profile'), ...go('y'), wait('Paste API key (masked)'),
-      ...go(replacement), wait('Configured, connectivity unverified'), wait('Input ›'),
+      ...setup, ...go(''), wait('Connection name'), ...go('pty-recovery'), wait('Paste API key (masked)'),
+      ...go(replacement), wait('Default model (#number'), ...go('/search deepseek-v4.1-flash-1017'),
+      wait('Default model (#number'), ...go('#1'), wait('Configured, connectivity unverified'), wait('Input ›'),
       ...go('/provider check --json'), wait('"status": "authenticated"'), ...close,
     ],
     budgetUsd: 'unlimited',
@@ -78,10 +77,9 @@ const fixtures = [
 const budgetCorrection = {
   name: 'invalid-budget-correction',
   steps: [
-    ...startup, ...setup, ...fields, ...go('oops'), wait('positive budget'), wait(budgetPrompt),
-    ...go('-4'), wait('positive budget'), wait(budgetPrompt), ...go('0.25'),
-    wait('Save this connection and budget'), ...go('y'), wait('Configured, connectivity unverified'),
-    wait('Input ›'), ...close,
+    ...startup, ...go('/settings set budgetUsd oops'), wait('budgetUsd must be a positive number'),
+    ...go('/settings set budgetUsd 0'), wait('budgetUsd must be a positive number'),
+    ...go('/settings set budgetUsd 0.25'), wait('Saved budgetUsd = 0.25'), ...close,
   ],
   budgetUsd: 0.25,
 }
@@ -142,7 +140,7 @@ globalThis.fetch = async (url, request) => {
     writeFileSync(join(reports, 'transcript.raw'), redact(raw))
     writeFileSync(join(reports, 'result.json'), redact(JSON.stringify(result, null, 2)) + '\n')
     const positions = [...raw.matchAll(/Babel is a coding agent/g)].map(match => match.index)
-    assert.equal(positions.length, repeated ? 2 : 1, `${name}: each setup opens exactly once`)
+    assert.equal(positions.length, name === 'invalid-budget-correction' ? 0 : repeated ? 2 : 1, `${name}: each setup opens exactly once`)
     for (const offset of fresh ? [] : positions) {
       const entry = raw.slice(Math.max(raw.lastIndexOf('Input ›', offset), raw.lastIndexOf('Connection ›', offset)), offset)
       assert.match(entry, /\x1b\[\?25h\x1b\[2J\x1b\[H\r?\n$/, `${name}: clean viewport and visible cursor before setup`)

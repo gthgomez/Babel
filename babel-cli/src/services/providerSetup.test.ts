@@ -21,7 +21,7 @@ test('a second named account preserves the first account credential and saves on
   const env = { BABEL_STATE_DIR: dir, BABEL_CONFIG_DIR: dir, OPENROUTER_API_KEY: 'first-fixture', [ref]: 'second-fixture' }
   updateUserSettings({ connections: { personal: { id: 'personal', provider: 'openrouter', model: 'vendor/first' } },
     defaults: { connection: 'personal', budgetUsd: 2 } }, { env })
-  const answers = ['openrouter', 'office', 'yes', 'a', 'vendor/second', '', '', '', 'yes']
+  const answers = ['openrouter', 'office', 'yes', '/advanced', 'vendor/second', '', '', 'yes']
   const result = await runProviderSetup({ env, projectRoot: dir, interactive: true,
     question: async () => answers.shift() ?? '', write: () => {} })
   const settings = readUserSettings({ env })
@@ -84,16 +84,16 @@ test('OpenCode setup accepts its display name and keeps the existing subscriptio
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const env = { BABEL_CONFIG_DIR: directory, BABEL_STATE_DIR: directory, BABEL_OPENCODE_GO_API_KEY: 'fixture-only' }
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
-  const answers = ['OpenCode', 'subscription', 'yes', '', '#1', '5', 'yes']
+  const answers = ['OpenCode', 'yes', '#1']
   let output = ''
   const result = await runProviderSetup({ env, projectRoot: directory, interactive: true,
     question: async () => answers.shift()!, write: text => { output += text } })
 
   assert.match(output, /3\. OpenCode\n/)
-  assert.match(output, /No bundled model is recommended/)
+  assert.match(output, /Bundled models for OpenCode/)
   assert.equal(result.state, 'configured_unverified')
   assert.equal(result.provider, 'opencode-go')
-  assert.equal(readUserSettings({ env }).connections.subscription?.provider, 'opencode-go')
+  assert.equal(readUserSettings({ env }).connections['opencode-go']?.provider, 'opencode-go')
   assert.equal(fetch.mock.callCount(), 0)
 })
 
@@ -112,7 +112,7 @@ test('switching accounts keeps the outgoing active model and other remembered mo
     },
   }, { env })
   assert.equal(readUserSettings({ env }).defaults?.modelsByConnection?.personal, 'vendor/Personal-Stale')
-  const answers = ['openrouter', 'office', 'a', 'vendor/Office-Exact', '', '', '5', 'yes']
+  const answers = ['openrouter', 'office', 'yes', '/advanced', 'vendor/Office-Exact', '', '', 'yes']
   await runProviderSetup({ env, projectRoot: directory, interactive: true,
     question: async () => answers.shift()!, write: () => {} })
 
@@ -121,18 +121,18 @@ test('switching accounts keeps the outgoing active model and other remembered mo
   })
 })
 
-test('setup saves explicit provider model and budget without persisting a key', async t => {
+test('advanced setup saves explicit model and overrides without a cap or key in preferences', async t => {
   pinCatalogDate(t)
   const { runProviderSetup } = await import('./providerSetup.js')
   const { readUserSettings } = await import('../config/userSettings.js')
   const env = { BABEL_STATE_DIR: mkdtempSync(join(tmpdir(), 'babel-setup-')), OPENROUTER_API_KEY: 'fixture-only' }
-  const answers = ['openrouter', 'personal', 'yes', 'a', 'vendor/exact-model', '128000', '8192', '5', 'yes']
+  const answers = ['openrouter', 'yes', '/advanced', 'vendor/exact-model', '128000', '8192', 'yes']
   const result = await runProviderSetup({ env, interactive: true, question: async () => answers.shift() ?? '', write: () => {} })
   assert.equal(result.state, 'configured_unverified')
   const settings = readUserSettings({ env })
-  assert.equal(settings.defaults?.connection, 'personal')
-  assert.equal(settings.connections['personal']?.model, 'vendor/exact-model')
-  assert.equal(settings.defaults?.budgetUsd, 5)
+  assert.equal(settings.defaults?.connection, 'openrouter')
+  assert.equal(settings.connections['openrouter']?.model, 'vendor/exact-model')
+  assert.equal(settings.defaults?.budgetUsd, undefined)
   assert.equal(settings.setup?.completed, true)
   assert.equal(JSON.stringify(settings).includes(env.OPENROUTER_API_KEY), false)
 })
@@ -147,9 +147,9 @@ test('fresh OpenRouter setup confirms the key source and uses the recommended mo
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
   assert.equal(getSetupStatus(env).provider, null)
   const answers = [
-    [/^Provider/, 'openrouter'], [/^Connection name/, ''],
+    [/^Provider/, 'openrouter'],
     [/^Use the API key from the environment \(OPENROUTER_API_KEY\)/, 'yes'],
-    [/^Model setup/, ''], [/^Per-task budget/, '5'], [/^Save this connection/, 'yes'],
+    [/^Default model/, '#1'],
   ] as const
   let step = 0
   let output = ''
@@ -160,33 +160,33 @@ test('fresh OpenRouter setup confirms the key source and uses the recommended mo
     return answer[1]
   }, write: text => { output += text } })
   assert.equal(step, answers.length)
-  assert.match(output, /DeepSeek Flash 4\.1 \(recommended by Babel\)\. Account access is unverified/)
-  assert.doesNotMatch(output, /Context tokens:|Output tokens:/)
+  assert.match(output, /DeepSeek Flash 4\.1 \(recommended by Babel\)/)
+  assert.doesNotMatch(output, /Context capacity|Output budget|Per-task budget/)
   assert.doesNotMatch(output, /fixture-only/)
   assert.equal(result.model, 'deepseek/deepseek-v4.1-flash-1017')
   assert.equal(result.state, 'configured_unverified')
   const settings = readUserSettings({ env })
   assert.equal(settings.connections.openrouter?.contextWindow, undefined)
   assert.equal(settings.connections.openrouter?.maxOutputTokens, undefined)
-  assert.equal(settings.defaults?.budgetUsd, 5)
+  assert.equal(settings.defaults?.budgetUsd, undefined)
   assert.equal(fetch.mock.callCount(), 0)
 })
 
-test('an expired catalog entry remains selectable in Advanced without a recommendation', async t => {
+test('an expired catalog entry remains listed without a recommendation', async t => {
   pinCatalogDate(t, '2027-01-29')
   const { runProviderSetup } = await import('./providerSetup.js')
   const directory = mkdtempSync(join(tmpdir(), 'babel-setup-expired-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const answers = ['openrouter', '', 'a', '/search deepseek-v4.1-flash-1017', '#1', '', '', '5', '/cancel']
+  const answers = ['openrouter', 'yes', '/search deepseek-v4.1-flash-1017', '/cancel']
   let output = ''
   const result = await runProviderSetup({
-    env: { BABEL_STATE_DIR: directory, BABEL_CONFIG_DIR: directory }, interactive: true,
+    env: { BABEL_STATE_DIR: directory, BABEL_CONFIG_DIR: directory, OPENROUTER_API_KEY: 'fixture-only' }, interactive: true,
     question: async () => { assert.ok(answers.length); return answers.shift()! },
     write: text => { output += text },
   })
   assert.equal(answers.length, 0)
   assert.equal(result.cancelled, true)
-  assert.match(output, /No bundled model is recommended/)
+  assert.match(output, /Bundled models for OpenRouter/)
   assert.match(output, /#1\. deepseek\/deepseek-v4\.1-flash-1017/)
   assert.doesNotMatch(output, /recommended by Babel/)
 })
@@ -206,7 +206,7 @@ for (const legacy of [false, true]) {
     const path = userSettingsPath(env)
     const previous = readFileSync(path, 'utf8')
     const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
-    const answers = ['openrouter', 'personal', 'a', 'vendor/replacement', '', '', '3', 'no']
+    const answers = ['openrouter', 'personal', 'yes', '/advanced', 'vendor/replacement', '', '', 'no']
     const result = await runProviderSetup({ env, interactive: true, question: async () => answers.shift()!, write: () => {} })
 
     assert.equal(answers.length, 0)
@@ -235,7 +235,7 @@ test('fresh setup can skip to the composer without creating a profile or sending
   assert.match(output, /0\. Skip setup/)
 })
 
-test('the bundled model chooser searches its selected provider and persists the named account and exact ID', async t => {
+test('the bundled model chooser searches its selected provider and saves the exact ID', async t => {
   pinCatalogDate(t)
   const { getSetupStatus, runProviderSetup } = await import('./providerSetup.js')
   const { readUserSettings } = await import('../config/userSettings.js')
@@ -243,16 +243,16 @@ test('the bundled model chooser searches its selected provider and persists the 
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const env = { BABEL_STATE_DIR: directory, OPENROUTER_API_KEY: 'synthetic-key' }
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
-  const answers = ['1', 'personal', 'yes', 'p', '/search deepseek-v4.1-flash-1017', '#1', '5', 'yes']
+  const answers = ['1', 'yes', '/search deepseek-v4.1-flash-1017', '#1']
   let output = ''
   const result = await runProviderSetup({ env, interactive: true, question: async () => answers.shift()!, write: text => { output += text } })
 
   assert.equal(answers.length, 0)
   assert.match(output, /1\. OpenRouter\n2\. Command Code\n3\. OpenCode\n/)
-  assert.match(output, /#1\. deepseek\/deepseek-v4\.1-flash-1017/)
-  assert.equal(result.connection, 'personal')
+  assert.match(output, /#1\. DeepSeek Flash 4\.1 .*deepseek\/deepseek-v4\.1-flash-1017/)
+  assert.equal(result.connection, 'openrouter')
   assert.equal(getSetupStatus(env).model, 'deepseek/deepseek-v4.1-flash-1017')
-  assert.equal(readUserSettings({ env }).defaults?.budgetUsd, 5)
+  assert.equal(readUserSettings({ env }).defaults?.budgetUsd, undefined)
   assert.equal(fetch.mock.callCount(), 0)
 })
 
@@ -273,17 +273,17 @@ for (const confirm of [true, false]) {
     const answers = [
       [/^Provider/, 'openrouter'],
       [/^Connection name/, 'personal'],
-      [/^Model setup/, 'a'],
+      [/^Use the API key/, 'yes'],
+      [/^Default model/, '/advanced'],
       [/^Exact model ID/, 'vendor/first'],
       [/^Context capacity/, '128000'],
       [/^Output budget/, '8192'],
-      [/^Per-task budget/, '5'],
-      [/^Save this connection/, '/back'],
-      [/^Exact model ID \[vendor\/first\]/, 'vendor/revised'],
-      [/^Context capacity.*blank if unknown/, ''],
-      [/^Output budget.*blank for transport default/, ''],
-      [/^Per-task budget.*\[5\]/, ''],
-      [/^Save this connection/, confirm ? 'yes' : 'no'],
+      [/^Save this model/, '/back'],
+      [/^Default model/, '/advanced'],
+      [/^Exact model ID/, 'vendor/revised'],
+      [/^Context capacity/, ''],
+      [/^Output budget/, ''],
+      [/^Save this model/, confirm ? 'yes' : 'no'],
     ] as const
     let step = 0
     const result = await runProviderSetup({ env, interactive: true, write: () => {}, question: async prompt => {
@@ -297,7 +297,7 @@ for (const confirm of [true, false]) {
     const settings = readUserSettings({ env })
     assert.equal(result.connection, 'personal')
     assert.equal(result.model, confirm ? 'vendor/revised' : 'vendor/original')
-    assert.equal(settings.defaults?.budgetUsd, confirm ? 5 : 2)
+    assert.equal(settings.defaults?.budgetUsd, 2)
     assert.equal(settings.connections.personal?.contextWindow, undefined)
     assert.equal(settings.connections.personal?.maxOutputTokens, undefined)
     if (!confirm) assert.equal(readFileSync(path, 'utf8'), previous)
@@ -305,7 +305,7 @@ for (const confirm of [true, false]) {
   })
 }
 
-test('invalid context, output and money stay at their own fields until corrected', async t => {
+test('invalid advanced context and output stay at their own fields until corrected', async t => {
   pinCatalogDate(t)
   const { runProviderSetup } = await import('./providerSetup.js')
   const { readUserSettings, userSettingsPath } = await import('../config/userSettings.js')
@@ -315,9 +315,8 @@ test('invalid context, output and money stay at their own fields until corrected
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
   const answers = [
     [/^Provider/, 'openrouter'],
-    [/^Connection name/, 'personal'],
     [/^Use the API key/, 'yes'],
-    [/^Model setup/, 'a'],
+    [/^Default model/, '/advanced'],
     [/^Exact model ID/, 'vendor/exact-model'],
     [/^Context capacity/, 'd'],
     [/^Context capacity/, '9007199254740992'],
@@ -325,10 +324,7 @@ test('invalid context, output and money stay at their own fields until corrected
     [/^Output budget/, '128000'],
     [/^Output budget/, '-2'],
     [/^Output budget/, '8192'],
-    [/^Per-task budget/, 'd'],
-    [/^Per-task budget/, '0'],
-    [/^Per-task budget/, '5.25'],
-    [/^Save this connection/, 'yes'],
+    [/^Save this model/, 'yes'],
   ] as const
   let step = 0
   let output = ''
@@ -342,13 +338,12 @@ test('invalid context, output and money stay at their own fields until corrected
   assert.equal(step, answers.length)
   assert.equal(result.state, 'configured_unverified')
   const settings = readUserSettings({ env })
-  assert.equal(settings.connections.personal?.model, 'vendor/exact-model')
-  assert.equal(settings.connections.personal?.contextWindow, 128000)
-  assert.equal(settings.connections.personal?.maxOutputTokens, 8192)
-  assert.equal(settings.defaults?.budgetUsd, 5.25)
+  assert.equal(settings.connections.openrouter?.model, 'vendor/exact-model')
+  assert.equal(settings.connections.openrouter?.contextWindow, 128000)
+  assert.equal(settings.connections.openrouter?.maxOutputTokens, 8192)
+  assert.equal(settings.defaults?.budgetUsd, undefined)
   assert.match(output, /positive whole number/)
   assert.match(output, /smaller than context/)
-  assert.match(output, /positive budget or unlimited/)
   assert.equal(existsSync(join(directory, '.env')), false)
   assert.equal(fetch.mock.callCount(), 0)
 })
@@ -369,7 +364,7 @@ test('confirming a switch preserves the legacy exact model on the prior account'
     defaults: { connection: 'personal', model: 'vendor/Personal-Exact', budgetUsd: 2 },
   }))
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
-  const answers = ['', 'office', '', '', 'yes']
+  const answers = ['', 'office', 'yes', '/advanced', '', '', '', 'yes']
   const result = await runProviderSetup({ env, interactive: true, question: async () => answers.shift()!, write: () => {} })
   assert.equal(result.connection, 'office')
   assert.equal(result.model, 'vendor/office')
@@ -392,12 +387,10 @@ test('back and cancel tokens stay in the form and leave a previously saved profi
   const before = readFileSync(userSettingsPath(env), 'utf8')
   const journey = [
     [/^Provider/, 'openrouter'], [/^Connection name/, 'invalid name'],
-    [/^Connection name/, 'personal'], [/^Model setup/, '/back'],
-    [/^Connection name/, ''], [/^Model setup/, 'a'], [/^Exact model ID/, '/unrecognized'],
+    [/^Connection name/, 'personal'], [/^Use the API key/, 'yes'], [/^Default model/, '/back'],
+    [/^Provider/, ''], [/^Connection name/, ''], [/^Use the API key/, 'yes'], [/^Default model/, '/advanced'], [/^Exact model ID/, '/unrecognized'],
     [/^Exact model ID/, 'vendor/Exact+Variant'], [/^Context capacity/, '10000'],
-    [/^Output budget/, '800'], [/^Per-task budget/, '/back'],
-    [/^Output budget.*\[800\]/, ''], [/^Per-task budget/, '3'],
-    [/^Save this connection/, '/cancel'],
+    [/^Output budget/, '800'], [/^Save this model/, '/cancel'],
   ] as const
   let index = 0
   const result = await runProviderSetup({ env, interactive: true, write: () => {}, question: async prompt => {
@@ -422,9 +415,9 @@ test('guided setup requires correction of a malformed saved model ID', async t =
     defaults: { connection: 'personal', budgetUsd: 2 },
   }, { env })
   const answers = [
-    [/^Provider/, ''], [/^Connection name/, ''], [/^Model setup.*browse bundled models/, 'a'],
-    [/^Exact model ID \(/, ''], [/^Exact model ID \(/, 'vendor/manual'],
-    [/^Context capacity/, ''], [/^Output budget/, ''], [/^Per-task budget/, ''], [/^Save this connection/, 'yes'],
+    [/^Provider/, ''], [/^Connection name/, ''], [/^Use the API key/, 'yes'], [/^Default model/, '/advanced'],
+    [/^Exact model ID:/, ''], [/^Exact model ID:/, 'vendor/manual'],
+    [/^Context capacity/, ''], [/^Output budget/, ''], [/^Save this model/, 'yes'],
   ] as const
   let index = 0
   const result = await runProviderSetup({ env, interactive: true, write: () => {}, question: async prompt => {
@@ -456,15 +449,16 @@ test('credential save with a concurrent preference edit reports the recoverable 
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const env = { BABEL_CONFIG_DIR: directory, BABEL_STATE_DIR: directory }
   const terminal = new VirtualTerminal({ isTTY: true })
-  const answers = ['openrouter', 'personal', 'a', 'vendor/exact', '', '', '5', 'yes', 'yes']
-  const pending = runProviderSetup({ env, interactive: true, write: () => {},
+  const answers = ['openrouter', '#1']
+  const pending = runProviderSetup({ env, interactive: true, write: text => {
+    if (text.includes('Credential saved')) updateUserSettings({ defaults: { budgetUsd: 9 } }, { env })
+  },
     question: async () => { assert.ok(answers.length); return answers.shift()! },
     credentialInput: { input: terminal.stdin, output: terminal.stderr },
   })
   await terminal.waitForOutput('Paste API key (masked):', 2000)
   assert.deepEqual(readUserSettings({ env }).connections, {})
   assert.equal(existsSync(join(directory, '.env')), false)
-  updateUserSettings({ defaults: { budgetUsd: 9 } }, { env })
   terminal.sendLine('fixture-staged-key')
   const result = await pending
   assert.deepEqual(result.partial, { credential: 'saved_to_private_profile', preferences: 'write_unconfirmed' })
@@ -480,14 +474,14 @@ test('compatible setup validates the endpoint and allows custom exact models wit
   const directory = mkdtempSync(join(tmpdir(), 'babel-setup-compatible-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const env = { BABEL_CONFIG_DIR: directory, BABEL_STATE_DIR: directory }
-  const answers = ['openai-compatible', 'local', 'http://example.invalid/v1', 'http://localhost:11434/v1',
-    'no', 'a', 'vendor/custom:Exact', '', '', 'unlimited', 'yes']
+  const answers = ['openai-compatible', 'http://example.invalid/v1', 'http://localhost:11434/v1',
+    'no', '/advanced', 'vendor/custom:Exact', '', '', 'yes']
   const calls = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
   let output = ''
   const result = await runProviderSetup({ env, interactive: true, write: text => { output += text },
     question: async () => { assert.ok(answers.length); return answers.shift()! } })
   assert.equal(result.state, 'configured_unverified')
-  const account = readUserSettings({ env }).connections.local
+  const account = readUserSettings({ env }).connections['openai-compatible']
   assert.equal(account?.authentication, 'none')
   assert.equal(account?.baseUrl, 'http://localhost:11434/v1')
   assert.equal(account?.model, 'vendor/custom:Exact')

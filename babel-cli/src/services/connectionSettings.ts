@@ -8,6 +8,7 @@ import { getProviderSpec, isProviderId, listProviderSpecs } from '../runners/pro
 import { mergeUserPreferences, readUserSettings, resolveEffectiveSettings, updateUserSettings, type Connection, type UserPreferences } from '../config/userSettings.js'
 import { assertConnectionModelAllowed, connectionModelPolicyDecision, connectionModelSelector, resolveConnectionModelAlias } from '../config/connectionModelPolicy.js'
 import { checkSetupConnection, setupMetadataEndpoint } from './providerSetupCatalog.js'
+import { isSetupSpendingOff } from '../config/laneBudget.js'
 
 export interface SelectionSession { [key: string]: unknown; connection?: string; model?: string | undefined; modelsByConnection?: Record<string, string> }
 export type SaveScope = 'user' | 'project'
@@ -118,6 +119,7 @@ export function connectionStatus(session: SelectionSession = {}, projectRoot = p
     capabilities: report.capabilities, offline: report.offline, budget: report.budget,
     connectivity: 'unverified', observedModel: null,
     modelPolicy,
+    spendingOff: isSetupSpendingOff(settings, effective.budgetUsd.value, report.offline.provider_local),
     autoApply: effective.autoApply, workflow: effective.workflow, review: effective.review, budgetUsd: effective.budgetUsd,
     nextCommand: modelPolicy.state === 'unavailable' || modelPolicy.state === 'blocked'
       ? 'Fix the model policy or choose an approved model before running Work.'
