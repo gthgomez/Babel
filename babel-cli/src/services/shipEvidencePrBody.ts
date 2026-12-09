@@ -192,15 +192,22 @@ function applyHarnessFields(evidence: ImplementorShipEvidence, raw: Record<strin
     const task = raw['task'] ?? cli['task'];
     if (typeof task === 'string') evidence.task = task;
 
-    const cv = raw['completion_verification'] as
-      | { verification?: { command?: string; exit_code?: number } | null }
-      | undefined;
-    if (cv?.verification?.command) {
+    const cv = raw['completion_verification'] as {
+      status?: string;
+      authority?: boolean | null;
+      verification?: { command?: string; exit_code?: number; stale?: boolean } | null;
+    } | undefined;
+    const check = cv?.verification;
+    const exitCode = check?.exit_code;
+    // An observed exit code can belong to a previous state or an unfinished task.
+    if (typeof check?.command === 'string' && check.command.trim() && check.stale !== true &&
+        cv?.authority !== false && typeof exitCode === 'number' && Number.isInteger(exitCode) &&
+        ((cv?.status === 'pass' && exitCode === 0) || (cv?.status === 'fail' && exitCode !== 0))) {
       evidence.verification = [
         {
-          command: cv.verification.command,
-          status: cv.verification.exit_code === 0 ? 'passed' : 'failed',
-          exit_code: cv.verification.exit_code ?? null,
+          command: check.command,
+          status: cv.status === 'pass' ? 'passed' : 'failed',
+          exit_code: exitCode,
         },
       ];
     }

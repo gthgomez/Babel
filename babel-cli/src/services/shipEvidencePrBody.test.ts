@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import {
   buildEvidencePrBody,
+  loadImplementorShipEvidenceFromArtifacts,
   loadImplementorShipEvidenceFromRunDir,
   mergeShipEvidenceSources,
 } from './shipEvidencePrBody.js';
@@ -59,5 +60,24 @@ describe('shipEvidencePrBody (W3.1)', () => {
     assert.ok(merged.changed_files?.includes('b.ts'));
     assert.equal(merged.verification?.length, 1);
     assert.ok(merged.notes?.some((n) => n.includes('summary line')));
+  });
+
+  test('ship evidence requires a current completion verdict, not an observed exit code', () => {
+    for (const { status, exit_code, stale, authority, expected } of [
+      { status: 'pass', exit_code: 0, expected: 'passed' },
+      { status: 'fail', exit_code: 1, expected: 'failed' },
+      { status: 'incomplete', exit_code: 0 },
+      { status: 'stale', exit_code: 0 },
+      { status: 'not_run', exit_code: 0 },
+      { status: 'pass', exit_code: 0, stale: true },
+      { status: 'pass', exit_code: 0, authority: false },
+      { status: 'pass', exit_code: 1 },
+    ]) {
+      const artifact = JSON.stringify({
+        completion_verification: { status, authority, verification: { command: 'npm test', exit_code, stale } },
+      });
+      const evidence = loadImplementorShipEvidenceFromArtifacts(new Map([['cli_payload.json', artifact]]));
+      assert.deepEqual(evidence.verification, expected ? [{ command: 'npm test', status: expected, exit_code }] : undefined);
+    }
   });
 });

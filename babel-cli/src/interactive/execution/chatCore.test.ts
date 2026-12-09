@@ -328,19 +328,19 @@ test('runChatEngineOnce streaming path uses submitMessageStream via engineFactor
   assert.deepEqual(chatEvents.map((event) => event.type), ['answer_chunk', 'done']);
 });
 
-test('headless length stop reports existing verifier obligations without inventing a receipt', async () => {
-  for (const { task, commands, reason } of [
-    { task: 'Fix the calculation and run npm test.', commands: ['npm test'], reason: 'Required verification was left incomplete by the provider length stop.' },
-    { task: 'Fix the calculation. Run the tests before finishing.', commands: [], reason: 'The task requires tests, but no verifier command was resolved before the provider length stop.' },
-    { task: 'Fix the calculation. Do not run tests.', commands: [], reason: null },
-    { task: 'Fix the calculation. Run the tests if available.', commands: [], reason: null },
-    { task: 'Fix the calculation. The old instructions say "Run the tests before finishing."', commands: [], reason: null },
+test('a length stop reports only accepted verifier obligations', async () => {
+  for (const { task, commands } of [
+    { task: 'Fix the calculation and run npm test.', commands: ['npm test'] },
+    { task: 'Fix the calculation. Run the tests before finishing.', commands: [] },
+    { task: 'Fix the calculation. Verify with tests before finishing.', commands: [] },
+    { task: 'Inspect the calculation. Do not edit files or run tests.', commands: [] },
+    { task: 'Fix the calculation. Run the tests if available.', commands: [] },
+    { task: 'Fix the calculation. The old instructions say "Run the tests before finishing."', commands: [] },
   ]) {
-    const required = reason !== null;
+    const required = commands.length ? true : null;
     const target = makeTarget('/tmp/project');
     const engine = {
-      getResolvedRequiredVerifiers: () => commands,
-      getTurnRuntimeSnapshot: () => null,
+      getTaskContract: () => ({ task_id: 'task', contract_hash: 'contract', verifier_requirements: commands, acceptance: [] }),
       submitMessageStream: async function* () {
         yield {
           type: 'failed', error: 'Incomplete tool call: finish_reason: length',
@@ -360,13 +360,31 @@ test('headless length stop reports existing verifier obligations without inventi
     assert.equal(payload['verifier_receipt'], undefined);
     assert.deepEqual(payload['completion_verification'], {
       schema_version: 1,
-      status: required ? 'not_run' : 'not_required',
-      reason: reason ?? 'Completion verification is not required for chat engine runs.',
+      status: required ? 'not_run' : 'unknown',
+      reason: required ? 'The accepted task requires verification, but no settled check was recorded before the provider length stop.'
+        : 'No accepted verifier obligation could be established before the provider length stop.',
       required,
       verification: null,
       authority: null,
     });
   }
+});
+
+test('an explicitly known none policy remains not_required after a length stop', () => {
+  const payload = buildChatRunPayload({
+    ...failedResult('Provider stopped'),
+    outcome: 'INFRA_FAILURE',
+    reason_detail: 'output_truncated',
+    gatePolicy: 'none',
+  }, { task: 'Inspect the fixture', projectRoot: '/tmp/project' });
+  assert.deepEqual(payload['completion_verification'], {
+    schema_version: 1,
+    status: 'not_required',
+    reason: 'Verification policy is none — no verifier was required.',
+    required: false,
+    verification: null,
+    authority: null,
+  });
 });
 
 test('runChatEngineOnce headless defaults to streaming when BABEL_STREAM_TOOLS=0', async () => {
@@ -769,10 +787,10 @@ describe('completion_verification in buildChatRunPayload', () => {
     try {
       for (const { exit, historical, status } of [
         { exit: 0, historical: false, status: 'incomplete' },
-        { exit: 1, historical: false, status: 'fail' },
+        { exit: 1, historical: false, status: 'incomplete' },
         { exit: 0, historical: true, status: 'stale' },
       ]) {
-        const sessionId = `session-${status}`;
+        const sessionId = `session-${status}-${exit}`;
         const runDir = join(dir, sessionId);
         mkdirSync(runDir);
         const log = createSessionEventLog(sessionId);
@@ -790,14 +808,17 @@ describe('completion_verification in buildChatRunPayload', () => {
           turnId, taskClass: 'general_swe', cumulativeSessionTokens: 0,
         });
         const payload = buildChatRunPayload({ ...failedResult('Provider stopped'), runDir,
-          outcome: 'INFRA_FAILURE', reason_detail: 'output_truncated', requiredVerifierAtLengthStop: 'resolved',
+          outcome: 'INFRA_FAILURE', reason_detail: 'output_truncated',
+          lengthStopContract: { task_id: 'task', contract_hash: 'contract', verifier_requirements: ['npm test'], acceptance: [] },
           turnTelemetry: telemetry,
         }, { task: 'Fix the calculation and run npm test', projectRoot: dir });
         const completion = payload['completion_verification'] as Record<string, unknown>;
         assert.equal(payload['terminal_outcome'], 'INFRA_FAILURE');
         assert.equal(completion['status'], status);
-        assert.deepEqual(completion['verification'], receipt);
-        assert.equal(completion['authority'], true);
+        assert.equal(completion['verification'], null);
+        assert.equal(completion['authority'], null);
+        const observed = payload['verification'] as { exit_code?: number; historical_check?: { exit_code: number } };
+        assert.equal(historical ? observed.historical_check?.exit_code : observed.exit_code, exit);
         assert.equal(payload['verifier_receipt'], undefined, 'do not manufacture a live receipt');
       }
     } finally {

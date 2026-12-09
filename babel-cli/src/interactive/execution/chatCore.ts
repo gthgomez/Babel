@@ -84,7 +84,9 @@ import {
 } from '../../config/chatTaskClass.js';
 import { confirmedMutationPaths, isConfirmedMutation } from '../../agent/mutationTools.js';
 import { isAuthoritativeVerifierCommand } from '../../agent/completionGatePolicy.js';
-import { mandatoryVerifierProse } from '../../config/verifierIntent.js';
+import { commandsMatchForExecutableBinding, frozenVerificationMatchesTrustedCommand } from '../../agent/taskAcceptanceExecutableBinding.js';
+import type { TaskContractV1 } from '../../agent/taskContract.js';
+import { evaluateChatVerifierReceiptCurrencySync } from '../../evidence/chatRevisionBinding.js';
 import { computeToolCallAggregates } from '../../agent/toolCallExport.js';
 import {
   buildInteractiveFirstMoveHint,
@@ -724,8 +726,8 @@ export interface RunChatEngineOnceInput {
 }
 
 type ChatRunResult = ChatResult & {
-  /** Headless presentation evidence when a length stop bypasses the completion gate. */
-  requiredVerifierAtLengthStop?: 'resolved' | 'unresolved';
+  /** The already accepted contract, for display when the completion gate was interrupted. */
+  lengthStopContract?: Pick<TaskContractV1, 'task_id' | 'contract_hash' | 'verifier_requirements' | 'acceptance'>;
 };
 
 export function runChatEngineOnce(input: RunChatEngineOnceInput): Promise<ChatRunResult> {
@@ -1149,15 +1151,9 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
     recordAcceptanceArtifacts(result.runDir, acceptanceBundle);
   }
 
-  if (input.runtimeMode === 'headless' && result.reason_detail === 'output_truncated' &&
-      result.gatePolicy === undefined) {
-    if (engine.getResolvedRequiredVerifiers().length > 0) {
-      return { ...result, requiredVerifierAtLengthStop: 'resolved' };
-    }
-    const task = engine.getTurnRuntimeSnapshot()?.taskText ?? input.task;
-    if (/\b(?:run|execute)\s+(?:(?:the|existing|targeted|relevant|unit|integration)\s+)*tests?\b/i.test(mandatoryVerifierProse(task))) {
-      return { ...result, requiredVerifierAtLengthStop: 'unresolved' };
-    }
+  if (input.runtimeMode === 'headless' && result.reason_detail === 'output_truncated') {
+    const contract = engine.getTaskContract();
+    if (contract) return { ...result, lengthStopContract: contract };
   }
   return result;
   } finally {
@@ -1182,7 +1178,7 @@ export function buildChatRunPayload(
   opts?: { taskIntent?: TaskIntent },
 ): Record<string, unknown> {
   const verifier = result.verifierReceipt;
-  const gatePolicy = result.gatePolicy ?? (result.requiredVerifierAtLengthStop ? 'required' : undefined);
+  const gatePolicy = result.gatePolicy;
   const turnId = result.turnTelemetry?.turnId;
   const journal = result.runDir && turnId
     ? inspectSessionEventLogFromDir(result.runDir, path.basename(result.runDir))
@@ -1194,6 +1190,23 @@ export function buildChatRunPayload(
   const displayedCheck = journal?.kind === 'valid' ? recordedChecks.at(-1)
     : journal?.kind === 'invalid' || !verifier ? undefined
       : { ...verifier, historical: isHistoricalVerifierCheck(verifier, false) };
+  const lengthStop = result.reason_detail === 'output_truncated';
+  const checkReceiptId = displayedCheck?.receiptId;
+  const lengthStopAttempt = lengthStop && displayedCheck && checkReceiptId !== undefined ? turnEvents.find(event =>
+    event.kind === 'verifier_attempt' && event.authoritative &&
+    event.receipt?.receiptId === checkReceiptId && event.receipt.authority === true &&
+    event.receipt.command === displayedCheck.command && event.receipt.exit_code === displayedCheck.exit_code
+  ) : undefined;
+  const lengthStopReceipt = lengthStopAttempt?.kind === 'verifier_attempt' ? lengthStopAttempt.receipt : undefined;
+  let lengthStopCurrency;
+  if (context.projectRoot && lengthStopReceipt && !displayedCheck?.historical) {
+    try {
+      lengthStopCurrency = evaluateChatVerifierReceiptCurrencySync(context.projectRoot, lengthStopReceipt);
+    } catch {
+      // An unreadable revision is insufficient to associate the check with the current files.
+    }
+  }
+  const historicalCheck = displayedCheck?.historical || lengthStopCurrency?.stale === true;
   // Map truthful TerminalOutcome to legacy AskAnswer status.
   // Falls back to old heuristics when outcome is absent (test fixtures).
   const answerStatus = (() => {
@@ -1295,7 +1308,7 @@ export function buildChatRunPayload(
     commands: [displayedCheck.command],
     exit_code: displayedCheck.exit_code,
   };
-  payload['verification'] = displayedCheck?.historical
+  payload['verification'] = historicalCheck
     ? {
         status: 'skipped',
         commands: [],
@@ -1303,7 +1316,7 @@ export function buildChatRunPayload(
         historical_check: checkResult,
       }
     : checkResult ?? {
-        status: gatePolicy === 'none' || !isExecute ? 'not_required' : 'skipped',
+        status: !lengthStop && (gatePolicy === 'none' || !isExecute) ? 'not_required' : 'skipped',
         commands: [],
         skipped_reason: 'No settled verifier receipt was recorded',
       };
@@ -1319,34 +1332,56 @@ export function buildChatRunPayload(
     selected_entry_ids: [],
     prompt_manifest_count: 0,
   };
-  let status: 'pass' | 'fail' | 'not_required' | 'not_run' | 'incomplete' | 'stale';
-  let required: boolean;
+  let status: 'pass' | 'fail' | 'not_required' | 'not_run' | 'incomplete' | 'stale' | 'unknown';
+  let required: boolean | null;
   let reason: string;
   let verification: { command: string; exit_code: number; summary: string } | null;
   /** W1: only allowlisted project/dataset commands may green completion_verification. */
   let authority: boolean | null = null;
 
-  if (result.reason_detail === 'output_truncated' && displayedCheck) {
-    const attempt = displayedCheck.receiptId === undefined ? undefined : turnEvents.find(event =>
-      event.kind === 'verifier_attempt' && event.authoritative &&
-      event.receipt?.receiptId === displayedCheck.receiptId &&
-      event.receipt?.command === displayedCheck.command && event.receipt.exit_code === displayedCheck.exit_code
-    );
-    const receipt = attempt?.kind === 'verifier_attempt' ? attempt.receipt
-      : journal?.kind === 'valid' ? undefined : verifier;
-    verification = receipt?.command === displayedCheck.command && receipt.exit_code === displayedCheck.exit_code
-      ? receipt : null;
-    authority = verification ? receipt?.authority ?? null : null;
-    required = gatePolicy === 'required' || gatePolicy === 'strict';
-    if (displayedCheck.historical) {
+  if (lengthStop) {
+    const contract = result.lengthStopContract;
+    const requiredCommands = contract?.verifier_requirements ?? [];
+    const requiredCriteria = contract?.acceptance.filter(criterion => criterion.required &&
+      ['unit_test', 'integration_test', 'e2e', 'build', 'lint', 'typecheck', 'security'].includes(criterion.type)) ?? [];
+    required = requiredCommands.length > 0 || requiredCriteria.length > 0 ||
+      gatePolicy === 'required' || gatePolicy === 'strict' ? true : gatePolicy === 'none' ? false : null;
+    // The observed result is already in verification and the journal. Reserve completion
+    // evidence for an actual completion decision, including for legacy report consumers.
+    verification = null;
+    if (displayedCheck && historicalCheck) {
       status = 'stale';
       reason = `Previous check "${displayedCheck.command}" is stale for the current files.`;
-    } else if (displayedCheck.exit_code !== 0) {
-      status = 'fail';
-      reason = `Check "${displayedCheck.command}" exited with code ${displayedCheck.exit_code} before the provider length stop.`;
+    } else if (displayedCheck) {
+      const owner = lengthStopReceipt?.executionContext;
+      const settledTool = lengthStopAttempt?.kind === 'verifier_attempt' && lengthStopAttempt.tool_call_id &&
+        turnEvents.some(event => (event.kind === 'tool_completed' || event.kind === 'tool_failed') &&
+          event.tool_call_id === lengthStopAttempt.tool_call_id && !event.preDispatchNoEffect &&
+          event.exit_code === displayedCheck.exit_code);
+      const boundToTask = contract && owner?.taskId === contract.task_id && owner.contractHash === contract.contract_hash &&
+        settledTool && lengthStopCurrency?.stale === false && (
+          (owner.workingDirectory === owner.workspaceRoot &&
+            requiredCommands.some(command => commandsMatchForExecutableBinding(command, displayedCheck.command))) ||
+          requiredCriteria.some(({ verification: criterion }) =>
+            frozenVerificationMatchesTrustedCommand(criterion, displayedCheck.command) &&
+            owner.workingDirectory === path.resolve(owner.workspaceRoot, criterion.working_directory ?? '.') &&
+            (!criterion.environment_policy || criterion.environment_policy === lengthStopReceipt?.environment_policy) &&
+            (!criterion.target || criterion.target === lengthStopReceipt?.target))
+        );
+      status = boundToTask && displayedCheck.exit_code !== 0 ? 'fail' : 'incomplete';
+      const observed = displayedCheck.exit_code === 0 ? 'passed' : `exited with code ${displayedCheck.exit_code}`;
+      reason = `Check "${displayedCheck.command}" ${observed} before the provider length stop.${boundToTask
+        ? ' Task completion remains unverified.'
+        : ' Current verification of the accepted task could not be established.'}`;
+    } else if (required === true) {
+      status = 'not_run';
+      reason = 'The accepted task requires verification, but no settled check was recorded before the provider length stop.';
+    } else if (required === false) {
+      status = 'not_required';
+      reason = 'Verification policy is none — no verifier was required.';
     } else {
-      status = 'incomplete';
-      reason = `Check "${displayedCheck.command}" passed before the provider length stop. Task completion remains unverified.`;
+      status = 'unknown';
+      reason = 'No accepted verifier obligation could be established before the provider length stop.';
     }
   } else if (verifier) {
     const isAuth = isAuthoritativeVerifierCommand(verifier.command);
@@ -1386,11 +1421,7 @@ export function buildChatRunPayload(
   } else if (gatePolicy === 'required' || gatePolicy === 'strict') {
     status = 'not_run';
     required = true;
-    reason = result.requiredVerifierAtLengthStop === 'unresolved'
-      ? 'The task requires tests, but no verifier command was resolved before the provider length stop.'
-      : result.requiredVerifierAtLengthStop === 'resolved'
-        ? 'Required verification was left incomplete by the provider length stop.'
-        : `Verification policy is "${gatePolicy}" but no verifier was executed.`;
+    reason = `Verification policy is "${gatePolicy}" but no verifier was executed.`;
     verification = null;
   } else {
     status = 'not_required';
