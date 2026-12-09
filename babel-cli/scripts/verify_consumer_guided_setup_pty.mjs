@@ -30,6 +30,10 @@ const saveKey = [
 const configured = wait('Configured, connectivity unverified. No request has been sent.')
 const defaults = { connection: 'openrouter', model, budgetUsd: 0.25, modelsByConnection: { openrouter: model } }
 const initialProfile = `OPENROUTER_API_KEY=${credential}\n`
+const repairedResponse = 'Hello from the repaired connection.'
+const openRepair = [
+  { send: '\x10' }, wait('Repair provider key (keeps your draft)'), { key: 'enter' }, wait('Paste API key (masked)'),
+]
 
 function verifySaved(settings, expectedDefaults, limits = {}) {
   assert.deepEqual(settings.defaults, expectedDefaults)
@@ -159,6 +163,25 @@ const fixtures = [
       assert.equal(privateProfile, '')
     },
   },
+  {
+    name: 'fresh-startup-repairs-credential-with-editable-draft',
+    startup: true,
+    steps: [
+      ...openRouter, ...suggested, ...go('unlimited'), ...finish, ...saveKey, ...go(credential), configured,
+      wait('Provider authentication was rejected'), wait('Connection ›'),
+      { send: 'Hello!x' }, wait('Hello!x'), { key: 'enter' },
+      { sleep_ms: 250 },
+      ...openRepair, { key: 'ctrl-c' }, wait('Connection ›'), wait('Hello!x'),
+      ...openRepair, ...go(replacement), wait('Authentication accepted'), wait('Input ›'), wait('Hello!x'),
+      { key: '\x7f' }, { sleep_ms: 300 }, { key: 'enter' }, wait(repairedResponse),
+      ...go('/exit'), wait('Babel session ended'),
+    ],
+    verify(settings, privateProfile, transcript) {
+      verifySaved(settings, { ...defaults, budgetUsd: 'unlimited' })
+      assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
+      assert.doesNotMatch(transcript, /Exact model ID|Context capacity in tokens|Output budget in tokens|Context tokens:|Output tokens:/)
+    },
+  },
 ]
 
 function runFixture(bin, artifacts, fixture) {
@@ -194,8 +217,31 @@ const RealDate = Date
 globalThis.Date = class extends RealDate {
   constructor(...args) { super(...(args.length ? args : ['2026-12-09T00:00:00Z'])) }
 }
-globalThis.fetch = async () => {
-  appendFileSync(${JSON.stringify(wire)}, 'unexpected request\\n')
+globalThis.fetch = async (url, request) => {
+  const record = value => appendFileSync(${JSON.stringify(wire)}, value + '\\n')
+  const auth = new Headers(request?.headers).get('authorization')
+  const key = auth === 'Bearer ' + ${JSON.stringify(credential)} ? 'initial'
+    : auth === 'Bearer ' + ${JSON.stringify(replacement)} ? 'replacement' : 'unexpected'
+  if (${Boolean(fixture.startup)} && key !== 'unexpected') {
+    if (String(url) === 'https://openrouter.ai/api/v1/models/user' && request?.method === 'GET' && !request.body) {
+      record('metadata ' + key)
+      if (key === 'initial') return new Response('{}', { status: 401 })
+      return Response.json({ data: [{ id: ${JSON.stringify(model)}, supported_parameters: ['tools'] }] })
+    }
+    if (String(url) === 'https://openrouter.ai/api/v1/chat/completions' && request?.method === 'POST') {
+      const body = JSON.parse(String(request.body))
+      const lastUser = body.messages?.findLast(message => message.role === 'user')
+      if (key === 'replacement' && body.model === ${JSON.stringify(model)} && body.stream && lastUser?.content === 'Hello!') {
+        record('inference edited draft')
+        const packet = { model: body.model, choices: [{ index: 0, delta: { content: ${JSON.stringify(repairedResponse)} }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 10, completion_tokens: 6, total_tokens: 16 } }
+        return new Response('data: ' + JSON.stringify(packet) + '\\n\\ndata: [DONE]\\n\\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+    }
+  }
+  record('unexpected request')
   throw new Error('Unexpected provider request during setup')
 }
 `)
@@ -203,7 +249,7 @@ globalThis.fetch = async () => {
     const driver = spawnSync('python3', [
       fileURLToPath(new URL('./pty_driver.py', import.meta.url)), '--ordered',
       '--script', script, '--cwd', project, '--rows', '30', '--cols', '120',
-      '--transcript', transcriptPath, '--raw-transcript', rawPath, '--', process.execPath, bin, 'setup',
+      '--transcript', transcriptPath, '--raw-transcript', rawPath, '--', process.execPath, bin, ...(fixture.startup ? [] : ['setup']),
     ], { env, encoding: 'utf8', timeout: 65000 })
     const read = path => existsSync(path) ? readFileSync(path, 'utf8') : ''
     const redact = value => value.replaceAll(credential, '[synthetic]').replaceAll(replacement, '[synthetic]')
@@ -216,17 +262,19 @@ globalThis.fetch = async () => {
     assert.equal(result.tty_mode_restored, true)
     assert.equal(read(rawPath) === redact(read(rawPath)), true, `${fixture.name}: terminal printed a credential`)
     assert.doesNotMatch(transcript, /Unhandled Rejection|Uncaught Exception/)
-    assert.equal(read(wire), '', `${fixture.name}: setup attempted a provider request`)
+    const requests = read(wire).trim().split('\n').filter(Boolean)
+    writeFileSync(join(reports, 'requests.json'), JSON.stringify(requests, null, 2) + '\n')
+    assert.deepEqual(requests, fixture.startup ? ['metadata initial', 'metadata replacement', 'inference edited draft'] : [])
     const preferences = read(join(env.BABEL_STATE_DIR, 'preferences.json'))
     assert.equal(preferences === redact(preferences), true, `${fixture.name}: preferences contain a credential`)
     fixture.verify(preferences ? JSON.parse(preferences) : null, read(privatePath), transcript)
-    return { name: fixture.name, exitCode: result.exit_code, ttyModeRestored: true, requests: 0 }
+    return { name: fixture.name, exitCode: result.exit_code, ttyModeRestored: true, requests: requests.length }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 }
 
-/** Run the standalone installed setup command in fresh Linux terminal profiles. */
+/** Run standalone setup and first launch in fresh installed Linux terminal profiles. */
 export function verifyInstalledGuidedSetupPty(bin, artifacts) {
   assert.equal(process.platform, 'linux', 'Guided setup qualification requires a Linux PTY')
   return fixtures.map(fixture => runFixture(bin, artifacts, fixture))
