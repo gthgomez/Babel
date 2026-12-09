@@ -166,6 +166,13 @@ export function loadImplementorShipEvidenceFromArtifacts(artifacts: ReadonlyMap<
   return evidence;
 }
 
+function permitsCompletionPass(payload: Record<string, unknown>): boolean {
+  const outcome = payload['terminal_outcome'];
+  const detail = payload['reason_detail'];
+  return (!Object.hasOwn(payload, 'terminal_outcome') || outcome === 'VERIFIED_COMPLETE' || outcome === 'NO_CHANGE_REQUIRED') &&
+    (!Object.hasOwn(payload, 'reason_detail') || (typeof detail === 'string' && detail !== 'output_truncated'));
+}
+
 function applyHarnessFields(evidence: ImplementorShipEvidence, raw: Record<string, unknown>): void {
     const cli = (raw['cli_payload'] as Record<string, unknown> | undefined) ?? raw;
     if (typeof raw['status'] === 'string') evidence.status = raw['status'];
@@ -192,15 +199,28 @@ function applyHarnessFields(evidence: ImplementorShipEvidence, raw: Record<strin
     const task = raw['task'] ?? cli['task'];
     if (typeof task === 'string') evidence.task = task;
 
-    const cv = raw['completion_verification'] as
-      | { verification?: { command?: string; exit_code?: number } | null }
-      | undefined;
-    if (cv?.verification?.command) {
+    const cv = raw['completion_verification'] as {
+      status?: string;
+      required?: boolean;
+      authority?: boolean;
+      verification?: { command?: string; exit_code?: number; stale?: boolean; authority?: boolean } | null;
+    } | undefined;
+    const check = cv?.verification;
+    const exitCode = check?.exit_code;
+    // Legacy artifacts can omit these fields, but present fields must affirm the verdict.
+    if (cv && typeof check?.command === 'string' && check.command.trim() &&
+        (!Object.hasOwn(check, 'stale') || check.stale === false) &&
+        (!Object.hasOwn(check, 'authority') || check.authority === true) &&
+        (!Object.hasOwn(cv, 'required') || cv.required === true) &&
+        (!Object.hasOwn(cv, 'authority') || cv.authority === true) &&
+        typeof exitCode === 'number' && Number.isInteger(exitCode) &&
+        ((cv.status === 'pass' && exitCode === 0 && permitsCompletionPass(raw) && permitsCompletionPass(cli)) ||
+         (cv.status === 'fail' && exitCode !== 0))) {
       evidence.verification = [
         {
-          command: cv.verification.command,
-          status: cv.verification.exit_code === 0 ? 'passed' : 'failed',
-          exit_code: cv.verification.exit_code ?? null,
+          command: check.command,
+          status: cv.status === 'pass' ? 'passed' : 'failed',
+          exit_code: exitCode,
         },
       ];
     }
