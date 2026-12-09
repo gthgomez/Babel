@@ -128,6 +128,33 @@ describe('review card — truthful terminal states', () => {
     assert.doesNotMatch(text, /\nNext\n/);
   });
 
+  it('suggests a focused check after the selected verifier ran without establishing the requested behavior', () => {
+    const result = buildReviewCard({
+      outcome: 'UNVERIFIED_PATCH',
+      status: 'completed',
+      changedFiles: ['math.js'],
+      verification: { ran: true, passed: true, command: 'npm test', exitCode: 0 },
+      focusedVerificationNeeded: true,
+    });
+    assert.equal(result.kind, 'COMPLETE_UNVERIFIED');
+    assert.match(result.body, /Add a focused check for the requested behavior/);
+    assert.doesNotMatch(result.body, /Run verification/);
+  });
+
+  it('reports a zero-exit check with no passing tests without a green mark', () => {
+    const result = buildReviewCard({
+      outcome: 'UNVERIFIED_PATCH',
+      status: 'completed',
+      changedFiles: ['math.js'],
+      verification: { ran: true, passed: true, command: 'node --test', exitCode: 0 },
+      verifierReportedNoPasses: true,
+    });
+    assert.equal(result.kind, 'COMPLETE_UNVERIFIED');
+    assert.match(result.body, /node --test \(exit 0; no passing tests recorded\)/);
+    assert.doesNotMatch(result.body, /✓/);
+    assert.match(result.body, /Run verification/);
+  });
+
   it('T14: Mutating run with changed files provides Diff and Run verification actions', () => {
     const card = buildReviewCard({
       outcome: 'UNVERIFIED_PATCH',
