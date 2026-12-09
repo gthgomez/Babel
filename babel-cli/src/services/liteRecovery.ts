@@ -9,6 +9,7 @@ import type {
 } from '../agent/contracts.js';
 import { defaultArtifactRoot } from '../agent/liteArtifacts.js';
 import { assessRecoveryRun, buildRecoveryAssessment, latestEvidenceRun, type RecoveryAssessment } from './recovery.js';
+import { resolveAgentTarget } from './targetResolver.js';
 
 export const WORKER_CHAIN_VERBS: readonly LiteSessionVerb[] = ['plan', 'propose', 'fix'];
 
@@ -228,11 +229,13 @@ export function nextWorkerChainVerb(manifest: WorkerChainManifest): LiteSessionV
 export function buildLiteContinueAssessment(
   options: LiteContinueOptions = {},
 ): LiteContinueAssessment {
-  const projectRoot = resolve(
-    options.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? process.cwd(),
-  );
+  const rootOverride = options.projectRoot ?? process.env['BABEL_PROJECT_ROOT'];
+  const projectRoot = resolve(rootOverride ?? process.cwd());
+  const evidenceRoot = options.project && rootOverride === undefined
+    ? resolveAgentTarget({ project: options.project }).targetRoot
+    : projectRoot;
   const reference = options.run ?? 'latest';
-  const evidence = reference === 'latest' ? latestEvidenceRun(undefined, options.project) : null;
+  const evidence = reference === 'latest' ? latestEvidenceRun(undefined, options.project, evidenceRoot) : null;
   const worker = reference === 'latest' ? latestWorkerChainSource(projectRoot, options.project) : null;
   const latestSource = worker && (!evidence || worker.activityMs > evidence.activityMs) ? worker.path : null;
   const manifest = reference === 'latest'

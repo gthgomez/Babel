@@ -81,6 +81,7 @@ export interface RecoveryAssessmentOptions {
   run_dir?: string;
   runsDir?: string;
   project?: string;
+  projectRoot?: string;
 }
 
 function readJson(path: string): Record<string, unknown> | null {
@@ -162,8 +163,8 @@ function resolveLatestByMtime(runsDir: string): LatestRunCandidate | null {
 }
 
 /** Select the canonical evidence run and its durable activity time. */
-export function latestEvidenceRun(runsDir = BABEL_RUNS_DIR, project?: string): LatestRunCandidate | null {
-  const retained = findLatestRunPointer(runsDir, project);
+export function latestEvidenceRun(runsDir = BABEL_RUNS_DIR, project?: string, projectRoot?: string): LatestRunCandidate | null {
+  const retained = findLatestRunPointer(runsDir, project, projectRoot);
   const pointer = retained ? { runDir: retained.pointer.run_dir, activityMs: retained.activityMs } : null;
   // A Chat journal on disk does not establish the caller's named project.
   if (project) return pointer;
@@ -172,13 +173,15 @@ export function latestEvidenceRun(runsDir = BABEL_RUNS_DIR, project?: string): L
   return pointer ?? resolveLatestByMtime(runsDir);
 }
 
-export function resolveLatestEvidenceRunDir(runsDir: string, project?: string): string | null {
-  return latestEvidenceRun(runsDir, project)?.runDir ?? null;
+export function resolveLatestEvidenceRunDir(runsDir: string, project?: string, projectRoot?: string): string | null {
+  return latestEvidenceRun(runsDir, project, projectRoot)?.runDir ?? null;
 }
 
 export interface RecoveryRunReferenceOptions {
   /** Restrict `latest` resolution to one project's pointer; never cross-project. */
   project?: string;
+  /** Physical project scope selected by the caller, when known. */
+  projectRoot?: string;
   /** Runs directory to read pointers from (defaults to BABEL_RUNS_DIR). */
   runsDir?: string;
 }
@@ -189,7 +192,7 @@ export function resolveRecoveryRunDir(
 ): string | null {
   if (reference === 'latest') {
     const runsDir = options.runsDir ?? BABEL_RUNS_DIR;
-    return resolveLatestEvidenceRunDir(runsDir, options.project);
+    return resolveLatestEvidenceRunDir(runsDir, options.project, options.projectRoot);
   }
   return isAbsolute(reference) ? reference : resolve(reference);
 }
@@ -694,7 +697,7 @@ export function buildRunFailureRecoveryPayload(
 } {
   // Pipeline failure cards report pipeline recovery even if a Chat journal
   // was updated while this command was running.
-  const retained = options.runDir ? null : findLatestRunPointer(options.runsDir ?? BABEL_RUNS_DIR, options.project);
+  const retained = options.runDir ? null : findLatestRunPointer(options.runsDir ?? BABEL_RUNS_DIR, options.project, options.projectRoot);
   const runDir = options.runDir ?? retained?.pointer.run_dir ?? (!options.project && !options.runsDir ? resolveLatestByMtime(BABEL_RUNS_DIR)?.runDir ?? null : null);
   const assessment = assessRecoveryRun(runDir, options.runDir ? 'run_dir' : runDir ? 'latest' : 'none');
   const block: Record<string, unknown> = {

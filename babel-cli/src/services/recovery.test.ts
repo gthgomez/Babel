@@ -574,6 +574,7 @@ test('exported recovery summary resolution never crosses projects for scoped lat
 
     // A matching scoped pointer resolves normally.
     const myRun = makeRun(root, '20260601_050505_my_project_run');
+    writeJson(join(myRun, '01_manifest.json'), { target_project: 'my-project' });
     writeJson(join(root, '.latest.my-project.json'), {
       run_dir: myRun,
       project: 'my-project',
@@ -594,7 +595,7 @@ test('exported recovery summary resolution never crosses projects for scoped lat
 test('scoped latest round-trips distinct project names that previously shared a pointer filename', () => {
   const root = makeRoot();
   try {
-    const projects = ['docs.v2', 'docs_v2', 'Docs_v2'];
+    const projects = ['docs.v2', 'docs_v2', 'Docs_v2', 'long-project-'.repeat(80)];
     const runs = projects.map((project, index) => {
       const runDir = makeRun(root, `run-${index}`);
       writeJson(join(runDir, 'manifest.json'), { target_project: project });
@@ -614,6 +615,8 @@ test('legacy normalized and literal project pointers must establish exact projec
   try {
     const legacyRun = makeRun(root, 'legacy-run');
     const olderAsk = makeRun(root, 'legacy-ask');
+    writeJson(join(legacyRun, '01_manifest.json'), { target_project: 'docs.v2' });
+    writeJson(join(olderAsk, 'request.json'), { project: 'docs.v2' });
     writeJson(join(root, '.latest.docs_v2.json'), {
       run_dir: legacyRun, project: 'docs.v2', created_at: '2026-03-02T04:00:00Z',
     });
@@ -625,8 +628,36 @@ test('legacy normalized and literal project pointers must establish exact projec
     const current = makeRun(root, 'current-run');
     writeJson(join(current, 'manifest.json'), { target_project: 'docs_v2' });
     writeLatestRunPointers(current, 'docs_v2', {}, root);
-    assert.equal(resolveRecoveryRunDir('latest', { project: 'docs.v2', runsDir: root }), olderAsk);
+    assert.equal(resolveRecoveryRunDir('latest', { project: 'docs.v2', runsDir: root }), legacyRun);
     assert.equal(resolveRecoveryRunDir('latest', { project: 'docs_v2', runsDir: root }), current);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('scoped reads bind the run’s own name and root and leave the old global fallback readable', () => {
+  const root = makeRoot();
+  try {
+    const project = 'selected';
+    const projectRoot = makeRun(root, 'selected-directory');
+    const foreignRoot = makeRun(root, 'foreign-directory');
+    const legacyRun = makeRun(root, 'legacy-run');
+    const laterRun = makeRun(root, 'later-run');
+    const legacy = { project, run_dir: legacyRun, created_at: '2026-03-01T00:00:00Z' };
+    writeJson(join(root, '.latest.json'), legacy);
+    writeJson(join(legacyRun, 'manifest.json'), { project_root: projectRoot });
+    const scope = { project, projectRoot, runsDir: root };
+    assert.equal(resolveRecoveryRunDir('latest', scope), legacyRun, 'legacy root-only evidence');
+
+    writeJson(join(laterRun, 'manifest.json'), { project_root: foreignRoot });
+    writeJson(join(laterRun, 'request.json'), { project, project_root: projectRoot });
+    writeLatestRunPointers(laterRun, project, { targetRoot: projectRoot }, root);
+    assert.equal(resolveRecoveryRunDir('latest', scope), legacyRun, 'contradictory run-owned roots');
+
+    writeJson(join(laterRun, 'manifest.json'), { project_root: projectRoot });
+    writeJson(join(laterRun, 'request.json'), { project: 'foreign', project_root: projectRoot });
+    assert.equal(resolveRecoveryRunDir('latest', scope), legacyRun, 'run-owned name contradicts pointer');
+    writeLatestRunPointers(laterRun, 'foreign', { targetRoot: projectRoot }, root);
+    assert.equal(resolveRecoveryRunDir('latest', scope), legacyRun, 'new global write preserves legacy fallback');
+    assert.equal(resolveRecoveryRunDir('latest', { ...scope, project: 'foreign' }), laterRun);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -158,6 +158,13 @@ async function buildAdmittedPlan(
   { run: artifacts, evidence }: LiteEvidenceSession,
   goTask?: OpenCodeGoReadTask,
 ): Promise<PlanLaneResult> {
+  writeLiteRequest(artifacts, {
+    schema_version: 1,
+    command: 'plan',
+    task: context.task,
+    project: context.project ?? null,
+    project_root: repoPath,
+  });
   writeLiteJsonArtifact(artifacts, 'contract.json', plan.contract);
   const planText = formatLiteContractText(plan.contract);
   const projectContext = await readLiteProjectContext({
@@ -212,13 +219,6 @@ async function buildAdmittedPlan(
     ].join('\n'),
   });
 
-  writeLiteRequest(artifacts, {
-    schema_version: 1,
-    command: 'plan',
-    task: context.task,
-    project: context.project ?? null,
-    project_root: repoPath,
-  });
   evidence.writeCompiledContext('lite_plan', prompt);
   const modelPlan = useLocalMockPlan
     ? buildLocalMockPlanAnswer(context, plan)
