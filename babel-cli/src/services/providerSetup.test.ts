@@ -84,7 +84,7 @@ test('OpenCode setup accepts its display name and keeps the existing subscriptio
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const env = { BABEL_CONFIG_DIR: directory, BABEL_STATE_DIR: directory, BABEL_OPENCODE_GO_API_KEY: 'fixture-only' }
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
-  const answers = ['OpenCode', 'subscription', 'yes', '', 'glm-5.3-flash', '', '', '5', 'yes']
+  const answers = ['OpenCode', 'subscription', 'yes', '', '#1', '5', 'yes']
   let output = ''
   const result = await runProviderSetup({ env, projectRoot: directory, interactive: true,
     question: async () => answers.shift()!, write: text => { output += text } })
@@ -148,7 +148,7 @@ test('fresh OpenRouter setup confirms the key source and uses the recommended mo
   assert.equal(getSetupStatus(env).provider, null)
   const answers = [
     [/^Provider/, 'openrouter'], [/^Connection name/, ''],
-    [/^Use the API key from environment \(OPENROUTER_API_KEY\)/, 'yes'],
+    [/^Use the API key from the environment \(OPENROUTER_API_KEY\)/, 'yes'],
     [/^Model setup/, ''], [/^Per-task budget/, '5'], [/^Save this connection/, 'yes'],
   ] as const
   let step = 0
@@ -160,7 +160,8 @@ test('fresh OpenRouter setup confirms the key source and uses the recommended mo
     return answer[1]
   }, write: text => { output += text } })
   assert.equal(step, answers.length)
-  assert.match(output, /DeepSeek Flash 4\.1 \(recommended by Babel\)\. Context tokens: 1000000\. Output tokens: Babel runtime default/)
+  assert.match(output, /DeepSeek Flash 4\.1 \(recommended by Babel\)\. Account access is unverified/)
+  assert.doesNotMatch(output, /Context tokens:|Output tokens:/)
   assert.doesNotMatch(output, /fixture-only/)
   assert.equal(result.model, 'deepseek/deepseek-v4.1-flash-1017')
   assert.equal(result.state, 'configured_unverified')
@@ -176,7 +177,7 @@ test('an expired catalog entry remains selectable in Advanced without a recommen
   const { runProviderSetup } = await import('./providerSetup.js')
   const directory = mkdtempSync(join(tmpdir(), 'babel-setup-expired-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const answers = ['openrouter', '', '', '/search deepseek-v4.1-flash-1017', '#1', '', '', '5', '/cancel']
+  const answers = ['openrouter', '', 'a', '/search deepseek-v4.1-flash-1017', '#1', '', '', '5', '/cancel']
   let output = ''
   const result = await runProviderSetup({
     env: { BABEL_STATE_DIR: directory, BABEL_CONFIG_DIR: directory }, interactive: true,
@@ -242,7 +243,7 @@ test('the bundled model chooser searches its selected provider and persists the 
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const env = { BABEL_STATE_DIR: directory, OPENROUTER_API_KEY: 'synthetic-key' }
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
-  const answers = ['1', 'personal', 'yes', 'a', '/search deepseek-v4.1-flash-1017', '#1', '', '', '5', 'yes']
+  const answers = ['1', 'personal', 'yes', 'p', '/search deepseek-v4.1-flash-1017', '#1', '5', 'yes']
   let output = ''
   const result = await runProviderSetup({ env, interactive: true, question: async () => answers.shift()!, write: text => { output += text } })
 
@@ -421,7 +422,7 @@ test('guided setup requires correction of a malformed saved model ID', async t =
     defaults: { connection: 'personal', budgetUsd: 2 },
   }, { env })
   const answers = [
-    [/^Provider/, ''], [/^Connection name/, ''], [/^Model setup.*model picker/, ''],
+    [/^Provider/, ''], [/^Connection name/, ''], [/^Model setup.*browse bundled models/, 'a'],
     [/^Exact model ID \(/, ''], [/^Exact model ID \(/, 'vendor/manual'],
     [/^Context capacity/, ''], [/^Output budget/, ''], [/^Per-task budget/, ''], [/^Save this connection/, 'yes'],
   ] as const
@@ -480,7 +481,7 @@ test('compatible setup validates the endpoint and allows custom exact models wit
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const env = { BABEL_CONFIG_DIR: directory, BABEL_STATE_DIR: directory }
   const answers = ['openai-compatible', 'local', 'http://example.invalid/v1', 'http://localhost:11434/v1',
-    'no', '', 'vendor/custom:Exact', '', '', 'unlimited', 'yes']
+    'no', 'a', 'vendor/custom:Exact', '', '', 'unlimited', 'yes']
   const calls = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected setup request') })
   let output = ''
   const result = await runProviderSetup({ env, interactive: true, write: text => { output += text },

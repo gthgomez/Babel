@@ -8,14 +8,19 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { consumerEnvironment } from './consumer_environment.mjs'
 
 const credential = 'synthetic-guided-setup-key'
+const replacement = 'synthetic-guided-replacement-key'
 const model = 'deepseek/deepseek-v4.1-flash-1017'
 const wait = text => ({ wait_for: text, timeout_ms: 12000 })
 const go = text => [...(text ? [{ send: text }] : []), { key: 'enter' }]
 const provider = key => [wait('(number or name):'), ...go(key), wait('Connection name'), ...go('')]
 const openRouter = provider('1')
-const keySource = wait('Use the API key from environment (OPENROUTER_API_KEY)')
+const keySource = wait('Use the API key from the environment (OPENROUTER_API_KEY)')
+const privateKeySource = [
+  wait('Use the API key from your private profile (OPENROUTER_API_KEY)'),
+  wait('y to use existing, a to enter another, Enter to cancel'),
+]
 const suggested = [
-  wait('DeepSeek Flash 4.1 (recommended by Babel). Context tokens: 1000000. Output tokens: Babel runtime default.'),
+  wait('DeepSeek Flash 4.1 (recommended by Babel). Account access is unverified.'),
   wait('Model setup'), ...go(''), wait('Per-task budget in USD'),
 ]
 const finish = [wait('Save this connection and budget'), ...go('y')]
@@ -24,6 +29,7 @@ const saveKey = [
 ]
 const configured = wait('Configured, connectivity unverified. No request has been sent.')
 const defaults = { connection: 'openrouter', model, budgetUsd: 0.25, modelsByConnection: { openrouter: model } }
+const initialProfile = `OPENROUTER_API_KEY=${credential}\n`
 
 function verifySaved(settings, expectedDefaults, limits = {}) {
   assert.deepEqual(settings.defaults, expectedDefaults)
@@ -46,7 +52,7 @@ const fixtures = [
     verify(settings, privateProfile, transcript) {
       verifySaved(settings, defaults)
       assert.equal(privateProfile, '')
-      assert.doesNotMatch(transcript, /Exact model ID|Context capacity in tokens|Output budget in tokens/)
+      assert.doesNotMatch(transcript, /Exact model ID|Context capacity in tokens|Output budget in tokens|Context tokens:|Output tokens:/)
       assert.match(transcript, /Plan, thorough review and Apply currently reject finite caps before inference/)
     },
   },
@@ -55,7 +61,48 @@ const fixtures = [
     steps: [...openRouter, ...suggested, ...go('0.25'), ...finish, ...saveKey, ...go(credential), configured],
     verify(settings, privateProfile) {
       verifySaved(settings, defaults)
-      assert.equal(privateProfile === `OPENROUTER_API_KEY=${credential}\n`, true)
+      assert.equal(privateProfile === initialProfile, true)
+    },
+  },
+  {
+    name: 'replace-effective-private-profile-key-for-new-connection',
+    seedProfile: initialProfile,
+    steps: [
+      ...openRouter, ...privateKeySource, ...go('a'), ...suggested, ...go('0.25'),
+      wait('A masked prompt will ask for the replacement key'), ...finish, ...saveKey, ...go(replacement),
+      wait('Credential saved to your private Babel profile. Authentication and inference are unverified.'), configured,
+    ],
+    verify(settings, privateProfile) {
+      verifySaved(settings, defaults)
+      assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
+    },
+  },
+  {
+    name: 'cancel-private-profile-replacement',
+    seedProfile: initialProfile,
+    steps: [
+      ...openRouter, ...privateKeySource, ...go('a'), ...suggested, ...go('0.25'), ...finish, ...saveKey,
+      { send: replacement }, { key: 'ctrl-c' }, wait('No preferences or credentials were saved'),
+    ],
+    verify(settings, privateProfile) {
+      assert.equal(settings, null)
+      assert.equal(privateProfile === initialProfile, true)
+    },
+  },
+  {
+    name: 'explain-environment-precedence-with-a-shadowed-private-key',
+    ambientKey: 'OPENROUTER_API_KEY',
+    seedProfile: `OPENROUTER_API_KEY=${replacement}\n`,
+    steps: [
+      ...openRouter, wait('update OPENROUTER_API_KEY in the environment and restart Babel'), keySource,
+      ...go('a'), wait('Enter y to use the existing key or /cancel'), keySource, ...go('y'),
+      ...suggested, ...go('0.25'), wait('Save this connection and budget'),
+      ...go('key'), wait('Enter yes to save'), ...finish, configured,
+    ],
+    verify(settings, privateProfile, transcript) {
+      verifySaved(settings, defaults)
+      assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
+      assert.doesNotMatch(transcript, /a to enter another|Paste API key|Save a key to your private profile/)
     },
   },
   {
@@ -76,19 +123,19 @@ const fixtures = [
     },
   },
   {
-    name: 'provider-without-recommendation-offers-picker',
+    name: 'provider-without-recommendation-saves-a-bundled-model-directly',
     ambientKey: 'COMMAND_CODE_API_KEY',
     steps: [
-      ...provider('2'), wait('Use the API key from environment (COMMAND_CODE_API_KEY)'), ...go('y'),
-      wait('No bundled model is recommended'), wait('Model setup'), ...go(''), wait('Exact model ID'),
-      ...go('/search deepseek-v4.1-flash'), wait('#1. deepseek/deepseek-v4.1-flash'), wait('Exact model ID'),
-      ...go('#1'), wait('Context capacity in tokens'), ...go(''), wait('Output budget in tokens'), ...go(''),
-      wait('Per-task budget in USD'), ...go('0.25'), wait('Save this connection and budget'), ...go('/cancel'),
+      ...provider('2'), wait('Use the API key from the environment (COMMAND_CODE_API_KEY)'), ...go('y'),
+      wait('No bundled model is recommended'), wait('Model setup'), ...go(''), wait('Bundled model (#number'),
+      ...go('/search deepseek-v4.1-flash'), wait('#1. deepseek/deepseek-v4.1-flash'), wait('Bundled model (#number'),
+      ...go('#1'), wait('Per-task budget in USD'), ...go('0.25'), ...finish, configured,
     ],
     verify(settings, privateProfile, transcript) {
-      assert.equal(settings, null)
+      const picked = 'deepseek/deepseek-v4.1-flash'
+      verifySaved(settings, { connection: 'command-code', model: picked, modelsByConnection: { 'command-code': picked }, budgetUsd: 0.25 })
       assert.equal(privateProfile, '')
-      assert.doesNotMatch(transcript, /recommended by Babel/)
+      assert.doesNotMatch(transcript, /recommended by Babel|Exact model ID|Context capacity in tokens|Output budget in tokens|z-ai\/glm-5\.3-flash/)
     },
   },
   {
@@ -133,6 +180,11 @@ function runFixture(bin, artifacts, fixture) {
   })
   mkdirSync(project, { recursive: true })
   mkdirSync(reports, { recursive: true })
+  const privatePath = join(env.BABEL_CONFIG_DIR, '.env')
+  if (fixture.seedProfile) {
+    mkdirSync(env.BABEL_CONFIG_DIR, { recursive: true, mode: 0o700 })
+    writeFileSync(privatePath, fixture.seedProfile, { mode: 0o600 })
+  }
   writeFileSync(script, JSON.stringify(fixture.steps))
   writeFileSync(preload, `
 import ${JSON.stringify(blocker)}
@@ -154,7 +206,7 @@ globalThis.fetch = async () => {
       '--transcript', transcriptPath, '--raw-transcript', rawPath, '--', process.execPath, bin, 'setup',
     ], { env, encoding: 'utf8', timeout: 65000 })
     const read = path => existsSync(path) ? readFileSync(path, 'utf8') : ''
-    const redact = value => value.replaceAll(credential, '[synthetic]')
+    const redact = value => value.replaceAll(credential, '[synthetic]').replaceAll(replacement, '[synthetic]')
     const transcript = read(transcriptPath)
     const result = driver.stdout ? JSON.parse(driver.stdout) : { error: driver.error?.message }
     writeFileSync(join(reports, 'transcript.txt'), redact(transcript))
@@ -162,12 +214,11 @@ globalThis.fetch = async () => {
     assert.equal(driver.status, 0, `${fixture.name}: ${redact(result.error ?? result.transcript_tail ?? driver.stderr)}`)
     assert.equal(result.exit_code, 0)
     assert.equal(result.tty_mode_restored, true)
-    assert.equal(read(rawPath).includes(credential), false, `${fixture.name}: terminal printed the credential`)
+    assert.equal(read(rawPath) === redact(read(rawPath)), true, `${fixture.name}: terminal printed a credential`)
     assert.doesNotMatch(transcript, /Unhandled Rejection|Uncaught Exception/)
     assert.equal(read(wire), '', `${fixture.name}: setup attempted a provider request`)
     const preferences = read(join(env.BABEL_STATE_DIR, 'preferences.json'))
-    assert.equal(preferences.includes(credential), false, `${fixture.name}: preferences contain the credential`)
-    const privatePath = join(env.BABEL_CONFIG_DIR, '.env')
+    assert.equal(preferences === redact(preferences), true, `${fixture.name}: preferences contain a credential`)
     fixture.verify(preferences ? JSON.parse(preferences) : null, read(privatePath), transcript)
     return { name: fixture.name, exitCode: result.exit_code, ttyModeRestored: true, requests: 0 }
   } finally {
