@@ -81,10 +81,12 @@ function profile(bin, root) {
         : Response.json(packet);
     };
   `)
-  function cli(args, mode, projectRoot = project) {
+  function cli(args, mode, projectRoot = project, useExplicitRoot = true) {
     writeFileSync(wire, '')
+    const cliEnv = { ...env, BABEL_PROJECT_ROOT: projectRoot, ...(mode ? { BABEL_FIXTURE_GO_RESPONSE: mode } : {}) }
+    if (!useExplicitRoot) delete cliEnv.BABEL_PROJECT_ROOT
     const result = spawnSync(process.execPath, [bin, ...args], {
-      env: { ...env, BABEL_PROJECT_ROOT: projectRoot, ...(mode ? { BABEL_FIXTURE_GO_RESPONSE: mode } : {}) },
+      env: cliEnv,
       cwd: projectRoot, encoding: 'utf8', timeout: 45_000, windowsHide: true,
     })
     assert.ifError(result.error)
@@ -199,110 +201,110 @@ function verifyLatestPlanRecovery(bin, root) {
   return { noHistory: true, olderChainsPreserved: true, restoredWorkerPreserved: true, failedPlanSuperseded: true, historicPlanInspectable: true, newestWorkerContinued: true }
 }
 
-function verifyScopedPlanRecovery(bin, root) {
+function verifyScopedRecoveryCompatibility(bin, root) {
   const fixture = profile(bin, root)
-  const runs = new Map()
-  for (const name of ['docs.v2', 'docs_v2']) {
-    const projectRoot = join(root, name)
-    mkdirSync(projectRoot)
-    writeFileSync(join(projectRoot, 'README.md'), '# Synthetic project scope\n')
-    const saved = fixture.cli(['plan', '--project', name, '--json', 'Plan a small change.'], undefined, projectRoot)
-    assert.equal(saved.status, 0, saved.output)
-    assert.equal(saved.requests.length, 2)
-    const payload = JSON.parse(saved.output)
-    assert.equal(payload.plan_saved, true)
-    runs.set(name, { runDir: payload.run_dir, projectRoot })
-  }
-  for (const [name, { runDir, projectRoot }] of runs) {
-    const modes = [['continue', '--inspect-only'], ['continue'], ['resume']]
-    const results = modes.map(([command, ...flags]) =>
-      fixture.cli([command, 'latest', '--project', name, '--json', ...flags], undefined, projectRoot))
-    for (const { requests } of results) assert.deepEqual(requests, [], 'Scoped recovery dispatched')
-    assert.deepEqual(results.map(result => JSON.parse(result.output).run_dir), [runDir, runDir, runDir],
-      `Scoped recovery must resolve the saved ${name} Plan even after another project saves`)
-  }
-  const unknown = fixture.cli(['continue', 'latest', '--project', 'no-such-project', '--inspect-only', '--json'])
-  assert.deepEqual(unknown.requests, [])
-  assert.equal(JSON.parse(unknown.output).status, 'NO_LATEST_RUN')
-  assert.equal(fixture.cap(), undefined)
-  return { dottedProject: true, underscoreProject: true, unknownProjectIsolated: true }
-}
-
-function scopedRecoveryRuns(fixture, project, projectRoot, run = 'latest') {
-  return [['continue', '--inspect-only'], ['continue'], ['resume']].map(([command, ...flags]) => {
-    const result = fixture.cli([command, run, '--project', project, '--json', ...flags], undefined, projectRoot)
-    assert.deepEqual(result.requests, [], 'Recovery dispatched')
-    return JSON.parse(result.output).run_dir
-  })
-}
-
-function verifyScopedPointerCustody(bin, root) {
-  const fixture = profile(bin, root)
-  const otherProject = 'foreign'
-  const selectedProject = 'selected'
-  const otherRoot = join(root, otherProject)
-  const selectedRoot = join(root, selectedProject)
-  for (const dir of [otherRoot, selectedRoot]) {
+  const dotted = 'docs.v2'
+  const underscore = 'docs_v2'
+  const unrelated = 'unrelated'
+  const dottedRoot = join(root, dotted)
+  const underscoreRoot = join(root, underscore)
+  const unrelatedRoot = join(root, unrelated)
+  for (const dir of [dottedRoot, underscoreRoot, unrelatedRoot]) {
     mkdirSync(dir)
-    writeFileSync(join(dir, 'README.md'), '# Synthetic project custody\n')
+    writeFileSync(join(dir, 'README.md'), '# Synthetic project scope\n')
   }
-  const failed = fixture.cli(['plan', '--project', otherProject, '--json', 'Plan a small change.'], '401', otherRoot)
-  assert.equal(failed.requests.length, 2)
-  const runDir = JSON.parse(failed.output).run_dir
-  const receipt = join(runDir, 'cost_ledger.json')
-  const before = readFileSync(receipt, 'utf8')
-  writeFileSync(join(fixture.runsDir, `.latest.${selectedProject}.json`), JSON.stringify({
-    project: selectedProject, target_root: selectedRoot, run_dir: runDir, created_at: new Date().toISOString(),
-  }))
-  const wrongName = scopedRecoveryRuns(fixture, selectedProject, selectedRoot)
-  const wrongRoot = scopedRecoveryRuns(fixture, otherProject, selectedRoot)
-  const rightScope = scopedRecoveryRuns(fixture, otherProject, otherRoot)
-  const explicit = scopedRecoveryRuns(fixture, selectedProject, selectedRoot, runDir)
-  assert.deepEqual({ wrongName, wrongRoot }, { wrongName: [null, null, null], wrongRoot: [null, null, null] },
-    'Pointer claims and matching labels cannot supersede the run’s own project custody')
-  assert.deepEqual(rightScope, [runDir, runDir, runDir])
-  assert.deepEqual(explicit, [runDir, runDir, runDir])
-  assert.equal(readFileSync(receipt, 'utf8'), before)
-  assert.equal(fixture.cap(), undefined)
-  return { mismatchedNameRejected: true, mismatchedRootRejected: true, explicitHistory: true, frozenReceipt: true }
-}
 
-function verifyLegacyScopeUpgrade(bin, root) {
-  const fixture = profile(bin, root)
-  const legacyProject = 'docs.v2'
-  const currentProject = 'docs_v2'
-  const legacyRoot = join(root, legacyProject)
-  const currentRoot = join(root, currentProject)
-  for (const dir of [legacyRoot, currentRoot]) {
-    mkdirSync(dir)
-    writeFileSync(join(dir, 'README.md'), '# Synthetic project upgrade\n')
+  const receipts = new Map()
+  function plan(project, projectRoot, failure) {
+    const result = fixture.cli(['plan', '--project', project, '--json', 'Plan a small change.'], failure, projectRoot)
+    const payload = JSON.parse(result.output)
+    assert.equal(result.requests.length, failure ? 1 : 2)
+    if (failure) assert.notEqual(result.status, 0, result.output)
+    else {
+      assert.equal(result.status, 0, result.output)
+      assert.equal(payload.plan_saved, true)
+    }
+    const ledger = join(payload.run_dir, 'cost_ledger.json')
+    receipts.set(ledger, readFileSync(ledger, 'utf8'))
+    return payload.run_dir
   }
-  const first = fixture.cli(['plan', '--project', legacyProject, '--json', 'Plan a small change.'], 'discovery-auth', legacyRoot)
-  assert.equal(first.requests.length, 1)
-  const oldRun = JSON.parse(first.output).run_dir
-  const ledger = join(oldRun, 'cost_ledger.json')
-  const before = readFileSync(ledger, 'utf8')
-  const request = join(oldRun, 'request.json')
-  if (existsSync(request)) unlinkSync(request)
-  assert.equal(JSON.parse(readFileSync(join(oldRun, 'contract.json'), 'utf8')).repo.path, legacyRoot)
-  // Recreate a profile whose only retained pointer uses the old lossy filename.
+
+  const actual = {}
+  const expected = {}
+  function check(row, project, projectRoot, expectedRun, { run = 'latest', useExplicitRoot = true } = {}) {
+    const shared = ['--project', project, '--json']
+    const commands = {
+      continue: ['continue', run, ...shared],
+      continueInspect: ['continue', run, '--inspect-only', ...shared],
+      resume: ['resume', run, ...shared],
+      ...(run === 'latest' ? { sessionLatest: ['session', 'latest', ...shared] } : {}),
+      sessionResume: ['session', 'resume', run, ...shared],
+    }
+    actual[row] = Object.fromEntries(Object.entries(commands).map(([surface, args]) => {
+      const result = fixture.cli(args, undefined, projectRoot, useExplicitRoot)
+      assert.deepEqual(result.requests, [], row + ' ' + surface + ' dispatched')
+      const payload = JSON.parse(result.output)
+      if (surface === 'resume') assert.equal(payload.action, null)
+      return [surface, payload.run_dir ?? payload.session?.run_dir ?? null]
+    }))
+    expected[row] = Object.fromEntries(Object.keys(commands).map(surface => [surface, expectedRun]))
+  }
+
+  const oldRun = plan(dotted, dottedRoot, 'discovery-auth')
+  // Recreate a legacy discovery failure with only its root in the contract
+  // and a sole pointer using the old lossy filename.
+  unlinkSync(join(oldRun, 'request.json'))
+  assert.equal(JSON.parse(readFileSync(join(oldRun, 'contract.json'), 'utf8')).repo.path, dottedRoot)
   for (const name of readdirSync(fixture.runsDir).filter(name => name.startsWith('.latest') && name.endsWith('.json'))) {
     unlinkSync(join(fixture.runsDir, name))
   }
-  const legacy = join(fixture.runsDir, `.latest.${currentProject}.json`)
-  writeFileSync(legacy, JSON.stringify({ project: legacyProject, run_dir: oldRun, created_at: new Date().toISOString() }))
-  assert.deepEqual(scopedRecoveryRuns(fixture, legacyProject, legacyRoot), [oldRun, oldRun, oldRun])
-  const saved = fixture.cli(['plan', '--project', currentProject, '--json', 'Plan a small change.'], undefined, currentRoot)
-  assert.equal(saved.status, 0, saved.output)
-  assert.equal(saved.requests.length, 2)
-  const newRun = JSON.parse(saved.output).run_dir
-  const oldScope = scopedRecoveryRuns(fixture, legacyProject, legacyRoot)
-  const newScope = scopedRecoveryRuns(fixture, currentProject, currentRoot)
-  assert.deepEqual(oldScope, [oldRun, oldRun, oldRun], 'A new save erased the only legitimate legacy pointer')
-  assert.deepEqual(newScope, [newRun, newRun, newRun])
-  assert.equal(readFileSync(ledger, 'utf8'), before)
+  const legacyPointer = join(fixture.runsDir, '.latest.docs_v2.json')
+  const legacyBytes = JSON.stringify({ project: dotted, run_dir: oldRun, created_at: '2025-01-01T00:00:00Z' })
+  writeFileSync(legacyPointer, legacyBytes)
+  check('legacy discovery failure before upgrade', dotted, dottedRoot, oldRun)
+
+  const neighbor = plan(underscore, underscoreRoot)
+  assert.equal(readFileSync(legacyPointer, 'utf8'), legacyBytes)
+  check('legacy run after similarly named project saves', dotted, dottedRoot, oldRun)
+  check('similarly named modern run', underscore, underscoreRoot, neighbor)
+  check('matching project label in unrelated root', underscore, unrelatedRoot, null)
+  check('legacy run in unrelated root', dotted, unrelatedRoot, null)
+  check('unknown project', 'missing-project', dottedRoot, null)
+
+  writeFileSync(join(fixture.runsDir, '.latest.unrelated.json'), JSON.stringify({
+    project: unrelated, target_root: unrelatedRoot, run_dir: neighbor, created_at: new Date().toISOString(),
+  }))
+  check('forged pointer to another project', unrelated, unrelatedRoot, null)
+
+  const newerRun = plan(dotted, dottedRoot)
+  const restored = new Date(Date.now() + 60_000)
+  utimesSync(legacyPointer, restored, restored)
+  utimesSync(oldRun, restored, restored)
+  check('newer saved Plan outranks restored older failure', dotted, dottedRoot, newerRun)
+  check('explicit historical run', unrelated, unrelatedRoot, oldRun, { run: oldRun })
+
+  // The archived Plan produced its normal manifest, with project custody
+  // stored only as the root. Remove the newer supplementary snapshots.
+  const manifest = JSON.parse(readFileSync(join(newerRun, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.project_root, dottedRoot)
+  assert.equal(manifest.project, undefined)
+  assert.equal(manifest.target_project, undefined)
+  unlinkSync(join(newerRun, 'request.json'))
+  unlinkSync(join(newerRun, 'contract.json'))
+  check('legacy Plan with only a root in its manifest', dotted, dottedRoot, newerRun)
+  const nested = join(dottedRoot, 'nested')
+  mkdirSync(nested)
+  check('root-only manifest from nested cwd', dotted, nested, newerRun, { useExplicitRoot: false })
+  check('root-only manifest in unrelated root', dotted, unrelatedRoot, null)
+
+  assert.deepEqual(actual, expected, 'Installed recovery compatibility matrix')
+  for (const [ledger, receipt] of receipts) assert.equal(readFileSync(ledger, 'utf8'), receipt)
   assert.equal(fixture.cap(), undefined)
-  return { legacyScopePreserved: true, newScopeResolved: true, frozenReceipt: true }
+  return {
+    cases: Object.fromEntries(Object.entries(actual).map(([row, surfaces]) => [row, Object.keys(surfaces)])),
+    frozenReceipts: receipts.size,
+    recoveryDispatches: 0,
+  }
 }
 
 export function verifyInstalledOpenCodeGoRead(bin, root) {
@@ -475,9 +477,7 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
   return { evidence, resolvedGoWithSavedLocalCap: ['plan', 'ask', 'run'], finiteChatRequests: 0,
     localWithCapRequests: local.requests.length, quotaRequests: quota.requests.length,
     latestRecovery: verifyLatestPlanRecovery(bin, join(root, 'latest recovery')),
-    scopedRecovery: verifyScopedPlanRecovery(bin, join(root, 'scoped recovery')),
-    scopedCustody: verifyScopedPointerCustody(bin, join(root, 'scoped custody')),
-    legacyScopeUpgrade: verifyLegacyScopeUpgrade(bin, join(root, 'legacy scope upgrade')),
+    scopedCompatibility: verifyScopedRecoveryCompatibility(bin, join(root, 'scoped compatibility')),
     terminalControls: failureEvidence.map(({ command, status, mode, ledger }) => ({ command, status, mode, charges: ledger.entries.length })) }
 }
 

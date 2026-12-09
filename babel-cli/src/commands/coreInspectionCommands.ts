@@ -15,7 +15,7 @@ import { resolveExecutionProfile } from "../config/executionProfiles.js";
 import { BABEL_RUNS_DIR } from "../cli/constants.js";
 import { formatBdnsDiagnosticHuman, loadBdnsDiagnosticBundle } from "../diagnostics/bdns/reader.js";
 import { readAcceptanceArtifacts } from "../acceptance/recording.js";
-import { resolveLatestEvidenceRunDir } from "../services/recovery.js";
+import { resolveLatestEvidenceRunDir, resolveRecoveryProjectRoot } from "../services/recovery.js";
 import { detectContextFingerprintDrift, readExecutorSessionContext, summarizeExecutorSessionContext } from "../services/sessionContext.js";
 import { handleProofReport, resolveProofRunArg, resolveProofRunDir, resolveRunForReadOnlyCommand } from './coreCommandSupport.js';
 import { readDurableTerminalTruth } from '../services/durableTerminalTruth.js';
@@ -377,7 +377,7 @@ function printSessionResume(
   options: { project?: string; json?: boolean },
 ): void {
   try {
-    const runDir = resolveRunForReadOnlyCommand(runArg, options.project);
+    const runDir = resolveRunForReadOnlyCommand(runArg, options.project, resolveRecoveryProjectRoot(options.project));
     const sessionSummary = readSessionSummary(runDir);
     const context = readExecutorSessionContext(runDir);
     const payload = {
@@ -533,7 +533,11 @@ sessionCommand
     .option("--project <name>", "Use latest run pointer for a specific project")
     .option("--json", "Emit structured JSON only")
     .action((options: { project?: string; json?: boolean }) => {
-      const latest = resolveLatestEvidenceRunDir(BABEL_RUNS_DIR, options.project);
+      const latest = resolveLatestEvidenceRunDir(
+        BABEL_RUNS_DIR,
+        options.project,
+        resolveRecoveryProjectRoot(options.project),
+      );
       if (!latest) {
         if (options.json) {
           process.stdout.write(

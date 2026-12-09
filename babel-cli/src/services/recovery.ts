@@ -6,6 +6,7 @@ import { THREAD_EVENT_LOG_FILENAME } from '../agent/threadEventLog.js';
 import { BABEL_RUNS_DIR } from '../cli/constants.js';
 import { chatSessionsDir } from '../cli/runsLayout.js';
 import { findLatestRunPointer } from '../pipeline/runPointers.js';
+import { resolveAgentTarget } from './targetResolver.js';
 import type { TerminalOutcome } from '../schemas/agentContracts.js';
 import type { UserFacingStatus } from '../cli/userFacingStatus.js';
 import { readDurableTerminalTruth } from './durableTerminalTruth.js';
@@ -160,6 +161,13 @@ function resolveLatestByMtime(runsDir: string): LatestRunCandidate | null {
     .map(runDir => ({ runDir, activityMs: statSync(runDir).mtimeMs }))
     .sort((a, b) => b.activityMs - a.activityMs || a.runDir.localeCompare(b.runDir));
   return candidates[0] ?? null;
+}
+
+/** Resolve the current workspace target for project-scoped recovery. */
+export function resolveRecoveryProjectRoot(project?: string, projectRoot?: string): string | undefined {
+  if (!project) return undefined;
+  const root = projectRoot ?? process.env['BABEL_PROJECT_ROOT'];
+  return root === undefined ? resolveAgentTarget({ project }).targetRoot : resolve(root);
 }
 
 /** Select the canonical evidence run and its durable activity time. */

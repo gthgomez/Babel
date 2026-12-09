@@ -8,8 +8,7 @@ import type {
   LiteSessionVerb,
 } from '../agent/contracts.js';
 import { defaultArtifactRoot } from '../agent/liteArtifacts.js';
-import { assessRecoveryRun, buildRecoveryAssessment, latestEvidenceRun, type RecoveryAssessment } from './recovery.js';
-import { resolveAgentTarget } from './targetResolver.js';
+import { assessRecoveryRun, buildRecoveryAssessment, latestEvidenceRun, resolveRecoveryProjectRoot, type RecoveryAssessment } from './recovery.js';
 
 export const WORKER_CHAIN_VERBS: readonly LiteSessionVerb[] = ['plan', 'propose', 'fix'];
 
@@ -231,9 +230,7 @@ export function buildLiteContinueAssessment(
 ): LiteContinueAssessment {
   const rootOverride = options.projectRoot ?? process.env['BABEL_PROJECT_ROOT'];
   const projectRoot = resolve(rootOverride ?? process.cwd());
-  const evidenceRoot = options.project && rootOverride === undefined
-    ? resolveAgentTarget({ project: options.project }).targetRoot
-    : projectRoot;
+  const evidenceRoot = resolveRecoveryProjectRoot(options.project, rootOverride);
   const reference = options.run ?? 'latest';
   const evidence = reference === 'latest' ? latestEvidenceRun(undefined, options.project, evidenceRoot) : null;
   const worker = reference === 'latest' ? latestWorkerChainSource(projectRoot, options.project) : null;
