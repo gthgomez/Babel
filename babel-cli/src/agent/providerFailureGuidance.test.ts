@@ -20,6 +20,16 @@ test('authentication and rate limits have different recovery guidance', () => {
   assert.notDeepEqual(terminalReasonGuidance(auth.code, auth.detail), terminalReasonGuidance(rate.code, rate.detail))
 })
 
+test('length-stop guidance offers an explicit guarded continuation and a local alternative', () => {
+  const reason = terminalReasonFromFailureText('Incomplete tool call (finish_reason: length)')!
+  assert.equal(reason.code, 'provider_failure')
+  assert.equal(reason.detail, 'output_truncated')
+  const actions = terminalReasonGuidance(reason.code, reason.detail).nextActions
+  assert.match(actions[0]!, /enter Continue on its own to request continuation under the existing task limits/)
+  assert.match(actions[0]!, /babel-harness conversation resume <session-id>/)
+  assert.match(actions[1]!, /If unresolved charges block continuation.*run any outstanding checks locally/)
+})
+
 
 test('authentication detail survives an actual Chat failure and durable terminal projection', async () => {
   const { mkdtempSync, writeFileSync } = await import('node:fs'); const { join } = await import('node:path'); const { tmpdir } = await import('node:os')
