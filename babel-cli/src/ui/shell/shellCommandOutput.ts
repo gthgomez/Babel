@@ -6,9 +6,8 @@
  * (pagers, pickers, prompts, keybinding wizards, and apply/execute flows that
  * stream a live turn) must keep writing straight to the terminal.
  *
- * `model`, `m` and `provider` are deliberately absent: their bare forms open
- * an interactive `CommandPalette` picker through `withExclusiveTerminal`, so
- * capturing them would hide the picker.
+ * Bare model and provider commands can open a picker. Only capture provider
+ * subcommands known to report text without taking terminal ownership.
  */
 const PRINT_ONLY_COMMANDS = new Set([
   'status',
@@ -69,6 +68,8 @@ export function publishShellCommandOutput(
  * @param command - Lower-case command name without the leading slash.
  * @returns True for print-only commands.
  */
-export function capturesShellCommandOutput(command: string): boolean {
-  return PRINT_ONLY_COMMANDS.has(command);
+export function capturesShellCommandOutput(command: string, subcommand?: string): boolean {
+  return PRINT_ONLY_COMMANDS.has(command) ||
+    (command === 'provider' && ['check', 'status', 'list', 'continue', 'use', 'connect'].includes(subcommand ?? '')) ||
+    ((command === 'model' || command === 'm') && ['use', 'list', 'show'].includes(subcommand ?? ''));
 }

@@ -55,9 +55,10 @@ export class CommandPalette extends Component {
    * Returns when the user selects a command or dismisses (Esc / Ctrl+C).
    * Restores terminal state exactly on exit.
    */
-  static async show(ctx: ReplContext): Promise<void> {
-    const palette = new CommandPalette(ctx);
+  static async show(ctx: ReplContext, action?: CommandEntry): Promise<string | null> {
+    const palette = new CommandPalette(ctx, undefined, action);
     await palette.run();
+    return palette.choice;
   }
 
   /** Reuse the palette's terminal ownership and search for a bounded set of choices. */
@@ -83,7 +84,7 @@ export class CommandPalette extends Component {
   /** Fulfilled when the user selects a command or dismisses the palette. */
   private resolve!: () => void;
 
-  constructor(private ctx: ReplContext, private choices?: CommandEntry[]) {
+  constructor(private ctx: ReplContext, private choices?: CommandEntry[], private action?: CommandEntry) {
     super();
     // Build a flat command list from the grouped constant
     this.allCommands = choices ?? INTERACTIVE_COMMAND_GROUPS.flatMap((g) =>
@@ -93,6 +94,7 @@ export class CommandPalette extends Component {
         group: g.title,
       })),
     );
+    if (action) this.allCommands.unshift(action);
     this.updateDimensions();
     this.filter();
   }
@@ -227,7 +229,8 @@ export class CommandPalette extends Component {
     }
 
     const result: GroupedResult[] = [];
-    const groups = this.choices ? [...new Set(this.choices.map(entry => entry.group))] : INTERACTIVE_COMMAND_GROUPS.map(g => g.title);
+    const groups = this.choices ? [...new Set(this.choices.map(entry => entry.group))]
+      : [...new Set([...(this.action ? [this.action.group] : []), ...INTERACTIVE_COMMAND_GROUPS.map(g => g.title)])];
     for (const title of groups) {
       const cmds = byGroup.get(title);
       if (cmds && cmds.length > 0) {
@@ -335,7 +338,7 @@ export class CommandPalette extends Component {
       return;
     }
 
-    if (this.choices) {
+    if (this.choices || selected === this.action) {
       this.choice = selected.command;
       this.resolve();
       return;

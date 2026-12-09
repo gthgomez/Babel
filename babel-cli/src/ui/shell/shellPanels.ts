@@ -36,6 +36,7 @@ export interface ShellMeter {
 }
 
 export interface ShellPanelSnapshot {
+  readonly composerHint?: string
   mode: string
   model: string
   project: string
@@ -244,14 +245,14 @@ function conversationRows(snapshot: ShellPanelSnapshot, width: number): readonly
   return [paint(`${focusMark(true)}CONVERSATION`, width, false), ...snapshot.conversation.map((line) => pad(line, width))]
 }
 
-function composerRows(prompt: PromptView, width: number, height: number): { rows: string[]; rowShift: number; colShift: number } {
+function composerRows(prompt: PromptView, width: number, height: number, composerHint?: string): { rows: string[]; rowShift: number; colShift: number } {
   if (height < 3 || width < 4) {
     return { rows: prompt.rows.map((row) => pad(row, width)), rowShift: 0, colShift: 0 }
   }
   const inner = width - 2
   const top = border(`┌${'─'.repeat(inner)}┐`)
   const bottom = border(`└${'─'.repeat(inner)}┘`)
-  const hint = border(`│${pad(muted('Enter send · Ctrl+Enter send · Enter inserts a newline'), inner)}│`)
+  const hint = border(`│${pad(muted(composerHint ?? 'Enter send · Ctrl+Enter send · Enter inserts a newline'), inner)}│`)
   const body = prompt.rows.map((row) => border(`│${pad(row, inner)}│`))
   const middleCount = Math.max(1, height - 3)
   const middle = body.slice(0, middleCount)
@@ -288,7 +289,7 @@ export function buildShellFrameInput(
     add(surface('right', layout.right, rightRows(snapshot, layout.right.width)))
   }
   if (layout.composer && snapshot.prompt) {
-    const composed = composerRows(snapshot.prompt, layout.composer.width, layout.composer.height)
+    const composed = composerRows(snapshot.prompt, layout.composer.width, layout.composer.height, snapshot.composerHint)
     promptShift = { rowShift: composed.rowShift, colShift: composed.colShift }
     add(surface('composer', layout.composer, composed.rows))
     if (snapshot.prompt.popup) {

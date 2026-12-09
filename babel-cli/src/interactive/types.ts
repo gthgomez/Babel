@@ -125,6 +125,7 @@ export const INTERACTIVE_COMMAND_GROUPS = [
     commands: [
       ['/setup', 'Connect a provider, model and budget'],
       ['/provider list|connect|use|status', 'Manage provider accounts and current selection'],
+      ['/provider continue', 'Allow chat when a metadata check leaves authentication unverified.'],
       ['/provider key [connection]', 'Repair a credential with masked entry. Use --session for a session-only replacement.'],
       ['/settings show|set', 'Inspect values and sources; save preferences explicitly'],
       ['/doctor', 'Check local execution prerequisites'],
