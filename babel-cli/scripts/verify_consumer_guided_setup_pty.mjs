@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { consumerEnvironment } from './consumer_environment.mjs'
 
@@ -30,6 +30,7 @@ const saveKey = [
 const configured = wait('Configured, connectivity unverified. No request has been sent.')
 const defaults = { connection: 'openrouter', model, budgetUsd: 0.25, modelsByConnection: { openrouter: model } }
 const initialProfile = `OPENROUTER_API_KEY=${credential}\n`
+const overriddenModel = 'fixture/different-openrouter-model'
 const repairedResponse = 'Hello from the repaired connection.'
 const openRepair = [
   { send: '\x10' }, wait('Repair provider key (keeps your draft)'), { key: 'enter' }, wait('Paste API key (masked)'),
@@ -158,6 +159,25 @@ const fixtures = [
       assert.doesNotMatch(transcript, /recommended by Babel|Exact model ID|Context capacity in tokens|Output budget in tokens|z-ai\/glm-5\.3-flash/)
     },
   },
+  ...[
+    { source: 'explicit', modelId: overriddenModel, name: 'explicit-policy-with-rebound-model-key' },
+    { source: 'private', modelId: overriddenModel, name: 'private-policy-with-rebound-model-key' },
+    { source: 'private', modelId: model, name: 'private-policy-with-matching-model-id' },
+  ].map(policyOverride => ({
+    name: policyOverride.name,
+    ambientKey: 'OPENROUTER_API_KEY',
+    policyOverride,
+    steps: [
+      ...openRouter, keySource, ...go('y'), wait('No bundled model is recommended'), wait('Model setup'), ...go(''),
+      wait(`#1. ${policyOverride.modelId}`), wait('Configured model (#number'), ...go('#1'),
+      wait('Per-task budget in USD'), ...go('0.25'), ...finish, configured,
+    ],
+    verify(settings, privateProfile, transcript) {
+      verifySaved(settings, { ...defaults, model: policyOverride.modelId, modelsByConnection: { openrouter: policyOverride.modelId } })
+      assert.equal(privateProfile, '')
+      assert.doesNotMatch(transcript, /recommended by Babel|Bundled models for|Exact model ID|Context capacity in tokens|Output budget in tokens/)
+    },
+  })),
   {
     name: 'decline-unconfirmed-environment-source',
     ambientKey: 'OPENROUTER_API_KEY',
@@ -212,6 +232,21 @@ function runFixture(bin, artifacts, fixture) {
   })
   mkdirSync(project, { recursive: true })
   mkdirSync(reports, { recursive: true })
+  if (fixture.policyOverride) {
+    const policyPath = fixture.policyOverride.source === 'private'
+      ? join(env.BABEL_CONFIG_DIR, 'model-policy.json') : join(root, 'model-policy-override.json')
+    mkdirSync(dirname(policyPath), { recursive: true })
+    writeFileSync(policyPath, JSON.stringify({
+      models: {
+        'deepseek-v4.1-flash-openrouter': {
+          provider: 'openrouter', model_id: fixture.policyOverride.modelId, tier: 'standard',
+          native_tool_use: true, context_window: 1000000, source_url: 'https://example.invalid/models',
+          verified_at: '2026-10-30', expires_at: '2027-01-28',
+        },
+      },
+    }))
+    if (fixture.policyOverride.source === 'explicit') env.BABEL_MODEL_POLICY_PATH = policyPath
+  }
   const privatePath = join(env.BABEL_CONFIG_DIR, '.env')
   if (fixture.seedProfile) {
     mkdirSync(env.BABEL_CONFIG_DIR, { recursive: true, mode: 0o700 })

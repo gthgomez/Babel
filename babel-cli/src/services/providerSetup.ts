@@ -1,15 +1,18 @@
 /** First-run provider setup without network requests or automatic provider selection. */
 import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { credentialAccountIds, isConnectionName, parseBudgetUsd, parseTokenCount, prepareUserSettingsUpdate, readUserSettings, updateUserSettings, type Connection, type UserSettings } from '../config/userSettings.js'
 import { describeCredentialEdit, editProviderCredential, isEditableCredentialName, type CredentialEditResult, type InteractiveCredentialOptions } from '../config/interactiveCredential.js'
 import { getCredentialSource, resolvePrivateCredentialEnvPath, type CredentialSource } from '../config/envBootstrap.js'
+import { resolveRuntimePaths } from '../config/runtimePaths.js'
 import { connectionStatus, type SelectionSession } from './connectionSettings.js'
 import { getProviderSpec, listProviderSpecs, resolveProviderSetupId, type ProviderId } from '../runners/providerRegistry.js'
 import { CLI_COMMAND } from '../cli/commandName.js'
 import { formatManualProviderEnvExample } from '../cli/firstRunText.js'
-import { getAvailableModels, type ModelPolicyModelEntry } from '../modelPolicy.js'
+import { getAvailableModelCatalog, type ModelPolicyModelEntry } from '../modelPolicy.js'
 import { validateProviderBaseUrl } from '../runners/providerEndpoint.js'
 import { sanitizeUntrustedTerminalField } from '../ui/sanitize.js'
 
@@ -36,8 +39,8 @@ const backChoice = '/back'
 const featured = new Map<ProviderId, string>([
   ['openrouter', 'OpenRouter'], ['command-code', 'Command Code'], ['opencode-go', 'OpenCode'],
 ])
-const setupRecommendations = new Map<ProviderId, { key: string; name: string }>([
-  ['openrouter', { key: 'deepseek-v4.1-flash-openrouter', name: 'DeepSeek Flash 4.1' }],
+const setupRecommendations = new Map<ProviderId, { key: string; modelId: string; name: string }>([
+  ['openrouter', { key: 'deepseek-v4.1-flash-openrouter', modelId: 'deepseek/deepseek-v4.1-flash-1017', name: 'DeepSeek Flash 4.1' }],
 ])
 
 type FieldResult<T> = { kind: 'value'; value: T } | { kind: 'invalid'; message: string }
@@ -71,7 +74,8 @@ type SetupSelection = {
   authentication?: Connection['authentication']
 }
 
-type SetupModels = ReturnType<typeof getAvailableModels>
+type SetupModels = ReturnType<typeof getAvailableModelCatalog>['models']
+type SetupCatalogLabel = 'Bundled' | 'Configured'
 type SetupCredential = {
   variable: string
   present: boolean
@@ -107,10 +111,23 @@ function isTokenLimit(value: number | undefined): value is number {
   return value !== undefined && Number.isSafeInteger(value) && value > 0
 }
 
+function isBundledSetupPolicy(path: string): boolean {
+  // Anchor the recommendation to the installed resources or this source checkout,
+  // independently of both user policy overrides and BABEL_ROOT.
+  const { resourceRoot } = resolveRuntimePaths({})
+  if (path !== join(resourceRoot, 'config', 'model-policy.json')) return false
+  try {
+    return realpathSync(path) === join(realpathSync(resourceRoot), 'config', 'model-policy.json')
+  } catch {
+    return false
+  }
+}
+
 function recommendedSetupModel(provider: ProviderId, models: SetupModels): { entry: ModelPolicyModelEntry; name: string } | undefined {
   const recommendation = setupRecommendations.get(provider)
   const entry = models.find(({ key }) => key === recommendation?.key)?.entry
-  if (!recommendation || !entry || entry.experimental || entry.native_tool_use_unverified || !isTokenLimit(entry.context_window) ||
+  if (!recommendation || !entry || entry.provider !== provider || entry.model_id !== recommendation.modelId ||
+    entry.experimental || entry.native_tool_use_unverified || !isTokenLimit(entry.context_window) ||
     !entry.source_url?.startsWith('https://') || !entry.verified_at || !entry.expires_at) return undefined
   const today = new Date().toISOString().slice(0, 10)
   if (!Number.isFinite(Date.parse(entry.verified_at)) || entry.verified_at > today ||
@@ -119,7 +136,7 @@ function recommendedSetupModel(provider: ProviderId, models: SetupModels): { ent
 }
 
 function chooseSetupModel(
-  provider: ProviderId, models: SetupModels, remembered: string | undefined, advanced: boolean,
+  provider: ProviderId, catalogLabel: SetupCatalogLabel, models: SetupModels, remembered: string | undefined, advanced: boolean,
   field: SetupField, write: (text: string) => void,
 ): Promise<Answer<string>> {
   const known = [...new Set(models.map(({ entry }) => entry.model_id))]
@@ -127,10 +144,10 @@ function chooseSetupModel(
   let shown: string[] = []
   return field(() => {
     shown = known.filter(id => id.toLowerCase().includes(query)).slice(0, 8)
-    if (shown.length) write(`Bundled models for ${featured.get(provider) ?? provider} (unverified):\n${shown.map((id, index) => `#${index + 1}. ${sanitizeUntrustedTerminalField(id)}\n`).join('')}`)
+    if (shown.length) write(`${catalogLabel} models for ${featured.get(provider) ?? provider} (unverified):\n${shown.map((id, index) => `#${index + 1}. ${sanitizeUntrustedTerminalField(id)}\n`).join('')}`)
     else if (query) write(advanced ? 'No matching models. Search again or enter an exact model ID.\n'
       : 'No matching models. Search again, or go back to choose Advanced.\n')
-    if (!advanced) return 'Bundled model (#number or /search text): '
+    if (!advanced) return `${catalogLabel} model (#number or /search text): `
     return `Exact model ID${remembered ? ` [${sanitizeUntrustedTerminalField(remembered)}]` : ''} (#number or /search text): `
   }, answer => {
     if (answer === '/search' || answer.startsWith('/search ')) {
@@ -146,7 +163,7 @@ function chooseSetupModel(
     if (!isExactSetupModelId(id)) {
       return invalid('Enter an exact model ID, choose a displayed number, or use /search.')
     }
-    if (!known.includes(id)) write('Using a custom exact model ID (unverified). Use /search to look for bundled models.\n')
+    if (!known.includes(id)) write(`Using a custom exact model ID (unverified). Use /search to look for ${catalogLabel.toLowerCase()} models.\n`)
     return valid(id)
   })
 }
@@ -156,15 +173,18 @@ async function reviewSetupSelection(
   credential: SetupCredential | undefined, isNewAccount: boolean,
 ): Promise<Answer<boolean>> {
   let models: SetupModels = []
+  let catalogLabel: SetupCatalogLabel = 'Configured'
   try {
-    models = getAvailableModels().filter(({ entry }) => entry.provider === connection.provider &&
+    const catalog = getAvailableModelCatalog()
+    models = catalog.models.filter(({ entry }) => entry.provider === connection.provider &&
       isExactSetupModelId(entry.model_id) && entry.enabled !== false &&
       (entry.native_tool_use !== false || connection.provider === 'ollama'))
+    if (isBundledSetupPolicy(catalog.path)) catalogLabel = 'Bundled'
   } catch {
-    write('The bundled model policy could not be read. Use provider status to check local prerequisites before sending a task.\n')
+    write('The model policy could not be read. Use provider status to check local prerequisites before sending a task.\n')
   }
   const pickerModels = models.filter(({ entry }) => entry.native_tool_use_unverified !== true)
-  const recommendation = recommendedSetupModel(connection.provider, models)
+  const recommendation = catalogLabel === 'Bundled' ? recommendedSetupModel(connection.provider, models) : undefined
   const currentModel = () => isExactSetupModelId(draft.model) ? draft.model : undefined
   const preferred = () => currentModel() ?? recommendation?.entry.model_id
   const catalogLimits = (id: string) => {
@@ -237,8 +257,9 @@ async function reviewSetupSelection(
       } else {
         write(hasPicker ? 'No bundled model is recommended for this connection.\n' : 'No bundled model is available for this connection.\n')
       }
-      const options = model ? `Enter to use this model, ${hasPicker ? 'p to browse bundled models, ' : ''}a for Advanced`
-        : hasPicker ? 'Enter to browse bundled models, a for Advanced' : 'a for Advanced to enter an exact model ID'
+      const browse = `browse ${catalogLabel.toLowerCase()} models`
+      const options = model ? `Enter to use this model, ${hasPicker ? `p to ${browse}, ` : ''}a for Advanced`
+        : hasPicker ? `Enter to ${browse}, a for Advanced` : 'a for Advanced to enter an exact model ID'
       const result = await field<ModelPath>(`Model setup [${options}]: `, raw => {
         if (!raw && model) return valid('use')
         if (hasPicker && (!raw || /^(?:p|picker)$/i.test(raw))) return valid('picker')
@@ -252,7 +273,7 @@ async function reviewSetupSelection(
     },
     async () => {
       const advanced = modelPath === 'advanced'
-      const result = await chooseSetupModel(connection.provider, advanced ? models : pickerModels, preferred(), advanced, field, write)
+      const result = await chooseSetupModel(connection.provider, catalogLabel, advanced ? models : pickerModels, preferred(), advanced, field, write)
       if (result.kind !== 'value') return result
       if (result.value !== draft.model) {
         draft.contextWindow = connection.contextWindow

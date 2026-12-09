@@ -824,11 +824,12 @@ export function resolveStagePolicyRoutes(options?: {
   return resolveStagePolicies(config, hardFail, options?.liveOnly === true);
 }
 
-export function getAvailableModels(options?: {
+/** Read the allowed model entries and the path of the policy that supplied them. */
+export function getAvailableModelCatalog(options?: {
   babelRoot?: string;
-}): { key: string; entry: ModelPolicyModelEntry }[] {
-  const { config } = loadModelPolicyConfig(options?.babelRoot);
-  return Object.entries(config.models ?? {})
+}): { path: string; models: { key: string; entry: ModelPolicyModelEntry }[] } {
+  const { path, config } = loadModelPolicyConfig(options?.babelRoot);
+  const models = Object.entries(config.models ?? {})
     .map(([key, entry]) => ({ key, entry }))
     .filter(
       ({ key, entry }) =>
@@ -838,6 +839,13 @@ export function getAvailableModels(options?: {
           providerModelId: entry.model_id,
         }).allowed,
     );
+  return { path, models };
+}
+
+export function getAvailableModels(options?: {
+  babelRoot?: string;
+}): { key: string; entry: ModelPolicyModelEntry }[] {
+  return getAvailableModelCatalog(options).models;
 }
 
 export function resolveModelByKey(options: {
