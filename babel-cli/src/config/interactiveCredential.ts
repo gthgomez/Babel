@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util'
 import { parse as parseDotenv } from 'dotenv'
 import { listProviderSpecs } from '../runners/providerRegistry.js';
-import { getCredentialSource, recordCredentialSource, resolvePrivateCredentialEnvPath, type CredentialSource } from './envBootstrap.js';
+import { captureCredentialGeneration, getCredentialSource, recordCredentialSource, resolvePrivateCredentialEnvPath, type CredentialSource } from './envBootstrap.js';
 import { credentialAccountIds, readUserSettings, withUserSettingsWriteLease } from './userSettings.js'
 import { FOCUS_IN_SEQUENCE, FOCUS_OUT_SEQUENCE } from '../ui/terminalEscapeSequences.js'
 import { usesDesktopResolvedCredentials } from './desktopCredentialScope.js'
@@ -250,7 +250,7 @@ export function isEditableCredentialName(name: string): boolean {
 
 /** Edit a single credential in one explicitly named destination, without probing a provider. */
 export async function editProviderCredential(name: string, env: NodeJS.ProcessEnv,
-  options: InteractiveCredentialOptions & { destination: 'private_profile' | 'session'; remove?: boolean; replace?: boolean; approvedAccounts?: readonly string[] },
+  options: InteractiveCredentialOptions & { destination: 'private_profile' | 'session'; remove?: boolean; replace?: boolean; approvedAccounts?: readonly string[]; confirmBeforeSaving?: () => Promise<boolean> },
 ): Promise<CredentialEditResult> {
   if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error('Invalid credential environment variable name.')
   if (!isEditableCredentialName(name)) return { kind: 'unavailable' }
@@ -263,6 +263,7 @@ export async function editProviderCredential(name: string, env: NodeJS.ProcessEn
   if ((initialAccounts.length > 1 && !options.approvedAccounts) || !isDeepStrictEqual(initialAccounts, approved)) {
     return { kind: 'scope_changed', accounts: initialAccounts }
   }
+  const credential = options.confirmBeforeSaving ? captureCredentialGeneration(env, name) : undefined
   let key: string | undefined
   if (!options.remove) {
     try {
@@ -272,9 +273,11 @@ export async function editProviderCredential(name: string, env: NodeJS.ProcessEn
       throw error
     }
     if (!safeApiKey(key)) return { kind: 'invalid' }
+    if (options.confirmBeforeSaving && !await options.confirmBeforeSaving()) return { kind: 'cancelled' }
   }
   const { acquireProfileWriteLease } = await import('./profileWriteLease.js')
   return withUserSettingsWriteLease(() => {
+    if (credential?.isCurrent() === false) return { kind: 'unavailable' }
     const accounts = credentialAccountIds(readUserSettings({ env }), name)
     if (!isDeepStrictEqual(accounts, approved)) return { kind: 'scope_changed', accounts }
     const before = env[name]

@@ -205,7 +205,7 @@ export async function runSmallFixModel(
   const selectedModel = options.model?.startsWith('connection/') ? options.model : explicitConnection ?? (liveOnly
     ? resolveOpenRouterDeepSeekBackendKey(options.model ?? '') ?? options.model
     : options.model);
-  if (liveOnly && !selectedModel) throw new Error('SETUP_REQUIRED: Select a provider connection and exact model with babel-harness setup.');
+  if (liveOnly && !selectedModel) throw new Error('SETUP_REQUIRED: Choose a provider and default model with babel-harness setup.');
   const selectedBackendKey = selectedModel
     ? resolveModelPolicyBackendKey(selectedModel, BABEL_ROOT)
     : undefined;

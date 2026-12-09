@@ -4,6 +4,7 @@ import { verifyArchivePayload, verifyConsumerArchive, verifyConsumerContents, ve
 import { parseArgs } from 'node:util'
 import { consumerEnvironment } from './consumer_environment.mjs'
 import { verifyInstalledSetupPty } from './verify_consumer_setup_pty.mjs'
+import { verifyInstalledGuidedSetupPty } from './verify_consumer_guided_setup_pty.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -296,6 +297,13 @@ async function verifyConsumer() {
     buildInfoSha256: identity.buildInfoSha256,
     ...payloadCheck,
   })
+  const installedReadme = readFileSync(join(installed, 'README.md'), 'utf8')
+  const firstRun = installedReadme.match(/^## First run, connections, and defaults\r?\n([\s\S]*?)^```sh/m)?.[1]
+  assert.ok(firstRun, 'Installed README documents the first-run flow')
+  assert.match(firstRun, /Choose a provider[\s\S]*masked API key[\s\S]*pick a default model/)
+  assert.match(firstRun, /Press Enter to accept Babel’s recommendation/)
+  assert.doesNotMatch(firstRun, /budget|per-task cap|exact model ID|token limits/i)
+  records.push({ check: 'installed README describes the guided first-run flow', status: 'pass' })
   const claudeSdkPin = join(installed, 'dist/bridge/claude-agent-sdk-pin.json')
   const claudeResolveWorker = join(installed, 'dist/bridge/claudeCodeIsolatedResolveWorker.mjs')
   assert.ok(existsSync(claudeSdkPin), 'Claude SDK pin shipped in consumer tarball')
@@ -550,6 +558,8 @@ async function verifyConsumer() {
   if (process.platform === 'linux') {
     records.push({ check: setupPty, status: 'pass',
       evidence: verifyInstalledSetupPty(bin, join(output, 'setup-pty')) })
+    records.push({ check: 'installed guided setup from a clean profile', status: 'pass',
+      evidence: verifyInstalledGuidedSetupPty(bin, join(output, 'setup-pty', 'guided')) })
   } else {
     records.push({ check: setupPty, status: 'not qualified',
       reason: 'This runner has the Linux PTY driver only. Windows ConPTY requires a native driver and separate evidence.' })

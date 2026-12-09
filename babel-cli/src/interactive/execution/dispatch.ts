@@ -46,13 +46,14 @@ export async function executeTask(
   try {
     ctx.connectionReadiness?.refresh();
     if (ctx.connectionReadiness && !ctx.connectionReadiness.canSend) {
+      (ctx.rl as { setInputText?: (text: string) => void }).setInputText?.(input);
       const message = `Prompt not sent. ${ctx.connectionReadiness.message}`;
       if (ctx.shellRuntime) ctx.shellRuntime.appendNotice(message);
       else console.log(message);
       return;
     }
     if (!ctx.connectionReadiness && (ctx.state.readinessState === 'setup_required' || ctx.state.readinessState === 'action_required')) {
-      console.log('Action required: run /setup to select a provider, exact model and credential before starting a task. Use /provider status for details.');
+      console.log('Action required: run /setup to choose a provider, enter a key if needed, and pick a default model. Use /provider status for details.');
       return;
     }
     const explicitDailyCommand = parseInteractiveDailyCommand(input);

@@ -217,12 +217,13 @@ node --env-file=.\babel-cli\.env .\babel-cli\dist\index.js run --project example
 
 ## First run, connections, and defaults
 
-The published 0.3.0 CLI includes `provider`, `model`, `settings`, and `work`, with masked `provider key` entry. See the repository [README](../README.md) for the published quickstart.
+The published 0.3.0 CLI includes `provider`, `model`, `settings`, and `work`, with masked `provider key` entry. See the [CLI quickstart](https://github.com/gthgomez/Babel/blob/main/docs/CLI_QUICKSTART.md).
 
-A fresh profile has **no cloud provider or model selected**. Launching the interactive
-CLI offers setup before indexing or runtime warmup. Setup explains Babel, records
-an explicit provider connection and exact model ID, asks for a per-task budget
-(including an explicit `unlimited` choice), and confirms the initial user default.
+A fresh profile has **no cloud provider or model selected**. Launch the interactive
+CLI or run `babel-harness setup`. Choose a provider, enter a masked API key or
+confirm an existing source if a key is needed, then pick a default model from
+the provider’s list. Press Enter to accept Babel’s recommendation when it is
+shown, or choose another listed model. Setup sends no inference requests.
 If setup is interrupted, run `babel-harness setup` again, or use `/setup`
 from Composer. During masked key entry, Ctrl+C or Ctrl+D cancels that entry
 without saving the key. In a pipe or CI, `setup --json` reports local setup
@@ -238,6 +239,10 @@ babel-agent provider status
 babel-agent settings show
 ```
 
+Use `/advanced` at the model picker when you need a custom model. The bundled
+catalog has no Ollama entries. Choose Ollama, then use `/advanced` to enter the
+name of a model already installed in Ollama.
+
 OpenAI and Gemini keys work directly; OpenRouter is optional. Anthropic uses its
 native Messages API. Several accounts can use the same provider. Model names
 never choose a provider. `model use` stays on the selected connection. Manual
@@ -245,7 +250,7 @@ exact model IDs are supported even when absent from the local catalog; availabil
 and pricing remain unverified until evidence exists. `provider list` exposes
 qualified operations; saving a connection does not certify unsupported operations.
 
-Custom Chat Completions endpoints require `provider connect openai-compatible
+For manual setup of a custom Chat Completions endpoint, use `provider connect openai-compatible
 --name <id> --base-url <url> --model <id> --api-key-env <VARIABLE_NAME>`.
 Only an explicit compatible connection may use `--no-auth`. Endpoints require
 HTTPS except loopback HTTP and reject embedded credentials, query strings and
@@ -308,9 +313,8 @@ output stays plan-only for automation compatibility.
 `plan --shadow` is a deprecated read-only restriction; it never automatically
 applies a plan. Finite saved USD caps currently work with standard Work's task
 allowance. Plan, thorough Work, Apply and unmetered compatibility lanes reject
-finite caps before inference. Use standard Work or explicitly choose an
-`unlimited` budget to use those lanes without a dollar ceiling. Setup and
-`settings show` report this limitation.
+finite caps before inference. To remove a configured cap, use
+`settings set budgetUsd unlimited`. Use `settings show` to inspect the effective cap.
 
 `--headless` selects plain output after workflow resolution and grants no extra
 permissions. The advanced literal `chat-headless` compatibility lane retains
@@ -333,9 +337,10 @@ persistence, and instruction owners. Built-ins are Work,
 standard review, auto-apply off, host-native execution, unlimited cost and whole-task
 wall time, a 200-turn safety ceiling, 20 conversation messages, a 128,000 estimated
 context threshold, 8 stall turns, and 200,000 tokens per round. Task tunes, explicit
-environment and saved preferences can change effective limits. Setup asks for a
-budget; it does not silently choose a dollar amount. Workflow, permissions, review
-depth and renderer selection are independent.
+environment and saved preferences can change effective limits. Set an optional
+per-task cap with `settings set budgetUsd <amount>` or `/settings set budgetUsd <amount>`
+in Composer. Providers apply their own billing and limits when you submit a task.
+Workflow, permissions, review depth and renderer selection are independent.
 
 Ordinary Work uses the built-in Chat behavior and canonical project instruction
 compiler, including scoped AGENTS.md/ENGINEERING.md. Thorough review retains the

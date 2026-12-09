@@ -27,7 +27,11 @@ babel-harness context preview @file README.md --json
 
 ## Connect a provider with your own API key
 
-Run `babel-harness setup` in a terminal. Choose a provider, select or enter an exact model ID, and review your per-task budget. Review the instructions your installed version shows for adding a key. Setup sends no model requests. Get your key from the provider's own account page. Babel uses the key directly without a provider sign-in flow.
+Run `babel-harness setup` in a terminal. Choose a provider, enter a masked API key or choose an existing key source when required, and select a default model from the provider’s Babel catalog. Press Enter to accept Babel’s recommendation when shown, or choose another listed model. Setup sends no model requests. When you submit a task, your provider's billing and limits apply. Get your key from the provider's own account page. Babel uses the key directly without a provider sign-in flow.
+
+Use `/advanced` at the model picker for a custom route or when the catalog is unavailable. Babel ships no Ollama models in its catalog. Choose Ollama, then use `/advanced` to enter the exact name of a model already installed in Ollama.
+
+Babel’s optional per-task cap is an advanced setting. Use `babel-harness settings set budgetUsd <amount|unlimited>` or `/settings set budgetUsd <amount|unlimited>` inside the terminal. Standard Work supports a finite USD cap.
 
 | Provider to select | CLI setup name | Private environment variable | Which account pays |
 | --- | --- | --- | --- |
