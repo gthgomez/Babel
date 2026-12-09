@@ -2841,6 +2841,9 @@ export class ChatEngine {
     return criterionEvidence.length > 0 ? {
       ...decision, acceptanceEvidence: criterionEvidence.slice(0, 16),
       ...(criterionEvidence.length > 16 ? { acceptanceEvidenceOmitted: criterionEvidence.length - 16 } : {}),
+      ...((decision.reason === 'completion_downgraded:acceptance_unverified' ||
+        decision.reason === 'completion_downgraded:acceptance_partial')
+        ? { selectedVerifierReceipts: verifierInput.selectedChatReceipts } : {}),
     } : decision
   }
   private streamDone(answer: string, extra?: ChatStreamDoneExtra): ChatEvent {

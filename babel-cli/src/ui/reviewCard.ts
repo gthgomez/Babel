@@ -38,6 +38,8 @@ export interface ReviewCardInput {
   changedFiles?: string[] | undefined;
   verification?: ReviewVerification | null | undefined;
   foregroundExecutionObserved?: boolean | undefined;
+  focusedVerificationNeeded?: true | undefined;
+  verifierReportedNoPasses?: boolean | undefined;
   verificationPolicy?: 'none' | 'required' | 'strict' | 'not_applicable' | undefined;
   verificationApplicability?: 'applicable' | 'not_applicable' | 'optional' | undefined;
   summary?: string | undefined;
@@ -231,6 +233,9 @@ export function getContextualNextActions(
     case 'VERIFIED_COMPLETE':
       return hasFiles ? ['[D] Diff'] : [];
     case 'COMPLETE_UNVERIFIED':
+      if (hasFiles && input.focusedVerificationNeeded) {
+        return ['[D] Diff', 'Add a focused check for the requested behavior'];
+      }
       if (hasFiles && hasVerifier) {
         return ['[D] Diff', '[R] Run verification'];
       }
@@ -317,6 +322,8 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
     lines.push(dim('Checks'));
     if (v?.historical) {
       lines.push(`  ${muted('○')} Previous check: ${v.command ?? 'verifier'} (exit ${v.exitCode ?? '?'}) — stale for current files`);
+    } else if (v?.ran && v.passed && input.verifierReportedNoPasses) {
+      lines.push(`  ${warning('○')} ${v.command ?? 'verifier'} (exit ${v.exitCode ?? 0}; no passing tests recorded)`);
     } else if (v?.ran && v.passed) {
       lines.push(`  ${success('✓')} ${v.command ?? 'verifier'} (exit ${v.exitCode ?? 0})`);
     } else if (v?.ran && v.passed === false) {

@@ -554,6 +554,103 @@ test('a structured decision deferral can disclose partial criterion evidence wit
   assert.doesNotMatch(event.answer, /VERIFIED_COMPLETE|task is complete/i)
 })
 
+test('terminal guidance distinguishes selected passing tests from unproven behavior', async t => {
+  const cases = [
+    { name: 'requested suite', command: 'npm test', selected: true, exitCode: 0, partial: true },
+    { name: 'targeted test transfer', command: 'node --test test/formatter.test.mjs', selected: true, exitCode: 0, passed: 1, callback: true },
+    { name: 'failing TODO', command: 'node --test test/formatter.test.mjs', selected: false, exitCode: 0, passed: 0 },
+    { name: 'no tests', command: 'npm test', selected: false, exitCode: 0, total: 0 },
+    { name: 'unsupported authority', command: 'npm test', selected: false, exitCode: 0 },
+    { name: 'unrelated green', command: 'node --test unrelated.mjs', selected: false, exitCode: 0 },
+    { name: 'stale green', command: 'npm test', selected: false, exitCode: 0 },
+    { name: 'red', command: 'npm test', selected: false, exitCode: 1 },
+    { name: 'missing', command: 'npm test', selected: false },
+    { name: 'all skipped', command: 'npm test', selected: false, exitCode: 0 },
+  ] as const
+  for (const fixture of cases) {
+    await t.test(fixture.name, nested => {
+      const input = terminalInput(nested)
+      input.snapshot.outcome.hasMutation = true
+      input.snapshot.outcome.readOnly = false
+      input.snapshot.evidence.observability.toolCallLog.push({
+        index: 1, tool: 'write_file', target: 'src/formatter.js', mutation_paths: ['src/formatter.js'],
+        effect_status: 'confirmed_change', exit_code: 0,
+      })
+      if ('exitCode' in fixture) input.snapshot.evidence.observability.toolCallLog.push({
+        index: 2, tool: 'test_run', target: fixture.command, verifierExecuted: true, exit_code: fixture.exitCode,
+        effect_status: 'confirmed_no_change',
+      })
+      input.effects.decideCompletion = () => ({
+        requestedOutcome: 'VERIFIED_COMPLETE',
+        finalOutcome: 'UNVERIFIED_PATCH',
+        allowed: false,
+        reason: 'partial' in fixture ? 'completion_downgraded:acceptance_partial' : 'completion_downgraded:acceptance_unverified',
+        evidenceRefs: [],
+        policyVersion: 'fixture',
+        ...(fixture.selected || 'passed' in fixture || 'total' in fixture ||
+          fixture.name === 'all skipped' || fixture.name === 'unsupported authority' ? { selectedVerifierReceipts: [{
+            command: fixture.command, exit_code: 0, authority: fixture.name !== 'unsupported authority', stale: false,
+            summary: 'Fixture test result',
+            tests_total: 'total' in fixture ? fixture.total : 1,
+            tests_skipped: fixture.name === 'all skipped' ? 1 : 0,
+            ...('passed' in fixture ? { tests_passed: fixture.passed, tests_failed: 0 } : {}),
+          }] } : {}),
+        ...(fixture.name === 'stale green' ? { finalRevision: {
+          schema_version: 1, contract: 'final-revision-v1', status: 'stale', candidate: null,
+          verified_against: null, stale_paths: ['src/formatter.js'], unverified_paths: [],
+          reason: 'final_revision_changed_after_verifier',
+        } } : {}),
+        acceptanceEvidence: [{
+          requirement_id: 'behavior',
+          description: 'The formatter preserves meaningful whitespace.',
+          required: true,
+          status: 'missing',
+          evidence_refs: [],
+          proof_plan: 'propose_focused_check',
+        }, {
+          requirement_id: 'other-behavior',
+          description: 'An existing unsupported assertion requirement.',
+          required: true,
+          status: 'missing',
+          evidence_refs: [],
+          proof_plan: 'unsupported_witness',
+        }],
+      })
+      const event = 'callback' in fixture
+        ? assembleChatResult(input, 'completed', {}, 'Updated the formatter.')
+        : completeChatStream(input, 'Updated the formatter.')
+      assert.ok('answer' in event)
+      assert.equal(event.outcome, 'UNVERIFIED_PATCH')
+      if (fixture.name !== 'stale green') {
+        assert.match(event.answer, /this verifier cannot produce the required assertion witness/)
+      }
+      assert.equal('selectedVerifierReceipts' in event, false)
+      if (fixture.selected) {
+        assert.equal('focusedVerificationNeeded' in event && event.focusedVerificationNeeded, true)
+        if ('passed' in fixture) {
+          assert.ok(event.answer.includes(`Passing tests were recorded for ${JSON.stringify(fixture.command)} on the current changes.`))
+        } else {
+          assert.ok(event.answer.includes(`${JSON.stringify(fixture.command)} exited 0 on the current changes.`))
+          assert.match(event.answer, /receipt does not record a pass count/)
+        }
+        assert.match(event.answer, /Babel could not establish that the checks prove the requested behavior/)
+        assert.match(event.answer, /A focused check that demonstrates the requested behavior is still needed/)
+        assert.doesNotMatch(event.answer, /restate this behavior|run the frozen verifier/)
+      } else {
+        assert.equal('focusedVerificationNeeded' in event, false)
+        assert.doesNotMatch(event.answer, /Passing tests were recorded|exited 0 on the current changes/)
+        if (['failing TODO', 'all skipped', 'no tests'].includes(fixture.name)) {
+          assert.match(event.answer, /exited 0 and recorded no passing tests/)
+        }
+        if (fixture.name === 'stale green') assert.match(event.answer, /The accepted proof is stale/)
+        else assert.match(event.answer, /no executable witness is bound yet/)
+        if (fixture.name === 'missing') assert.match(event.answer, /No authoritative verifier execution is recorded/)
+        if (fixture.name === 'red') assert.match(event.answer, /returned exit status 1/)
+      }
+    })
+  }
+})
+
 test('a structured decision request after a prior edit stays blocked and cannot certify that edit', t => {
   const input = terminalInput(t)
   input.snapshot.context.options.task = 'Update the export, but ask me about invalid-row behavior before choosing.'

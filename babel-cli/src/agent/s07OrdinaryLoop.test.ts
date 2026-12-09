@@ -975,19 +975,39 @@ describe('S07 ordinary-loop qualification', { concurrency: false }, () => {
       assert.match(o.answer, /partially verified|cannot certify/i, 'final report scopes what passed and what remains unknown');
       assert.match(o.answer, /Host criterion evidence \(per-criterion report; overall completion status is unchanged\)/,
         'terminal delivery includes the host-owned criterion evidence report');
-      assert.match(o.answer, /propose a focused check; keep it diagnostic until the contract is explicitly amended/,
-        'the missing semantic criterion receives a grounded, non-authoritative next proof step');
+      const terminal = o.events.at(-1);
+      assert.ok(terminal?.type === 'done');
+      assert.equal(terminal.focusedVerificationNeeded, true, 'delivery recommends additional verification');
+      assert.ok(terminal.verifierReceipt, 'delivery carries the executed verifier receipt');
+      assert.equal(terminal.verifierReceipt.command, 'npm test');
+      assert.equal(terminal.verifierReceipt.exit_code, 0);
+      assert.equal(terminal.verifierReceipt.authority, true);
+      assert.equal(terminal.verifierReceipt.stale, false);
+      assert.match(o.answer, /^Verification status:\n[^\n]*npm test[^\n]*exited 0[^\n]*current changes/m,
+        'delivery reports the current command result separately from proof of the behavior');
       assert.match(o.answer, /npm test.*current host-accepted evidence matches the frozen verifier/,
         'the exact npm test criterion can be reported as partial evidence');
-      assert.match(o.answer, /parseExpression\('2\+3'\) returns 5.*no current criterion-bound evidence is available/,
-        'the independent inferred behavior criterion stays explicitly missing');
+      const behavior = "parseExpression('2+3') returns 5";
+      const behaviorLine = o.answer.split('\n').find(line => line.startsWith('- ') && line.includes(behavior));
+      assert.match(behaviorLine ?? '', /focused check.*still needed/,
+        'the terminal names the behavior that still needs a check');
       const completionDecision = [...o.sessionEvents].reverse().find(
         (event): event is Extract<SessionEvent, { kind: 'completion_decision' }> => event.kind === 'completion_decision',
       );
       const completionEvidence = completionDecision?.acceptance_evidence;
       assert.ok(completionEvidence, 'the host criterion report is durably recorded');
-      assert.deepEqual(completionEvidence?.map(item => item.status), ['missing', 'satisfied']);
-
+      assert.equal(completionDecision?.final_outcome, 'UNVERIFIED_PATCH');
+      assert.equal(completionEvidence.length, 2);
+      const behaviorEvidence = completionEvidence.find(item => item.description.includes(behavior));
+      assert.ok(behaviorEvidence?.required);
+      assert.equal(behaviorEvidence.status, 'missing');
+      assert.equal(behaviorEvidence.proof_plan, 'propose_focused_check');
+      assert.deepEqual(behaviorEvidence.evidence_refs, [], 'a proposed check contributes no proof');
+      const commandEvidence = completionEvidence.find(item => item.description.includes('npm test'));
+      assert.ok(commandEvidence?.required);
+      assert.equal(commandEvidence.status, 'satisfied');
+      assert.equal(commandEvidence.proof_plan, 'none');
+      assert.ok(commandEvidence.evidence_refs.length > 0, 'the exact command criterion retains its evidence');
     } finally {
       fixture.cleanup();
     }

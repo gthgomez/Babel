@@ -394,6 +394,7 @@ export type ChatEvent =
       outcome?: TerminalOutcome
       planOutcome?: 'PLAN_COMPLETE'
       foregroundExecutionObserved?: true
+      focusedVerificationNeeded?: true
       budgetExceeded?: boolean
       toolCalls?: Array<{
         toolCallId?: string
@@ -511,6 +512,7 @@ export interface ChatResult {
   /** Separate plan-mode completion result; never an executor terminal. */
   planOutcome?: 'PLAN_COMPLETE'
   foregroundExecutionObserved?: true
+  focusedVerificationNeeded?: true
   answer: string
   usage: SessionUsageSummary
   conversation: ChatMessage[]
