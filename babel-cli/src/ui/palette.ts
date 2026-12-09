@@ -229,7 +229,8 @@ export class CommandPalette extends Component {
     }
 
     const result: GroupedResult[] = [];
-    const groups = this.choices ? [...new Set(this.choices.map(entry => entry.group))] : INTERACTIVE_COMMAND_GROUPS.map(g => g.title);
+    const groups = this.choices ? [...new Set(this.choices.map(entry => entry.group))]
+      : [...new Set([...(this.action ? [this.action.group] : []), ...INTERACTIVE_COMMAND_GROUPS.map(g => g.title)])];
     for (const title of groups) {
       const cmds = byGroup.get(title);
       if (cmds && cmds.length > 0) {

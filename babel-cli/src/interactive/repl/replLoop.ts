@@ -259,7 +259,7 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
           // A command such as /exit may tear the hosted shell down while it runs.
           // Setup and masked key entry already return through the terminal
           // lease. Let the asynchronous readiness result repaint immediately.
-          if (!(command === 'setup' || (command === 'provider' && subcommand === 'key'))) ctx.shellHost?.holdRepaint();
+          if (!(command === 'setup' || command === 'palette' || (command === 'provider' && subcommand === 'key'))) ctx.shellHost?.holdRepaint();
         }
       } else if (ctx.withExclusiveTerminal) {
         await ctx.withExclusiveTerminal('command', () => handleCommand(ctx, input));

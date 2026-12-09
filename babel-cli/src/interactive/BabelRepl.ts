@@ -196,7 +196,7 @@ export class BabelRepl {
       if ((key.name ?? '') === 'r' && key.ctrl) {
         void this.handleReverseSearch().catch(() => {});
       }
-      if ((key.name ?? '') === 'p' && key.ctrl) {
+      if (shouldUsePromptInputV2() ? key.name === 'p' && key.ctrl : key.name === 'f2') {
         void this.openCommandPalette().catch(() => {});
       }
     };
@@ -336,6 +336,7 @@ export class BabelRepl {
       this.connectionReadiness = new InteractiveConnectionReadiness(
         () => ({ session: connectionSession(this), root: this.resolveCurrentTarget().targetRoot, activeModel: this.state.model }),
         () => this.updateConnectionPresentation(),
+        shouldUsePromptInputV2() ? 'Ctrl+P' : 'F2',
       );
       this.connectionReadiness.refresh();
       this.rl.setPrompt(this.connectionReadiness.prompt);

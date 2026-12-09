@@ -41,6 +41,7 @@ export class InteractiveConnectionReadiness {
   constructor(
     private readonly getSelection: () => { session: SelectionSession; root: string; activeModel: string | undefined },
     private readonly onChange: () => void,
+    private readonly repairShortcut = 'Ctrl+P',
   ) {}
 
   get canSend(): boolean {
@@ -76,14 +77,14 @@ export class InteractiveConnectionReadiness {
   get message(): string {
     switch (this.state) {
       case 'setup': return 'Choose a provider and exact model with /setup or select a saved account with /provider use. /help and /exit are available.'
-      case 'missing': return 'The selected connection needs a credential. Press Ctrl+P and choose Repair provider key to keep your draft, or use /provider key or /setup.'
+      case 'missing': return `The selected connection needs a credential. Press ${this.repairShortcut} and choose Repair provider key to keep your draft, or use /provider key or /setup.`
       case 'blocked': return 'Choose a usable model on the selected account with /model use or /setup. See /provider status.'
       case 'offline': return 'Offline mode blocks the selected hosted connection. Use /provider use to choose a local route.'
       case 'checking': return 'Checking provider authentication using metadata only. /help and /exit are available.'
       case 'rejected': {
         const inference = this.rejections.get(this.selection?.status.connection ?? null)?.inference
         const reason = inference ? 'The provider rejected the authentication of a sent request.' : 'Provider authentication was rejected.'
-        return `${reason} Press Ctrl+P and choose Repair provider key to keep your draft, or use ${this.repair ?? '/provider key'} or /setup.`
+        return `${reason} Press ${this.repairShortcut} and choose Repair provider key to keep your draft, or use ${this.repair ?? '/provider key'} or /setup.`
       }
       case 'unknown': return 'Authentication is unverified. Use /provider check to check again, /provider continue to proceed unverified, or /setup.'
       case 'unverified': return 'Proceeding with authentication unverified.'
