@@ -23,6 +23,7 @@ test('interactive checks bind to their credential and a metadata success cannot 
   updateUserSettings({
     connections: { primary: { id: 'primary', provider: 'deepseek', model: 'deepseek-v4-pro', apiKeyEnvVar: 'BABEL_TEST_METADATA_KEY' } },
     defaults: { connection: 'primary' },
+    setup: { completed: true },
   })
   const catalogue = () => Response.json({ object: 'list', data: [{ id: 'deepseek-v4-pro', object: 'model' }] })
   let rejectOld!: (response: Response) => void
@@ -53,6 +54,7 @@ test('interactive checks bind to their credential and a metadata success cannot 
   await new Promise<void>(resolve => { seeChange = resolve })
   seeChange = undefined
   assert.equal(readiness.label, 'Authentication accepted')
+  assert.equal(readiness.canSend, true, 'a configured connection can send without a Babel cap')
   rejectOld(new Response(null, { status: 401 }))
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(readiness.canSend, true)

@@ -23,7 +23,7 @@ export function isFirstRun(): boolean {
  * Keep this list short and focused on what a new user needs first.
  */
 const QUICK_COMMANDS: Array<[string, string]> = [
-  ['/setup', 'Connect your provider, model and budget'],
+  ['/setup', 'Connect a provider and pick a default model'],
   ['/provider status', 'Show connection and credential readiness'],
   ['/help', 'Show all commands and groups'],
   ['/model use <id>', 'Choose an exact model on this connection'],
@@ -67,7 +67,7 @@ export function showOnboarding(): void {
   const setupPending = isFirstRun();
   const tips = setupPending
     ? [
-        `  ${success('!')} ${dim('Setup runs next: choose a provider, exact model and budget.')}`,
+        `  ${success('!')} ${dim('Setup runs next. Choose a provider and pick a default model.')}`,
         `  ${success('✓')} ${dim('Setup sends no model requests.')} ${muted('Credentials stay in your private profile.')}`,
         `  ${success('✓')} ${dim('After setup, type a task or')} ${bold('/help')} ${dim('for commands.')}`,
       ]

@@ -297,7 +297,7 @@ program
 program
     .command("setup")
     .option("--contributor", "Show source contributor setup")
-    .description("Guide provider, credential, model and budget setup; no inference is sent")
+    .description("Choose a provider, credential and default model without sending inference")
     .option("--json", "Emit structured JSON only")
     .action(async (options: { json?: boolean; contributor?: boolean }) => {
       if (options.contributor) printSetupChecklist(options);

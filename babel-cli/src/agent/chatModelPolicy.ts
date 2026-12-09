@@ -78,7 +78,7 @@ export function resolveChatModelPolicy(options: ChatModelPolicyOptions): {
     return { policy: connectionPolicy, offline };
   }
   if (!explicitModel && !desktopProvider && !offline) {
-    throw new Error('SETUP_REQUIRED: Select your provider and exact model with babel-harness setup. No cloud provider is selected.');
+    throw new Error('SETUP_REQUIRED: Choose a provider and default model with babel-harness setup. No cloud provider is selected.');
   }
   if (offline && !explicitModel) throw offlineModelRequired();
 

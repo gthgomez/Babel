@@ -76,7 +76,7 @@ export class InteractiveConnectionReadiness {
 
   get message(): string {
     switch (this.state) {
-      case 'setup': return 'Choose a provider and exact model with /setup or select a saved account with /provider use. /help and /exit are available.'
+      case 'setup': return 'Choose a provider and default model with /setup or select a saved account with /provider use. /help and /exit are available.'
       case 'missing': return `The selected connection needs a credential. Press ${this.repairShortcut} and choose Repair provider key to keep your draft, or use /provider key or /setup.`
       case 'blocked': return 'Choose a usable model on the selected account with /model use or /setup. See /provider status.'
       case 'offline': return 'Offline mode blocks the selected hosted connection. Use /provider use to choose a local route.'

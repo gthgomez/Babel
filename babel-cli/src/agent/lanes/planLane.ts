@@ -126,7 +126,7 @@ export async function runPlanLane(context: AgentLaneContext): Promise<PlanLaneRe
     const selected = selectedConnectionModel({}, context.projectRoot);
     if (!selected) {
       assertFiniteBudgetSupported('Plan', context.projectRoot);
-      throw new Error('SETUP_REQUIRED: Choose a provider connection and exact model with babel-harness setup.');
+      throw new Error('SETUP_REQUIRED: Choose a provider and default model with babel-harness setup.');
     }
     context = { ...context, model: selected };
   }
