@@ -739,6 +739,26 @@ describe('completion_verification in buildChatRunPayload', () => {
     assert.equal(cv['authority'], true);
   });
 
+  it('keeps a stale exit-zero receipt as historical in the headless payload', () => {
+    const receipt = { command: 'npm test', exit_code: 0, summary: 'Passed', stale: true };
+    const payload = buildChatRunPayload({
+      ...completedResult('Edited again after the check'),
+      outcome: 'UNVERIFIED_PATCH',
+      gatePolicy: 'strict',
+      verifierReceipt: receipt,
+    }, { task: 'fix', projectRoot: '/tmp/project' });
+
+    assert.deepEqual(payload['verification'], {
+      status: 'skipped', commands: [], skipped_reason: 'Previous check is stale for the current files',
+      historical_check: { status: 'passed', commands: ['npm test'], exit_code: 0 },
+    });
+    assert.equal(payload['terminal_outcome'], 'UNVERIFIED_PATCH');
+    assert.equal(payload['verifier_receipt'], receipt);
+    const completion = payload['completion_verification'] as Record<string, unknown>;
+    assert.equal(completion['status'], 'not_run');
+    assert.equal(completion['required'], true);
+  });
+
   it('non-authoritative pip install receipt never status=pass (4a5d hole)', () => {
     const payload = buildChatRunPayload(
       {

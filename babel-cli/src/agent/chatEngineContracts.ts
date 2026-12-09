@@ -408,11 +408,7 @@ export type ChatEvent =
       }>
       toolCallAggregates?: import('./toolCallExport.js').ToolCallAggregates
       runDir?: string
-      verifierReceipt?: {
-        command: string
-        exit_code: number
-        summary: string
-      } | null
+      verifierReceipt?: BoundChatVerifierReceipt | null
       blockedReport?: BlockedReport | null
       /** R9: Whether the agent modified a verifier dependency file. */
       verifierTampered?: boolean
@@ -530,11 +526,7 @@ export interface ChatResult {
     mutation_paths?: string[]
   }>
   runDir?: string
-  verifierReceipt?: {
-    command: string
-    exit_code: number
-    summary: string
-  } | null
+  verifierReceipt?: BoundChatVerifierReceipt | null
   blockedReport?: BlockedReport | null
   dedupeHitCount?: number
   verifierTampered?: boolean

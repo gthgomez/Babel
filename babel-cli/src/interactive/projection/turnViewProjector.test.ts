@@ -323,6 +323,31 @@ describe('PR-C: Canonical Turn View Projection', () => {
     assert.ok(review.body.includes('Verified'));
   });
 
+  test('a later edit makes a passing journal receipt historical until the next check', () => {
+    const log = createSessionEventLog('test-stale-check');
+    const turnId = 'turn-1';
+    const receipt = { command: 'npm test', exit_code: 0, summary: 'Passed', stale: false };
+    const check = () => recordVerifierAttempt(log, {
+      turn_id: turnId, command_preview: receipt.command, exit_code: 0, authoritative: true, receipt,
+    });
+    recordMutationBatch(log, turnId, { paths: ['math.js'], changed_bytes: 1, status: 'committed' });
+    const first = check();
+    recordMutationBatch(log, turnId, { paths: ['math.js'], changed_bytes: 2, status: 'committed' });
+
+    const stale = projectTurnViewStateFromSessionEvents(log.events);
+    assert.equal(stale.reviewCard.verifiedBadge, 'unverified');
+    assert.equal(stale.reviewCard.verifierPassed, undefined);
+    assert.match(renderProjectedReviewCard(stale).body, /Previous check: npm test .*stale for current files/);
+    assert.ok(first.kind === 'verifier_attempt');
+    assert.equal(first.receipt?.stale, false);
+
+    check();
+    const current = projectTurnViewStateFromSessionEvents(log.events);
+    assert.equal(current.reviewCard.verifiedBadge, 'verified');
+    assert.equal(current.reviewCard.verifierPassed, true);
+    assert.doesNotMatch(renderProjectedReviewCard(current).body, /Previous check/);
+  });
+
   test('multi-turn session projection guarantees lack of stale state carryover', () => {
     // Turn 1: Mutating turn
     const turn1Events: CanonicalTurnEvent[] = [

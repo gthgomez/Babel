@@ -153,7 +153,7 @@ export async function maybeShowResumePicker(ctx: ReplContext): Promise<void> {
       const buf = OutputBuffer.getInstance();
       if (outcome.ok) {
         buf.write(primary(`\n  Resumed ${id} — ${outcome.turnCount} turns loaded\n`));
-        buf.write(`  ${formatResumedTerminalNotice(outcome.terminal, outcome.missingAcceptanceCriteria)}\n`);
+        buf.write(`  ${formatResumedTerminalNotice(outcome.terminal, outcome.missingAcceptanceCriteria, outcome.verifierFreshness)}\n`);
         buf.write(muted('  Type a message to continue, or /help for commands.\n'));
       } else {
         buf.write(error(`\n  ${outcome.reason === 'cancelled' ? outcome.message : `Failed to resume ${id}: ${outcome.message}`}\n`));
@@ -183,7 +183,7 @@ export async function maybeShowResumePicker(ctx: ReplContext): Promise<void> {
     const buf = OutputBuffer.getInstance();
     if (outcome.ok) {
       buf.write(primary(`\n  Resumed ${choice.sessionId} — ${outcome.turnCount} turns loaded\n`));
-      buf.write(`  ${formatResumedTerminalNotice(outcome.terminal, outcome.missingAcceptanceCriteria)}\n`);
+      buf.write(`  ${formatResumedTerminalNotice(outcome.terminal, outcome.missingAcceptanceCriteria, outcome.verifierFreshness)}\n`);
       buf.write(muted('  Type a message to continue, or /help for commands.\n'));
     } else {
       buf.write(error(`\n  ${outcome.reason === 'cancelled' ? outcome.message : `Failed to resume ${choice.sessionId}: ${outcome.message}`}\n`));
