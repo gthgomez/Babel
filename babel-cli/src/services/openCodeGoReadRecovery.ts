@@ -21,13 +21,27 @@ export function goReadFailure(error: unknown): { code: string; action: string } 
   }
 }
 
+/** A failed read run with durable inspection evidence and no resume action. */
+export class OpenCodeGoReadTerminalError extends Error {
+  readonly supportPath: string
+  readonly recoverable = false
+  readonly nextCommand: string
+
+  constructor(message: string, readonly runDir: string) {
+    super(message)
+    this.name = 'OpenCodeGoReadTerminalError'
+    this.supportPath = runDir
+    this.nextCommand = `babel continue "${runDir}" --inspect-only`
+  }
+}
+
 /** Publish inspect-only recovery for the run that already retained its provider receipts. */
 export function retainOpenCodeGoReadFailure(
   evidence: EvidenceBundle,
   command: 'ask' | 'plan',
   error: unknown,
   project?: string,
-): Error {
+): OpenCodeGoReadTerminalError {
   const { code, action } = goReadFailure(error)
   const message = `${error instanceof Error ? error.message : String(error)} ${action}`
   const status = command === 'plan' ? 'PLAN_FAILED' : 'ASK_FAILED'
@@ -66,10 +80,5 @@ export function retainOpenCodeGoReadFailure(
     verifier_contract: null,
   }, null, 2)}\n`)
   writeLatestRunPointers(evidence.runDir, project ?? 'global', { status, command })
-  return Object.assign(new Error(message), {
-    runDir: evidence.runDir,
-    supportPath: evidence.runDir,
-    recoverable: false,
-    nextCommand: `babel continue "${evidence.runDir}" --inspect-only`,
-  })
+  return new OpenCodeGoReadTerminalError(message, evidence.runDir)
 }

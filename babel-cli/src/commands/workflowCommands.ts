@@ -95,6 +95,7 @@ import { writeTextRunPrelude } from '../ui/runPrelude.js';
 import { runCliChatTask } from '../interactive/execution/chatCore.js';
 import type { ChatStreamEvent } from '../interactive/execution/chatEventDispatch.js';
 import { runAskAnswerPath } from '../services/askAnswer.js';
+import { OpenCodeGoReadTerminalError } from '../services/openCodeGoReadRecovery.js';
 import { buildRecoveryAssessment, buildRunFailureRecoveryPayload, formatRecoveryAssessmentHuman } from '../services/recovery.js';
 import {
   buildLiteContinueAssessment,
@@ -2953,6 +2954,7 @@ Notes:
             await withSavedPlanApplication(saved.id, { projectRoot: saved.projectRoot,
               execute: async plan => applySavedPlanDeep(plan, options) });
           } catch (err: unknown) {
+            if (err instanceof OpenCodeGoReadTerminalError) handleLiteFatalError(err, 'plan', options);
             const message = err instanceof Error ? err.message : String(err);
             if (options.json === true) {
               writeJson({ status: 'LITE_FAILED', command: 'plan', error: message });
