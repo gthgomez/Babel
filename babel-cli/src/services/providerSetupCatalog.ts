@@ -1,4 +1,4 @@
-/** Metadata-only discovery for explicitly checked setup connections. */
+/** Metadata-only discovery on pinned provider endpoints. */
 import { isOfflineRequested } from '../config/offlineMode.js'
 import { COMMAND_CODE_BASE_URL, OPENROUTER_BASE_URL } from '../runners/providerEndpoint.js'
 import type { ProviderId } from '../runners/providerRegistry.js'
@@ -11,7 +11,13 @@ type MetadataResult =
 export function setupMetadataEndpoint(provider: ProviderId): string | undefined {
   if (provider === 'openrouter') return OPENROUTER_BASE_URL
   if (provider === 'command-code') return COMMAND_CODE_BASE_URL
+  if (provider === 'deepseek') return 'https://api.deepseek.com'
   return undefined
+}
+
+/** Whether the pinned catalog endpoint checks a bearer credential. */
+export function hasAuthenticatedSetupMetadata(provider: ProviderId): boolean {
+  return provider === 'openrouter' || provider === 'deepseek'
 }
 
 /** Accept an exact ID, not terminal controls, whitespace or a pasted command. */
@@ -41,17 +47,17 @@ async function readCatalog(response: Response): Promise<unknown> {
   }
 }
 
-/** Call only after Check connection. No model, messages, or project data are sent. */
+/** Check catalog metadata without sending a model, messages, or project data. */
 export async function checkSetupConnection(
   provider: ProviderId, key: string | undefined, env: NodeJS.ProcessEnv, signal?: AbortSignal,
 ): Promise<MetadataResult> {
   if (isOfflineRequested(env)) return { status: 'offline' }
   const endpoint = setupMetadataEndpoint(provider)
-  const authenticatedCatalog = provider === 'openrouter'
+  const authenticatedCatalog = hasAuthenticatedSetupMetadata(provider)
   if (!endpoint || (authenticatedCatalog && !key)) return { status: 'unavailable' }
   const timeout = AbortSignal.timeout(8000)
   try {
-    const response = await fetch(`${endpoint}${authenticatedCatalog ? '/models/user' : '/models'}`, {
+    const response = await fetch(`${endpoint}${provider === 'openrouter' ? '/models/user' : '/models'}`, {
       method: 'GET',
       headers: { Accept: 'application/json', ...(authenticatedCatalog ? { Authorization: `Bearer ${key}` } : {}) },
       redirect: 'error',
@@ -68,9 +74,9 @@ export async function checkSetupConnection(
       if (!item || typeof item !== 'object') continue
       const entry = item as { id?: unknown; supported_endpoints?: unknown; supported_parameters?: unknown; deprecated?: unknown }
       if (!isSetupModelId(entry.id) || (key && entry.id.includes(key)) || entry.deprecated === true) continue
-      if (authenticatedCatalog) {
+      if (provider === 'openrouter') {
         if (entry.id.startsWith('openrouter/') || !Array.isArray(entry.supported_parameters) || !entry.supported_parameters.includes('tools')) continue
-      } else if (!Array.isArray(entry.supported_endpoints) || !entry.supported_endpoints.includes('/chat/completions')) continue
+      } else if (provider === 'command-code' && (!Array.isArray(entry.supported_endpoints) || !entry.supported_endpoints.includes('/chat/completions'))) continue
       models.add(entry.id)
     }
     return { status: authenticatedCatalog ? 'authenticated' : 'public_catalog', models: [...models] }

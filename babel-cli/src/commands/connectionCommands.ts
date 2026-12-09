@@ -23,6 +23,8 @@ interface CommandHost {
   editCredential?: (edit: () => Promise<void>) => Promise<void>
   isCurrentSelection?: () => boolean
   refreshCredential?: () => void
+  recordCheck?: (result: Awaited<ReturnType<typeof checkSelectedConnection>>) => void
+  continueUnverified?: () => void
 }
 
 interface OutputOptions { json?: boolean }
@@ -112,8 +114,12 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
   jsonOption(provider.command('check').description('Request account or public catalog metadata for the selected connection'))
     .action(async (options: OutputOptions) => {
       const result = await checkSelectedConnection(host.session, host.projectRoot, process.env, host.isCurrentSelection)
+      host.recordCheck?.(result)
       if (!host.interactive || result.status !== 'superseded') emit(options, result, () => checkLines(result, host.interactive === true))
     })
+  if (host.continueUnverified) {
+    provider.command('continue').description('Allow chat with the current unverified connection').action(host.continueUnverified)
+  }
   if (!host.interactive) {
     provider.command('key <provider>').description('Add or replace a provider’s default key in your private CLI profile using masked entry')
       .option('--shared <accounts>', 'Authorize the exact comma-separated list of affected accounts')
@@ -265,7 +271,8 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
     })
 }
 
-function connectionSession(ctx: ReplContext): SelectionSession {
+/** Derive the exact account/model selection used by interactive connection commands. */
+export function connectionSession(ctx: ReplContext): SelectionSession {
   const parts = ctx.state.model?.startsWith('connection/') ? ctx.state.model.split('/') : []
   return ctx.state.modelSource && ctx.state.modelSource !== 'session' ? {} : { ...(ctx.state.connectionId ? { connection: ctx.state.connectionId } : {}), ...(parts.length > 2 ? { model: parts.slice(2).join('/') } : {}), ...(ctx.state.modelsByConnection ? { modelsByConnection: ctx.state.modelsByConnection } : {}) }
 }
@@ -278,7 +285,7 @@ export async function handleConnectionCommand(ctx: ReplContext, name: 'provider'
   program.configureOutput({ writeOut: text => console.log(text), writeErr: text => console.error(text) })
   let session = connectionSession(ctx)
   try {
-    if (name === 'provider' && args.length === 1 && !['list', 'status', 'check', 'key', 'use', 'connect'].includes(args[0]!)) {
+    if (name === 'provider' && args.length === 1 && !['list', 'status', 'check', 'key', 'use', 'connect', 'continue'].includes(args[0]!)) {
       args = ['use', resolveConnectionReference(args[0]!)]
     } else if (name === 'model' && args.length === 1 && !['list', 'show', 'use'].includes(args[0]!)) {
       let reference = args[0]!
@@ -316,6 +323,12 @@ export async function handleConnectionCommand(ctx: ReplContext, name: 'provider'
     interactive: true, session, projectRoot,
     isCurrentSelection: () => isDeepStrictEqual(connectionSession(ctx), initialSelection) &&
       (ctx.resolveCurrentTarget().targetRoot ?? process.cwd()) === projectRoot,
+    ...(ctx.connectionReadiness ? {
+      recordCheck: result => ctx.connectionReadiness?.recordCheck(result),
+      continueUnverified: () => {
+        if (!ctx.connectionReadiness?.continueUnverified()) console.log('This action is only available when authentication is unknown. Use /provider status or /provider check.')
+      },
+    } : {}),
     emit: text => console.log(text),
     structuredEvidence: () => name === 'settings' && (!args.length || args[0] === 'show')
       ? { runInstructionManifest: ctx.chatEngine?.getInstructionManifest() ?? null }

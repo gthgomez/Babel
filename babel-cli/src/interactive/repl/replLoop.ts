@@ -103,12 +103,12 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
       },
       clearComposer: () => {
         setAdapterDraft(ctx, '');
-        ctx.rl.setPrompt('Input › ');
+        ctx.rl.setPrompt(ctx.connectionReadiness?.prompt ?? 'Input › ');
       },
       cancelPaste: () => {
         ctx.inPaste = false;
         ctx.pasteBuffer = [];
-        ctx.rl.setPrompt('Input › ');
+        ctx.rl.setPrompt(ctx.connectionReadiness?.prompt ?? 'Input › ');
         OutputBuffer.getInstance().write(muted('\n  Paste cancelled.\n'));
       },
       declineOverlay: () => {
@@ -168,7 +168,7 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
     if (ctx.inPaste) {
       if (line.trim() === '```') {
         ctx.inPaste = false;
-        ctx.rl.setPrompt('Input › ');
+        ctx.rl.setPrompt(ctx.connectionReadiness?.prompt ?? 'Input › ');
         const fullInput = ctx.pasteBuffer.join('\n');
         ctx.pasteBuffer = [];
         if (!fullInput.trim()) {

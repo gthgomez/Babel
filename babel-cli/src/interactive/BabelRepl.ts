@@ -34,6 +34,8 @@ import {
   maybeShowResumePicker,
 } from './repl/replLifecycle.js';
 import { runReplLoop } from './repl/replLoop.js';
+import { InteractiveConnectionReadiness } from './repl/replConnection.js';
+import { connectionSession } from '../commands/connectionCommands.js';
 import { buildReplCompleter } from './repl/replCompleter.js';
 import {
   printIdleHeader as renderIdleHeader,
@@ -125,6 +127,7 @@ export class BabelRepl {
   voiceManager: VoiceStreamManager | null = null;
   shellHost: ShellHost | undefined;
   shellRuntime: ShellRuntimeBinding | undefined;
+  connectionReadiness?: InteractiveConnectionReadiness;
   /** Epoch captured when the current executable shell turn was accepted. */
   private activeShellTurnEpoch: number | undefined;
   activeContext?: {
@@ -329,10 +332,30 @@ export class BabelRepl {
   public async start(): Promise<void> {
     await bootstrapReplSession(this, () => BabelRepl.loadSessionState());
     await maybeShowResumePicker(this);
+    if (process.stdin.isTTY && process.stdout.isTTY) {
+      this.connectionReadiness = new InteractiveConnectionReadiness(
+        () => ({ session: connectionSession(this), root: this.resolveCurrentTarget().targetRoot }),
+        () => this.updateConnectionPresentation(),
+      );
+      this.connectionReadiness.refresh();
+      this.rl.setPrompt(this.connectionReadiness.prompt);
+    }
     this.startupHydrationComplete = true;
     this.startNorthStarShell();
+    if (this.shellRuntime && this.connectionReadiness) {
+      this.shellRuntime.appendNotice(this.connectionReadiness.message);
+    }
     this.replayResponsiveResize();
     await runReplLoop(this, { executeTask: (input) => this.executeTask(input) });
+  }
+
+  private updateConnectionPresentation(): void {
+    const readiness = this.connectionReadiness;
+    if (!readiness) return;
+    this.rl.setPrompt(readiness.prompt);
+    if (this.shellRuntime) this.shellRuntime.appendNotice(readiness.message);
+    else if (this.startupHydrationComplete && this.legacyExclusiveDepth === 0) OutputBuffer.getInstance().write(`\n  ${readiness.message}\n`);
+    this.shellHost?.invalidate('connection-readiness');
   }
 
   private startNorthStarShell(): void {
@@ -441,6 +464,8 @@ export class BabelRepl {
             ? ['Loading sessions…']
             : sources.sessions.map((row) => row.label);
       return buildShellFrameInput(layout, {
+        ...(this.connectionReadiness && !this.connectionReadiness.canSend
+          ? { composerHint: '/setup · /provider check · /help · /exit' } : {}),
         mode: this.state.mode,
         model: this.state.resolvedModelId ?? this.state.model ?? 'auto',
         project: this.state.project ?? 'global',
@@ -458,7 +483,7 @@ export class BabelRepl {
         context: inspector.context,
         meter: inspector.meter,
         status: [
-          activity === 'idle' ? 'Ready' : activity,
+          activity === 'idle' ? this.connectionReadiness?.label ?? 'Ready' : activity,
           ...(runtime?.lastOutcome ? [`Last outcome: ${runtime.lastOutcome}`] : []),
         ],
         ...(prompt ? { prompt } : {}),
@@ -655,6 +680,7 @@ export class BabelRepl {
       return;
     }
     const outcome = await runShellCommand(command, operations);
+    this.connectionReadiness?.refresh();
     if (!outcome.handled) {
       if (outcome.message) console.log(outcome.message);
       host?.holdRepaint();

@@ -1,0 +1,183 @@
+import { captureCredentialGeneration } from '../../config/envBootstrap.js'
+import { checkSelectedConnection, connectionStatus, type SelectionSession } from '../../services/connectionSettings.js'
+import { hasAuthenticatedSetupMetadata, setupMetadataEndpoint } from '../../services/providerSetupCatalog.js'
+import { isProviderId } from '../../runners/providerRegistry.js'
+
+type ConnectionStatus = ReturnType<typeof connectionStatus>
+type CheckResult = Awaited<ReturnType<typeof checkSelectedConnection>>
+type Readiness = 'setup' | 'missing' | 'blocked' | 'offline' | 'checking' | 'rejected' | 'unknown' | 'accepted' | 'local' | 'unverified'
+
+interface Selection {
+  session: SelectionSession
+  root: string
+  status: ConnectionStatus
+  credential?: ReturnType<typeof captureCredentialGeneration>
+}
+
+function matchesRoute(previous: Selection, next: Selection): boolean {
+  return previous.status.connection === next.status.connection &&
+    previous.status.provider === next.status.provider &&
+    previous.status.endpoint === next.status.endpoint &&
+    previous.status.credential.required === next.status.credential.required &&
+    previous.status.credential.variable === next.status.credential.variable &&
+    previous.credential?.isCurrent() !== false
+}
+
+function matchesSelection(previous: Selection, next: Selection): boolean {
+  return matchesRoute(previous, next) && previous.root === next.root &&
+    previous.status.model === next.status.model && previous.status.reason === next.status.reason
+}
+
+/** In-memory readiness for the selected terminal route. Presence alone never validates a hosted key. */
+export class InteractiveConnectionReadiness {
+  private selection: Selection | undefined
+  private state: Readiness = 'setup'
+  private repair: string | undefined
+  private readonly rejections = new Map<string | null, { selection: Selection; command: string }>()
+
+  constructor(
+    private readonly getSelection: () => { session: SelectionSession; root: string },
+    private readonly onChange: () => void,
+  ) {}
+
+  get canSend(): boolean {
+    return this.state === 'accepted' || this.state === 'local' || this.state === 'unverified'
+  }
+
+  get prompt(): string {
+    if (this.canSend) return 'Input › '
+    if (this.state === 'setup') return 'Setup › '
+    return this.state === 'checking' ? 'Checking connection › ' : 'Connection › '
+  }
+
+  get label(): string {
+    switch (this.state) {
+      case 'setup': return 'Setup required'
+      case 'missing': return 'Credential missing'
+      case 'blocked': return 'Connection blocked'
+      case 'offline': return 'Offline'
+      case 'checking': return 'Checking authentication'
+      case 'rejected': return 'Authentication rejected'
+      case 'unknown':
+      case 'unverified': return 'Authentication unverified'
+      case 'accepted': return 'Authentication accepted'
+      case 'local': return 'Local route selected'
+    }
+  }
+
+  get message(): string {
+    switch (this.state) {
+      case 'setup': return 'Choose a provider and exact model with /setup, or use /help or /exit.'
+      case 'missing': return 'The selected connection needs a credential. Use /provider key or /setup.'
+      case 'blocked': return 'The selected model is blocked or unavailable. Use /provider status, /model use, or /setup.'
+      case 'offline': return 'Offline mode blocks the selected hosted connection. Use /provider use to choose a local route.'
+      case 'checking': return 'Checking provider authentication using metadata only. /help and /exit are available.'
+      case 'rejected': return `Provider authentication was rejected. Use ${this.repair ?? '/provider key'} to repair the key, or /setup to choose another connection.`
+      case 'unknown': return 'Authentication is unverified. Use /provider check to check again, /provider continue to proceed unverified, or /setup.'
+      case 'unverified': return 'Proceeding with authentication unverified.'
+      case 'accepted': return 'Authentication accepted by the metadata endpoint. Model access and inference remain unverified.'
+      case 'local': return 'Local route selected. Babel has not contacted the local server.'
+    }
+  }
+
+  private read(): Selection | undefined {
+    try {
+      const { session, root } = this.getSelection()
+      const status = connectionStatus(session, root)
+      const variable = status.credential.variable
+      return { session, root, status, ...(status.credential.required && variable
+        ? { credential: captureCredentialGeneration(process.env, variable) } : {}) }
+    } catch {
+      // An unavailable configured selection must keep setup and recovery usable.
+      return undefined
+    }
+  }
+
+  private show(state: Readiness): void {
+    if (state === this.state) return
+    this.state = state
+    this.onChange()
+  }
+
+  /** Refresh local prerequisites and start at most one bounded probe per effective selection. */
+  refresh(): void {
+    const next = this.read()
+    if (next && this.selection && matchesSelection(this.selection, next)) return
+    this.selection = next
+    const status = next?.status
+    if (!next || !status || status.reason === 'setup_required') return this.show('setup')
+    if (status.reason === 'offline_blocked') return this.show('offline')
+    if (status.reason === 'credential_missing') return this.show('missing')
+    if (status.reason !== 'ready_unverified') return this.show('blocked')
+    const rejected = this.rejections.get(status.connection)
+    if (rejected && matchesRoute(rejected.selection, next)) {
+      this.repair = rejected.command
+      return this.show('rejected')
+    }
+    if (status.offline.provider_local && !status.credential.required) return this.show('local')
+    const provider = status.provider
+    if (!provider || !isProviderId(provider) || status.authorityConformance !== 'certified' ||
+        !hasAuthenticatedSetupMetadata(provider) || !status.credential.required ||
+        (status.endpoint !== 'provider default' && status.endpoint !== setupMetadataEndpoint(provider))) {
+      return this.show('unknown')
+    }
+
+    this.show('checking')
+    void checkSelectedConnection(next.session, next.root, process.env, () => this.isCurrent(next))
+      .then(result => {
+        if (!this.isCurrent(next)) return
+        if (result.status === 'superseded' && this.state === 'checking') this.show('unknown')
+        else this.recordCheck(result)
+      },
+        () => { if (this.isCurrent(next)) this.show('unknown') })
+  }
+
+  private isCurrent(selection: Selection): boolean {
+    const next = this.read()
+    return selection === this.selection && next !== undefined && matchesSelection(selection, next)
+  }
+
+  /** Adopt an explicit metadata check only for the current route and credential. */
+  recordCheck(result: CheckResult): void {
+    const selected = this.selection
+    if (!selected || !this.isCurrent(selected) || result.status === 'superseded' ||
+        result.connection !== selected.status.connection || result.provider !== selected.status.provider ||
+        selected.status.reason !== 'ready_unverified' || this.state === 'local') return
+    if (result.status === 'authenticated') {
+      this.rejections.delete(selected.status.connection)
+      this.repair = undefined
+      this.show('accepted')
+    } else if (result.status === 'rejected') {
+      this.reject(selected)
+    } else if (this.state !== 'rejected') {
+      this.show(result.status === 'offline' ? 'offline' : 'unknown')
+    }
+  }
+
+  private reject(selection: Selection): void {
+    const source = selection.credential?.source
+    const session = source === 'environment' || source === 'opted_in_project' || source === 'legacy_profile' || source === 'session'
+    this.repair = session ? '/provider key --session' : '/provider key'
+    this.rejections.set(selection.status.connection, { selection, command: this.repair })
+    this.show('rejected')
+  }
+
+  /** Bind a runtime 401 to the selected credential that was admitted for this turn. */
+  captureRejection(): (route: { connection: string | null; provider: string | null }) => void {
+    const selected = this.selection
+    return route => {
+      if (selected && this.isCurrent(selected) && selected.status.credential.required &&
+          route.connection === selected.status.connection && route.provider === selected.status.provider) {
+        this.reject(selected)
+      }
+    }
+  }
+
+  /** Explicitly opt into the current unknown route. A known rejection cannot be bypassed. */
+  continueUnverified(): boolean {
+    this.refresh()
+    if (this.state !== 'unknown') return false
+    this.show('unverified')
+    return true
+  }
+}

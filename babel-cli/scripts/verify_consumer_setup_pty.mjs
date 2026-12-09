@@ -53,7 +53,7 @@ const fixtures = [
   {
     name: 'rejected-credential-then-new-account',
     steps: [
-      ...startup, ...go('/provider check'), wait('provider rejected the credential'),
+      wait('Authentication rejected'), ...go('/provider check'), wait('provider rejected the credential'),
       ...setup, ...go(''), wait('Connection name'), ...go('pty-recovery'), wait('Exact model ID'),
       ...go(model), wait('Context capacity in tokens'), ...go(''), wait('Output budget in tokens'),
       ...go(''), wait(budgetPrompt), ...go('unlimited'), wait('Save this connection and budget'),
@@ -114,8 +114,8 @@ globalThis.fetch = async (url, request) => {
     : authorization === 'Bearer ' + ${JSON.stringify(replacement)} ? 'replacement' : 'unexpected'
   const metadata = String(url) === 'https://openrouter.ai/api/v1/models/user' && request?.method === 'GET' && !request.body
   appendFileSync(${JSON.stringify(wirePath)}, (metadata ? key : 'unexpected request') + '\\n')
-  if (!${Boolean(accountRecovery)} || !metadata || key === 'unexpected') throw new Error('Unexpected provider request')
-  if (key === 'initial') return new Response('{}', { status: 401 })
+  if (!metadata || key === 'unexpected') throw new Error('Unexpected provider request')
+  if (${Boolean(accountRecovery)} && key === 'initial') return new Response('{}', { status: 401 })
   return Response.json({ data: [{ id: ${JSON.stringify(model)}, supported_parameters: ['tools'] }] })
 }
 `)
@@ -146,7 +146,7 @@ globalThis.fetch = async (url, request) => {
     assert.doesNotMatch(transcript, /(?:Unhandled Rejection|Uncaught Exception)/i)
     assert.equal(raw.includes(credential) || raw.includes(replacement), false, `${name}: terminal printed a synthetic credential`)
     const observedRequests = read(wirePath).trim().split('\n').filter(Boolean)
-    assert.deepEqual(observedRequests, accountRecovery ? ['initial', 'replacement'] : [])
+    assert.deepEqual(observedRequests, accountRecovery ? ['initial', 'initial', 'replacement', 'replacement'] : ['initial'])
     const saved = read(prefs)
     assert.equal(JSON.parse(saved).defaults.budgetUsd, budgetUsd)
     if (name === 'cancel-then-reopen') assert.equal(saved, initialPrefs, 'cancellation leaves preferences untouched')

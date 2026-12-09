@@ -81,6 +81,14 @@ import { runProviderSetup, runSetupCommand } from '../services/providerSetup.js'
 import { withSavedPlanApplication } from '../services/savedPlan.js';
 
 export async function handleCommand(ctx: ReplContext, input: string): Promise<void> {
+  try {
+    await dispatchCommand(ctx, input);
+  } finally {
+    ctx.connectionReadiness?.refresh();
+  }
+}
+
+async function dispatchCommand(ctx: ReplContext, input: string): Promise<void> {
   const parts = input.slice(1).split(' ');
   const cmd = parts[0]?.toLowerCase() ?? '';
   const args = parts.slice(1);
