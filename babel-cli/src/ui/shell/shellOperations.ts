@@ -6,7 +6,7 @@ import {
   resumeChatSession,
   type ResumeChatSessionOutcome,
 } from '../../interactive/chatSessionResume.js'
-import { handleClear, handleMode, handleModel, handleRetarget } from '../../interactive/commands/config.js'
+import { handleClear, handleMode, handleRetarget } from '../../interactive/commands/config.js'
 import { handleCommand } from '../../interactive/commands.js'
 import type { ShellCommand } from './shellNavigation.js'
 
@@ -58,7 +58,7 @@ export interface ShellCommandOperations {
   toggleDirectory(root: string): void
   runAction(command: string): Promise<void>
   setMode(mode: string): void
-  setModel(model: string): void
+  setModel(model: string): void | Promise<void>
   toggleInspector(key: string): void
 }
 
@@ -97,7 +97,7 @@ export async function runShellCommand(
       operations.setMode(command.mode)
       return { command: command.kind, handled: true }
     case 'model.set':
-      operations.setModel(command.model)
+      await operations.setModel(command.model)
       return { command: command.kind, handled: true }
     case 'action.run':
       await operations.runAction(command.command)
@@ -165,8 +165,8 @@ export function createShellCommandOperations(
       handleMode(ctx, [mode])
       host.invalidate('mode')
     },
-    setModel(model: string): void {
-      handleModel(ctx, [model])
+    async setModel(model: string): Promise<void> {
+      await handleCommand(ctx, `/model ${model}`)
       host.invalidate('model')
     },
     async runAction(command: string): Promise<void> {

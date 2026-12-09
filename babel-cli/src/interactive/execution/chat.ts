@@ -108,6 +108,7 @@ export async function executeChatTask(
   deps?: ExecuteChatTaskDeps,
 ): Promise<void> {
   assertInteractiveRunAvailable(ctx);
+  const recordRejection = ctx.connectionReadiness?.captureRejection();
   ctx.isRunning = true;
   notifyRunStarted();
   // Hosted North Star keeps the composer mounted for queueing, but the
@@ -330,6 +331,7 @@ export async function executeChatTask(
     const costOwnerId = ctx.chatEngine?.getTaskAllowanceSnapshot()?.taskOwnerId;
     const taskUsage = costOwnerId ? globalCostTracker.getTaskSummary(costOwnerId) : null;
     const authenticationRejected = result.reason_code === 'provider_failure' && result.reason_detail === 'authentication';
+    if (authenticationRejected && recordRejection) recordRejection(ctx.chatEngine.getProviderSelectionStatus());
     const inspectionCoverage = authenticationRejected
       ? chatInspectionCoverage(currentSuccessfulTools)
       : activeProfile === 'investigate' || activeProfile === 'quick_inspect'
@@ -596,6 +598,9 @@ export async function executeChatTask(
     }
     const message = err?.message ?? String(err);
     const reason = terminalReasonFromFailureText(message);
+    if (reason?.code === 'provider_failure' && reason.detail === 'authentication' && recordRejection && ctx.chatEngine) {
+      recordRejection(ctx.chatEngine.getProviderSelectionStatus());
+    }
     const outcome = classifyFailureText(message);
     ctx.state.lastRunUserStatus = outcome === 'BLOCKED_EXTERNAL' ? 'blocked' : 'failed';
     convRenderer?.fail(err, { render: false });

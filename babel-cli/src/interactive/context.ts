@@ -15,6 +15,7 @@ import type { InteractiveTurn, SessionState } from './types.js';
 import type { ChatEngine } from '../agent/chatEngine.js';
 import type { ShellHost } from '../ui/shell/shellHost.js';
 import type { ShellRuntimeBinding } from '../ui/shell/shellRuntimeBinding.js';
+import type { InteractiveConnectionReadiness } from './repl/replConnection.js';
 
 /** Do not admit a successor while the current interactive owner is unsettled. */
 export class InteractiveRunBusyError extends Error {
@@ -30,6 +31,7 @@ export interface ReplContext {
 
   // ── Session state ────────────────────────────────────────────────────────
   state: SessionState;
+  connectionReadiness?: InteractiveConnectionReadiness | undefined;
   isRunning: boolean;
   /** An admitted task owns the session during asynchronous preparation too. */
   preparingRun?: boolean;
@@ -114,6 +116,7 @@ export interface ReplContext {
   beginShellTurn?(turnId: number, input: string): void;
   settleShellTurn?(outcome?: string, sourceEpoch?: number): void;
   clearHostedShell?(): void;
+  openCommandPalette?(): Promise<void>;
   withExclusiveTerminal?<T>(reason: string, work: () => Promise<T>): Promise<T>;
   resolveCurrentTarget(): AgentTargetContext;
   scheduleIndexWarmup(projectRoot: string): void;

@@ -90,8 +90,16 @@ export async function bootstrapReplSession(
   // Configuration and local prerequisites precede indexing or daemon warmup.
   globalCostTracker.resetSession()
   const target = ctx.resolveCurrentTarget().targetRoot ?? process.cwd()
-  const effective = resolveEffectiveSettings({ projectRoot: target,
-    ...(ctx.state.connectionId ? { session: { connection: ctx.state.connectionId } } : {}) })
+  let effective: ReturnType<typeof resolveEffectiveSettings>
+  try {
+    effective = resolveEffectiveSettings({ projectRoot: target,
+      ...(ctx.state.connectionId ? { session: { connection: ctx.state.connectionId } } : {}) })
+  } catch (error) {
+    ctx.state.readinessState = 'setup_required'
+    ctx.state.lastRunUserStatus = 'blocked'
+    OutputBuffer.getInstance().write(muted(`  ${error instanceof Error ? error.message : 'Provider settings could not be read.'}\n`))
+    return
+  }
   if (!ctx.state.model) {
     const selector = selectedConnectionModel({}, target)
     if (selector) {
@@ -112,8 +120,9 @@ export async function bootstrapReplSession(
     // Repository settings cannot select a credential destination for a fresh profile.
     if (!ctx.state.model && merged.model) OutputBuffer.getInstance().write(muted('Legacy project model found. Use /setup to explicitly select its provider and account.\n'))
   }
-  if (isFirstRun()) showOnboarding()
-  if (!ctx.state.model && process.stdin.isTTY && process.stderr.isTTY && !process.env['CI']) {
+  const needsSetup = !ctx.state.model && !effective.model.value
+  if (needsSetup && isFirstRun()) showOnboarding()
+  if (needsSetup && process.stdin.isTTY && process.stderr.isTTY && !process.env['CI']) {
     const setup = () => runProviderSetup({ projectRoot: target })
     await runSetupCommand(() => ctx.withExclusiveTerminal ? ctx.withExclusiveTerminal('first-run-setup', setup) : setup())
     const selected = selectedConnectionModel({}, target)

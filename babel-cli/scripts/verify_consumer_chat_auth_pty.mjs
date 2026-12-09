@@ -48,6 +48,9 @@ import { appendFileSync } from 'node:fs'
 import ${JSON.stringify(new URL('./block_consumer_network.mjs', import.meta.url).href)}
 const replies = ${JSON.stringify(replies)}
 globalThis.fetch = async (url, init) => {
+  if (String(url) === 'https://openrouter.ai/api/v1/models/user' && init?.method === 'GET' && !init.body) {
+    return Response.json({ data: [{ id: ${JSON.stringify(model)}, supported_parameters: ['tools'] }] })
+  }
   if (String(url) !== 'https://openrouter.ai/api/v1/chat/completions') throw new Error('Unexpected mock endpoint')
   const body = JSON.parse(String(init?.body ?? '{}'))
   const reply = replies.shift()

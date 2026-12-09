@@ -34,6 +34,8 @@ import {
   maybeShowResumePicker,
 } from './repl/replLifecycle.js';
 import { runReplLoop } from './repl/replLoop.js';
+import { InteractiveConnectionReadiness } from './repl/replConnection.js';
+import { connectionSession } from '../commands/connectionCommands.js';
 import { buildReplCompleter } from './repl/replCompleter.js';
 import {
   printIdleHeader as renderIdleHeader,
@@ -125,6 +127,7 @@ export class BabelRepl {
   voiceManager: VoiceStreamManager | null = null;
   shellHost: ShellHost | undefined;
   shellRuntime: ShellRuntimeBinding | undefined;
+  connectionReadiness?: InteractiveConnectionReadiness;
   /** Epoch captured when the current executable shell turn was accepted. */
   private activeShellTurnEpoch: number | undefined;
   activeContext?: {
@@ -193,7 +196,7 @@ export class BabelRepl {
       if ((key.name ?? '') === 'r' && key.ctrl) {
         void this.handleReverseSearch().catch(() => {});
       }
-      if ((key.name ?? '') === 'p' && key.ctrl) {
+      if (shouldUsePromptInputV2() ? key.name === 'p' && key.ctrl : key.name === 'f2') {
         void this.openCommandPalette().catch(() => {});
       }
     };
@@ -329,10 +332,34 @@ export class BabelRepl {
   public async start(): Promise<void> {
     await bootstrapReplSession(this, () => BabelRepl.loadSessionState());
     await maybeShowResumePicker(this);
+    if (process.stdin.isTTY && process.stdout.isTTY) {
+      this.connectionReadiness = new InteractiveConnectionReadiness(
+        () => ({ session: connectionSession(this), root: this.resolveCurrentTarget().targetRoot, activeModel: this.state.model }),
+        () => this.updateConnectionPresentation(),
+        shouldUsePromptInputV2() ? 'Ctrl+P' : 'F2',
+      );
+      this.connectionReadiness.refresh();
+      this.rl.setPrompt(this.connectionReadiness.prompt);
+    }
     this.startupHydrationComplete = true;
     this.startNorthStarShell();
+    if (this.shellRuntime && this.connectionReadiness) {
+      this.shellRuntime.appendNotice(this.connectionReadiness.message);
+    }
     this.replayResponsiveResize();
     await runReplLoop(this, { executeTask: (input) => this.executeTask(input) });
+  }
+
+  private updateConnectionPresentation(): void {
+    const readiness = this.connectionReadiness;
+    if (!readiness) return;
+    this.rl.setPrompt(readiness.prompt);
+    if (this.shellRuntime) this.shellRuntime.appendNotice(readiness.message);
+    else if (this.startupHydrationComplete && this.legacyExclusiveDepth === 0) {
+      OutputBuffer.getInstance().write(`\n  ${readiness.message}\n`);
+      if (!shouldUsePromptInputV2()) this.rl.prompt(true);
+    }
+    this.shellHost?.invalidate('connection-readiness');
   }
 
   private startNorthStarShell(): void {
@@ -441,6 +468,8 @@ export class BabelRepl {
             ? ['Loading sessions…']
             : sources.sessions.map((row) => row.label);
       return buildShellFrameInput(layout, {
+        ...(this.connectionReadiness && !this.connectionReadiness.canSend
+          ? { composerHint: '/setup · /provider check · /help · /exit' } : {}),
         mode: this.state.mode,
         model: this.state.resolvedModelId ?? this.state.model ?? 'auto',
         project: this.state.project ?? 'global',
@@ -458,7 +487,7 @@ export class BabelRepl {
         context: inspector.context,
         meter: inspector.meter,
         status: [
-          activity === 'idle' ? 'Ready' : activity,
+          activity === 'idle' ? this.connectionReadiness?.label ?? 'Ready' : activity,
           ...(runtime?.lastOutcome ? [`Last outcome: ${runtime.lastOutcome}`] : []),
         ],
         ...(prompt ? { prompt } : {}),
@@ -655,6 +684,7 @@ export class BabelRepl {
       return;
     }
     const outcome = await runShellCommand(command, operations);
+    this.connectionReadiness?.refresh();
     if (!outcome.handled) {
       if (outcome.message) console.log(outcome.message);
       host?.holdRepaint();
@@ -860,9 +890,29 @@ export class BabelRepl {
 
   // ── Command Palette ──────────────────────────────────────────────────────
 
-  private async openCommandPalette(): Promise<void> {
-    await this.withExclusiveTerminal('command-palette', () => CommandPalette.show(this));
-    this.printIdleHeader();
+  private commandPaletteOpen = false;
+
+  async openCommandPalette(): Promise<void> {
+    if (this.commandPaletteOpen) return;
+    this.commandPaletteOpen = true;
+    try {
+      const command = this.connectionReadiness?.repairCommand;
+      const action = command ? { command, description: 'Repair provider key (keeps your draft)', group: 'Connection' } : undefined;
+      const selected = await this.withExclusiveTerminal('command-palette', () => CommandPalette.show(this, action));
+      this.connectionReadiness?.refresh();
+      if (selected && selected === this.connectionReadiness?.repairCommand) {
+        // Run the normal masked credential command outside the palette lease.
+        // Neither surface replaces or submits the composer draft.
+        await handleCommand(this, selected);
+      }
+      if (this.shellHost) this.shellHost.invalidate('command-palette-return');
+      else {
+        this.printIdleHeader();
+        this.rl.prompt(true);
+      }
+    } finally {
+      this.commandPaletteOpen = false;
+    }
   }
 
   // ── Exit ─────────────────────────────────────────────────────────────────

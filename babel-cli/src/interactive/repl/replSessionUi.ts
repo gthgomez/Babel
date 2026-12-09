@@ -25,8 +25,10 @@ export function printIdleHeader(ctx: ReplContext): void {
   const runtimePlan = readRuntimeMode() === 'plan';
   const sessionPlan = ctx.state.mode === 'plan';
   const planWarning = runtimePlan || sessionPlan ? `\n${renderPlanModeWarning()}\n` : '';
-  const readiness = ctx.state.readinessState ? muted(`  Connection: ${ctx.state.readinessState.replaceAll('_', ' ')}. /provider status for details.\n`) : '';
-  const hint = muted('  › type a task, or /help for commands\n');
+  const connection = ctx.connectionReadiness;
+  const readiness = connection ? muted(`  ${connection.message}\n`)
+    : ctx.state.readinessState ? muted(`  Connection: ${ctx.state.readinessState.replaceAll('_', ' ')}. /provider status for details.\n`) : '';
+  const hint = connection && !connection.canSend ? '' : muted('  › type a task, or /help for commands\n');
   // Unified write path — avoids interleaving with SessionPicker / PromptInput frames
   OutputBuffer.getInstance().write(header + planWarning + readiness + hint);
 }

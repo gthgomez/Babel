@@ -44,7 +44,14 @@ export async function executeTask(
   const executeGovernedTask = deps?.executeGovernedTask ?? _executeGovernedTask;
   const resolveIdentity = deps?.loadSessionIdentity ?? loadSessionIdentity;
   try {
-    if (ctx.state.readinessState === 'setup_required' || ctx.state.readinessState === 'action_required') {
+    ctx.connectionReadiness?.refresh();
+    if (ctx.connectionReadiness && !ctx.connectionReadiness.canSend) {
+      const message = `Prompt not sent. ${ctx.connectionReadiness.message}`;
+      if (ctx.shellRuntime) ctx.shellRuntime.appendNotice(message);
+      else console.log(message);
+      return;
+    }
+    if (!ctx.connectionReadiness && (ctx.state.readinessState === 'setup_required' || ctx.state.readinessState === 'action_required')) {
       console.log('Action required: run /setup to select a provider, exact model and credential before starting a task. Use /provider status for details.');
       return;
     }
