@@ -70,5 +70,6 @@ export function publishShellCommandOutput(
  */
 export function capturesShellCommandOutput(command: string, subcommand?: string): boolean {
   return PRINT_ONLY_COMMANDS.has(command) ||
-    (command === 'provider' && ['check', 'status', 'list', 'continue', 'use', 'connect'].includes(subcommand ?? ''));
+    (command === 'provider' && ['check', 'status', 'list', 'continue', 'use', 'connect'].includes(subcommand ?? '')) ||
+    ((command === 'model' || command === 'm') && ['use', 'list', 'show'].includes(subcommand ?? ''));
 }

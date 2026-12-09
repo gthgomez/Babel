@@ -37,7 +37,9 @@ test('interactive checks bind to their credential and a metadata success cannot 
 
   const changes: string[] = []
   let seeChange: (() => void) | undefined
-  const readiness = new InteractiveConnectionReadiness(() => ({ session: {}, root }), () => {
+  const readiness = new InteractiveConnectionReadiness(() => ({
+    session: {}, root, activeModel: 'connection/primary/deepseek-v4-pro',
+  }), () => {
     changes.push(readiness.label)
     seeChange?.()
   })

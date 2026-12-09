@@ -1,4 +1,5 @@
 import { captureCredentialGeneration } from '../../config/envBootstrap.js'
+import { connectionModelSelector } from '../../config/connectionModelPolicy.js'
 import { checkSelectedConnection, connectionStatus, type SelectionSession } from '../../services/connectionSettings.js'
 import { hasAuthenticatedSetupMetadata, setupMetadataEndpoint } from '../../services/providerSetupCatalog.js'
 import { isProviderId } from '../../runners/providerRegistry.js'
@@ -11,6 +12,7 @@ interface Selection {
   session: SelectionSession
   root: string
   status: ConnectionStatus
+  modelMatches: boolean
   credential?: ReturnType<typeof captureCredentialGeneration>
 }
 
@@ -25,7 +27,8 @@ function matchesRoute(previous: Selection, next: Selection): boolean {
 
 function matchesSelection(previous: Selection, next: Selection): boolean {
   return matchesRoute(previous, next) && previous.root === next.root &&
-    previous.status.model === next.status.model && previous.status.reason === next.status.reason
+    previous.status.model === next.status.model && previous.status.resolvedModel === next.status.resolvedModel &&
+    previous.status.reason === next.status.reason && previous.modelMatches === next.modelMatches
 }
 
 /** In-memory readiness for the selected terminal route. Presence alone never validates a hosted key. */
@@ -36,7 +39,7 @@ export class InteractiveConnectionReadiness {
   private readonly rejections = new Map<string | null, { selection: Selection; command: string; inference: boolean }>()
 
   constructor(
-    private readonly getSelection: () => { session: SelectionSession; root: string },
+    private readonly getSelection: () => { session: SelectionSession; root: string; activeModel: string | undefined },
     private readonly onChange: () => void,
   ) {}
 
@@ -69,7 +72,7 @@ export class InteractiveConnectionReadiness {
     switch (this.state) {
       case 'setup': return 'Choose a provider and exact model with /setup or select a saved account with /provider use. /help and /exit are available.'
       case 'missing': return 'The selected connection needs a credential. Use /provider key or /setup.'
-      case 'blocked': return 'The selected model is blocked or unavailable. Use /provider status, /model use, or /setup.'
+      case 'blocked': return 'Choose a usable model on the selected account with /model use or /setup. See /provider status.'
       case 'offline': return 'Offline mode blocks the selected hosted connection. Use /provider use to choose a local route.'
       case 'checking': return 'Checking provider authentication using metadata only. /help and /exit are available.'
       case 'rejected': return `Provider authentication was rejected. Use ${this.repair ?? '/provider key'} to repair the key, or /setup to choose another connection.`
@@ -82,10 +85,13 @@ export class InteractiveConnectionReadiness {
 
   private read(): Selection | undefined {
     try {
-      const { session, root } = this.getSelection()
+      const { session, root, activeModel } = this.getSelection()
       const status = connectionStatus(session, root)
       const variable = status.credential.variable
-      return { session, root, status, ...(status.credential.required && variable
+      const account = status.connection
+      const modelMatches = Boolean(account && activeModel && [status.model, status.resolvedModel]
+        .some(model => model !== null && connectionModelSelector(account, model) === activeModel))
+      return { session, root, status, modelMatches, ...(status.credential.required && variable
         ? { credential: captureCredentialGeneration(process.env, variable) } : {}) }
     } catch {
       // An unavailable configured selection must keep setup and recovery usable.
@@ -108,7 +114,7 @@ export class InteractiveConnectionReadiness {
     if (!next || !status || status.reason === 'setup_required') return this.show('setup')
     if (status.reason === 'offline_blocked') return this.show('offline')
     if (status.reason === 'credential_missing') return this.show('missing')
-    if (status.reason !== 'ready_unverified') return this.show('blocked')
+    if (status.reason !== 'ready_unverified' || !next.modelMatches) return this.show('blocked')
     const rejected = this.rejections.get(status.connection)
     if (rejected && matchesRoute(rejected.selection, next)) {
       this.repair = rejected.command
@@ -142,7 +148,7 @@ export class InteractiveConnectionReadiness {
     const selected = this.selection
     if (!selected || !this.isCurrent(selected) || result.status === 'superseded' ||
         result.connection !== selected.status.connection || result.provider !== selected.status.provider ||
-        selected.status.reason !== 'ready_unverified' || this.state === 'local') return
+        selected.status.reason !== 'ready_unverified' || !selected.modelMatches || this.state === 'local') return
     if (result.status === 'authenticated') {
       const rejection = this.rejections.get(selected.status.connection)
       if (rejection?.inference && matchesRoute(rejection.selection, selected)) return

@@ -31,6 +31,14 @@ const close = [
 
 const fixtures = [
   {
+    name: 'fresh-setup-cancelled',
+    steps: [
+      wait('(number or name):'), ...go('0'), wait('Setup ›'),
+      ...go('Hello?'), wait('Choose a provider and exact model'), ...close,
+    ],
+    fresh: true,
+  },
+  {
     name: 'save-after-resize',
     steps: [
       ...startup, ...setup, ...fields, { resize: [34, 120] },
@@ -78,7 +86,7 @@ const budgetCorrection = {
   budgetUsd: 0.25,
 }
 
-function doFixture(bin, artifacts, { name, steps, budgetUsd, resized, repeated, accountRecovery }) {
+function doFixture(bin, artifacts, { name, steps, budgetUsd, resized, repeated, accountRecovery, fresh }) {
   const dir = mkdtempSync(join(tmpdir(), 'babel-setup-pty-'))
   const env = consumerEnvironment(process.env, dir)
   const workspace = join(dir, 'workspace')
@@ -92,7 +100,7 @@ function doFixture(bin, artifacts, { name, steps, budgetUsd, resized, repeated, 
   delete env.BABEL_DRY_RUN
   Object.assign(env, {
     BABEL_PROJECT_ROOT: workspace, BABEL_RUNS_DIR: join(dir, 'runs'),
-    LANG: 'C.UTF-8', OPENROUTER_API_KEY: credential, TERM: 'xterm-256color',
+    LANG: 'C.UTF-8', ...(!fresh ? { OPENROUTER_API_KEY: credential } : {}), TERM: 'xterm-256color',
     NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
   })
   for (const path of [workspace, env.BABEL_STATE_DIR, env.HOME, reports]) mkdirSync(path, { recursive: true })
@@ -104,7 +112,7 @@ function doFixture(bin, artifacts, { name, steps, budgetUsd, resized, repeated, 
     defaults: { connection: 'openrouter', model, budgetUsd: 'unlimited' },
     setup: { completed: true },
   })
-  writeFileSync(prefs, initialPrefs)
+  if (!fresh) writeFileSync(prefs, initialPrefs)
   writeFileSync(script, JSON.stringify(steps))
   writeFileSync(preload, `
 import ${JSON.stringify(blocker)}
@@ -135,7 +143,7 @@ globalThis.fetch = async (url, request) => {
     writeFileSync(join(reports, 'result.json'), redact(JSON.stringify(result, null, 2)) + '\n')
     const positions = [...raw.matchAll(/Babel is a coding agent/g)].map(match => match.index)
     assert.equal(positions.length, repeated ? 2 : 1, `${name}: each setup opens exactly once`)
-    for (const offset of positions) {
+    for (const offset of fresh ? [] : positions) {
       const entry = raw.slice(Math.max(raw.lastIndexOf('Input ›', offset), raw.lastIndexOf('Connection ›', offset)), offset)
       assert.match(entry, /\x1b\[\?25h\x1b\[2J\x1b\[H\r?\n$/, `${name}: clean viewport and visible cursor before setup`)
     }
@@ -147,9 +155,10 @@ globalThis.fetch = async (url, request) => {
     assert.doesNotMatch(transcript, /(?:Unhandled Rejection|Uncaught Exception)/i)
     assert.equal(raw.includes(credential) || raw.includes(replacement), false, `${name}: terminal printed a synthetic credential`)
     const observedRequests = read(wirePath).trim().split('\n').filter(Boolean)
-    assert.deepEqual(observedRequests, accountRecovery ? ['initial', 'initial', 'replacement', 'replacement'] : ['initial'])
+    assert.deepEqual(observedRequests, fresh ? [] : accountRecovery ? ['initial', 'initial', 'replacement', 'replacement'] : ['initial'])
     const saved = read(prefs)
-    assert.equal(JSON.parse(saved).defaults.budgetUsd, budgetUsd)
+    if (fresh) assert.equal(saved, '', 'fresh cancellation leaves preferences absent')
+    else assert.equal(JSON.parse(saved).defaults.budgetUsd, budgetUsd)
     if (name === 'cancel-then-reopen') assert.equal(saved, initialPrefs, 'cancellation leaves preferences untouched')
     if (accountRecovery) {
       assert.equal(JSON.parse(saved).defaults.connection, 'pty-recovery')

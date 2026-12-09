@@ -334,7 +334,7 @@ export class BabelRepl {
     await maybeShowResumePicker(this);
     if (process.stdin.isTTY && process.stdout.isTTY) {
       this.connectionReadiness = new InteractiveConnectionReadiness(
-        () => ({ session: connectionSession(this), root: this.resolveCurrentTarget().targetRoot }),
+        () => ({ session: connectionSession(this), root: this.resolveCurrentTarget().targetRoot, activeModel: this.state.model }),
         () => this.updateConnectionPresentation(),
       );
       this.connectionReadiness.refresh();

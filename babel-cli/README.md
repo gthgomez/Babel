@@ -263,11 +263,19 @@ TUI, `/provider use` and `/model use` last for that session. CLI selection requi
 Switching connection invalidates the old engine and pending plan. Legacy
 repository `.babel/settings.json` never automatically selects a fresh user's account.
 
-`provider status` distinguishes configured/unverified from missing setup or a
-missing credential. `provider check` or `/provider check` explicitly requests
-metadata for the selected OpenRouter or Command Code connection. OpenRouter
-checks the account's catalog with its key. Command Code reports its public
-catalog. Both report inference as unverified. `doctor` also identifies
+`provider status` reports selection and local prerequisites. At interactive
+startup Babel offers `/setup` when the provider or model is missing. For the
+selected OpenRouter or DeepSeek connection on its default endpoint, Babel
+checks authentication using catalog metadata before enabling chat. Setup and
+startup send no inference. Use `/provider key` when a credential is rejected.
+If a check is unavailable or inconclusive, `/provider check` can try again
+and `/provider continue` can enable chat with authentication still unverified.
+Local keyless connections skip the hosted check.
+
+`provider check` explicitly checks the selected connection's metadata.
+OpenRouter and DeepSeek send the selected key to their own catalog endpoint.
+Command Code reports its public catalog. Metadata results leave inference
+unverified. `doctor` also identifies
 the executing package/version/path and checks Node, bundled resources, Docker and
 the sandbox image. Failed credentials, quota, rate limits and missing models get
 specific recovery guidance. No failure silently chooses another provider.
