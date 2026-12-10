@@ -11,10 +11,10 @@ after a mutation; observation formatting lost the executor's simulation/lifecycl
 fields; discovery alone froze test files as independent verification inputs.
 Separately, selected receipts could disappear from evidence-incomplete terminal
 rendering, and known zero-pass TODO results could qualify as executed test proof.
-Installed controls then exposed a connected interaction: a real red baseline
-opened repair escalation before any repair was attempted. An ordinary multi-file
-request also lost its change intent because an imperative followed a problem
-statement. Independent review found resume clearing already initialized custody.
+Installed controls exposed a connected interaction: a real red baseline opened
+repair escalation before any repair was attempted. Independent review found
+resume clearing initialized custody and a cold resume using current project bytes
+as the baseline for a retained verifier.
 
 The current working-state message already encourages focused behavioral checks.
 Repeating that instruction does not repair these execution and evidence paths.
@@ -33,8 +33,8 @@ Use their existing facts consistently; add no dependency, controller or verifier
 | Accepted verifier inputs | Keep immutable custody for explicit user/host obligations and executable criteria bound at admission, including point and designated regression witnesses. |
 | Test evidence | Reject known zero-pass results as passing test proof. Preserve count-free checks such as type checking. A runner's file-pass count is not an assertion count. |
 | Baseline and recovery | Keep the first red baseline as diagnostic evidence; reserve repair escalation for failures after controller-observed edits. A failed repair repeating the baseline still requires recovery. Zero-pass output cannot clear a prior failure. |
-| Task intent | Recognize existing imperative forms at prose sentence boundaries as well as the opening. Keep explicit read-only mode, prohibitions and evidence/advice boundaries. This is not a general natural-language completeness claim. |
-| Resume | Clearing transient receipt state must retain already initialized accepted-input hashes. Fresh objectives and acceptance changes still reset their custody. |
+| Task intent | Preserve existing edit authorization and explicit read-only scope. An explanation request following a defect report grants inspection authority. |
+| Resume | Retain already initialized custody in a live engine. If a cold resume lacks the original accepted dependency hashes, withhold verification on that objective and explain how to start a fresh task. |
 | Terminal evidence | Carry current attributable diagnostic receipts through evidence-incomplete projection into the existing guidance, even when no named requirement selected covering proof. Keep proof selection and the kernel verdict unchanged. |
 | Generic semantic criteria | Keep unbound until supported by accepted evidence. A self-authored or unrelated green test does not establish arbitrary intent. |
 
@@ -49,9 +49,10 @@ that proof and its limitations without granting additional authority.
 Diagnostic test changes remain subject to normal file permissions and invalidate
 stale results. They do not silently rewrite the accepted task. If a user explicitly
 requires an immutable verifier, changing its inputs still invalidates its proof.
-Existing stored contracts and their protected paths are not rewritten on resume.
-Retaining constructor-seeded hashes on cold resume protects subsequent edits; it
-does not establish that the original admission bytes survived process downtime.
+Stored contracts and their protected paths survive resume. A cold resume without
+authenticated original dependency hashes leaves verification unavailable for a
+retained verifier-backed objective. An independently admitted new objective can
+establish custody of its own current inputs. Discovery-only tests remain diagnostic.
 
 ## Alternatives considered
 
@@ -82,11 +83,8 @@ the work is wrong. Domain choices absent from the request or repository cannot b
 invented by the harness. A test runner cannot generally prove that a passing test
 file contains meaningful assertions.
 
-The intent repair recognizes later object-bearing imperatives after a problem
-statement. A preceding explanation/review frame retains its existing scope for
-ambiguous later instructions such as "make it concise". Quoted examples and
-build-tool nouns do not supply new edit authority. This bounded repair is not a
-replacement for general language understanding.
+Explicit multi-file edit requests continue through ordinary admission. A problem
+statement followed by an explanation request keeps the read-only scope.
 
 An installed ablation adding only the evidence-incomplete reason to the receipt
 handoff changed neither the headless answer nor the interactive review card.

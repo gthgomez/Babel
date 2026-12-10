@@ -14,6 +14,9 @@ import type { AcceptanceRequirementV1, TaskContractV1 } from './taskContract.js'
 import { advisoryDocsViolations } from './advisoryDocsGoal.js';
 import { publicApiPreservationViolation, requestedExportNames } from './publicApiPreservation.js';
 
+export const RESUMED_VERIFIER_CUSTODY_WARNING =
+  'Original verifier inputs could not be authenticated after resume. Start a new task to accept the current test inputs before verifying.';
+
 /** Commands frozen by executable acceptance criteria already admitted to the contract. */
 export function contractVerifierCommands(
   acceptance: readonly AcceptanceRequirementV1[] | undefined,

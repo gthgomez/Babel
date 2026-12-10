@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test'
 import { ChatEngine } from './chatEngine.js'
 import { chatSessionDir } from '../cli/runsLayout.js'
 import { createSessionEventLog, flushSessionEventLogStrict, recordUserSubmitted } from './sessionEvents.js'
+import { createThreadEventLog, persistThreadEventLog } from './threadEventLog.js'
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'babel-resume-custody-'))
@@ -22,7 +23,11 @@ function fixture(t: TestContext) {
   return { root, options }
 }
 
-type CustodyHost = { verifierDependencyHashes: Map<string, string>; checkVerifierTamper(path: string): string | null }
+type CustodyHost = {
+  verifierDependencyHashes: Map<string, string>
+  checkVerifierTamper(path: string): string | null
+  buildVerifierInput(): { verifierEvidenceErrors: string[] | null }
+}
 
 test('session-event restore retains already admitted verifier hashes and detects later changes', t => {
   const { root, options } = fixture(t)
@@ -37,24 +42,52 @@ test('session-event restore retains already admitted verifier hashes and detects
   assert.match(host.checkVerifierTamper('parser.test.mjs') ?? '', /VERIFIER INTEGRITY/)
 })
 
-test('cold transcript restore retains constructor-seeded verifier custody', async t => {
+test('cold resume withholds accepted verifier proof until a fresh objective admits current inputs', async t => {
   const { root, options } = fixture(t)
   const runId = 'cold-custody-fixture'
   const initial = new ChatEngine({ ...options, runId })
-  const expected = new Map((initial as unknown as CustodyHost).verifierDependencyHashes)
+  assert.ok((initial as unknown as CustodyHost).verifierDependencyHashes.has('parser.test.mjs'))
   initial.closeAdmissionStore()
   const directory = chatSessionDir(runId)
   mkdirSync(directory, { recursive: true })
+  await persistThreadEventLog(directory, createThreadEventLog(runId))
   writeFileSync(join(directory, 'transcript.jsonl'), JSON.stringify({ role: 'user', content: options.task }) + '\n')
   const events = createSessionEventLog(runId)
   recordUserSubmitted(events, { turn_id: 'restore-turn', task: options.task, model: 'fixture', provider: 'fixture', projectRoot: root })
   flushSessionEventLogStrict(directory, events)
+  writeFileSync(join(root, 'parser.test.mjs'), '/* unavailable original contents */\n')
   const restored = await ChatEngine.restore(runId, options)
   t.after(() => restored.closeAdmissionStore())
   const host = restored as unknown as CustodyHost
-  assert.deepEqual(host.verifierDependencyHashes, expected)
-  writeFileSync(join(root, 'parser.test.mjs'), '/* removed after resume */\n')
+  assert.equal(host.verifierDependencyHashes.size, 0)
+  assert.match(restored.getVerifierCustodyWarning() ?? '', /Original verifier inputs could not be authenticated/)
+  assert.deepEqual(host.buildVerifierInput().verifierEvidenceErrors, [restored.getVerifierCustodyWarning()])
+  restored.reseedVerifierGuardAfterFreshIsolation()
+  assert.equal(host.verifierDependencyHashes.size, 0, 'a reseed cannot adopt bytes under the old objective')
+  restored.admitUserSubmission({ userInput: 'Fix the new parser bug. Requirements:\n- `npm test` must pass.' }, { model: 'fixture', provider: 'ollama' })
+  assert.equal(restored.getVerifierCustodyWarning(), null)
+  assert.ok(host.verifierDependencyHashes.has('parser.test.mjs'))
+  writeFileSync(join(root, 'parser.test.mjs'), '/* changed after new admission */\n')
   assert.match(host.checkVerifierTamper('parser.test.mjs') ?? '', /VERIFIER INTEGRITY/)
+})
+
+test('cold-resumed discovery alone keeps project tests diagnostic and editable', async t => {
+  const { root, options } = fixture(t)
+  const runId = 'cold-diagnostic-fixture'
+  const diagnostic = { ...options, requiredVerifierCommands: [], task: 'Fix the parser.' }
+  const initial = new ChatEngine({ ...diagnostic, runId })
+  initial.closeAdmissionStore()
+  const directory = chatSessionDir(runId)
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(join(directory, 'transcript.jsonl'), JSON.stringify({ role: 'user', content: diagnostic.task }) + '\n')
+  const events = createSessionEventLog(runId)
+  recordUserSubmitted(events, { turn_id: 'diagnostic-turn', task: diagnostic.task, model: 'fixture', provider: 'fixture', projectRoot: root })
+  flushSessionEventLogStrict(directory, events)
+  writeFileSync(join(root, 'parser.test.mjs'), '/* newer diagnostic case */\n')
+  const restored = await ChatEngine.restore(runId, diagnostic)
+  t.after(() => restored.closeAdmissionStore())
+  assert.equal(restored.getVerifierCustodyWarning(), null)
+  assert.equal((restored as unknown as CustodyHost).checkVerifierTamper('parser.test.mjs'), null)
 })
 
 test('a fresh unrelated objective does not inherit old verifier custody', t => {

@@ -6,6 +6,7 @@ import { consumerEnvironment } from './consumer_environment.mjs'
 import { verifyInstalledSetupPty } from './verify_consumer_setup_pty.mjs'
 import { verifyInstalledOpenCodeGoRead } from './verify_consumer_opencode_go_read.mjs'
 import { verifyInstalledOpenRouterCutoff } from './verify_consumer_openrouter_cutoff.mjs'
+import { verifyInstalledExplanationScope, verifyInstalledResumeCustody } from './verify_consumer_admission.mjs'
 import { verifyInstalledGuidedSetupPty } from './verify_consumer_guided_setup_pty.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -555,6 +556,8 @@ async function verifyConsumer() {
   ], { env: guardedEnv, timeout: 90_000 })
   records.push({ check: 'mocked coding task through installed CLI', status: 'pass',
     evidence: JSON.parse(installedCoding.stdout.trim()) })
+  records.push({ check: 'installed explanation scope and explicit repair', status: 'pass',
+    evidence: verifyInstalledExplanationScope(bin, join(scratch, 'admission scope')) })
 
   records.push({ check: 'mocked OpenCode Go task grants through installed CLI', status: 'pass',
     evidence: verifyInstalledOpenCodeGoRead(bin, join(scratch, 'OpenCode Go read controls')) })
@@ -565,6 +568,8 @@ async function verifyConsumer() {
 
   const setupPty = 'installed interactive setup in a real terminal'
   if (process.platform === 'linux') {
+    records.push({ check: 'installed conversation resume verifier custody', status: 'pass',
+      evidence: verifyInstalledResumeCustody(bin, join(scratch, 'resume verifier custody')) })
     records.push({ check: setupPty, status: 'pass',
       evidence: verifyInstalledSetupPty(bin, join(output, 'setup-pty')) })
     records.push({ check: 'installed guided setup from a clean profile', status: 'pass',

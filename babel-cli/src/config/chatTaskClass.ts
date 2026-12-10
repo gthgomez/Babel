@@ -585,27 +585,6 @@ export function stripTaskRequestPrefix(taskText: string): string {
   return taskText.replace(new RegExp(`^${TASK_REQUEST_PREFIX_SOURCE}`, 'i'), '');
 }
 
-/** Later imperatives need an object; read-only topics and quoted examples do not authorize edits. */
-function hasLaterMutationImperative(taskText: string): boolean {
-  const prose = taskText.replace(
-    /"(?:\\.|[^"\\])*"|“[^”]*”|(?<![\w])'(?:\\.|[^'\\])*'(?![\w])|‘[^’]*’|`[^`]*`/g,
-    ' ',
-  );
-  // A later "make it concise" / "make sure you mention ..." may govern the
-  // answer to a preceding read-only request. Keep that scope, including after
-  // a problem statement. Explicit repair/edit verbs use the shared classifier.
-  const object = String.raw`(?:it|this|that|these|those|the|an?|all|our|your)\b`;
-  const imperative = new RegExp(
-    `^${TASK_REQUEST_PREFIX_SOURCE}(?:(?:make|order|sort)\\s+${object}|make\\s+sure\\s+\\S)`,
-    'i',
-  );
-  for (const [index, clause] of prose.split(/[.;!?\r\n]/).entries()) {
-    if (isReadOnlyTaskFrame(clause)) return false;
-    if (index > 0 && imperative.test(clause)) return true;
-  }
-  return false;
-}
-
 /** An explanation/review topic is not an imperative, even if named add/fix. */
 export function isReadOnlyTaskFrame(taskText: string): boolean {
   const unfenced = stripTaskRequestPrefix(stripFencedCodeBodies(taskText));
@@ -692,7 +671,6 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
     foreground ||
     transposedRepair ||
     /^(?:(?:can|could|would)\s+you\s+|please\s+)?(?:make|order|sort)\b/i.test(positiveMutationScope.trim()) ||
-    hasLaterMutationImperative(positiveMutationScope) ||
     /\b(?:and|then)\s+(?:make|order|sort)\s+(?:this|it|the|[\w-]+\s+(?:by|from))\b/i.test(positiveMutationScope) ||
     new RegExp(`\\b(clean\\s*up\\s+and\\s+delete|${MUTATION_VERB_SOURCE})\\b`, 'i').test(
       positiveMutationScope,

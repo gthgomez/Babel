@@ -204,22 +204,17 @@ test('API topics preserve later coordinated edit requests', () => {
   }
 })
 
-test('ordinary imperative clauses retain intent after a problem statement', () => {
-  for (const [task, operation] of [
-    ['The greeting helpers lowercase names and omit punctuation. Preserve the name casing after trimming spaces, and return greetings like Hello, Ada! Make sure both helpers work.', 'MUTATING'],
-    ['The parser drops the last record. Please make it retain trailing input.', 'MUTATING'],
-    ['The search output is unordered; sort the results by date.', 'HYBRID'],
-    ['The report mixes priorities. Could you order the entries by severity?', 'MUTATING'],
-  ] as const) {
-    assert.equal(resolveTaskShape(task).operation, operation, task)
-    assert.equal(classifyChatTaskIntent(task), 'execute', task)
-    assert.equal(resolveTaskShape(`${task} Do not edit files.`).operation, 'READ_ONLY', task)
-    assert.equal(resolveTaskShape(task, 'READ_ONLY').operation, 'READ_ONLY', task)
-  }
+test('explicit multi-file repair and mixed read-only directives retain their scopes', () => {
+  const task = 'The greeting helpers lowercase names. Fix normalize.js and update greet.js.'
+  assert.notEqual(resolveTaskShape(task).operation, 'READ_ONLY')
+  assert.equal(classifyChatTaskIntent(task), 'execute')
+  assert.equal(resolveTaskShape(task, 'READ_ONLY').operation, 'READ_ONLY')
+  assert.equal(resolveTaskShape(`${task} Do not edit files.`).operation, 'READ_ONLY')
 })
 
 test('later imperative words in advice, evidence and read-only topics grant no edit authority', () => {
   for (const task of [
+    'The parser drops part of the label. Make sure your explanation describes the output.',
     'The parser drops records. Explain how to make it retain trailing input.',
     'The report mixes priorities. Should we sort the entries by severity?',
     'Review the helper and make sure the explanation is clear.',

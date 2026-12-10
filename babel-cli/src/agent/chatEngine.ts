@@ -418,7 +418,7 @@ import {
   hashContent as hashContentFn,
 } from "./chatEngineVerifierSession.js";
 import { resolveAcceptedReadOnlyTerminal } from "./chatEngineMutatingNoChangeTerminal.js";
-import { contractMeaningCommands, contractPreservationErrors, contractVerifierCommands, seedChatVerifierDependencyHashes } from "./verifierDependencyAdmission.js";
+import { contractMeaningCommands, contractPreservationErrors, contractVerifierCommands, RESUMED_VERIFIER_CUSTODY_WARNING, seedChatVerifierDependencyHashes } from "./verifierDependencyAdmission.js";
 import { admitVerifierCustodyViolation } from "./verifierCustodyAdmission.js";
 import { RepetitionDetector } from "./repetitionDetector.js";
 import { captureThought } from "./thoughtCapture.js";
@@ -707,6 +707,7 @@ export class ChatEngine {
   private verifierDependencyHashes: Map<string, string> = new Map();
   private verifierTampered = false;
   private verifierInputsUnfrozen = false;
+  private unrestoredVerifierCustodyTaskId: string | null = null;
   private tamperCount = 0;
   private tamperedThisTurn = false;
   private todos: Map<string, { content: string; status: string }> = new Map();
@@ -1034,7 +1035,20 @@ export class ChatEngine {
 
     // R9: Initialize verifier guard — track hashes of verifier dependency
     // files so tampering can be detected and flagged in real-time.
-    if(options.projectRoot)this.initializeVerifierGuard();
+    if (options.projectRoot) {
+      if (options.resumeExisting && acceptedContract) {
+        // The admission contract retains verifier identities, not the complete
+        // original dependency hashes. Current disk cannot establish that custody.
+        if (acceptedContract.verifier_requirements.length > 0 ||
+            contractVerifierCommands(acceptedContract.acceptance).length > 0 ||
+            contractMeaningCommands(acceptedContract.acceptance).length > 0) {
+          this.unrestoredVerifierCustodyTaskId = acceptedContract.task_id;
+          this.verifierInputsUnfrozen = true;
+        }
+      } else {
+        this.initializeVerifierGuard();
+      }
+    }
 
     // Playbook selection still drives the todo gate. Its prose is not copied
     // into the prompt; project instructions come from AGENTS.md and ENGINEERING.md.
@@ -1180,6 +1194,8 @@ export class ChatEngine {
   }
 
   private buildGateRejectUserMessage(): string {
+    const custodyWarning = this.getVerifierCustodyWarning();
+    if (custodyWarning) return custodyWarning;
     const testCommands = formatTestCommandsForGate(this.discoveredTestCommands);
     const verifierInput = this.buildVerifierInput();
     return buildGateRejectUserMessageForEngine({
@@ -2727,13 +2743,15 @@ export class ChatEngine {
     const unresolvedHistory = unresolvedFailedVerifierHistory(history, currentGreens);
     const historyErrors = this.workingState.failedVerifierHistoryOverflow || unresolvedHistory.length > 0
       ? ['Settled failed verifier execution requires newer covering current green evidence'] : [];
-    proofSelection.evidenceErrors.push(...historyErrors);
+    const custodyWarning = this.getVerifierCustodyWarning();
+    proofSelection.evidenceErrors.push(...historyErrors, ...(custodyWarning ? [custodyWarning] : []));
     const selectedChatReceipts = selectLedgerReceiptsById(this.executedVerifierLedger, proofSelection.selectedCoveringReceipts);
     const criterionChatReceipts = retainCurrentPointReceipts(
       currentOwnerReceipts.filter(receipt => attemptSelection.currentAttempts.some(attempt => attempt.receiptId === receipt.receiptId))
         .map(receipt => attestChatPointReceipt(this.parity.sessionEvents, receipt)),
     );
-    return { ...canonical, verifierEvidenceErrors: canonical.verifierEvidenceErrors, requiredVerifierCommands, requiredVerifiers, verifierOwner, currentWorkspaceRevisionHash, currentReceiptRevisionHashes, unplannedAttemptEnvironmentFingerprint, proofSelection, selectedChatReceipts, criterionChatReceipts };
+    const verifierEvidenceErrors = custodyWarning ? [...(canonical.verifierEvidenceErrors ?? []), custodyWarning] : canonical.verifierEvidenceErrors;
+    return { ...canonical, verifierEvidenceErrors, requiredVerifierCommands, requiredVerifiers, verifierOwner, currentWorkspaceRevisionHash, currentReceiptRevisionHashes, unplannedAttemptEnvironmentFingerprint, proofSelection, selectedChatReceipts, criterionChatReceipts };
   }
 
   private isAcceptedReadOnlyTerminal(): boolean {
@@ -4593,7 +4611,18 @@ export class ChatEngine {
 
   reseedVerifierGuardAfterFreshIsolation(): void { if (this.options.projectRoot) this.initializeVerifierGuard(); }
 
+  /** Explain why current diagnostic checks cannot certify a cold-resumed task. */
+  getVerifierCustodyWarning(): string | null {
+    return this.unrestoredVerifierCustodyTaskId !== null &&
+      this.parity.liveAuthority?.taskContract.task_id === this.unrestoredVerifierCustodyTaskId
+      ? RESUMED_VERIFIER_CUSTODY_WARNING : null;
+  }
+
   private initializeVerifierGuard(): void {
+    if (this.getVerifierCustodyWarning()) {
+      this.verifierInputsUnfrozen = true;
+      return;
+    }
     this.verifierInputsUnfrozen = seedChatVerifierDependencyHashes({
       task: this.options.task,
       projectRoot: requireProjectRoot(this.options),
