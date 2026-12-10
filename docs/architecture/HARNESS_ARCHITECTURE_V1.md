@@ -189,6 +189,17 @@ V1; admission records, task allowances, and durable event logs remain independen
 | **Gaps** | Clean-room not default on `safe_repo`; broader promotion held-out incomplete |
 | **Target** | Broader profile promotion policy + held-out eval gates |
 
+Diagnostic project tests and independent acceptance inputs have different roles
+([ADR-017](../adr/ADR-017-diagnostic-tests-and-execution-evidence.md)). Discovery
+alone MUST NOT make a test immutable or grant criterion authority. Explicit
+user/host verifier obligations and executable criteria bound at admission retain
+input custody. Authorized recognized verification commands MUST have a baseline
+execution path before any edit, subject to all normal dispatch and isolation
+gates; explicit preview and plan restrictions remain effective. Model observations
+MUST preserve trusted simulation and process lifecycle facts. Known zero-pass test
+results MUST NOT qualify as passing test evidence. Selected current receipts MUST
+survive terminal projection without broadening what the completion kernel proves.
+
 ### 8. Failure Classification and Repair
 
 | | |

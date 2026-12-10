@@ -2434,7 +2434,7 @@ export class ChatEngine {
     this.parity.eventLog = log;
     this.lastTurnRuntime = restoredRuntime;
     Object.assign(this, emptyTurnCounters());
-    this.clearVerifierEvidenceState();
+    this.clearVerifierEvidenceState({ preserveCustody: true });
     const lastTurn = [...log.events]
       .reverse()
       .find((e) => e.kind === "turn_started");
@@ -2445,7 +2445,7 @@ export class ChatEngine {
     log: SessionEventLog,
     options?: { runDir?: string },
   ): number {
-    this.clearVerifierEvidenceState();
+    this.clearVerifierEvidenceState({ preserveCustody: true });
     const interrupted = restoreEngineSessionEvents({
       parity: this.parity,
       log,
@@ -2634,12 +2634,14 @@ export class ChatEngine {
     return [...commands].filter(command => !taskProhibitsRequestedCommand(activeProse, command, this.options.projectRoot));
   }
 
-  private clearVerifierEvidenceState(): void {
+  private clearVerifierEvidenceState(options: { preserveCustody?: boolean } = {}): void {
     this.executedVerifierLedger = [];
     this.lastVerifierReceipt = null;
     this.verifierReceiptCache.clear();
     this.platformUnusableVerifiers.clear();
-    this.verifierDependencyHashes.clear();
+    // Restoring observations/receipts must not erase admitted input custody.
+    // Fresh objectives and acceptance changes still clear and reseed it.
+    if (!options.preserveCustody) this.verifierDependencyHashes.clear();
     this.lastVerifierSignalSignature = null;
   }
 
@@ -3450,7 +3452,7 @@ export class ChatEngine {
       const recoveryGuidance = resumedToolRecoveryGuidance(engine.parity.sessionEvents);
       if (recoveryGuidance) engine.conversation.push({role:'system',content:recoveryGuidance});
     }
-    engine.clearVerifierEvidenceState();
+    engine.clearVerifierEvidenceState({ preserveCustody: true });
     engine.cachedSystemPromptLegacy = null;
     engine.cachedSystemPromptNative = null;
     engine.cachedSystemPromptText = null;
