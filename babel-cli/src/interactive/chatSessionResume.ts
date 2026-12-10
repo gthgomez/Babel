@@ -1,7 +1,7 @@
 // ─── Chat Session Resume ────────────────────────────────────────────────────
 // Shared resume path for /resume, startup SessionPicker, and tests.
-// Dual-read: thread-store cells are authoritative when present; transcript.jsonl
-// is the legacy fallback when no cells exist.
+// Use committed cells for display, filling a missing final answer from its
+// archived terminal event. The transcript is the fallback when no cells exist.
 
 import { existsSync } from 'node:fs';
 
@@ -412,8 +412,12 @@ async function resumeChatSessionOwned(
         workspaceRoot: target.workspaceRoot ?? null,
         terminal: recoveredTerminalFromTruth(terminal),
       };
+      const archive = identity.ok && terminal.finished && !terminal.corrupt && !terminal.disagreement &&
+          terminal.turn_id && eventLog?.thread_id === sessionId
+        ? { log: eventLog, turnId: terminal.turn_id }
+        : undefined;
       const turns = source === 'thread_store'
-        ? hydrateReplTurnsFromCells(ctx, loadThreadCells(sessionId), hydration)
+        ? hydrateReplTurnsFromCells(ctx, loadThreadCells(sessionId), hydration, archive)
         : hydrateReplTurnsFromChatTranscript(ctx, { ...hydration, sessionId, transcriptPath: txPath });
       if (!terminal.finished && ctx.state.lastRunUserStatus === 'complete') {
         // An archived assistant message alone cannot establish completion.
