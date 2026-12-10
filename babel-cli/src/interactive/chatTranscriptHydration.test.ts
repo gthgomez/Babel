@@ -3,9 +3,13 @@ import test from 'node:test';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { appendThreadEvent, createThreadEventLog, endTurn, recordAssistantMessage, startTurn } from '../agent/threadEventLog.js';
+import type { HistoryCellRecord } from '../ui/historyCells/types.js';
+import type { ReplContext } from './context.js';
 
 import {
   chatMessagesToInteractiveTurns,
+  hydrateReplTurnsFromCells,
   hydrateReplTurnsFromChatTranscript,
   parseChatTranscriptFile,
   recoveredTerminalFromTruth,
@@ -30,6 +34,40 @@ const sampleTranscript = [
   { role: 'user', content: 'Show me the main entry point.' },
   { role: 'assistant', content: 'The main entry point is src/index.ts.' },
 ];
+
+test('cell hydration fills only the missing final answer for the matching settled exchange', () => {
+  const log = createThreadEventLog('fixture-thread');
+  const start = (task: string) => startTurn(log, {
+    task, model: 'fixture', provider: 'fixture', projectRoot: null,
+    executionScope: { kind: 'conversation' }, policyPreset: 'read_only',
+  });
+  const prior = start('Older request');
+  endTurn(log, prior, 'NO_CHANGE_REQUIRED', 'completed', undefined, { kind: 'answer', content: 'Older archived reply' });
+  const current = start('Latest request');
+  appendThreadEvent(log, { kind: 'user_message', turn_id: current, content: 'Copied request', context_copy: true });
+  recordAssistantMessage(log, current, 'Uncommitted candidate');
+  endTurn(log, current, 'UNVERIFIED_PATCH', 'completed', undefined, { kind: 'answer', content: 'Settled reply' });
+
+  const cell = (kind: 'user_message' | 'assistant_message', message: string): HistoryCellRecord => ({
+    schema_version: 1, kind, cell_id: message, lifecycle: 'committed', revision: 0,
+    ts: '2026-01-01T00:00:00Z', payload: { message },
+  });
+  const records = [cell('user_message', 'Older request'), cell('user_message', 'Latest request')];
+  const cases = [
+    { records, turnId: current, answers: ['Settled reply'] },
+    { records, turnId: prior, answers: [] },
+    { records: records.slice(1), turnId: current, answers: [] },
+    { records: [...records, cell('assistant_message', 'Settled reply')], turnId: current, answers: ['Settled reply'] },
+  ];
+  for (const fixture of cases) {
+    const ctx = { state: {} } as ReplContext;
+    hydrateReplTurnsFromCells(ctx, fixture.records, {
+      terminal: { outcome: 'UNVERIFIED_PATCH', finished: true },
+    }, { log, turnId: fixture.turnId });
+    assert.deepEqual(ctx.turns.filter(turn => turn.role === 'assistant').map(turn => turn.answer), fixture.answers);
+    assert.equal(ctx.state.lastRunUserStatus, 'not_verified');
+  }
+});
 
 test('chatMessagesToInteractiveTurns maps user/assistant exchanges and skips tool rows', () => {
   const turns = chatMessagesToInteractiveTurns(sampleTranscript as any, {
