@@ -1524,7 +1524,9 @@ export class ChatEngineStreamingLoop {
         try {
           cycleReceipt = parityRecordToolBatch(this.host.parity, {
             at_turn: turn,
-            currentResponseTurnId,
+            currentResponseTurnId: executedStop || this.host.abortController.signal.aborted
+              ? null
+              : currentResponseTurnId,
             ...(turnResult.type === "tool_calls" && turnResult.thinking
               ? { thinking: turnResult.thinking }
               : {}),

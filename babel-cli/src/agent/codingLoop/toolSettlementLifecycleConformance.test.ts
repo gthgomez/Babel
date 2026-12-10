@@ -235,9 +235,11 @@ test('a live response with only closed results advances the no-progress guard on
     report(1, 'superseded-turn')
     assert.equal(runtime.progress.receipts.length, 0)
 
+    const firstReceipt = report(1, turnId)
     for (let cycle = 1; cycle <= 8; cycle++) {
       const receipt = report(cycle, turnId)
       assert.strictEqual(report(cycle, turnId), receipt)
+      if (cycle === 2) assert.strictEqual(report(1, turnId), firstReceipt)
       assert.deepEqual(receipt.deltas, ['no_progress'])
       assert.equal(runtime.progress.consecutiveNoProgress, cycle)
       const decision = parityArbitrateCycle({

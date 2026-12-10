@@ -597,7 +597,7 @@ export function parityRecordToolBatch(
   rt: ParityRuntime,
   input: {
     at_turn: number;
-    /** Owner turn captured by the live response before dispatch. */
+    /** Owner turn of a live response still eligible to advance progress. */
     currentResponseTurnId?: string | null;
     thinking?: string;
     toolCalls: ProviderToolCall[];
@@ -784,9 +784,10 @@ export function parityRecordToolBatch(
   if (droppedClosedResult && acceptedResults.length === 0 && acceptedToolCalls.length === 0) {
     // Dropping a closed result leaves custody unchanged. A new live response
     // that produced only closed results still used a cycle without progress.
-    if (rt.turnId !== null && input.currentResponseTurnId === rt.turnId) {
-      const previous = rt.progress.receipts.at(-1);
-      if (previous?.at_turn === input.at_turn) return previous;
+    if (rt.turnId !== null && input.currentResponseTurnId === rt.turnId && !rt.loop.terminal &&
+      !rt.eventLog.events.some((event) => event.kind === 'turn_ended' && event.turn_id === rt.turnId)) {
+      const previous = rt.progress.receipts.find((receipt) => receipt.at_turn === input.at_turn);
+      if (previous) return previous;
       const receipt = recordProgressCycle(rt.progress, { at_turn: input.at_turn });
       parityReduce(rt, { type: 'progress', hasDelta: receipt.hasDelta });
       return receipt;
