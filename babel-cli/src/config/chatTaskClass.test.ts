@@ -96,7 +96,11 @@ describe('chatTaskClass', () => {
     for (const readOnly of [
       'Bring me up to date with the current rendering rules in the repo.',
       'Bring the review team up to date with the current rendering rules in the repo.',
+      'Bring the team responsible for the exhibit labels up to date with the current rendering rules in the repo.',
       'Bring the reviewers who maintain the labels up to date with the current rendering rules.',
+      'Bring the reviewers handling labels up to date with the current rendering rules in the repo.',
+      'Bring the owner of docs up to date with the current publishing contract.',
+      'Bring the group assigned fixtures up to date with the current test requirements.',
       'Bring the team or their docs up to date with the current rendering rules.',
       'Bring it up to date with the current rendering rules in the repo.',
       'Bring the project up to date.',
@@ -115,6 +119,33 @@ describe('chatTaskClass', () => {
       `${update} No edits, please.`,
     ]) {
       assert.equal(resolveTaskShape(readOnly).operation, 'READ_ONLY', readOnly);
+    }
+  });
+
+  test('owned global no-change clauses narrow both automatic and explicit edit requests', () => {
+    const alignment = 'Bring the museum exhibit labels up to date with the current rendering rules in the repo.';
+    assert.equal(resolveTaskShape(alignment).operation, 'MUTATING');
+    for (const task of [
+      `${alignment} No file changes allowed.`,
+      `${alignment}\n\nRequirements:\n- Leave every file unchanged.`,
+      'Review the code, then fix the function. The working tree must remain unchanged.',
+      'Fix the function. Constraints: No code changes are permitted.',
+    ]) {
+      assert.equal(hasExplicitEditDenial(task), true, task);
+      assert.equal(analyzeTaskShape(task).operation, 'READ_ONLY', task);
+      assert.equal(resolveTaskShape(task, 'CHANGE').operation, 'READ_ONLY', task);
+    }
+
+    for (const suffix of [
+      '\n\n> No file changes allowed.',
+      '\n\n```text\nNo file changes allowed.\n```',
+      '\n\nExamples:\nNo file changes allowed.',
+      ' The old notice reads “Inspection only. No file changes allowed. End of notice.”',
+      ' Leave the public interface unchanged.',
+    ]) {
+      const task = `${alignment}${suffix}`;
+      assert.equal(hasExplicitEditDenial(task), false, task);
+      assert.equal(resolveTaskShape(task).operation, 'MUTATING', task);
     }
   });
 

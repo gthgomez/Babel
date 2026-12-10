@@ -209,6 +209,24 @@ test('an explicit or gestured continue after a status presentation resumes the m
   assert.equal(gestured.taskIntent, 'execute');
 });
 
+test('status and Continue preserve the admitted artifact alignment scope', () => {
+  const task = 'Bring the ledger export module up to date with the current record schema in this repository.';
+  for (const [userInput, operation] of [
+    [task, 'MUTATING'],
+    [`${task} No file changes allowed.`, 'READ_ONLY'],
+  ] as const) {
+    const input = { projectRoot: '/repo', classifyIntent: classify };
+    const initial = beginUserSubmission({ ...input, userInput });
+    const status = beginUserSubmission({ ...input, userInput: 'status?', previous: initial });
+    const resumed = beginUserSubmission({ ...input, userInput: 'Continue', continueTask: true, previous: status });
+    assert.equal(initial.effectiveOperation, operation);
+    assert.equal(status.presentationOnly, true);
+    assert.equal(status.effectiveOperation, 'READ_ONLY');
+    assert.equal(resumed.effectiveOperation, operation);
+    assert.equal(resumed.durableObjective, userInput);
+  }
+});
+
 test('an explicit CHANGE operation overrides status presentation', () => {
   const prev = snapshot({
     taskText: 'fix the failing test',
