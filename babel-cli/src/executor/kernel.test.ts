@@ -91,6 +91,55 @@ const mockGreenReceipt = {
   stale: false,
 };
 
+test('a current required red check fails a no-write run without claiming a patch', () => {
+  const kernel = createExecutorKernel('chat')
+  const base = {
+    mode: 'chat' as const,
+    requestedOutcome: 'NO_CHANGE_REQUIRED' as const,
+    verificationPolicy: 'required' as const,
+    hasWrite: false,
+    finalRevisionRequired: false,
+    toolCallLog: [],
+    requiredVerifierCommands: ['npm test'],
+  }
+  const red = { ...mockGreenReceipt, exitCode: 1 }
+  const current = kernel.completion.decide({ ...base, lastVerifierReceipt: red })
+  assert.equal(current.finalOutcome, 'AGENT_FAILURE')
+  assert.equal(current.allowed, false)
+  assert.deepEqual(current.requiredVerifierFailure, { command: 'npm test', exitCode: 1 })
+
+  const laterOptional = kernel.completion.decide({
+    ...base,
+    executedVerifierLedger: [red],
+    lastVerifierReceipt: { ...mockGreenReceipt, command: 'npm run lint' },
+  })
+  assert.deepEqual(laterOptional.requiredVerifierFailure, current.requiredVerifierFailure)
+
+  for (const lastVerifierReceipt of [
+    mockGreenReceipt,
+    { ...red, stale: true },
+    { ...red, command: 'npm run lint' },
+  ]) {
+    const decision = kernel.completion.decide({ ...base, lastVerifierReceipt })
+    assert.equal(decision.finalOutcome, 'NO_CHANGE_REQUIRED')
+    assert.equal(decision.requiredVerifierFailure, undefined)
+  }
+  const laterGreen = kernel.completion.decide({
+    ...base, executedVerifierLedger: [red], lastVerifierReceipt: mockGreenReceipt,
+  })
+  assert.equal(laterGreen.finalOutcome, 'NO_CHANGE_REQUIRED')
+
+  const untrusted = kernel.completion.decide({ ...base, lastVerifierReceipt: { ...red, authority: false } })
+  assert.equal(untrusted.requiredVerifierFailure, undefined)
+  assert.equal(untrusted.allowed, false)
+
+  const realPatch = kernel.completion.decide({
+    ...base, requestedOutcome: 'UNVERIFIED_PATCH', hasWrite: true, lastVerifierReceipt: red,
+  })
+  assert.equal(realPatch.finalOutcome, 'UNVERIFIED_PATCH')
+  assert.equal(realPatch.requiredVerifierFailure, undefined)
+})
+
 test("executor kernel downgrades verified completion until proof is complete", () => {
   const kernel = createExecutorKernel("chat");
   const decision = kernel.completion.decide({

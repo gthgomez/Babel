@@ -229,6 +229,8 @@ export interface CompletionDecision {
   workspaceRevision?: WorkspaceRevisionIdentity
   evidenceRefs: string[]
   policyVersion: string
+  /** Current authoritative required check that failed without a recorded write. */
+  requiredVerifierFailure?: { command: string; exitCode: number }
   /** Host final-revision proof attached to this decision, when evaluated. */
   finalRevision?: import('../authority/finalRevision.js').FinalRevisionWitnessV1
   /** Paths changed after the accepted proof; surfaced, never deleted. */

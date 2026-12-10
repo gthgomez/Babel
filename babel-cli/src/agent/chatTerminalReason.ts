@@ -74,7 +74,7 @@ const GUIDANCE: Record<TerminalReasonCode, TerminalReasonGuidance> = {
     nextActions: ['Retry'],
   },
   verification_failed: {
-    message: 'Authoritative verification failed — the change did not pass its verifier',
+    message: 'Authoritative verification failed — a check did not pass',
     nextActions: ['Inspect verifier output', 'Fix the failing check', 'Re-run verification'],
   },
   unsupported_operation: {

@@ -219,6 +219,38 @@ test('terminal owner persists the exact displayed response before finalization',
   assert.deepEqual(response, {kind:'error',content:'Safe typed transport error'})
 })
 
+test('standalone required check failure is the same in stream, callback, and archive', t => {
+  const modelAnswer = 'All tests passed.'
+  for (const surface of ['stream', 'callback']) {
+    const input = terminalInput(t)
+    input.snapshot.context.options.task = 'Run npm test and report its result. Do not modify any files.'
+    input.effects.decideCompletion = requestedOutcome => ({
+      requestedOutcome,
+      finalOutcome: 'AGENT_FAILURE',
+      allowed: false,
+      reason: 'no_change_rejected:required_check_red',
+      evidenceRefs: [],
+      policyVersion: 'fixture',
+      requiredVerifierFailure: { command: 'npm test', exitCode: 1 },
+    })
+    let response: unknown
+    input.effects.finalizeTurn = (_outcome, _status, _reason, terminalResponse) => {
+      response = terminalResponse
+      return { committed: true }
+    }
+    const result = surface === 'stream'
+      ? completeChatStream(input, modelAnswer)
+      : assembleChatResult(input, 'completed', {}, modelAnswer)
+    assert.ok('outcome' in result)
+    assert.equal(result.outcome, 'AGENT_FAILURE')
+    assert.equal('reason_code' in result && result.reason_code, 'verification_failed')
+    assert.ok('answer' in result)
+    assert.match(result.answer ?? '', /^Required verification failed\. "npm test" exited 1\. Babel recorded no workspace edits\./)
+    assert.match(result.answer ?? '', /Unverified model response:[\s\S]*All tests passed\./)
+    assert.deepEqual(response, { kind: 'answer', content: result.answer })
+  }
+})
+
 test('completed mutations disclose when the terminal gate did not certify the model answer', (t) => {
   const answer = 'Fixed and verified. `npm test` passed.'
   const input = terminalInput(t)
