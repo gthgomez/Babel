@@ -132,6 +132,28 @@ function normalizeTokenCount(value: unknown): number | null {
 }
 
 
+/** Bounded phase detail for observed SSE usage. Counters keep their wire
+ * provenance: comparison with a sent cap does not establish common units. */
+export function describeOpenRouterSseUsage(
+  usage: ChatResponse['usage'] | null,
+  sentOutputBudget: number | null,
+  conflict: 'generation' | 'reasoning' | null,
+): string {
+  const completion = conflict === 'generation' ? null : normalizeTokenCount(usage?.completion_tokens);
+  const top = normalizeTokenCount(usage?.reasoning_tokens);
+  const details = normalizeTokenCount(usage?.completion_tokens_details?.reasoning_tokens);
+  const reasoning = conflict ? null : top ?? details;
+  const source = conflict === 'generation' ? 'generation_conflict' : conflict === 'reasoning' ? 'conflict'
+    : top !== null ? details !== null ? 'both' : 'top_level' : details !== null ? 'details'
+    : usage?.reasoning_tokens === undefined && usage?.completion_tokens_details?.reasoning_tokens === undefined
+      ? 'absent' : 'unusable';
+  const match = completion === null || sentOutputBudget === null ? 'unknown'
+    : completion === sentOutputBudget ? 'yes' : 'no';
+  return `sse_completion_tokens=${completion ?? 'unknown'} sse_reasoning_tokens=${reasoning ?? 'unknown'} ` +
+    `reasoning_source=${source} sent_cap_numeric_match=${match}`;
+}
+
+
 export function buildInvocationMetadata(
   provider: ProviderId,
   model: string,

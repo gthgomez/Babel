@@ -453,3 +453,61 @@ for (const transport of ['buffered', 'native'] as const) {
     })
   }
 }
+
+test('OpenRouter native SSE receipts separate received fragments, reported tokens and sent-cap equality', async () => {
+  const model = 'deepseek/deepseek-v4.1-flash-1017'
+  for (const fixture of [
+    { name: 'equal', finish: 'length', usage: { prompt_tokens: 13, completion_tokens: 32000, cost: 0, completion_tokens_details: { reasoning_tokens: 0 } }, reasoning: '0', source: 'details', completion: '32000', match: 'yes' },
+    { name: 'missing', finish: 'length', usage: undefined, reasoning: 'unknown', source: 'absent', completion: 'unknown', match: 'unknown' },
+    { name: 'conflicting', finish: 'length', usage: { prompt_tokens: 13, completion_tokens: 17, cost: 0.00001, reasoning_tokens: 23, completion_tokens_details: { reasoning_tokens: 27 } }, reasoning: 'unknown', source: 'conflict', completion: '17', match: 'no' },
+    { name: 'normal', finish: 'stop', usage: { prompt_tokens: 13, completion_tokens: 17, cost: 0.00001, reasoning_tokens: 2 }, reasoning: '2', source: 'top_level', completion: '17', match: 'no' },
+  ]) {
+    const cutoff = fixture.finish === 'length'
+    const frames = [
+      { model, provider: 'Fixture upstream', choices: [{ index: 0, delta: { reasoning_content: 'SYNTHETIC_REASONING_CANARY', reasoning: 'SYNTHETIC_REASONING_ALIAS' } }] },
+      {
+        choices: [{
+          index: 0,
+          delta: cutoff ? { tool_calls: [{ index: 0, id: 'SYNTHETIC_TOOL_CANARY', type: 'function', function: { name: 'read_file', arguments: '{"path":' } }] }
+            : { content: 'SYNTHETIC_ANSWER_CANARY' },
+          finish_reason: fixture.finish,
+        }],
+        usage: fixture.usage,
+      },
+      ...(fixture.name === 'conflicting' ? [{ choices: [], usage: { completion_tokens_details: { reasoning_tokens: 0 } } }] : []),
+    ]
+    let sentBody: Record<string, unknown> = {}
+    globalThis.fetch = async (_input, init) => {
+      sentBody = JSON.parse(String(init?.body))
+      return new Response(
+        frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('') + 'data: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      )
+    }
+    const runner = new OpenRouterApiRunner(model, { maxTokens: 32000 }, { env: { OPENROUTER_API_KEY: 'synthetic-fixture-key' } })
+    const phases: import('./base.js').ProviderInvocationPhaseEvent[] = []
+    const results: import('./base.js').ProviderInvocationCompleted[] = []
+    const outputKinds = []
+    for await (const event of runner.executeWithToolsStream([{ role: 'user', content: 'Explain the fixture' }], [], undefined, undefined, 'auto', {
+      onInvocationPhase: phase => phases.push(phase),
+      onInvocationCompleted: result => results.push(result),
+    })) outputKinds.push(event.type)
+
+    assert.equal(sentBody['max_tokens'], 32000)
+    assert.equal(sentBody['reasoning_effort'], undefined)
+    assert.equal(phases.find(p => p.phase === 'stream_completed')?.detail,
+      `text_fragments=${cutoff ? 0 : 1} reasoning_fragments=1 tool_fragments=${cutoff ? 1 : 0}`, fixture.name)
+    const normalization = phases.find(p => p.phase === (cutoff ? 'response_normalization_failed' : 'response_normalized'))
+    assert.equal(normalization?.detail, `${cutoff ? 'length ' : ''}sse_completion_tokens=${fixture.completion} sse_reasoning_tokens=${fixture.reasoning} reasoning_source=${fixture.source} sent_cap_numeric_match=${fixture.match}`)
+    assert.equal(results.length, 1)
+    const result = results[0]!
+    assert.equal(result.normalized_finish_reason, cutoff ? 'OUTPUT_BUDGET_EXHAUSTED' : 'NATURAL_COMPLETION')
+    assert.equal(result.failure_attribution, 'UNKNOWN')
+    assert.equal(result.provider_effective_output_budget, null)
+    assert.equal(result.usage_metadata?.actual_reasoning_tokens, fixture.reasoning === 'unknown' ? null : Number(fixture.reasoning))
+    if (fixture.usage) assert.equal(result.usage_metadata?.provider_reported_total_charge_usd, fixture.usage.cost)
+    assert.equal(outputKinds.includes('tool_use'), false)
+    assert.equal(outputKinds.includes('error'), cutoff)
+    assert.doesNotMatch(JSON.stringify([phases, results]), /SYNTHETIC_(REASONING|ANSWER|TOOL)|synthetic-fixture-key/)
+  }
+})

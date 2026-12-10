@@ -51,6 +51,7 @@ import {
 } from '../providerResponseStream.js';
 import {
   buildInvocationMetadata,
+  describeOpenRouterSseUsage,
   hasConflictingOpenRouterReasoningCounts,
   mergeOpenRouterUsage,
   routerMetadataProvenance,
@@ -595,6 +596,9 @@ async *executeWithToolsStream(
     let generationId: string | null = null;
     let conflictingGenerationId = false;
     let conflictingReasoningCounts = false;
+    let textFragments = 0;
+    let reasoningFragments = 0;
+    let toolFragments = 0;
     const responseDetails = { status: response.status, providerRequestId: providerRequestIdFromResponse(response) };
 
     const streamState: StreamingState = {
@@ -609,6 +613,10 @@ async *executeWithToolsStream(
       outputReceipt: '',
       sawDone: false,
     };
+    const openRouterUsageDetail = (): string => describeOpenRouterSseUsage(
+      streamState.usage, sentOutputBudget,
+      conflictingGenerationId ? 'generation' : conflictingReasoningCounts ? 'reasoning' : null,
+    );
     const settleStream = (failure?: {
       stage: ProviderFailureStage;
       message: string;
@@ -726,6 +734,12 @@ async *executeWithToolsStream(
           const choice = readChatCompletionsStreamChoice(json.choices, finishReason);
           if (!choice) continue;
           const delta = choice.delta;
+          if (delta && this.providerId === 'openrouter') {
+            if (delta.content) textFragments++;
+            if (delta.reasoning_content || (typeof delta.reasoning === 'string' && delta.reasoning) ||
+                (Array.isArray(delta.reasoning_details) && delta.reasoning_details.length > 0)) reasoningFragments++;
+            toolFragments += delta.tool_calls?.length ?? 0;
+          }
           if (choice.finish_reason?.trim()) {
             finishReason = accumulateStreamFinish(finishReason, choice.finish_reason);
             reportedProviderFinish ??= choice.finish_reason;
@@ -829,13 +843,18 @@ async *executeWithToolsStream(
       if (!disposition) {
         throw new Error(`[${this.providerId}] stream closed before terminal [DONE] marker`);
       }
+      if (this.providerId === 'openrouter') {
+        notifyPhase('stream_completed', undefined,
+          `text_fragments=${textFragments} reasoning_fragments=${reasoningFragments} tool_fragments=${toolFragments}`);
+      }
       if (disposition.status === 'failed') {
         const errMessage = `[${this.providerId}] ${
           disposition.finishReason === 'length' && pendingToolCalls.size > 0
             ? 'Incomplete tool call: truncated by provider token limit (finish_reason: length)'
             : disposition.message
         }`;
-        notifyPhase('response_normalization_failed', undefined, disposition.finishReason);
+        notifyPhase('response_normalization_failed', undefined, this.providerId === 'openrouter'
+          ? `${disposition.finishReason} ${openRouterUsageDetail()}` : disposition.finishReason);
         settleStream({ stage: 'response_normalization', message: errMessage, errorKind: disposition.errorKind });
         yield {
           type: 'error', message: errMessage,
@@ -923,8 +942,8 @@ async *executeWithToolsStream(
         }
         signal?.throwIfAborted();
       }
-      notifyPhase('stream_completed');
-      notifyPhase('response_normalized');
+      if (this.providerId !== 'openrouter') notifyPhase('stream_completed');
+      notifyPhase('response_normalized', undefined, this.providerId === 'openrouter' ? openRouterUsageDetail() : undefined);
       settleStream();
       yield { type: 'done', finishReason: disposition.finishReason };
     } catch (err) {
