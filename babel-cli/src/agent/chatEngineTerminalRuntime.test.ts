@@ -565,6 +565,8 @@ test('terminal guidance distinguishes selected passing tests from unproven behav
     { name: 'unrelated green', command: 'node --test unrelated.mjs', selected: false, exitCode: 0 },
     { name: 'stale green', command: 'npm test', selected: false, exitCode: 0 },
     { name: 'red', command: 'npm test', selected: false, exitCode: 1 },
+    { name: 'denied', command: 'npm test', selected: false, exitCode: 1 },
+    { name: 'preview', command: 'npm test', selected: false, exitCode: 0 },
     { name: 'missing', command: 'npm test', selected: false },
     { name: 'all skipped', command: 'npm test', selected: false, exitCode: 0 },
   ] as const
@@ -578,7 +580,10 @@ test('terminal guidance distinguishes selected passing tests from unproven behav
         effect_status: 'confirmed_change', exit_code: 0,
       })
       if ('exitCode' in fixture) input.snapshot.evidence.observability.toolCallLog.push({
-        index: 2, tool: 'test_run', target: fixture.command, verifierExecuted: true, exit_code: fixture.exitCode,
+        index: 2, tool: 'test_run', target: fixture.command,
+        verifierExecuted: fixture.name !== 'denied' && fixture.name !== 'preview',
+        ...(fixture.name === 'denied' ? { preDispatchNoEffect: true } : {}),
+        exit_code: fixture.exitCode,
         effect_status: 'confirmed_no_change',
       })
       input.effects.decideCompletion = () => ({
@@ -650,7 +655,55 @@ test('terminal guidance distinguishes selected passing tests from unproven behav
         else assert.match(event.answer, /no executable witness is bound yet/)
         if (fixture.name === 'missing') assert.match(event.answer, /No authoritative verifier execution is recorded/)
         if (fixture.name === 'red') assert.match(event.answer, /returned exit status 1/)
+        if (fixture.name === 'denied') assert.match(event.answer, /denied before dispatch/)
+        if (fixture.name === 'denied' || fixture.name === 'preview') {
+          assert.match(event.answer, /No authoritative verifier execution is recorded/)
+          assert.doesNotMatch(event.answer, /exited with status 0|returned exit status 1/)
+        }
       }
+    })
+  }
+})
+
+test('settled verification facts precede contradictory unverified model text', async t => {
+  for (const recordedPath of [true, false]) {
+    await t.test(recordedPath ? 'confirmed path' : 'no recorded path', nested => {
+      const input = terminalInput(nested)
+      input.snapshot.outcome.hasMutation = true
+      input.snapshot.outcome.readOnly = false
+      if (recordedPath) input.snapshot.evidence.observability.toolCallLog.push({
+        index: 1, tool: 'write_file', target: 'src/shipping.js', mutation_paths: ['src/shipping.js'],
+        effect_status: 'confirmed_change', exit_code: 0,
+      })
+      const modelAnswer = 'I corrected the handling fee calculation. No tests ran in this session.'
+      const selectedVerifierReceipts: BoundChatVerifierReceipt[] = [
+        { command: 'npm test', exit_code: 0, authority: true, stale: false,
+          summary: 'Executed tests', tests_total: 1, tests_passed: 1, tests_failed: 0, tests_skipped: 0 },
+        { command: 'npm run test:edge', exit_code: 0, authority: true, stale: false,
+          summary: 'Executed check', tests_total: 1, tests_skipped: 0 },
+      ]
+      input.effects.decideCompletion = (requestedOutcome) => ({
+        requestedOutcome, finalOutcome: 'UNVERIFIED_PATCH', allowed: false,
+        reason: 'completion_downgraded:evidence_incomplete', evidenceRefs: [], policyVersion: 'fixture',
+        selectedVerifierReceipts,
+        acceptanceEvidence: [{
+          requirement_id: 'handling-fee', description: 'Apply one fee to a nonempty cart.',
+          required: true, status: 'missing', evidence_refs: [], proof_plan: 'propose_focused_check',
+        }],
+      })
+
+      const event = completeChatStream(input, modelAnswer)
+      assert.equal(event.type, 'done')
+      if (event.type !== 'done') return
+      assert.equal(event.outcome, 'UNVERIFIED_PATCH')
+      const marker = '\nUnverified model response:\n---\n'
+      const [facts, model] = event.answer.split(marker)
+      assert.equal(model, modelAnswer)
+      assert.match(facts ?? '', /^Completion status: UNVERIFIED_PATCH\./)
+      assert.match(facts ?? '', /Passing tests were recorded for "npm test"/)
+      assert.match(facts ?? '', /"npm run test:edge" exited 0.*does not record a pass count/)
+      assert.match(facts ?? '', /Apply one fee to a nonempty cart.*No accepted check is bound/)
+      assert.doesNotMatch(facts ?? '', /No tests ran/)
     })
   }
 })

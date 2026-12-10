@@ -417,32 +417,21 @@ function formatTerminalAnswerForOutcome(
       })
     }
   }
-  if (artifactRefs.length === 0) {
-    if (blockedRecovery) {
-      return [
-        'Completion status: BLOCKED_POLICY.',
-        'A policy or recovery boundary stopped this attempt; task completion is not certified.',
-        'The host recorded a mutation but could not provide an enumerated artifact path.',
-        '',
-        blockedAnswerLabel,
-        '---',
-        input.answer,
-        '',
-        'Verification status:',
-        describeUnverifiedVerifierStatus(input.toolCallLog),
-      ].join('\n')
-    }
-    return appendCriterionEvidenceSummary([
-      UNVERIFIED_COMPLETION_MARKER,
-      'The required task-acceptance evidence was not established. The model response below is retained as an unverified report and does not certify completion.',
+  if (blockedRecovery && artifactRefs.length === 0) {
+    return [
+      'Completion status: BLOCKED_POLICY.',
+      'A policy or recovery boundary stopped this attempt; task completion is not certified.',
+      'The host recorded a mutation but could not provide an enumerated artifact path.',
       '',
-      'Unverified model response:',
+      blockedAnswerLabel,
       '---',
       input.answer,
-      ...(guidance ? ['', verificationStatus] : []),
-    ].join('\n'), input.acceptanceEvidence, input.acceptanceEvidenceOmitted, input.contract, focusedVerificationNeeded)
+      '',
+      'Verification status:',
+      describeUnverifiedVerifierStatus(input.toolCallLog),
+    ].join('\n')
   }
-  const recoveryOnly = isRecoveryOnlyPlaceholder(input.answer)
+  const recoveryOnly = artifactRefs.length > 0 && isRecoveryOnlyPlaceholder(input.answer)
   const lines = [
     unverifiedTerminal ? UNVERIFIED_COMPLETION_MARKER : 'Completion status: BLOCKED_POLICY.',
     unverifiedTerminal
@@ -454,21 +443,25 @@ function formatTerminalAnswerForOutcome(
     lines.push('', `Paths with recorded confirmed mutations (final workspace state not re-checked): ${shown.map(path => JSON.stringify(singleLineEvidence(path))).join(', ')}${artifactRefs.length > shown.length ? `, and ${artifactRefs.length - shown.length} more` : ''}`)
   }
   const untested = untestedPathsAfterLastGreenVerifier(input.toolCallLog)
-  if (unverifiedTerminal && untested.length > 0) {
+  if (unverifiedTerminal && artifactRefs.length > 0 && untested.length > 0) {
     lines.push('', `Modified after the last passing verifier (not covered by that result): ${untested.slice(0, 20).map(path => JSON.stringify(singleLineEvidence(path))).join(', ')}. These worktree changes are retained, not deleted; rerun the verifier to cover them.`)
+  }
+  if (unverifiedTerminal && !recoveryOnly) {
+    lines.push('', 'Verification status:', verificationStatus)
+    const hostReport = appendCriterionEvidenceSummary(
+      lines.join('\n'), input.acceptanceEvidence, input.acceptanceEvidenceOmitted, input.contract, focusedVerificationNeeded,
+    )
+    return [hostReport, '', 'Unverified model response:', '---', input.answer].join('\n')
   }
   if (recoveryOnly) {
     lines.push('', 'Host-grounded delivery summary:',
       `The host recorded confirmed file changes to: ${artifactRefs.map(path => JSON.stringify(singleLineEvidence(path))).join(', ')}.`,
       verificationStatus)
   } else {
-    if (unverifiedTerminal) lines.push('', 'Unverified model response:', '---', input.answer)
-    else lines.push('', blockedAnswerLabel, '---', input.answer)
+    lines.push('', blockedAnswerLabel, '---', input.answer)
     lines.push('', 'Verification status:', verificationStatus)
   }
-  return unverifiedTerminal || blockedRecovery
-    ? appendCriterionEvidenceSummary(lines.join('\n'), input.acceptanceEvidence, input.acceptanceEvidenceOmitted, input.contract, focusedVerificationNeeded)
-    : lines.join('\n')
+  return appendCriterionEvidenceSummary(lines.join('\n'), input.acceptanceEvidence, input.acceptanceEvidenceOmitted, input.contract, focusedVerificationNeeded)
 }
 
 function replaceLastMatchingAssistantAnswer(
