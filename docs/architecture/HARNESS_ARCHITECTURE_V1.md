@@ -198,7 +198,7 @@ execution path before any edit, subject to all normal dispatch and isolation
 gates; explicit preview and plan restrictions remain effective. Model observations
 MUST preserve trusted simulation and process lifecycle facts. Known zero-pass test
 results MUST NOT qualify as passing test evidence. Selected current receipts MUST
-survive terminal projection without broadening what the completion kernel proves.
+survive terminal projection without changing the completion kernel's evidence requirements.
 
 ### 8. Failure Classification and Repair
 
