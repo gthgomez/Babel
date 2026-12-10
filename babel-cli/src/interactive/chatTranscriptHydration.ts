@@ -5,13 +5,14 @@
 import { readFileSync } from 'node:fs';
 
 import type { ChatMessage } from '../agent/chatToolDefinitions.js';
+import type { ThreadEventLog } from '../agent/threadEventLog.js';
 import { cellsToChatMessages } from '../services/threadStore/conversationSync.js';
 import {
   terminalOutcomeFromLegacyStatus,
   isTerminalOutcome,
 } from '../services/durableTerminalTruth.js';
 import { userFacingStatusFromOutcome } from '../cli/userFacingStatus.js';
-import type { HistoryCellRecord } from '../ui/historyCells/types.js';
+import type { HistoryCellRecord, UserMessagePayload } from '../ui/historyCells/types.js';
 import type { ReplContext } from './context.js';
 import type { InteractiveTurn } from './types.js';
 
@@ -235,8 +236,41 @@ export function hydrateReplTurnsFromCells(
   ctx: ReplContext,
   records: HistoryCellRecord[],
   context: ChatTranscriptHydrationContext = {},
+  archive?: { log: ThreadEventLog; turnId: string },
 ): { turnCount: number; exchangeCount: number } {
-  const turns = chatMessagesToInteractiveTurns(cellsToChatMessages(records), context);
+  const displayRecords = archive ? records.filter(record => record.lifecycle !== 'active') : records;
+  const messages = cellsToChatMessages(displayRecords);
+  if (archive && messages.at(-1)?.role === 'user') {
+    const events = archive.log.events.filter(event => !event.context_copy);
+    const starts = events.filter(event => event.kind === 'turn_started');
+    const archivedUsers = events.filter(event => event.kind === 'user_message')
+      .filter(event => !event.name || event.name === 'user_input');
+    const displayedUsers = displayRecords.filter(record => record.kind === 'user_message' &&
+      (record.payload as UserMessagePayload).message.trim());
+    const lastUser = archivedUsers.at(-1);
+    const [ending, duplicate] = events.filter(event => event.kind === 'turn_ended')
+      .filter(event => event.turn_id === archive.turnId);
+    // A native cell's turn number must match the saved submission index for
+    // the same thread and archived turn. Older records without that binding
+    // can still render their own history.
+    if (lastUser?.turn_id === archive.turnId && ending && !duplicate && ending.seq > lastUser.seq &&
+        ending.response?.kind === 'answer' && ending.response.content.trim() &&
+        starts.length === archivedUsers.length &&
+        archivedUsers.length === displayedUsers.length &&
+        archivedUsers.every((event, index) => {
+          const start = starts[index]!;
+          const cell = displayedUsers[index]!;
+          return start.turn_id === event.turn_id && start.seq < event.seq &&
+            cell.lifecycle === 'committed' && cell.thread_id === archive.log.thread_id &&
+            cell.turn_id !== undefined && Number.isSafeInteger(cell.turn_id) &&
+            cell.turn_id > (displayedUsers[index - 1]?.turn_id ?? 0) &&
+            cell.turn_id === start.submissionIndex &&
+            event.content === (cell.payload as UserMessagePayload).message;
+        })) {
+      messages.push({ role: 'assistant', content: ending.response.content });
+    }
+  }
+  const turns = chatMessagesToInteractiveTurns(messages, context);
   ctx.turns = turns;
   ctx.turnCounter = turns.length > 0 ? turns[turns.length - 1]!.turn_id : 0;
 
