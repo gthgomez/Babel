@@ -628,12 +628,19 @@ export function personalizedPageRank(
 
 // ─── Rendering + token budget ───────────────────────────────────────────────
 
+const MAP_HEADING = '## Repository Map\n\n';
+// The fixed heading encodes as four tokens with the gpt-4o encoder below.
+// Count it directly when there are no symbols or file tails to encode.
+const MAP_HEADING_TOKENS = 4;
+
 let tokenizer: { encode(text: string): number[] } | null | undefined;
 function getTokenCount(text: string): number {
+  if (text.length === 0) return 0;
   if (tokenizer === undefined) {
     try {
       const mod = _require('js-tiktoken');
       const encodingForModel = mod.encodingForModel ?? mod.default?.encodingForModel;
+      if (text === MAP_HEADING && typeof encodingForModel === 'function') return MAP_HEADING_TOKENS;
       tokenizer = typeof encodingForModel === 'function' ? encodingForModel('gpt-4o') : null;
     } catch {
       tokenizer = null;
@@ -804,7 +811,7 @@ export async function buildRepoMapGraphInWorker(
     files2.map((f) => `${relativeToRoot(projectRoot, f)}\n`).join('');
 
   // Binary search prefix size against the token budget (Aider search_and_fit).
-  const header = `## Repository Map\n\n`;
+  const header = MAP_HEADING;
   const numPairs = rankedPairs.length;
   let lower = 0;
   let upper = numPairs;
