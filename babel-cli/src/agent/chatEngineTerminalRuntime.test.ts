@@ -630,12 +630,15 @@ test('terminal guidance distinguishes selected passing tests from unproven behav
         assert.equal('focusedVerificationNeeded' in event && event.focusedVerificationNeeded, true)
         if ('passed' in fixture) {
           assert.ok(event.answer.includes(`Passing tests were recorded for ${JSON.stringify(fixture.command)} on the current changes.`))
+          assert.match(event.answer, /The receipt records 1 passed and 0 skipped/)
         } else {
           assert.ok(event.answer.includes(`${JSON.stringify(fixture.command)} exited 0 on the current changes.`))
           assert.match(event.answer, /receipt does not record a pass count/)
         }
         assert.match(event.answer, /Babel could not establish that the checks prove the requested behavior/)
-        assert.match(event.answer, /A focused check that demonstrates the requested behavior is still needed/)
+        assert.match(event.answer, /The formatter preserves meaningful whitespace.*No accepted check is bound to this requirement/)
+        assert.match(event.answer, /Review the executed cases and confirm an exact check as acceptance evidence/)
+        assert.match(event.answer, /Add a case only if this behavior is uncovered/)
         assert.doesNotMatch(event.answer, /restate this behavior|run the frozen verifier/)
       } else {
         assert.equal('focusedVerificationNeeded' in event, false)

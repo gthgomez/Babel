@@ -901,6 +901,7 @@ test('unresolved acceptance is not upgraded by trusted verifiers alone', () => {
 test('green verifier guidance distinguishes explicit executable checks from inferred semantic meaning', t => {
   const verifierResult = applyWorkingStateEvent(createWorkingState('Normalize decimal separators.'), {
     type: 'verifier', identity: 'npm test', exitCode: 0, summary: '2/2 tests passed',
+    testCounts: { tests_total: 2, tests_passed: 2, tests_failed: 0, tests_skipped: 0 },
   })
   const explicit = resolveLiveSessionAuthority({
     mode: 'chat', task: 'Requirements:\n- `npm test` passes.', projectRoot: null, executionScope: { kind: 'conversation' },
@@ -950,7 +951,7 @@ test('green verifier guidance distinguishes explicit executable checks from infe
   const behavior = mixedReview.split('    - criterion_id:').find(block => block.includes("add() returns 'RED'"))!
   assert.match(behavior, /verifier_binding: unsupported_witness/)
   assert.match(behavior, /frozen_command_cannot_produce_this_assertion_witness/)
-  assert.doesNotMatch(behavior, /run_or_review_the_exact_frozen_verifier/)
+  assert.doesNotMatch(behavior, /run_or_review_the_exact_frozen_verifier|proof_plan_next: review_current_check_cases/)
   assert.match(mixedReview, /run_or_review_the_exact_frozen_verifier/, 'the command-only criterion is still runnable')
 
   const semanticTask = 'Normalize decimal separators and preserve the original scale.'
@@ -961,12 +962,22 @@ test('green verifier guidance distinguishes explicit executable checks from infe
   const semanticReview = formatWorkingStateBlock(verifierResult, semantic)
   assert.match(semanticReview, /source: inferred/)
   assert.match(semanticReview, /verifier_binding: none/)
-  assert.match(semanticReview, /keep making safe progress/)
+  assert.match(semanticReview, /Review the cases it reported before adding another check/)
+  assert.match(semanticReview, /An unchanged rerun leaves the acceptance binding missing/)
   assert.match(semanticReview, /Do not mark the requirement satisfied/)
   assert.match(semanticReview, /proof_plan: propose_a_focused_check_for_this_requirement/)
+  assert.match(semanticReview, /proof_plan_next: review_current_check_cases_before_adding_a_check/)
   assert.match(semanticReview, /proof_plan_basis: \{"requirement":"Normalize decimal separators and preserve the original scale\.","strategy":.*"verifier_id":"meaning:/)
   assert.match(semanticReview, /proof_plan_authority: advisory_only/)
   assert.match(semanticReview, /2\/2 tests passed/)
+  assert.match(semanticReview, /The receipt records 2 passed, 0 failed, 0 skipped/)
+  assert.doesNotMatch(explicitReview, /proof_plan_next: review_current_check_cases_before_adding_a_check/)
+
+  const staleReview = formatWorkingStateBlock({
+    ...verifierResult, lastVerifier: { ...verifierResult.lastVerifier!, fresh: false },
+  }, semantic)
+  assert.match(staleReview, /The previous verifier result is stale/)
+  assert.doesNotMatch(staleReview, /proof_plan_next: review_current_check_cases_before_adding_a_check/)
 })
 
 test('each preservation criterion binds only its own designated command', () => {

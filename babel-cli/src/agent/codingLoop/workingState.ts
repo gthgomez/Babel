@@ -208,6 +208,17 @@ export function greenVerifierClearsRecoveryGate(exitCode: number, summary: strin
   return true
 }
 
+function verifierSummaryWithReportedCounts(summary: string, counts?: VerifierTestCounts): string {
+  if (!counts) return summary
+  const reported = [
+    ['passed', counts.tests_passed],
+    ['failed', counts.tests_failed],
+    ['skipped', counts.tests_skipped],
+  ].flatMap(([label, count]) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
+    ? [`${count} ${label}`] : [])
+  return reported.length > 0 ? `${summary}\nThe receipt records ${reported.join(', ')}.` : summary
+}
+
 function validRecoveryGateRef(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value)
 }
@@ -332,7 +343,7 @@ export function applyWorkingStateEvent(state: WorkingState, event: WorkingStateE
       next.lastVerifier = {
         identity: event.identity,
         exitCode: event.exitCode,
-        summary: event.summary,
+        summary: verifierSummaryWithReportedCounts(event.summary, event.testCounts),
         fresh: true,
       }
       delete next.localization
@@ -444,13 +455,18 @@ function acceptanceSourceStatus(contract: TaskContractV1, criterionId: string): 
   return statuses.size > 1 ? 'mixed' : 'unknown'
 }
 
-function formatAcceptanceEvidenceReview(contract?: TaskContractV1 | null): string[] {
+function formatAcceptanceEvidenceReview(
+  contract: TaskContractV1 | null | undefined,
+  checkIsCurrent: boolean,
+): string[] {
   if (!contract?.acceptance.length) {
     return ['  acceptance_review: A green verifier covers its executed cases, not every requirement. Compare the implemented behavior with the user request; check uncovered requirements with permitted tools, and report unverified requirements as partial.']
   }
   const lines = [
     '  acceptance_evidence_review: advisory_only; frozen requirements and completion authority are unchanged',
-    '  acceptance_evidence_guidance: A green command proves only its executed cases, and stale receipts do not prove the current candidate. For unbound semantic requirements, keep making safe progress: inspect the implementation and relevant tests, run or add a focused check when authorized, and report exactly what it supports. Do not mark the requirement satisfied or treat a test count as proof of arbitrary meaning; bind only an exact explicit executable criterion or an explicit user-authorized contract amendment.',
+    checkIsCurrent
+      ? '  acceptance_evidence_guidance: The last verifier exited 0. Review the cases it reported before adding another check. For each unbound requirement, identify which reported passing cases check the behavior and explain their coverage. Propose an existing exact check for explicit acceptance when its cases cover the behavior. Add a diagnostic case only for a coverage gap. An unchanged rerun leaves the acceptance binding missing. Do not mark the requirement satisfied without host-accepted evidence.'
+      : '  acceptance_evidence_guidance: The previous verifier result is stale. Review the affected behavior and use an authorized check for the current changes. Do not mark a requirement satisfied without host-accepted evidence.',
     '  acceptance_requirements:',
   ]
   for (const criterion of contract.acceptance.slice(0, 16)) {
@@ -468,6 +484,8 @@ function formatAcceptanceEvidenceReview(contract?: TaskContractV1 | null): strin
       `      proof_plan: ${unsupportedWitness
         ? 'frozen_command_cannot_produce_this_assertion_witness; propose_a_focused_diagnostic_or_explicit_criterion_amendment'
         : hasCommandBinding ? 'run_or_review_the_exact_frozen_verifier' : 'propose_a_focused_check_for_this_requirement'}`,
+      ...(checkIsCurrent && criterion.required && !unsupportedWitness && !hasCommandBinding
+        ? ['      proof_plan_next: review_current_check_cases_before_adding_a_check'] : []),
       '      proof_plan_authority: advisory_only; do_not_change_the_frozen_contract_or_claim_criterion_completion',
       ...(hasCommandBinding
         ? [`      proof_plan_basis: ${JSON.stringify({ requirement: criterion.description, strategy: criterion.verification_strategy, executable_id: verification.executable_id, argv: verification.argv })}`]
@@ -506,7 +524,7 @@ export function formatWorkingStateBlock(state: WorkingState, contract?: TaskCont
       `${state.lastVerifier.identity} exit=${state.lastVerifier.exitCode} fresh=${state.lastVerifier.fresh} ${state.lastVerifier.summary}`,
     ) : 'none'}`,
     ...(state.lastVerifier ? [`  last_verifier_identity: ${yamlIdentity(state.lastVerifier.identity)}`] : []),
-    ...(state.lastVerifier?.exitCode === 0 ? formatAcceptanceEvidenceReview(contract) : []),
+    ...(state.lastVerifier?.exitCode === 0 ? formatAcceptanceEvidenceReview(contract, state.lastVerifier.fresh) : []),
     `  failure_surface: ${state.failureSurface ? state.failureSurface.kind : 'none'}`,
     `  failure_causality: ${state.failureSurface?.causality ?? 'unknown'}`,
     `  baseline_failure_signature: ${state.baselineFailureSignature ? yamlIdentity(state.baselineFailureSignature) : 'none'}`,

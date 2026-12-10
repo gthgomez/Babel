@@ -234,7 +234,7 @@ export function getContextualNextActions(
       return hasFiles ? ['[D] Diff'] : [];
     case 'COMPLETE_UNVERIFIED':
       if (hasFiles && input.focusedVerificationNeeded) {
-        return ['[D] Diff', 'Add a focused check for the requested behavior'];
+        return ['[D] Diff', 'Review the executed cases and confirm a check for the missing requirement'];
       }
       if (hasFiles && hasVerifier) {
         return ['[D] Diff', '[R] Run verification'];
