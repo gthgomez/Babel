@@ -10,6 +10,7 @@ import {
   sameRecoveryBinding,
   type WorkingState,
   type RecoveryCandidateBinding,
+  type VerifierTestCounts,
 } from './workingState.js'
 import { rememberReadInjection, selectReadWindow } from './readWindow.js'
 import { recoveryTargetIdentity } from './recoveryIdentity.js'
@@ -27,6 +28,7 @@ export function ingestVerifierResult(input: {
   stdout: string
   stderr: string
   summary: string
+  testCounts?: VerifierTestCounts
   knownBaselineSignature?: string
   verifierId?: string
   workspaceRevision?: string
@@ -38,6 +40,7 @@ export function ingestVerifierResult(input: {
     identity: input.target,
     exitCode: input.exitCode,
     summary: input.summary,
+    ...(input.testCounts ? { testCounts: input.testCounts } : {}),
   })
   if (input.exitCode !== 0) {
     const compiled = compileObservation({
@@ -67,7 +70,11 @@ export function ingestVerifierResult(input: {
     })
     if (
       state.failureSurface &&
-      ['TEST_FAILURE', 'TYPECHECK_FAILURE', 'BUILD_FAILURE', 'LINT_FAILURE', 'RUNTIME_FAILURE', 'UNKNOWN_FAILURE'].includes(state.failureSurface.kind)
+      // A pre-edit failure is the defect being investigated, not a failed
+      // repair. Existing/restored recovery gates remain fail-closed. Once an
+      // edit has occurred, an unchanged baseline is still a failed repair.
+      (state.lastMutation || input.state.recoveryGate) &&
+      ['TEST_FAILURE', 'TYPECHECK_FAILURE', 'BUILD_FAILURE', 'LINT_FAILURE', 'RUNTIME_FAILURE', 'UNKNOWN_FAILURE', 'BASELINE_FAILURE'].includes(state.failureSurface.kind)
     ) {
       const rawTargets = [
         ...state.failureSurface.failingFiles,
@@ -127,7 +134,7 @@ export function ingestVerifierResult(input: {
       }
     }
   } else if (
-    !greenVerifierClearsRecoveryGate(input.exitCode, input.summary) &&
+    !greenVerifierClearsRecoveryGate(input.exitCode, input.summary, input.testCounts) &&
     input.state.localization
   ) {
     // The verifier event drops localization along with a real green. A
@@ -138,7 +145,7 @@ export function ingestVerifierResult(input: {
       localization: input.state.localization,
     })
   }
-  return { state, lastVerifierFailed: !greenVerifierClearsRecoveryGate(input.exitCode, input.summary) }
+  return { state, lastVerifierFailed: !greenVerifierClearsRecoveryGate(input.exitCode, input.summary, input.testCounts) }
 }
 
 /**

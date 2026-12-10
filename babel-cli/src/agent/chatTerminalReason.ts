@@ -47,6 +47,11 @@ export interface TerminalReasonGuidance {
 
 export type LengthStopEffects = 'no_change' | 'retained_change' | 'unsettled';
 
+export const RESUMED_VERIFIER_CUSTODY_DETAIL = 'verifier_custody_unavailable';
+const custodyMessage = 'Original verifier inputs could not be authenticated after resume.';
+const custodyNext = 'Start a new task to accept the current test inputs before verifying.';
+export const RESUMED_VERIFIER_CUSTODY_WARNING = `${custodyMessage} ${custodyNext}`;
+
 const GUIDANCE: Record<TerminalReasonCode, TerminalReasonGuidance> = {
   recovery_exhausted: {
     message: 'No progress after recovery; inspect diagnostics / narrow scope',
@@ -123,6 +128,9 @@ export function terminalReasonGuidance(
   detail?: string,
   lengthStopEffects?: LengthStopEffects,
 ): TerminalReasonGuidance {
+  if (code === 'context_preparation_failed' && detail === RESUMED_VERIFIER_CUSTODY_DETAIL) {
+    return { message: custodyMessage, nextActions: [custodyNext] };
+  }
   const providerGuidance: Record<string, TerminalReasonGuidance> = {
     credential_missing: { message: 'Provider setup is incomplete', nextActions: ['Run /setup or babel-harness setup', 'Use /provider status to inspect the selected connection'] },
     authentication: {

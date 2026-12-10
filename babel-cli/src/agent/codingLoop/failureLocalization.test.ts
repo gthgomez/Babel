@@ -325,7 +325,9 @@ test('identical red verifier re-observation cannot reset spent localization allo
       stdout: 'Expected 2, received 1', stderr: '', summary: 'assertion red',
       recoveryBinding: binding, recoveryProjectRoot: root,
     }).state
-    let state = red(createWorkingState('repair unknown failure'))
+    let state = red(applyWorkingStateEvent(createWorkingState('repair unknown failure'), {
+      type: 'recovery_gate', failureSignature: 'resumed-unbound-red-verifier', requiredEvidence: 'rerun verifier',
+    }))
     assert.ok(state.localization)
     let loc = state.localization
     for (let i = 0; i < 4; i += 1) {

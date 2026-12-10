@@ -29,6 +29,11 @@ test('test claims distinguish execution, freshness, result and scope', () => {
   assert.equal(unsupportedTestClaim('npm test passed.', { ...green, command: 'npm test -- math.test.js', scope: 'targeted' }), true)
   assert.equal(unsupportedTestClaim('All tests passed.', { ...green, tests_total: 0 }), true)
   assert.equal(unsupportedTestClaim('All tests passed.', { ...green, tests_total: 2, tests_skipped: 2 }), true)
+  const allTodo = { ...green, tests_passed: 0, tests_failed: 0 }
+  assert.equal(unsupportedTestClaim('All tests passed.', allTodo), true)
+  assert.equal(unsupportedTestClaim('npm test passed.', allTodo), true)
+  assert.equal(unsupportedTestClaim('I ran npm test; it exited 0.', allTodo), false)
+  assert.equal(unsupportedTestClaim('All tests passed.', { ...allTodo, tests_passed: 1 }), false)
   const pytest = { ...green, command: 'pytest' }
   assert.equal(unsupportedTestClaim('npm test passed. I ran pytest.', pytest, [green, pytest]), false)
   assert.equal(unsupportedTestClaim('npm test passed.', { ...green, exit_code: 1 }, [green]), true)
@@ -322,4 +327,9 @@ test('completed file-work claims require confirmed mutations, while inspected no
   assert.match(zeroCorrection, /zero tests/)
   assert.match(zeroCorrection, /other commands need their own matching evidence/)
   assert.match(zeroCorrection, /retain.*artifact summary/i)
+  const allTodo = { ...zeroTests, tests_total: 1, tests_passed: 0, tests_failed: 0 }
+  const todoCorrection = responseEvidenceCorrection(allTodo, false, 'All tests passed.')
+  assert.match(todoCorrection, /node --test executed and exited 0/)
+  assert.match(todoCorrection, /zero passing tests/)
+  assert.match(todoCorrection, /actual output/)
 })

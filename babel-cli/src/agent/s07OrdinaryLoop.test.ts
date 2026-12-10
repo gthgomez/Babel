@@ -983,8 +983,9 @@ describe('S07 ordinary-loop qualification', { concurrency: false }, () => {
       assert.equal(terminal.verifierReceipt.exit_code, 0);
       assert.equal(terminal.verifierReceipt.authority, true);
       assert.equal(terminal.verifierReceipt.stale, false);
-      assert.match(o.answer, /^Verification status:\n[^\n]*npm test[^\n]*exited 0[^\n]*current changes/m,
-        'delivery reports the current command result separately from proof of the behavior');
+      assert.match(o.answer, /^Verification status:\nPassing tests were recorded for "npm test" on the current changes\./m,
+        'delivery reports the preserved native pass count separately from proof of the behavior');
+      assert.doesNotMatch(o.answer, /receipt does not record a pass count/);
       assert.match(o.answer, /npm test.*current host-accepted evidence matches the frozen verifier/,
         'the exact npm test criterion can be reported as partial evidence');
       const behavior = "parseExpression('2+3') returns 5";

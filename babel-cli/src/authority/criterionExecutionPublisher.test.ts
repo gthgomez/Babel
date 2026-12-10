@@ -118,6 +118,27 @@ test('a zero-exit all-skipped test receipt is not criterion evidence', async t =
   assert.deepEqual(result.missing_requirements, ['acceptance:npm'])
 })
 
+test('a green runner reporting no passing tests cannot satisfy a command criterion', async t => {
+  for (const counts of [
+    { tests_total: 1, tests_passed: 0, tests_failed: 0, tests_skipped: 0 }, // all TODO
+    { tests_total: 0, tests_passed: 0, tests_failed: 0, tests_skipped: 0 },
+    { tests_total: 1, tests_passed: 0, tests_failed: 0, tests_skipped: 1 },
+  ]) {
+    const { root, service, receipt, request } = await fixtureWithAcceptance(t, [
+      npmTestRequirement('acceptance:npm', 'npm test passes'),
+    ])
+    const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+    const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+    service.refreshPrivateEvidence({
+      proof: { compliant: true }, allowPartialEvidence: true,
+      receipt: { ...receipt, ...counts }, candidate_sha: candidate, has_mutation: true,
+    })
+    const result = evaluateCriterionCompletionV1(request)
+    assert.equal(result.verified, false, JSON.stringify(counts))
+    assert.deepEqual(result.satisfied_requirements, [], JSON.stringify(counts))
+  }
+})
+
 test('a custom criterion bound to a test command requires executed-test counts', async t => {
   const { root, service, receipt, request } = await fixtureWithAcceptance(t, [
     npmTestRequirement('acceptance:custom-test', 'the focused behavior test passes', 'custom'),

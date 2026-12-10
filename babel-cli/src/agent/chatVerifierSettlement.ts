@@ -202,6 +202,7 @@ export async function settleChatVerifierResult(input: {
       stdout: lastResult.stdout,
       stderr: lastResult.stderr,
       summary: receipt.summary ?? String(lastResult.exit_code),
+      testCounts: receipt,
       verifierId: target,
       recoveryProjectRoot: requireProjectRoot(host.options),
       ...(recoveryBinding ? { recoveryBinding } : {}),
@@ -229,6 +230,7 @@ export async function settleChatVerifierResult(input: {
       surfaceKind === "RUNTIME_FAILURE";
     if (
       implementationRepairSurface &&
+      host.workingState.lastMutation &&
       host.workingState.failureSurface &&
       host.workingState.failureSurface.causality !==
         "pre_existing" &&

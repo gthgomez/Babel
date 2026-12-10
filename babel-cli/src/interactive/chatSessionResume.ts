@@ -36,6 +36,7 @@ import type { CriterionEvidenceResultV1 } from '../evidence/evidenceGraph.js';
 import { evaluateChatVerifierReceiptCurrencySync } from '../evidence/chatRevisionBinding.js';
 import { isRecordedWorkspaceChange, projectRecordedVerifierChecks } from './projection/verifierCheckProjection.js';
 import { redactSecrets } from '../utils/redaction.js';
+import { RESUMED_VERIFIER_CUSTODY_WARNING } from '../agent/chatTerminalReason.js';
 
 export interface ResumeChatSessionResult {
   ok: true;
@@ -90,7 +91,7 @@ export interface ResumedAcceptanceCriteria {
   remaining: number;
 }
 
-type ResumedVerifierFreshness = 'stale' | 'unconfirmed';
+type ResumedVerifierFreshness = 'stale' | 'unconfirmed' | 'custody_unavailable';
 
 /** Revalidate presentation against the current workspace without changing settled evidence. */
 function resumedVerifierFreshness(
@@ -146,6 +147,9 @@ export function formatResumedTerminalNotice(
   missingAcceptanceCriteria: ResumedAcceptanceCriteria | null = null,
   verifierFreshness?: ResumedVerifierFreshness,
 ): string {
+  if (verifierFreshness === 'custody_unavailable') {
+    return `${formatResumedTerminalNotice(terminal, missingAcceptanceCriteria, 'unconfirmed')} ${RESUMED_VERIFIER_CUSTODY_WARNING}`;
+  }
   if (terminal.outcome === 'CANCELLED') return 'Latest turn was cancelled. Task completion is unverified.';
   if (terminal.turn_state === 'active') return 'Latest turn was interrupted. Task completion is unverified.';
   if (terminal.turn_state === 'submitted') return 'Latest submission has no admitted terminal outcome.';
@@ -400,7 +404,9 @@ async function resumeChatSessionOwned(
           !terminal.disagreement && terminal.turn_id
         ? sessionEvents.log.events.filter(event => event.turn_id === terminal.turn_id)
         : [];
-      const verifierFreshness = resumedVerifierFreshness(terminal, turnEvents, identity.ok ? target.targetRoot : null);
+      const verifierFreshness = ctx.chatEngine?.getVerifierCustodyWarning?.()
+        ? 'custody_unavailable'
+        : resumedVerifierFreshness(terminal, turnEvents, identity.ok ? target.targetRoot : null);
       const hydration = {
         targetRoot: target.targetRoot,
         workspaceRoot: target.workspaceRoot ?? null,

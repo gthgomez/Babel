@@ -1,6 +1,6 @@
 /**
- * Admission-side verifier freeze command set for ChatEngine. Expands the
- * dependency hash seed list without changing verifierIntegrity resolution (#507).
+ * Admission-side custody for accepted verification inputs. Project discovery
+ * supplies diagnostic tools; discovery alone does not make a test immutable.
  */
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
 import {
@@ -13,6 +13,20 @@ import { verifierCommandInputFiles } from './verifierCommandInputs.js';
 import type { AcceptanceRequirementV1, TaskContractV1 } from './taskContract.js';
 import { advisoryDocsViolations } from './advisoryDocsGoal.js';
 import { publicApiPreservationViolation, requestedExportNames } from './publicApiPreservation.js';
+import { explicitNodeTestFileArgs } from './completionGatePolicy.js';
+import { normalizeVerifierCustodyKey } from './verifierCustodyAdmission.js';
+
+/** Identify accepted verifier custody strictly from the retained contract. */
+export function contractHasVerifierCustody(contract: TaskContractV1): boolean {
+  if (contract.verifier_requirements.length > 0 || contractVerifierCommands(contract.acceptance).length > 0 ||
+      contractMeaningCommands(contract.acceptance).length > 0) return true;
+  // A declared direct test can have path protection even when no executable
+  // criterion was bound. Ordinary path locks or discovery alone do not qualify.
+  const protectedPaths = new Set(contract.protected_paths.map(normalizeVerifierCustodyKey));
+  const explicit = explicitCriterionVerifierCommands(inferFreshTaskAcceptance(contract.user_request));
+  return explicit.some(command => explicitNodeTestFileArgs(command)?.some(path =>
+    protectedPaths.has(normalizeVerifierCustodyKey(path))));
+}
 
 /** Commands frozen by executable acceptance criteria already admitted to the contract. */
 export function contractVerifierCommands(
@@ -35,7 +49,9 @@ export function contractMeaningCommands(
 
 export function admissionVerifierFreezeCommands(input: {
   task: string;
+  /** Explicit user/host verifier obligations, excluding discovery fallback. */
   resolvedVerifierCommands: readonly string[];
+  /** Compatibility input: discovery alone never grants verifier custody. */
   discoveredTestCommands: readonly string[];
   /** Meaning-derived executable criteria already frozen by admission (witness/relevance). */
   meaningVerifierCommands?: readonly string[];
@@ -45,7 +61,6 @@ export function admissionVerifierFreezeCommands(input: {
     ...input.resolvedVerifierCommands,
     ...explicitCriterionVerifierCommands(meaning),
     ...(input.meaningVerifierCommands ?? []),
-    ...input.discoveredTestCommands.map((command) => command.trim()).filter(Boolean),
   ])];
 }
 

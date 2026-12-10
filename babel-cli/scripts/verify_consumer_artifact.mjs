@@ -6,6 +6,7 @@ import { consumerEnvironment } from './consumer_environment.mjs'
 import { verifyInstalledSetupPty } from './verify_consumer_setup_pty.mjs'
 import { verifyInstalledOpenCodeGoRead } from './verify_consumer_opencode_go_read.mjs'
 import { verifyInstalledOpenRouterCutoff } from './verify_consumer_openrouter_cutoff.mjs'
+import { verifyInstalledExplanationScope, verifyInstalledResumeCustody } from './verify_consumer_admission.mjs'
 import { verifyInstalledGuidedSetupPty } from './verify_consumer_guided_setup_pty.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -536,6 +537,8 @@ async function verifyConsumer() {
   assert.ok(existsSync(join(env.BABEL_STATE_DIR, 'token-history.json')))
   assert.ok(existsSync(join(env.BABEL_STATE_DIR, 'token_history.db')))
   assert.ok(!existsSync(join(user, '.babel')), 'State override was genuinely distinct from HOME')
+  records.push({ check: 'installed resumed verifier custody', status: 'pass',
+    evidence: verifyInstalledResumeCustody(bin, join(scratch, 'resume verifier custody')) })
   // Separate child avoids source-package resolution and installs the guard before any runtime import.
   const runner = join(scratch, 'journey.mjs')
   writeFileSync(runner, `import {runInstalledMechanics} from ${JSON.stringify(pathToFileURL(join(packageRoot,'scripts/installed_mechanics.mjs')).href)};\nconsole.log('MECHANICS_RESULT '+JSON.stringify(await runInstalledMechanics(${JSON.stringify(installed)},${JSON.stringify(project)})));\n`)
@@ -555,6 +558,8 @@ async function verifyConsumer() {
   ], { env: guardedEnv, timeout: 90_000 })
   records.push({ check: 'mocked coding task through installed CLI', status: 'pass',
     evidence: JSON.parse(installedCoding.stdout.trim()) })
+  records.push({ check: 'installed explanation scope and explicit repair', status: 'pass',
+    evidence: verifyInstalledExplanationScope(bin, join(scratch, 'admission scope')) })
 
   records.push({ check: 'mocked OpenCode Go task grants through installed CLI', status: 'pass',
     evidence: verifyInstalledOpenCodeGoRead(bin, join(scratch, 'OpenCode Go read controls')) })

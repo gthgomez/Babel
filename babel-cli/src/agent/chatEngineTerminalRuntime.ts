@@ -2,6 +2,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatArgvAsCommand } from '../utils/commandArgv.js'
+import { verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import {
   TerminalReasonCodeSchema,
   type BlockedReport,
@@ -303,9 +304,25 @@ function describeSelectedVerifierResults(
 
   const completedChecks = new Map<string, string>()
   const noPassingTests = new Set<string>()
+  const failedChecks = new Map<string, number>()
+  const latest = new Map<string, BoundChatVerifierReceipt>()
   for (const receipt of receipts) {
-    if (receipt.authority !== true || receipt.stale !== false || receipt.exit_code !== 0) continue
+    if (receipt.authority !== true || receipt.stale !== false) continue
+    const key = JSON.stringify([verifierExecutionFingerprint(receipt.command), receipt.executionContext ?? null,
+      receipt.working_directory ?? null, receipt.environment_policy ?? null])
+    const previous = latest.get(key)
+    if (previous?.order && receipt.order && previous.order.sessionId === receipt.order.sessionId &&
+      previous.order.seq > receipt.order.seq) continue
+    latest.set(key, receipt)
+  }
+  // A newer red or zero-pass attempt supersedes an earlier green before the
+  // display filters outcomes. Current diagnostic history is not covering proof.
+  for (const receipt of latest.values()) {
     const command = JSON.stringify(singleLineEvidence(redactSecrets(receipt.command), 160))
+    if (receipt.exit_code !== 0) {
+      failedChecks.set(command, receipt.exit_code)
+      continue
+    }
     const total = receipt.tests_total
     const skipped = receipt.tests_skipped
     const passed = receipt.tests_passed
@@ -326,8 +343,11 @@ function describeSelectedVerifierResults(
   for (const command of noPassingTests) {
     messages.push(`${command} exited 0 and recorded no passing tests.`)
   }
+  for (const [command, exitCode] of failedChecks) {
+    messages.push(`${command} most recently returned exit status ${exitCode} on the current changes.`)
+  }
   if (messages.length === 0) return undefined
-  const focusedVerificationNeeded = completedChecks.size > 0 && noPassingTests.size === 0
+  const focusedVerificationNeeded = completedChecks.size > 0 && noPassingTests.size === 0 && failedChecks.size === 0
   if (focusedVerificationNeeded) {
     messages.push('Babel could not establish that the checks prove the requested behavior.')
   }

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { ChatEngine } from './chatEngine.js'
 import type { ExecutorKernel, ExecutorCompletionInput } from '../executor/kernel.js'
+import type { BoundChatVerifierReceipt } from '../evidence/chatRevisionBinding.js'
 
 test('Chat supplies the current frozen head and private context to the shared kernel', () => {
   const root = mkdtempSync(join(tmpdir(), 'babel-chat-criterion-'))
@@ -37,4 +38,38 @@ test('Chat supplies the current frozen head and private context to the shared ke
     else process.env['BABEL_RUNS_DIR'] = previous
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('evidence-incomplete terminal projection retains current diagnostic receipts without granting proof', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-chat-receipt-projection-'))
+  const previous = process.env['BABEL_RUNS_DIR']
+  process.env['BABEL_RUNS_DIR'] = join(root, 'runs')
+  t.after(() => {
+    if (previous === undefined) delete process.env['BABEL_RUNS_DIR']
+    else process.env['BABEL_RUNS_DIR'] = previous
+    rmSync(root, { recursive: true, force: true })
+  })
+  const task = 'Fix the formatter output. Make sure it works.'
+  const engine = new ChatEngine({ model: 'deepseek-v4.1-flash-openrouter', task, projectRoot: root })
+  engine.admitUserSubmission({ userInput: task }, { model: 'fixture-model', provider: 'ollama' })
+  const receipt: BoundChatVerifierReceipt = { command: 'npm test', exit_code: 0, authority: true,
+    stale: false, tests_total: 3, tests_skipped: 0, summary: 'Three tests ran.' }
+  const host = engine as unknown as {
+    executorKernel: ExecutorKernel
+    buildVerifierInput: () => { selectedChatReceipts: BoundChatVerifierReceipt[]; criterionChatReceipts: BoundChatVerifierReceipt[] }
+    decideCompletion: (outcome: 'UNVERIFIED_PATCH', writes: boolean) =>
+      ReturnType<ExecutorKernel['completion']['decide']> & { selectedVerifierReceipts?: BoundChatVerifierReceipt[] }
+  }
+  const build = host.buildVerifierInput.bind(engine)
+  // An ordinary request has no named executable requirement. Its real current
+  // diagnostic check is consequently absent from selected covering proof.
+  host.buildVerifierInput = () => ({ ...build(), selectedChatReceipts: [], criterionChatReceipts: [receipt] })
+  // Isolate the producer-to-presenter boundary: kernel rejection is intentional.
+  host.executorKernel.completion.decide = input => ({ requestedOutcome: input.requestedOutcome,
+    finalOutcome: 'UNVERIFIED_PATCH', allowed: false, reason: 'completion_downgraded:evidence_incomplete',
+    evidenceRefs: [], policyVersion: 'projection-fixture' })
+  const result = host.decideCompletion('UNVERIFIED_PATCH', true)
+  assert.deepEqual(result.selectedVerifierReceipts, [receipt])
+  assert.equal(result.allowed, false)
+  assert.equal(result.finalOutcome, 'UNVERIFIED_PATCH')
 })

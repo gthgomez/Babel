@@ -22,7 +22,12 @@ export function formatRegisteredToolObservation(
     observationExitCode !== undefined ? observationExitCode : result.exit_code
   return formatChatToolObservation(
     action,
-    { stdout: result.stdout, stderr: result.stderr, exitCode, ...(result.glob_result ? { glob_result: result.glob_result } : {}) },
+    { stdout: result.stdout, stderr: result.stderr, exitCode,
+      ...(result.simulated !== undefined ? { simulated: result.simulated } : {}),
+      ...(result.process_started !== undefined ? { process_started: result.process_started } : {}),
+      ...(result.process_termination !== undefined ? { process_termination: result.process_termination } : {}),
+      ...(result.launch_failure !== undefined ? { launch_failure: result.launch_failure } : {}),
+      ...(result.glob_result ? { glob_result: result.glob_result } : {}) },
     { toolCallId, writeSpill: access.writeSpill },
   )
 }

@@ -70,6 +70,15 @@ function commitFixture(root: string): void {
   });
 }
 
+// These recovery-localization controls begin with an already open, unbound
+// recovery episode. An ordinary first baseline no longer creates that episode.
+function unboundRecoveryState(goal: string) {
+  return applyWorkingStateEvent(createWorkingState(goal), {
+    type: 'recovery_gate', failureSignature: 'resumed-unbound-red-verifier',
+    requiredEvidence: 'Rerun the failed verifier to bind recovery to the current candidate.',
+  });
+}
+
 function redRecoveryState(engine: ChatEngine, projectRoot = process.cwd()) {
   let state = createWorkingState('repair the parser failure');
   state = applyWorkingStateEvent(state, {
@@ -488,7 +497,7 @@ test('R1 no-target red localizes through a related read before admitting a plan'
     const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task: 'repair parser', projectRoot: root });
     const context = { agentId: 'test', runId: 'test', runDir: root, babelRoot: root };
     (engine as any).workingState = ingestVerifierResult({
-      state: createWorkingState('repair parser'), tool: 'test_run', target: 'npm test', exitCode: 1,
+      state: unboundRecoveryState('repair parser'), tool: 'test_run', target: 'npm test', exitCode: 1,
       stdout: '', stderr: 'TypeError: bad\n    at parseToken (src/parser.js:2:3)',
       summary: 'parser failed', recoveryProjectRoot: root,
       recoveryBinding: (engine as any).currentRecoveryBinding(),
@@ -553,7 +562,7 @@ test('recovery evidence cannot authorize an edit after switching from the projec
     const binding = (engine as any).currentRecoveryBinding();
     assert.ok(binding, 'the ordinary project tree supports recovery binding');
     (engine as any).workingState = ingestVerifierResult({
-      state: createWorkingState('repair the parser failure'),
+      state: unboundRecoveryState('repair the parser failure'),
       recoveryBinding: binding,
       recoveryProjectRoot: root,
       tool: 'test_run',
@@ -624,7 +633,7 @@ test('PR242: proven old_str mismatch permits one fresh corrected repair through 
     const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task: 'repair parser', projectRoot: root });
     const context = { agentId: 'test', runId: 'test', runDir: root, babelRoot: root };
     (engine as any).workingState = ingestVerifierResult({
-      state: createWorkingState('repair parser'), tool: 'test_run', target: 'npm test', exitCode: 1,
+      state: unboundRecoveryState('repair parser'), tool: 'test_run', target: 'npm test', exitCode: 1,
       stdout: '', stderr: 'TypeError: bad\n    at parseToken (src/parser.js:2:3)',
       summary: 'parser failed', recoveryProjectRoot: root,
       recoveryBinding: (engine as any).currentRecoveryBinding(),
@@ -672,7 +681,7 @@ test('R1 no-target test name needs a bounded glob followed by a corroborating re
     commitFixture(root);
     const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task: 'repair parser test', projectRoot: root });
     (engine as any).workingState = ingestVerifierResult({
-      state: createWorkingState('repair parser test'), tool: 'test_run',
+      state: unboundRecoveryState('repair parser test'), tool: 'test_run',
       target: 'npm test -- parser.test.ts', exitCode: 1,
       stdout: 'Tests: 1 failed', stderr: '', summary: 'parser test failed',
       recoveryProjectRoot: root, recoveryBinding: (engine as any).currentRecoveryBinding(),

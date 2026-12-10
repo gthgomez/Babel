@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { currentForegroundEffects } from '../agent/foregroundEffectReceipt.js'
+import { hasKnownNonPassingTests } from '../agent/nativeTestResultCounts.js'
 import { REQUESTED_LOCAL_EXECUTION_KIND } from '../agent/requestedLocalExecution.js'
 import type { SessionEventLog } from '../agent/sessionEvents.js'
 import { loadEffectLedgerWithDiagnostics } from '../executor/effectLedger.js'
@@ -169,6 +170,7 @@ function hasAdmissibleCriterionResult(
   if (!isTestCriterion && !isTestCommand) {
     return true
   }
+  if (hasKnownNonPassingTests(receipt)) return false
   const total = receipt.tests_total
   const skipped = receipt.tests_skipped ?? 0
   return typeof total === 'number' && Number.isFinite(total) && total > 0

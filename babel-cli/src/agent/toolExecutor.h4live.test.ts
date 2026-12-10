@@ -369,8 +369,8 @@ describe('H4 executeActionWithPolicy live capability gates', () => {
   });
 });
 
-describe('task-scoped live certification', () => {
-  it('keeps mutation-to-verifier live in one task and retires it for a fresh task', async () => {
+describe('task-scoped governed verification', () => {
+  it('keeps permitted verification live before and after task retirement without changing default simulation', async () => {
     const managedEnv = [
       'BABEL_DRY_RUN',
       'BABEL_LIVE',
@@ -437,7 +437,13 @@ describe('task-scoped live certification', () => {
       );
       assert.equal(retiredVerifier.policyBlocked, false, JSON.stringify(retiredVerifier.results));
       assert.equal(liveObservations.length, 3);
-      assert.equal(liveObservations.at(-1), false, 'fresh-task verifier cannot inherit certification');
+      assert.equal(liveObservations.at(-1), true, 'fresh-task verifier executes under its own current dispatch authority');
+      const denied = await executeActionWithPolicy(
+        verifierAction, 'read_only', ctx(runId, projectRoot),
+        { executor: verifierExecutor, mode: 'chat', isolationAvailable: true, hostFallbackAllowed: true },
+      );
+      assert.equal(denied.policyBlocked, true, 'previous mutation cannot override a denied fresh dispatch');
+      assert.equal(liveObservations.length, 3, 'denied dispatch never reaches the executor');
     } finally {
       resetCircuitBreakerForRun(runId);
       resetCircuitBreaker();
@@ -452,7 +458,7 @@ describe('task-scoped live certification', () => {
     }
   });
 
-  it('does not let a suspended old mutation re-certify a retired task', async () => {
+  it('a suspended old mutation cannot override the next task dispatch policy', async () => {
     const managedEnv = [
       'BABEL_DRY_RUN',
       'BABEL_LIVE',
@@ -517,8 +523,14 @@ describe('task-scoped live certification', () => {
         { executor: verifierExecutor, mode: 'chat', isolationAvailable: true, hostFallbackAllowed: true },
       );
       assert.equal(verifier.policyBlocked, false);
-      assert.deepEqual(liveObservations, [true, false],
-        'completion of a pre-retirement mutation must not restore later verifier authority');
+      assert.deepEqual(liveObservations, [true, true],
+        'the new verifier executes under its own allowed dispatch, independent of the old mutation');
+      const denied = await executeActionWithPolicy(
+        verifierAction, 'read_only', ctx(runId, projectRoot),
+        { executor: verifierExecutor, mode: 'chat', isolationAvailable: true, hostFallbackAllowed: true },
+      );
+      assert.equal(denied.policyBlocked, true);
+      assert.deepEqual(liveObservations, [true, true], 'the old mutation grants no authority to a denied dispatch');
     } finally {
       release();
       retireLiveCertificationForRun(runId);

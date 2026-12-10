@@ -28,7 +28,7 @@ import {
   BaseTestRunSchema,
 } from './actions.js';
 import { readMcpServers } from '../config/mcpServers.js';
-import type { ToolCallRequest } from '../localTools.js';
+import type { ToolCallRequest, ToolResult } from '../localTools.js';
 import { targetBasename } from '../services/targetResolver.js';
 import { trimForPrompt } from '../services/liteProjectContext.js';
 import { normalizeModelToolName } from './canonicalToolMapping.js';
@@ -625,7 +625,8 @@ function globMetadataForPrompt(data: NonNullable<import('../sandbox.js').ToolRes
 
 export function formatChatToolObservation(
   action: ChatToolAction,
-  result: { stdout?: string; stderr?: string; exitCode?: number | null; glob_result?: import('../sandbox.js').ToolResult['glob_result'] },
+  result: Pick<ToolResult, 'simulated' | 'process_started' | 'process_termination' | 'launch_failure'> &
+    { stdout?: string; stderr?: string; exitCode?: number | null; glob_result?: ToolResult['glob_result'] },
   opts?: { spillDir?: string; toolCallId?: string; writeSpill?: (name: string, content: string) => string },
 ): string {
   const tool = chatActionToolName(action);
@@ -641,6 +642,10 @@ export function formatChatToolObservation(
         exitCode: result.exitCode === undefined ? -1 : result.exitCode,
         stdout: result.stdout ?? '',
         stderr: result.stderr ?? '',
+        ...(result.simulated !== undefined ? { simulated: result.simulated } : {}),
+        ...(result.process_started !== undefined ? { process_started: result.process_started } : {}),
+        ...(result.process_termination !== undefined ? { process_termination: result.process_termination } : {}),
+        ...(result.launch_failure !== undefined ? { launch_failure: result.launch_failure } : {}),
         ...(opts?.spillDir !== undefined ? { spillDir: opts.spillDir } : {}),
         ...(opts?.toolCallId !== undefined ? { toolCallId: opts.toolCallId } : {}),
         ...(opts?.writeSpill !== undefined ? { writeSpill: opts.writeSpill } : {}),

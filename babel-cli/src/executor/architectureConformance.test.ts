@@ -1,4 +1,6 @@
 import { kernelVerifierFixture } from '../testinfra/kernelVerifierFixture.js'
+import { admissionVerifierFreezeCommands } from '../agent/verifierDependencyAdmission.js'
+import { compileObservation } from '../agent/codingLoop/observationCompiler.js'
 /**
  * Harness architecture conformance — executable invariants for harness-v1.
  *
@@ -46,6 +48,19 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../../..");
 const BABEL_CLI = path.resolve(HERE, "../..");
 const GOLDEN = path.join(REPO_ROOT, "examples", "golden-harness");
+
+test('H22 diagnostic discovery grants no witness custody and previews grant no execution observation', () => {
+  const discovery = { task: 'Improve the formatter and add regression coverage.',
+    resolvedVerifierCommands: [], discoveredTestCommands: ['npm test'] }
+  assert.deepEqual(admissionVerifierFreezeCommands(discovery), [])
+  assert.deepEqual(admissionVerifierFreezeCommands({ ...discovery,
+    resolvedVerifierCommands: ['npm test'] }), ['npm test'])
+  const preview = compileObservation({ tool: 'run_command', target: 'npm test',
+    exitCode: 0, stdout: 'all tests passed', stderr: '', simulated: true, process_started: false })
+  assert.equal(preview.simulated, true)
+  assert.equal(preview.process_started, false)
+  assert.match(preview.summary, /preview only/)
+})
 
 function readJson<T>(relFromRepo: string): T {
   const full = path.join(REPO_ROOT, relFromRepo);

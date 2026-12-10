@@ -1,7 +1,7 @@
 /**
  * Verifier preparation and required-command resolution helper for ChatEngine.
  */
-import { nativeNodeResultCounts } from './nativeTestResultCounts.js';
+import { hasKnownNonPassingTests, nativeNodeResultCounts } from './nativeTestResultCounts.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -225,7 +225,7 @@ export async function captureChatVerifierReceipt(input: {
     if (counts) {
       receipt.tests_total = counts.tests_total;
       receipt.tests_skipped = counts.tests_skipped;
-      const native = nativeNodeResultCounts(input.command, `${input.stdout ?? ''}\n${input.stderr ?? ''}`);
+      const native = nativeNodeResultCounts(resolvedCommand ?? input.command, `${input.stdout ?? ''}\n${input.stderr ?? ''}`);
       if (native && native.tests_total === counts.tests_total && native.tests_skipped === counts.tests_skipped) Object.assign(receipt, native);
     }
     return receipt;
@@ -380,6 +380,7 @@ export function verifierEvidenceCaveats(receipt: {
   scope?: BoundChatVerifierReceipt['scope'];
   tests_total?: number;
   tests_skipped?: number;
+  tests_passed?: number;
 }): string[] {
   const caveats: string[] = [];
   if (receipt.exit_code === 0 && receipt.tests_total === 0) {
@@ -395,6 +396,9 @@ export function verifierEvidenceCaveats(receipt: {
     receipt.tests_skipped === receipt.tests_total
   ) {
     caveats.push('all reported tests were skipped: no test was actually executed');
+  }
+  if (receipt.exit_code === 0 && caveats.length === 0 && hasKnownNonPassingTests(receipt)) {
+    caveats.push('no passing tests were reported: a green exit is not passing-test evidence; enable and run a relevant test');
   }
   return caveats;
 }

@@ -47,7 +47,9 @@ test('an earlier mutation preserves direct non-test recovery without assertion l
   assert.equal(result.state.localization,undefined,'preserve direct recovery for an already implicated non-test target')
 })
 
-for (const fixture of fixtures) for (const priorMutation of [false,true]) test(`real recovery dispatch links the failed assertion through its ${fixture.name}${priorMutation ? ' after an earlier mutation' : ''} with fresh evidence`, async t => {
+for (const fixture of fixtures) for (const priorMutation of [false,true]) test(priorMutation
+  ? `real recovery dispatch links the failed assertion through its ${fixture.name} after an earlier mutation with fresh evidence`
+  : `real baseline dispatch permits the first repair through its ${fixture.name} without a recovery plan`, async t => {
   const storage=mkdtempSync(join(tmpdir(),'babel-recovery-import-'))
   const root=join(storage,'project'), runDir=join(storage,'runtime')
   mkdirSync(root);mkdirSync(runDir)
@@ -84,12 +86,25 @@ for (const fixture of fixtures) for (const priorMutation of [false,true]) test(`
   // An earlier valid edit must not prevent localizing the remaining failure
   // in a different implementation/data file. This is the installed C1 branch.
   if(priorMutation)await run({type:'write_file',path:'preparation.js',content:'export const prepared = true;\n'})
-  // Ordinary journeys inspect first. Pre-failure cached reads cannot stand in
-  // for the controller's required fresh post-failure observations.
+  // Ordinary journeys inspect first. After a failed repair, pre-failure cached
+  // reads still cannot stand in for the required fresh recovery observations.
   await run({type:'read_file',path:fixture.testPath})
   await run({type:'read_file',path:fixture.path})
   await run({type:'test_run',command:'npm test'})
   assert.equal(probe.lastVerifierReceipt?.exit_code,1)
+  if (!priorMutation) {
+    assert.equal(probe.workingState.recoveryGate,undefined,'the baseline is not a failed repair attempt')
+    const mutation=await run({type:'str_replace',file_path:fixture.path,old_str:fixture.old,new_str:fixture.replacement})
+    assert.doesNotMatch(mutation.observation,/RECOVERY_(?:PLAN|EVIDENCE|CANDIDATE).*REQUIRED|isolation_unavailable/)
+    assert.equal(readFileSync(join(root,fixture.path),'utf8'),source.replace(fixture.old,fixture.replacement))
+    assert.equal(readFileSync(join(root,fixture.testPath),'utf8'),testSource)
+    await run({type:'test_run',command:'npm test'})
+    assert.equal(verifiers,2)
+    assert.equal(probe.lastVerifierReceipt?.exit_code,0)
+    assert.equal(probe.lastVerifierReceipt?.stale,false)
+    assert.equal(probe.workingState.recoveryGate,undefined)
+    return
+  }
   // Authorized discovery is not vetoed by AST candidates or a two-scope cap.
   // Each delivered read retains a current target/window-specific handle.
   const delivered = await probe.executeActions([{type:'read_file',path:'README.md'},{type:'read_file',path:fixture.testPath},{type:'read_file',path:'discovery0.ts'},{type:'read_file',path:'discovery1.ts'},{type:'read_file',path:fixture.path}],{}) as { observationList: string[] }

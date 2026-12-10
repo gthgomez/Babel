@@ -100,6 +100,7 @@ export function unsupportedTestClaim(answer: string, receipt: ResponseVerifierEv
           verifierEvidenceCaveats({ exit_code: entry.exit_code,
             ...(entry.tests_total !== undefined ? { tests_total: entry.tests_total } : {}),
             ...(entry.tests_skipped !== undefined ? { tests_skipped: entry.tests_skipped } : {}),
+            ...(entry.tests_passed !== undefined ? { tests_passed: entry.tests_passed } : {}),
           }).length > 0)))) return true
   }
   return false
@@ -138,6 +139,9 @@ export function responseEvidenceCorrection(receipt: ResponseVerifierEvidence, mi
   if (missingMutation) return 'Response evidence correction: No confirmed file mutation is recorded for this submission. Your proposed answer claims a file change was completed. Correct the answer once: remove or qualify that claim, retain useful inspection findings and the requested output format. An already-correct file can be reported as needing no change. You may answer truthfully without running tools or making changes.'
   if (receipt?.authority === true && receipt.exit_code === 0 && receipt.stale === false && receipt.tests_total === 0) {
     return `Response evidence correction: ${responseVerifierFacts(receipt)} This receipt confirms ${receipt.command} executed and exited 0, but the runner reported zero tests. It is not evidence that a test suite passed. Claims about other commands need their own matching evidence; remove or qualify unsupported command claims. Retain the artifact summary, computation, and useful inspection findings. State the zero-test limitation plainly and provide a substantive answer in the requested format.`
+  }
+  if (receipt?.authority === true && receipt.exit_code === 0 && receipt.stale === false && receipt.tests_passed === 0) {
+    return `Response evidence correction: ${responseVerifierFacts(receipt)} This receipt confirms ${receipt.command} executed and exited 0, but the runner reported zero passing tests. Report the execution and this limitation; remove or qualify claims that tests passed. Retain the file-change summary, useful inspection findings, actual output, and requested format.`
   }
   if (/\b\d+\s+tests?\s+pass(?:es|ed)?\b/i.test(proposedAnswer) &&
       receipt?.authority === true && receipt.exit_code === 0 && receipt.stale === false &&

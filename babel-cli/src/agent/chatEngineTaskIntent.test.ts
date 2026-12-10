@@ -203,3 +203,35 @@ test('API topics preserve later coordinated edit requests', () => {
     }
   }
 })
+
+test('explicit multi-file repair and mixed read-only directives retain their scopes', () => {
+  const task = 'The greeting helpers lowercase names. Fix normalize.js and update greet.js.'
+  assert.notEqual(resolveTaskShape(task).operation, 'READ_ONLY')
+  assert.equal(classifyChatTaskIntent(task), 'execute')
+  assert.equal(resolveTaskShape(task, 'READ_ONLY').operation, 'READ_ONLY')
+  assert.equal(resolveTaskShape(`${task} Do not edit files.`).operation, 'READ_ONLY')
+})
+
+test('later imperative words in advice, evidence and read-only topics grant no edit authority', () => {
+  for (const task of [
+    'The parser drops part of the label. Make sure your explanation describes the output.',
+    'The parser drops records. Explain how to make it retain trailing input.',
+    'The report mixes priorities. Should we sort the entries by severity?',
+    'Review the helper and make sure the explanation is clear.',
+    'Review this example:\n```text\nThe output is unordered. Sort the results by date.\n```',
+    'The search output is unordered. Do not sort the results.',
+    'Explain the following build error. Make is not installed.',
+    'Explain how to sort values. Order matters in this algorithm.',
+    'Summarize this build log. Make: *** Error 1',
+    'Explain the test output. Make sure your answer is clear.',
+    'Explain the test output. Make the explanation clear.',
+    'Explain the test output. Make sure to mention the failure.',
+    'Explain the API. Make sure you include examples.',
+    'Explain the test output. Make it concise.',
+    'The build failed. Explain the output. Make it concise.',
+    'The API is confusing. Explain the behavior. Make sure you include examples.',
+    'Explain this quoted command: "The output is unordered. Sort the results by date."',
+    "Explain this quoted command: 'The output is unordered. Sort the results by date.'",
+    'The documentation says `The output is unordered. Sort the results by date.`',
+  ]) assert.equal(resolveTaskShape(task).operation, 'READ_ONLY', task)
+})

@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import { satisfiesVerifierRequirement } from '../services/verifierIdentity.js';
 import type { RequiredVerifierRecord, WorkspaceRevisionIdentity } from '../executor/contracts.js';
+import { hasKnownNonPassingTests } from './nativeTestResultCounts.js';
 
 export const VERIFIER_RECEIPT_V2 = 2 as const;
 
@@ -184,6 +185,7 @@ export type VerifierGateDenial =
   | 'targeted_cannot_satisfy_full'
   | 'insufficient_verifier_scope'
   | 'failed_verifier_receipt'
+  | 'no_passing_tests'
   | 'stale_receipt'
   | 'missing_revision'
   | 'wrong_revision'
@@ -265,6 +267,7 @@ export function evaluateVerifierPromotion(
     if (r.exit_code !== 0 || r.timed_out || r.signal !== null || (r.tests_failed ?? 0) > 0) {
       denials.push('failed_verifier_receipt');
     }
+    if (hasKnownNonPassingTests(r)) denials.push('no_passing_tests');
     if (r.freshness !== 'fresh') {
       denials.push('stale_receipt');
     }
@@ -345,6 +348,7 @@ export function evaluateCleanRoomPromotion(input: {
     receipt.timed_out === false &&
     receipt.signal === null &&
     (receipt.tests_failed ?? 0) === 0 &&
+    !hasKnownNonPassingTests(receipt) &&
     receipt.freshness !== 'stale' &&
     receipt.authoritative === true &&
     receipt.scope === 'full_suite' &&
