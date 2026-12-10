@@ -84,25 +84,19 @@ export function normalizeBabelFinishReason(input: {
       },
     };
   }
-  // The provider's length signal alone cannot establish that it met our cap.
-  const budgetExhausted =
-    (lower === "length" ||
-      lower === "max_tokens" ||
-      lower === "max_output_tokens") &&
-    input.configuredOutputBudget !== null &&
-    input.configuredOutputBudget !== undefined &&
-    input.actualCompletionTokens === input.configuredOutputBudget;
-  if (budgetExhausted) {
+  if (lower === "length" || lower === "max_tokens" || lower === "max_output_tokens") {
+    // Wire completion counters and the request cap may use different token
+    // units. Numeric equality is an observation, not a causal attribution.
+    const matchesSentCap = typeof input.configuredOutputBudget === "number" &&
+      input.actualCompletionTokens === input.configuredOutputBudget;
     return {
       raw,
       normalized: "OUTPUT_BUDGET_EXHAUSTED",
-      budgetKind: "HARNESS_OUTPUT_TOKEN_BUDGET_EXHAUSTED",
       attribution: {
-        kind: "HARNESS_POLICY_CONSTRAINT",
-        subcause: "OUTPUT_BUDGET",
+        kind: "UNKNOWN",
         evidence: [
           `finish_reason=${raw}`,
-          `configured_output_budget=${input.configuredOutputBudget}`,
+          ...(matchesSentCap ? ["reported_completion_tokens_match_sent_cap"] : []),
         ],
       },
     };

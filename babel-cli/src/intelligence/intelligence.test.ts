@@ -383,8 +383,20 @@ test("normalizes output exhaustion and keeps 402 out of the retry-after-delay pa
     actualCompletionTokens: 8192,
   });
   assert.equal(exhausted.normalized, "OUTPUT_BUDGET_EXHAUSTED");
-  assert.equal(exhausted.budgetKind, "HARNESS_OUTPUT_TOKEN_BUDGET_EXHAUSTED");
-  assert.equal(exhausted.attribution.kind, "HARNESS_POLICY_CONSTRAINT");
+
+  assert.equal(exhausted.budgetKind, undefined);
+  assert.equal(exhausted.attribution.kind, "UNKNOWN");
+  assert.ok(exhausted.attribution.evidence.includes("reported_completion_tokens_match_sent_cap"));
+  for (const completion of [17, null]) {
+    const length = normalizeBabelFinishReason({
+      raw: "length",
+      configuredOutputBudget: 8192,
+      actualCompletionTokens: completion,
+    });
+    assert.equal(length.normalized, "OUTPUT_BUDGET_EXHAUSTED");
+    assert.equal(length.attribution.kind, "UNKNOWN");
+    assert.ok(!length.attribution.evidence.includes("reported_completion_tokens_match_sent_cap"));
+  }
   const natural = normalizeBabelFinishReason({
     raw: "stop",
     configuredOutputBudget: 8192,
