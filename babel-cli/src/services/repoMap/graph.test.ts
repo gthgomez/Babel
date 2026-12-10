@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { encodingForModel } from 'js-tiktoken';
 
 import {
   buildRepoMapGraph,
@@ -55,6 +56,23 @@ function writeFixture(): string {
 }
 
 describe('repoMap/graph (packet B1)', () => {
+  test('heading-only maps keep the same encoded length and strict budget boundary', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'babel-repomap-heading-'));
+    try {
+      const source = join(root, 'entry.mjs');
+      writeFileSync(source, 'export const rate = 4;');
+      const heading = '## Repository Map\n\n';
+      const tokens = encodingForModel('gpt-4o').encode(heading).length;
+      const seedFiles = [source];
+      const exact = await buildRepoMapGraph(root, { seedFiles, budgetTokens: tokens });
+      assert.equal(exact?.map, heading);
+      assert.equal(exact?.tokens, tokens);
+      assert.equal(await buildRepoMapGraph(root, { seedFiles, budgetTokens: tokens - 1 }), null);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('golden: two-hop symbols ranked in, irrelevant dirs out', async () => {
     const root = writeFixture();
     try {
