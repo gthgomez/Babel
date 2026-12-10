@@ -12,7 +12,7 @@ import {
   isTerminalOutcome,
 } from '../services/durableTerminalTruth.js';
 import { userFacingStatusFromOutcome } from '../cli/userFacingStatus.js';
-import type { HistoryCellRecord, UserMessagePayload } from '../ui/historyCells/types.js';
+import type { AssistantMessagePayload, HistoryCellRecord, UserMessagePayload } from '../ui/historyCells/types.js';
 import type { ReplContext } from './context.js';
 import type { InteractiveTurn } from './types.js';
 
@@ -231,46 +231,75 @@ export function hydrateReplTurnsFromChatTranscript(
   return { turnCount: turns.length, exchangeCount };
 }
 
-/** Populate ctx.turns from committed HistoryCell records (thread-store resume). */
+/** Project the settled answer into the matching resume history without changing stored cells. */
+export function projectResumeHistoryCells(
+  records: HistoryCellRecord[],
+  archive?: { log: ThreadEventLog; turnId: string },
+): HistoryCellRecord[] {
+  if (!archive) return records;
+  const displayRecords = records.filter(record => record.lifecycle !== 'active');
+  const events = archive.log.events.filter(event => !event.context_copy);
+  const starts = events.filter(event => event.kind === 'turn_started');
+  const archivedUsers = events.filter(event => event.kind === 'user_message')
+    .filter(event => !event.name || event.name === 'user_input');
+  const displayedUsers = displayRecords.filter(record => record.kind === 'user_message' &&
+    (record.payload as UserMessagePayload).message.trim());
+  const lastUser = archivedUsers.at(-1);
+  const [ending, duplicate] = events.filter(event => event.kind === 'turn_ended')
+    .filter(event => event.turn_id === archive.turnId);
+  if (lastUser?.turn_id !== archive.turnId || !ending || duplicate || ending.seq <= lastUser.seq ||
+      ending.response?.kind !== 'answer' || !ending.response.content.trim() ||
+      starts.length !== archivedUsers.length || archivedUsers.length !== displayedUsers.length) return displayRecords;
+
+  // The native turn number must match the saved submission index for the
+  // same thread and archived turn before any answer can be projected.
+  const ownsExchange = archivedUsers.every((event, index) => {
+    const start = starts[index]!;
+    const cell = displayedUsers[index]!;
+    return start.turn_id === event.turn_id && start.seq < event.seq &&
+      cell.lifecycle === 'committed' && cell.thread_id === archive.log.thread_id &&
+      cell.turn_id !== undefined && Number.isSafeInteger(cell.turn_id) &&
+      cell.turn_id > (displayedUsers[index - 1]?.turn_id ?? 0) &&
+      cell.turn_id === start.submissionIndex &&
+      event.content === (cell.payload as UserMessagePayload).message;
+  });
+  if (!ownsExchange) return displayRecords;
+
+  const userCell = displayedUsers.at(-1)!;
+  const answer = ending.response.content;
+  const assistant = displayRecords.slice(displayRecords.lastIndexOf(userCell) + 1)
+    .filter(record => record.kind === 'assistant_message' && (record.payload as AssistantMessagePayload).message.trim())
+    .at(-1);
+  if (!assistant) {
+    return [...displayRecords, {
+      ...userCell, kind: 'assistant_message', cell_id: ending.event_id, ts: ending.ts, revision: 0,
+      payload: { message: answer },
+    }];
+  }
+
+  if (ending.outcome !== 'UNVERIFIED_PATCH' || assistant.lifecycle !== 'committed' ||
+      assistant.thread_id !== userCell.thread_id || assistant.turn_id !== userCell.turn_id) return displayRecords;
+  const payload = assistant.payload as AssistantMessagePayload;
+  // A committed renderer cell can still contain the last streamed model
+  // report. Corroborate it with the original answer of this owned turn.
+  const streamed = events.filter(event => event.kind === 'assistant_message')
+    .filter(event => !event.name && event.turn_id === archive.turnId &&
+      event.seq > lastUser.seq && event.seq < ending.seq)
+    .at(-1);
+  if (payload.message !== answer && streamed &&
+      payload.message.trim() === streamed.content.trim()) {
+    displayRecords[displayRecords.lastIndexOf(assistant)] = { ...assistant, payload: { ...payload, message: answer } };
+  }
+  return displayRecords;
+}
+
+/** Populate ctx.turns from the resume history display projection. */
 export function hydrateReplTurnsFromCells(
   ctx: ReplContext,
   records: HistoryCellRecord[],
   context: ChatTranscriptHydrationContext = {},
-  archive?: { log: ThreadEventLog; turnId: string },
 ): { turnCount: number; exchangeCount: number } {
-  const displayRecords = archive ? records.filter(record => record.lifecycle !== 'active') : records;
-  const messages = cellsToChatMessages(displayRecords);
-  if (archive && messages.at(-1)?.role === 'user') {
-    const events = archive.log.events.filter(event => !event.context_copy);
-    const starts = events.filter(event => event.kind === 'turn_started');
-    const archivedUsers = events.filter(event => event.kind === 'user_message')
-      .filter(event => !event.name || event.name === 'user_input');
-    const displayedUsers = displayRecords.filter(record => record.kind === 'user_message' &&
-      (record.payload as UserMessagePayload).message.trim());
-    const lastUser = archivedUsers.at(-1);
-    const [ending, duplicate] = events.filter(event => event.kind === 'turn_ended')
-      .filter(event => event.turn_id === archive.turnId);
-    // A native cell's turn number must match the saved submission index for
-    // the same thread and archived turn. Older records without that binding
-    // can still render their own history.
-    if (lastUser?.turn_id === archive.turnId && ending && !duplicate && ending.seq > lastUser.seq &&
-        ending.response?.kind === 'answer' && ending.response.content.trim() &&
-        starts.length === archivedUsers.length &&
-        archivedUsers.length === displayedUsers.length &&
-        archivedUsers.every((event, index) => {
-          const start = starts[index]!;
-          const cell = displayedUsers[index]!;
-          return start.turn_id === event.turn_id && start.seq < event.seq &&
-            cell.lifecycle === 'committed' && cell.thread_id === archive.log.thread_id &&
-            cell.turn_id !== undefined && Number.isSafeInteger(cell.turn_id) &&
-            cell.turn_id > (displayedUsers[index - 1]?.turn_id ?? 0) &&
-            cell.turn_id === start.submissionIndex &&
-            event.content === (cell.payload as UserMessagePayload).message;
-        })) {
-      messages.push({ role: 'assistant', content: ending.response.content });
-    }
-  }
-  const turns = chatMessagesToInteractiveTurns(messages, context);
+  const turns = chatMessagesToInteractiveTurns(cellsToChatMessages(records), context);
   ctx.turns = turns;
   ctx.turnCounter = turns.length > 0 ? turns[turns.length - 1]!.turn_id : 0;
 

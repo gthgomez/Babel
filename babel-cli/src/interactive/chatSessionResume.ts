@@ -29,6 +29,7 @@ import { withExecutionPolicyChoice } from '../config/executionPolicySelection.js
 import {
   hydrateReplTurnsFromCells,
   hydrateReplTurnsFromChatTranscript,
+  projectResumeHistoryCells,
   recoveredTerminalFromTruth,
 } from './chatTranscriptHydration.js';
 import { readDurableTerminalTruth, type DurableTerminalTruth } from '../services/durableTerminalTruth.js';
@@ -416,15 +417,18 @@ async function resumeChatSessionOwned(
           terminal.turn_id && eventLog?.thread_id === sessionId
         ? { log: eventLog, turnId: terminal.turn_id }
         : undefined;
-      const turns = source === 'thread_store'
-        ? hydrateReplTurnsFromCells(ctx, loadThreadCells(sessionId), hydration, archive)
+      const displayCells = source === 'thread_store'
+        ? projectResumeHistoryCells(loadThreadCells(sessionId), archive)
+        : undefined;
+      const turns = displayCells
+        ? hydrateReplTurnsFromCells(ctx, displayCells, hydration)
         : hydrateReplTurnsFromChatTranscript(ctx, { ...hydration, sessionId, transcriptPath: txPath });
       if (!terminal.finished && ctx.state.lastRunUserStatus === 'complete') {
         // An archived assistant message alone cannot establish completion.
         ctx.state.lastRunUserStatus = 'not_verified';
         ctx.lastAssistantStatus = 'not_verified';
       }
-      if (threadStoreExists(sessionId)) hydrateResumedThreadToScreen(ctx, sessionId);
+      if (threadStoreExists(sessionId)) hydrateResumedThreadToScreen(ctx, sessionId, displayCells);
       else ctx.screenManager?.getHistoryCellViewport()?.setCells([]);
       ctx.lastTargetRoot = target.targetRoot;
       ctx.lastWorkspaceRoot = target.workspaceRoot ?? null;
