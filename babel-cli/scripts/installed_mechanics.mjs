@@ -149,33 +149,23 @@ export async function runInstalledMechanics(packageRoot, projectRoot) {
       'Requirements:',
       '- `npm test` passes.',
     ].join('\n')
-    const repairScript = (messages) => {
+    const workingState = (messages) => {
       const state = [...messages].reverse().find((message) =>
         typeof message.content === 'string' && message.content.includes('<!-- BABEL_WORKING_STATE -->'))?.content
-      assert.ok(state)
-      const field = (name) => {
-        const value = state.match(new RegExp(`^  ${name}: (.+)$`, 'm'))?.[1]
-        assert.ok(value, `missing advertised recovery field ${name}`)
-        return value.startsWith('"') ? JSON.parse(value) : value
-      }
-      assert.equal(field('recovery_gate'), 'evidence_satisfied')
-      const observations = field('recovery_observation_keys').match(/[a-f0-9]{16}/g) ?? []
-      assert.ok(observations.length > 0)
-      return tool('fix-write', 'str_replace', {
-        file_path: 'parser.mjs', old_str: 'a - b', new_str: 'a + b',
-        repair_plan: {
-          schemaVersion: 2, recoveryGateRef: field('recovery_gate_ref'),
-          workspaceRevision: field('recovery_revision'), hypothesisClass: 'logic',
-          targetIdentities: ['parser.mjs'], actionFamily: 'str_replace',
-          criterionId: field('last_verifier').split(' exit=')[0],
-          supportingObservationIds: observations,
-        },
-      })
+      assert.ok(state, 'The provider must receive working state before choosing an edit')
+      return state
+    }
+    const firstRepair = (messages) => {
+      const state = workingState(messages)
+      assert.match(state, /^  last_verifier: "npm test exit=1\b/m)
+      assert.match(state, /^  last_mutation: none$/m)
+      assert.doesNotMatch(state, /^  recovery_gate:/m, 'The initial red baseline must not consume a recovery step')
+      return replace('fix-write', 'a - b', 'a + b')
     }
     const redGreenRepairScript = [
       read('fix-read'), verify('red'),
       read('repair-source'), tool('repair-assertion', 'read_file', { path: 'verify.mjs' }),
-      repairScript, verify('green', 'test_run'), answer('Fixed the parser; npm test passed.'),
+      firstRepair, verify('green', 'test_run'), answer('Fixed the parser; npm test passed.'),
     ]
     const diagnosticEnums = {
       type: new Set(['done', 'failed', 'cancelled']),
@@ -254,6 +244,8 @@ export async function runInstalledMechanics(packageRoot, projectRoot) {
     const implicitRepair = await drive(implicitOnly, implicitFixTask, redGreenRepairScript)
     assert.equal(implicitRepair.terminal.outcome, 'UNVERIFIED_PATCH',
       JSON.stringify(summarizeImplicitOutcome(implicitRepair)))
+    assert.deepEqual(implicitRepair.durable.filter(event => event.kind === 'verifier_attempt' && event.receipt)
+      .map(event => event.exit_code), [1, 0], 'The implicit repair must execute a red baseline and green diagnostic')
     writeFileSync(join(fixture, 'parser.mjs'), buggy)
 
     const fixing = create(explicitFixTask)
@@ -285,7 +277,11 @@ export async function runInstalledMechanics(packageRoot, projectRoot) {
 
     const cancelledEngine = create(explicitFixTask)
     const cancelled = await drive(cancelledEngine, explicitFixTask, [read('cancel-read'),
-      replace('cancel-write', 'a + b', 'a - b'), verify('cancel-red'), read('cancel-late')],
+      replace('cancel-write', 'a + b', 'a - b'), verify('cancel-red'), (messages) => {
+        assert.match(workingState(messages), /^  recovery_gate: evidence_required$/m,
+          'A failed verifier after a mutation must still require recovery')
+        return read('cancel-late')
+      }],
     (event, index) => { if (index === 3 && event.type === 'tool_use') cancelledEngine.cancel() })
     assert.equal(cancelled.terminal.type, 'cancelled')
     assert.equal(cancelledEngine.lastVerifierReceipt?.exit_code, 1)
