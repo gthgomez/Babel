@@ -12,6 +12,7 @@ import {
   hydrateReplTurnsFromCells,
   hydrateReplTurnsFromChatTranscript,
   parseChatTranscriptFile,
+  projectResumeHistoryCells,
   recoveredTerminalFromTruth,
 } from './chatTranscriptHydration.js';
 import { BabelRepl } from './BabelRepl.js';
@@ -35,7 +36,7 @@ const sampleTranscript = [
   { role: 'assistant', content: 'The main entry point is src/index.ts.' },
 ];
 
-test('cell hydration fills only the missing final answer for the matching settled exchange', () => {
+test('cell hydration projects the settled answer only onto the matching final exchange', () => {
   const log = createThreadEventLog('fixture-thread');
   const prompt = 'Same request in two turns';
   const start = (submissionIndex: number) => startTurn(log, {
@@ -46,7 +47,7 @@ test('cell hydration fills only the missing final answer for the matching settle
   endTurn(log, prior, 'NO_CHANGE_REQUIRED', 'completed', undefined, { kind: 'answer', content: 'Older archived reply' });
   const current = start(2);
   appendThreadEvent(log, { kind: 'user_message', turn_id: current, content: 'Copied request', context_copy: true });
-  recordAssistantMessage(log, current, 'Uncommitted candidate');
+  recordAssistantMessage(log, current, 'No tests ran');
   endTurn(log, current, 'UNVERIFIED_PATCH', 'completed', undefined, { kind: 'answer', content: 'Settled reply' });
 
   const cell = (kind: 'user_message' | 'assistant_message', turn_id: number, message: string): HistoryCellRecord => ({
@@ -58,6 +59,9 @@ test('cell hydration fills only the missing final answer for the matching settle
   const latest = cell('user_message', 2, prompt);
   const { thread_id: _threadId, turn_id: _turnId, ...legacy } = latest;
   const records = [first, latest];
+  const streamed = cell('assistant_message', 2, 'No tests ran');
+  const { thread_id: _assistantThread, turn_id: _assistantTurn, ...legacyAssistant } = streamed;
+  const unrelated = cell('assistant_message', 2, 'Other narration');
   const cases = [
     { records, turnId: current, answers: ['Settled reply'] },
     { records, turnId: prior, answers: [] },
@@ -65,6 +69,17 @@ test('cell hydration fills only the missing final answer for the matching settle
     { records: [first, { ...latest, thread_id: 'foreign-thread' }], turnId: current, answers: [] },
     { records: [first, legacy], turnId: current, answers: [] },
     { records: [first, { ...latest, turn_id: 3 }], turnId: current, answers: [] },
+    { records: [...records, streamed], turnId: current, answers: ['Settled reply'] },
+    { records: [...records, { ...streamed, thread_id: 'foreign-thread' }], turnId: current, answers: ['No tests ran'] },
+    { records: [...records, { ...streamed, turn_id: 1 }], turnId: current, answers: ['No tests ran'] },
+    { records: [...records, legacyAssistant], turnId: current, answers: ['No tests ran'] },
+    { records: [...records, unrelated], turnId: current, answers: ['Other narration'] },
+    { records: [first, { ...latest, thread_id: 'foreign-thread' }, streamed], turnId: current, answers: ['No tests ran'] },
+    {
+      records: [first, cell('assistant_message', 1, 'Older report'), latest, streamed],
+      turnId: current,
+      answers: ['Older report', 'Settled reply'],
+    },
     {
       records: [...records, { ...cell('assistant_message', 2, 'Provisional reply'), lifecycle: 'active' as const }],
       turnId: current,
@@ -74,9 +89,12 @@ test('cell hydration fills only the missing final answer for the matching settle
   ];
   for (const fixture of cases) {
     const ctx = { state: {} } as ReplContext;
-    hydrateReplTurnsFromCells(ctx, fixture.records, {
+    const before = structuredClone(fixture.records);
+    const displayRecords = projectResumeHistoryCells(fixture.records, { log, turnId: fixture.turnId });
+    hydrateReplTurnsFromCells(ctx, displayRecords, {
       terminal: { outcome: 'UNVERIFIED_PATCH', finished: true },
-    }, { log, turnId: fixture.turnId });
+    });
+    assert.deepEqual(fixture.records, before);
     assert.deepEqual(ctx.turns.filter(turn => turn.role === 'assistant').map(turn => turn.answer), fixture.answers);
     assert.equal(ctx.state.lastRunUserStatus, 'not_verified');
   }
