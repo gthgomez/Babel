@@ -446,6 +446,7 @@ import { isReadOnlyForegroundQuery, taskProhibitsRequestedCommand } from './requ
 import { captureForegroundCommitments, chatProcessRestrictions, foregroundRestrictionProse } from './chatForegroundCommitment.js';
 import { decisionHasExecutionLimits, matchesDecisionChoice } from './chatDecisionRequest.js';
 import { frozenForegroundAmendmentSources } from './taskAcceptanceSource.js';
+import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
 import { sha256Canonical } from '../acceptance/canonical.js';
 import { formatArgvAsCommand, parseSingleProcessArgv } from '../utils/commandArgv.js';
 import { chatFinalRevisionWitness, chatFinalRevisionRequiredForChat } from '../authority/finalRevision.js';
@@ -2651,7 +2652,7 @@ export class ChatEngine {
   }
 
   public getResolvedRequiredVerifiers(): string[] {
-    const activeProse = this.getForegroundRestrictionProse();
+    const activeProse = inferFreshTaskAcceptance(this.getTurnRuntimeSnapshot()?.taskText ?? this.options.task).activeProse;
     const commands = new Set([
       ...(this.parity.liveAuthority?.taskContract.verifier_requirements ?? []),
       ...resolveEngineRequiredVerifiers({
@@ -4609,6 +4610,13 @@ export class ChatEngine {
     if (isReadOnlyChat()) {
       systemContent +=
         "\n\nRead-only capability boundary: only read_file, read_range, list_dir, grep and glob are available. Do not request shell commands, writes, subagents or shared memory. If a read/search fails, use another available reading tool or report the missing evidence; unavailable tools cannot work around this boundary.";
+    }
+    const { onlyCommand } = foregroundPolicy.processRestrictions;
+    if (onlyCommand !== undefined) {
+      systemContent += onlyCommand && availableToolNames.includes('run_command')
+        ? '\n\nThe operator limited command proposals to this exact foreground command at the project root: ' +
+          JSON.stringify(onlyCommand) + '. The limit grants no execution permission. Continue permitted work if the command cannot run.'
+        : '\n\nThe operator limited command execution and no eligible command is available. Continue permitted work without starting a process.';
     }
     const foreground = this.visibleForegroundCommitments();
     if (availableToolNames.includes('run_command') && foreground.length > 0) {

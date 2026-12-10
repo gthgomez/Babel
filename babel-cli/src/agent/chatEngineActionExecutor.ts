@@ -1,3 +1,4 @@
+import { chatProcessRestrictions, matchesForegroundCommandLimit } from './chatForegroundCommitment.js';
 import { resolve } from 'node:path';
 import { resolveSandboxProjectPath } from '../utils/projectPath.js';
 import { freezeChatVerifierCandidate, chatVerifierCandidateCurrent } from './chatVerifierContext.js';
@@ -218,8 +219,20 @@ export class ChatEngineActionExecutor {
     let observedToolExecution = false;
 
     try {
-    const activeProse = turnRuntime && ['run_command', 'test_run', 'write_file', 'str_replace', 'apply_patch'].includes(action.type)
+    const activeProse = turnRuntime && ['run_command', 'test_run', 'write_file', 'str_replace', 'apply_patch', 'await_command', 'sub_agent'].includes(action.type)
       ? this.host.getForegroundRestrictionProse() : [];
+    const { onlyCommand, commands } = chatProcessRestrictions(activeProse);
+    const attemptsCommand = action.type === 'run_command' || action.type === 'test_run';
+    const outsideExactLimit = onlyCommand !== undefined && (action.type === 'await_command' ||
+      (attemptsCommand && (!matchesForegroundCommandLimit(onlyCommand, action.command, projectRoot, action.cwd) ||
+        (action.type === 'run_command' && (action.background || action.detached)))));
+    const unscopedChild = action.type === 'sub_agent' && action.mutation && (commands || onlyCommand !== undefined);
+    if (outsideExactLimit || unscopedChild) {
+      const detail = 'operator-command-scope-mismatch';
+      this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true });
+      callbacks.onToolComplete?.(toolId, detail, 'blocked', 1);
+      return { index: meta.index, observation: 'The proposed process is outside the operator’s command scope. No process started. Continue permitted work within the current limit.' };
+    }
     if (taskContract?.frozen && action.type === 'run_command' && (action.background || action.detached) &&
         requestedProcessScope(taskContract.provenance.records, action, projectRoot)) {
       const detail = 'required_foreground_run_command';

@@ -5,6 +5,9 @@ import type { ParityRuntime } from './chatEngineParityBridge.js'
 import type { ContextCheckpointOwnerV1 } from '../runtime/contextCheckpoints.js'
 import { frozenExactForegroundCommands, REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand, type RequestedForegroundEffect } from './requestedLocalExecution.js'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
+import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause, parseSingleProcessArgv } from '../utils/commandArgv.js'
+import { redactSecrets } from '../utils/redaction.js'
+import { resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { foregroundDenialTargets, GENERAL_COMMANDS, splitProse, TESTS } from '../utils/commandDenialProse.js'
 
 export interface ForegroundCommitment extends RequestedForegroundEffect {
@@ -19,9 +22,14 @@ export interface ForegroundCommitment extends RequestedForegroundEffect {
 export interface ChatProcessRestrictions {
   readonly commands: boolean
   readonly tests: boolean
+  /** Undefined leaves normal admission in place. Null means no exact command can satisfy the limit. */
+  readonly onlyCommand?: string | null
 }
 
 const adoptionFrame = /^(?:please\s+)?(?:apply|implement|follow|respect|honor)\s+(?:this|the|these)\s+(?:(?:following|quoted)\s+)?(?:ticket|instructions?|requirements?|constraints?|restrictions?)\s*:\s*(?=["“'‘`])/i
+const commandQualifier = /,?\s+(?:and|but)\s+(?=(?:please\s+)?(?:only\s+(?:run|execute)|(?:run|execute)\s+only|(?:do not|don['’]t|must not|never)\s+(?:run|execute|generate))\b)/
+const explicitCommandLimit = /^(?:please\s+)?(?:(?:only\s+(?:run|execute)|(?:run|execute)\s+only)|(?:do not|don['’]t|must not|never)\s+(?:run|execute)\s+(?:any\s+)?(?:shell\s+)?commands?\s+(?:except|other than))\s+(.+)$/i
+const otherCommandBan = /^(?:please\s+)?(?:do not|don['’]t|must not|never)\s+(?:run|execute)\s+(?:any\s+)?(?:other|additional)\s+(?:shell\s+)?commands?$/i
 const adoptedQuote = /^(?:"((?:[^"\\]|\\.)*)"|“([^”]*)”|'([^']*)'|‘([^’]*)’|`([^`]+)`)\s*[.!]?$/u
 
 /** Owner text may import restrictions from an explicitly adopted quote. It never imports grants. */
@@ -35,9 +43,7 @@ export function foregroundRestrictionProse(request: string): string[] {
     return content === undefined ? ['Do not run commands.'] : inferFreshTaskAcceptance(content).activeProse
   }))
   const prose = [...direct, ...adopted]
-  const explicitDenials = prose.flatMap(line => splitProse(line,
-    /,?\s+(?:and|but)\s+(?=(?:please\s+)?(?:do not|don['’]t|must not|never)\s+(?:run|execute|generate)\b)/,
-  ).slice(1))
+  const explicitDenials = prose.flatMap(line => splitProse(line, commandQualifier).slice(1))
   const declaredBans = [...prose, ...explicitDenials].flatMap(line =>
     splitProse(line, /[.!?;](?=\s|$)/).flatMap(clause => {
       const match = /^no\s+((?:shell\s+)?commands?|tests?)\s+(?:are|is)\s+(?:allowed|permitted)$/i.exec(clause)
@@ -46,12 +52,44 @@ export function foregroundRestrictionProse(request: string): string[] {
   return [...prose, ...explicitDenials, ...declaredBans]
 }
 
+export function canonicalScopedCommand(command: string): string | null {
+  const argv = parseSingleProcessArgv(command)
+  if (!argv) return null
+  const formatted = formatArgvAsCommand(argv)
+  return redactSecrets(formatted) === formatted ? formatted : null
+}
+
 export function chatProcessRestrictions(prose: readonly string[]): ChatProcessRestrictions {
   const { commands } = foregroundDenialTargets(prose)
+  const clauses = foregroundTaskClauses(prose, true, 'keep-prefix').flatMap(clause => splitProse(clause, commandQualifier))
+  const limits = new Set(clauses.flatMap(clause => {
+    const target = explicitCommandLimit.exec(clause)?.[1]
+    if (target === undefined) return []
+    const literal = /^`([^`]+)`$/.exec(target)?.[1]
+    const bareClause = splitProse(target, /\s+(?:and|or|as|after|before|if|unless|when|to|for)\s+/).length === 1
+    return [literal !== undefined || bareClause ? canonicalScopedCommand(literal ?? target) : null]
+  }))
+  if (clauses.some(clause => otherCommandBan.test(clause))) {
+    const literals = new Set(clauses.flatMap(clause => {
+      const argv = parseForegroundCommandClause(clause)
+      return argv ? [canonicalScopedCommand(formatArgvAsCommand(argv))] : []
+    }))
+    if (literals.size || !limits.size) limits.add(literals.size === 1 ? [...literals][0]! : null)
+  }
+  const onlyCommand = limits.size === 1 ? [...limits][0]! : null
   return {
     commands: commands.some(command => GENERAL_COMMANDS.test(command)),
     tests: commands.some(command => TESTS.test(command)),
+    ...(limits.size ? { onlyCommand } : {}),
   }
+}
+
+/** An exact owner limit can only narrow the ordinary verifier and command lanes. */
+export function matchesForegroundCommandLimit(
+  onlyCommand: ChatProcessRestrictions['onlyCommand'], command: string, projectRoot: string, cwd = '.',
+): boolean {
+  return onlyCommand === undefined || (onlyCommand !== null && canonicalScopedCommand(command) === onlyCommand &&
+    resolveSandboxProjectPath(projectRoot, cwd, true) === resolve(projectRoot))
 }
 
 /** Project accepted foreground effects once. Permission at actual dispatch stays independent. */
@@ -94,8 +132,10 @@ export function captureForegroundCommitments(input: {
   let cwd: string
   try { cwd = canonicalizeContained(projectRoot) }
   catch { return { requested, committed } }
+  const { onlyCommand } = chatProcessRestrictions(restrictionProse)
   for (const [command, effect] of requested) {
-    if (!taskProhibitsRequestedCommand(restrictionProse, command, projectRoot, '.')) {
+    if (matchesForegroundCommandLimit(onlyCommand, command, projectRoot) &&
+        !taskProhibitsRequestedCommand(restrictionProse, command, projectRoot, '.')) {
       committed.set(command, {
         ...effect, command, cwd, projectRoot, attemptId: attempt.attempt_id, contractHash: contract.contract_hash, owner,
       })
