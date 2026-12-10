@@ -34,6 +34,10 @@ const singleChoice = z.array(z.object({
   delta: z.object({
     content: optionalString,
     reasoning_content: optionalString,
+    // OpenRouter can also expose reasoning through these additive deltas.
+    // They are observed for diagnostics without changing content delivery.
+    reasoning: z.unknown().optional(),
+    reasoning_details: z.unknown().optional(),
     tool_calls: z.array(toolDelta).nullish(),
   }).nullish(),
   message: z.object({ content: optionalString }).nullish(),
