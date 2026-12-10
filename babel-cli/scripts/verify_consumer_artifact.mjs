@@ -537,6 +537,8 @@ async function verifyConsumer() {
   assert.ok(existsSync(join(env.BABEL_STATE_DIR, 'token-history.json')))
   assert.ok(existsSync(join(env.BABEL_STATE_DIR, 'token_history.db')))
   assert.ok(!existsSync(join(user, '.babel')), 'State override was genuinely distinct from HOME')
+  records.push({ check: 'installed resumed verifier custody', status: 'pass',
+    evidence: verifyInstalledResumeCustody(bin, join(scratch, 'resume verifier custody')) })
   // Separate child avoids source-package resolution and installs the guard before any runtime import.
   const runner = join(scratch, 'journey.mjs')
   writeFileSync(runner, `import {runInstalledMechanics} from ${JSON.stringify(pathToFileURL(join(packageRoot,'scripts/installed_mechanics.mjs')).href)};\nconsole.log('MECHANICS_RESULT '+JSON.stringify(await runInstalledMechanics(${JSON.stringify(installed)},${JSON.stringify(project)})));\n`)
@@ -568,8 +570,6 @@ async function verifyConsumer() {
 
   const setupPty = 'installed interactive setup in a real terminal'
   if (process.platform === 'linux') {
-    records.push({ check: 'installed conversation resume verifier custody', status: 'pass',
-      evidence: verifyInstalledResumeCustody(bin, join(scratch, 'resume verifier custody')) })
     records.push({ check: setupPty, status: 'pass',
       evidence: verifyInstalledSetupPty(bin, join(output, 'setup-pty')) })
     records.push({ check: 'installed guided setup from a clean profile', status: 'pass',

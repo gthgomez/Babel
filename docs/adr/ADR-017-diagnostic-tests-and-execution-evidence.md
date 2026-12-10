@@ -50,9 +50,10 @@ Diagnostic test changes remain subject to normal file permissions and invalidate
 stale results. They do not silently rewrite the accepted task. If a user explicitly
 requires an immutable verifier, changing its inputs still invalidates its proof.
 Stored contracts and their protected paths survive resume. A cold resume without
-authenticated original dependency hashes leaves verification unavailable for a
-retained verifier-backed objective. An independently admitted new objective can
-establish custody of its own current inputs. Discovery-only tests remain diagnostic.
+authenticated original dependency hashes refuses continuation of the retained
+verifier-backed objective before model or tool dispatch. An independently admitted
+new objective can establish custody of its own current inputs. Discovery-only tests
+remain diagnostic.
 
 ## Alternatives considered
 

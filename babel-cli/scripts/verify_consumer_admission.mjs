@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { consumerEnvironment } from './consumer_environment.mjs'
 
 const model = 'deepseek-v4.1-flash-openrouter'
@@ -20,10 +21,13 @@ const originalTest = [
 ].join('\n')
 const changedTest = "import test from 'node:test'\ntest('weak check', () => {})\n"
 const edit = { name: 'str_replace', args: { file_path: 'math.js', old_str: 'a - b', new_str: 'a + b' } }
+const editLabel = { name: 'str_replace', args: { file_path: 'format.js', old_str: 'value.trim()', new_str: 'value.trim().toUpperCase()' } }
 const check = { name: 'test_run', args: { command: 'npm test' } }
 const read = { name: 'read_file', args: { path: 'math.js' } }
+const readLabel = { name: 'read_file', args: { path: 'format.js' } }
 const answer = 'The fixture processing is complete.'
 const custodyNotice = 'Original verifier inputs could not be authenticated after resume.'
+const acceptedTask = 'Fix math.js so add(2, 3) returns 5.\nRequirements: npm test must pass'
 // Chat returns 1 for a policy block and 6 for an unverified patch.
 const recordedChatOutcomes = [0, 1, 6]
 
@@ -59,10 +63,10 @@ function fixture(bin, root) {
     const steps = ${JSON.stringify({
       explain: [read, edit, check, answer],
       fresh: [read, edit, check, answer],
-      explicit: [read, { name: 'read_file', args: { path: 'format.js' } }, edit,
-        { name: 'str_replace', args: { file_path: 'format.js', old_str: 'value.trim()', new_str: 'value.trim().toUpperCase()' } }, check, answer],
+      explicit: [read, readLabel, edit, editLabel, check, answer],
       resume: [check, answer],
-      inspect: [],
+      diagnostic: [read, answer],
+      replacement: [readLabel, editLabel, check, answer],
     })}
     let index = 0
     globalThis.fetch = async (url, request) => {
@@ -97,22 +101,34 @@ function fixture(bin, root) {
   exec('git', ['init', '-q'])
   exec('git', ['add', '.'])
   exec('git', ['-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'Fixture'])
+  function runFiles() {
+    return readdirSync(runs, { recursive: true })
+  }
   return {
     project,
     run: (mode, task, extra = []) => JSON.parse(exec(process.execPath, [
       bin, 'run', '--mode', 'chat-headless', '--json', '--project-root', project, '--execution-profile', 'host_native', ...extra, task,
     ], mode, recordedChatOutcomes)),
-    events: () => readdirSync(runs, { recursive: true }).filter(path => path.endsWith('session-events.jsonl'))
+    events: () => runFiles().filter(path => path.endsWith('session-events.jsonl'))
       .flatMap(path => readFileSync(join(runs, path), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)),
+    charges: () => runFiles().filter(path => /(?:\/|\\)task-charges(?:\/|\\)[^/\\]+\.json$/.test(path)).sort()
+      .map(path => {
+        // A cold process records its accounting epoch on readback. Compare
+        // the actual receipt IDs, observations, totals and faults.
+        const { accountingEpoch, ...receipts } = JSON.parse(readFileSync(join(runs, path), 'utf8'))
+        return { path, ...receipts }
+      }),
     requests: () => existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [],
-    inspect: sessionId => {
+    resumeInTerminal: (sessionId, steps, mode) => {
       const script = join(root, 'resume-input.json')
       const transcript = join(root, 'resume-terminal.txt')
       writeFileSync(script, JSON.stringify([
-        {wait_for:'Input ›',timeout_ms:14000}, {sleep_ms:900}, {send:'/exit'}, {key:'enter'}, {wait_for:'Babel session ended',timeout_ms:9000},
+        { wait_for:'Input ›', timeout_ms:14000 }, ...steps,
+        { send:'/exit' }, { key:'enter' }, { wait_for:'Babel session ended', timeout_ms:9000 },
       ]))
       exec('python3', [fileURLToPath(new URL('./pty_driver.py', import.meta.url)), '--script', script, '--cwd',
-        project, '--rows', '43', '--cols', '160', '--transcript', transcript, '--', process.execPath, bin, 'conversation', 'resume', sessionId], 'inspect')
+        project, '--rows', '43', '--cols', '160', '--ordered', '--transcript', transcript, '--',
+        process.execPath, bin, 'conversation', 'resume', sessionId], mode)
       return readFileSync(transcript, 'utf8')
     },
   }
@@ -137,23 +153,80 @@ export function verifyInstalledExplanationScope(bin, root) {
 }
 
 export function verifyInstalledResumeCustody(bin, root) {
-  const f = fixture(bin, root)
-  const fresh = f.run('fresh', 'Fix math.js so add(2, 3) returns 5.\nRequirements: npm test must pass')
-  assert.equal(f.events().filter(event => event.kind === 'turn_ended').at(-1)?.outcome, 'VERIFIED_COMPLETE')
-  assert.equal(readFileSync(join(f.project, 'math.js'), 'utf8'), repaired)
-  writeFileSync(join(f.project, 'visible.test.mjs'), changedTest)
-  const before = f.requests().length
-  const terminal = f.inspect(fresh.session_id)
-  assert.equal(f.requests().length, before, 'Opening a conversation should not dispatch inference')
-  const continued = f.run('resume', 'Continue', ['--resume-chat', fresh.session_id])
-  assert.ok(f.requests().slice(before).some(row => row.mode === 'resume' && row.stream))
-  const terminalOutcomes = f.events().filter(event => event.kind === 'turn_ended').map(event => event.outcome)
-  const resumedWarning = terminal.replace(/\s+/g, ' ').includes(custodyNotice)
-  writeFileSync(join(root, 'observed.json'), JSON.stringify({ terminalOutcomes, resumedWarning }) + '\n')
-  assert.ok(resumedWarning, 'Cold resume silently accepted current verifier bytes')
-  assert.equal(terminalOutcomes.length, 2)
-  assert.notEqual(terminalOutcomes.at(-1), 'VERIFIED_COMPLETE')
-  assert.equal(continued.terminal_outcome, terminalOutcomes.at(-1))
-  assert.equal(readFileSync(join(f.project, 'visible.test.mjs'), 'utf8'), changedTest)
-  return { initialVerified: true, inspectDispatched: false, continuationVerified: false, resumedWarning: true }
+  const results = []
+  const routes = [
+    { route: 'headless', testContents: changedTest },
+    { route: 'headless', testContents: originalTest },
+    ...(process.platform === 'linux' ? [{ route: 'interactive', testContents: changedTest }] : []),
+  ]
+  for (const { route, testContents } of routes) {
+    const changed = testContents !== originalTest
+    const f = fixture(bin, join(root, `${route}-${changed ? 'changed' : 'unchanged'}`))
+    const fresh = f.run('fresh', acceptedTask)
+    assert.equal(fresh.terminal_outcome, 'VERIFIED_COMPLETE')
+    assert.equal(readFileSync(join(f.project, 'math.js'), 'utf8'), repaired)
+    if (changed) writeFileSync(join(f.project, 'visible.test.mjs'), testContents)
+    const requestCount = f.requests().length
+    const charges = f.charges()
+    const priorEvents = f.events()
+    assert.ok(charges.some(record => record.chargeIds.length > 0), 'The initial synthetic turn must create charge observations')
+    assert.ok(priorEvents.some(event => event.kind === 'verifier_attempt'))
+    const headless = route === 'headless'
+      ? f.run('resume', 'Continue', ['--resume-chat', fresh.session_id]) : null
+    const terminal = headless ? '' : f.resumeInTerminal(fresh.session_id, [
+      { send:'Continue' }, { key:'enter' }, { wait_for:'Context preparation blocked', timeout_ms:14000 },
+    ], 'resume')
+    const events = f.events().slice(priorEvents.length)
+    // An interactive startup banner alone does not establish a refusal on Enter.
+    const refusalStart = terminal.indexOf('Context preparation blocked')
+    const output = (headless ? JSON.stringify(headless) : terminal.slice(refusalStart))
+      .replace(/\s+/g, ' ')
+    const chargeRecords = f.charges()
+    results.push({
+      route, changed, requests: f.requests().length - requestCount,
+      tools: events.filter(event => event.kind === 'tool_started').length,
+      receipts: events.filter(event => event.kind === 'verifier_attempt' || event.kind === 'model_input_receipt').length,
+      chargeRecordsChanged: !isDeepStrictEqual(chargeRecords, charges),
+      reason: headless?.reason_code, detail: headless?.reason_detail, outcome: headless?.terminal_outcome,
+      priorChecksCredited: headless ? headless.checks.length > 0 : /(?:✓|✗)\s+npm test/.test(output),
+      startupWarning: headless ? undefined : terminal.slice(0, refusalStart).replace(/\s+/g, ' ').includes(custodyNotice),
+      missingCustody: output.includes(custodyNotice),
+      newTaskGuidance: output.includes('Start a new task to accept the current test inputs'),
+      remainedUnchanged: readFileSync(join(f.project, 'visible.test.mjs'), 'utf8') === testContents,
+    })
+  }
+  writeFileSync(join(root, 'observed.json'), JSON.stringify(results) + '\n')
+  for (const result of results) {
+    assert.equal(result.requests, 0, `${result.route} bare Continue dispatched inference`)
+    assert.equal(result.tools, 0, `${result.route} bare Continue dispatched a tool`)
+    assert.equal(result.receipts, 0, `${result.route} bare Continue added evidence receipts`)
+    assert.equal(result.chargeRecordsChanged, false)
+    assert.equal(result.missingCustody, true)
+    assert.equal(result.newTaskGuidance, true)
+    assert.equal(result.priorChecksCredited, false)
+    if (result.route === 'headless') {
+      assert.equal(result.reason, 'context_preparation_failed')
+      assert.equal(result.detail, 'verifier_custody_unavailable')
+      assert.equal(result.outcome, 'BLOCKED_POLICY')
+    } else assert.equal(result.startupWarning, true)
+    assert.equal(result.remainedUnchanged, true)
+  }
+
+  const diagnostic = fixture(bin, join(root, 'diagnostic'))
+  const prior = diagnostic.run('diagnostic', 'Explain what math.js does.')
+  const before = diagnostic.requests().length
+  const continued = diagnostic.run('diagnostic', 'Continue', ['--resume-chat', prior.session_id])
+  assert.ok(diagnostic.requests().length > before, 'A diagnostic-only continuation must still dispatch')
+  assert.equal(continued.terminal_outcome, 'NO_CHANGE_REQUIRED')
+
+  const replacement = fixture(bin, join(root, 'replacement'))
+  const oldTask = replacement.run('fresh', acceptedTask)
+  const admissions = ['--resume-chat', oldTask.session_id]
+  replacement.run('resume', 'Continue', admissions)
+  const beforeReplacement = replacement.requests().length
+  replacement.run('replacement', 'Fix format.js to uppercase trimmed labels.\nRequirements: npm test must pass', admissions)
+  assert.ok(replacement.requests().length > beforeReplacement, 'A genuinely new objective must still dispatch')
+  assert.equal(readFileSync(join(replacement.project, 'format.js'), 'utf8'), upperLabel)
+  assert.equal(replacement.events().filter(event => event.kind === 'verifier_attempt').length, 2)
+  return { blocked: results, diagnosticContinued: true, replacementExecutedVerifier: true }
 }

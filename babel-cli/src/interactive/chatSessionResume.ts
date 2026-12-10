@@ -36,7 +36,7 @@ import type { CriterionEvidenceResultV1 } from '../evidence/evidenceGraph.js';
 import { evaluateChatVerifierReceiptCurrencySync } from '../evidence/chatRevisionBinding.js';
 import { isRecordedWorkspaceChange, projectRecordedVerifierChecks } from './projection/verifierCheckProjection.js';
 import { redactSecrets } from '../utils/redaction.js';
-import { RESUMED_VERIFIER_CUSTODY_WARNING } from '../agent/verifierDependencyAdmission.js';
+import { RESUMED_VERIFIER_CUSTODY_WARNING } from '../agent/chatTerminalReason.js';
 
 export interface ResumeChatSessionResult {
   ok: true;

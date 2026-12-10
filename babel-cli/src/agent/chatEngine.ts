@@ -371,7 +371,7 @@ import {
   type ExploreFuseResult,
 } from "./chatZeroWritePolicy.js";
 import { PolicyEventLog } from "./policyEventLog.js";
-import { type TerminalReason } from "./chatTerminalReason.js";
+import { RESUMED_VERIFIER_CUSTODY_DETAIL, RESUMED_VERIFIER_CUSTODY_WARNING, type TerminalReason } from "./chatTerminalReason.js";
 import {
   resolveStallInterventionsEnabled,
   resolveStallShadowMode,
@@ -418,7 +418,7 @@ import {
   hashContent as hashContentFn,
 } from "./chatEngineVerifierSession.js";
 import { resolveAcceptedReadOnlyTerminal } from "./chatEngineMutatingNoChangeTerminal.js";
-import { contractMeaningCommands, contractPreservationErrors, contractVerifierCommands, RESUMED_VERIFIER_CUSTODY_WARNING, seedChatVerifierDependencyHashes } from "./verifierDependencyAdmission.js";
+import { contractHasVerifierCustody, contractMeaningCommands, contractPreservationErrors, contractVerifierCommands, seedChatVerifierDependencyHashes } from "./verifierDependencyAdmission.js";
 import { admitVerifierCustodyViolation } from "./verifierCustodyAdmission.js";
 import { RepetitionDetector } from "./repetitionDetector.js";
 import { captureThought } from "./thoughtCapture.js";
@@ -435,6 +435,7 @@ import {
 import {
   beginUserSubmission,
   emptyTurnCounters,
+  isContinuationPrompt,
   type TurnRuntimeSnapshot,
 } from "./turnRuntime.js";
 import {restoreTurnRuntime} from './restoreTurnRuntime.js';
@@ -1039,9 +1040,7 @@ export class ChatEngine {
       if (options.resumeExisting && acceptedContract) {
         // The admission contract retains verifier identities, not the complete
         // original dependency hashes. Current disk cannot establish that custody.
-        if (acceptedContract.verifier_requirements.length > 0 ||
-            contractVerifierCommands(acceptedContract.acceptance).length > 0 ||
-            contractMeaningCommands(acceptedContract.acceptance).length > 0) {
+        if (contractHasVerifierCustody(acceptedContract)) {
           this.unrestoredVerifierCustodyTaskId = acceptedContract.task_id;
           this.verifierInputsUnfrozen = true;
         }
@@ -2264,6 +2263,16 @@ export class ChatEngine {
       ...(taskIntent !== undefined ? {taskIntent} : {}),
       ...(submitOpts?.continueTask !== undefined ? {continueTask:submitOpts.continueTask} : {}),
     });
+    const custodyWarning = this.getVerifierCustodyWarning();
+    const requestsRetainedObjective = objective.taskId === this.unrestoredVerifierCustodyTaskId ||
+      submitOpts?.continueTask === true || isContinuationPrompt(userInput);
+    if (custodyWarning && requestsRetainedObjective &&
+        !objective.submission.runtime.presentationOnly) {
+      // Refuse before claiming an attempt or entering model/tool preparation.
+      yield { type: 'failed', error: custodyWarning, reason_code: 'context_preparation_failed',
+        reason_detail: RESUMED_VERIFIER_CUSTODY_DETAIL, cause_class: 'harness' };
+      return;
+    }
     const claim = this.admitCurrentSubmission(submissionGeneration, userInput, {
       taskId: objective.taskId, taskClass: objective.submission.runtime.taskClass, attemptId: objective.attemptId,
     });

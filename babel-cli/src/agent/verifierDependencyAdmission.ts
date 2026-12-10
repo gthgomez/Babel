@@ -13,9 +13,20 @@ import { verifierCommandInputFiles } from './verifierCommandInputs.js';
 import type { AcceptanceRequirementV1, TaskContractV1 } from './taskContract.js';
 import { advisoryDocsViolations } from './advisoryDocsGoal.js';
 import { publicApiPreservationViolation, requestedExportNames } from './publicApiPreservation.js';
+import { explicitNodeTestFileArgs } from './completionGatePolicy.js';
+import { normalizeVerifierCustodyKey } from './verifierCustodyAdmission.js';
 
-export const RESUMED_VERIFIER_CUSTODY_WARNING =
-  'Original verifier inputs could not be authenticated after resume. Start a new task to accept the current test inputs before verifying.';
+/** Identify accepted verifier custody strictly from the retained contract. */
+export function contractHasVerifierCustody(contract: TaskContractV1): boolean {
+  if (contract.verifier_requirements.length > 0 || contractVerifierCommands(contract.acceptance).length > 0 ||
+      contractMeaningCommands(contract.acceptance).length > 0) return true;
+  // A declared direct test can have path protection even when no executable
+  // criterion was bound. Ordinary path locks or discovery alone do not qualify.
+  const protectedPaths = new Set(contract.protected_paths.map(normalizeVerifierCustodyKey));
+  const explicit = explicitCriterionVerifierCommands(inferFreshTaskAcceptance(contract.user_request));
+  return explicit.some(command => explicitNodeTestFileArgs(command)?.some(path =>
+    protectedPaths.has(normalizeVerifierCustodyKey(path))));
+}
 
 /** Commands frozen by executable acceptance criteria already admitted to the contract. */
 export function contractVerifierCommands(

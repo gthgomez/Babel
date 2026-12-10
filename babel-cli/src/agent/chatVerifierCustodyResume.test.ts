@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test, { type TestContext } from 'node:test'
-import { ChatEngine } from './chatEngine.js'
+import { ChatEngine, type ChatEvent } from './chatEngine.js'
 import { chatSessionDir } from '../cli/runsLayout.js'
 import { createSessionEventLog, flushSessionEventLogStrict, recordUserSubmitted } from './sessionEvents.js'
 import { createThreadEventLog, persistThreadEventLog } from './threadEventLog.js'
+import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
+import { contractHasVerifierCustody, contractVerifierCommands } from './verifierDependencyAdmission.js'
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'babel-resume-custody-'))
@@ -27,6 +29,12 @@ type CustodyHost = {
   verifierDependencyHashes: Map<string, string>
   checkVerifierTamper(path: string): string | null
   buildVerifierInput(): { verifierEvidenceErrors: string[] | null }
+}
+
+async function submit(engine: ChatEngine, text: string): Promise<ChatEvent[]> {
+  const events: ChatEvent[] = []
+  for await (const event of engine.submitMessageStream(text)) events.push(event)
+  return events
 }
 
 test('session-event restore retains already admitted verifier hashes and detects later changes', t => {
@@ -64,11 +72,55 @@ test('cold resume withholds accepted verifier proof until a fresh objective admi
   assert.deepEqual(host.buildVerifierInput().verifierEvidenceErrors, [restored.getVerifierCustodyWarning()])
   restored.reseedVerifierGuardAfterFreshIsolation()
   assert.equal(host.verifierDependencyHashes.size, 0, 'a reseed cannot adopt bytes under the old objective')
+  assert.deepEqual(await submit(restored, 'Continue'), [{
+    type: 'failed', error: restored.getVerifierCustodyWarning(), reason_code: 'context_preparation_failed',
+    reason_detail: 'verifier_custody_unavailable', cause_class: 'harness',
+  }])
   restored.admitUserSubmission({ userInput: 'Fix the new parser bug. Requirements:\n- `npm test` must pass.' }, { model: 'fixture', provider: 'ollama' })
   assert.equal(restored.getVerifierCustodyWarning(), null)
   assert.ok(host.verifierDependencyHashes.has('parser.test.mjs'))
   writeFileSync(join(root, 'parser.test.mjs'), '/* changed after new admission */\n')
   assert.match(host.checkVerifierTamper('parser.test.mjs') ?? '', /VERIFIER INTEGRITY/)
+})
+
+test('an active engine with authenticated verifier hashes can still continue the same task', async t => {
+  const { options } = fixture(t)
+  const engine = new ChatEngine(options)
+  t.after(() => engine.closeAdmissionStore())
+  engine.admitUserSubmission({ userInput: options.task }, { model: 'fixture', provider: 'ollama' })
+  const taskId = engine.getTaskContract()?.task_id
+  const host = engine as unknown as CustodyHost
+  assert.ok(host.verifierDependencyHashes.has('parser.test.mjs'))
+  let requests = 0
+  const runner = {
+    executeWithToolsStream: async function* () {
+      requests += 1
+      yield { type: 'text_delta', text: 'Synthetic continuation.' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+    execute: async () => ({ type: 'completion', answer: 'Synthetic continuation.' }),
+    getLastInvocationMetadata: () => null,
+  }
+  Object.assign(engine, { deliberationRunner: runner, synthesisRunner: runner, shouldUseNativeTools: () => true })
+  assert.equal(engine.getVerifierCustodyWarning(), null)
+  assert.equal(host.checkVerifierTamper('parser.test.mjs'), null)
+  const events = await submit(engine, 'Continue')
+  assert.ok(requests > 0, JSON.stringify(events.filter(event => event.type === 'failed')))
+  assert.equal(engine.getTaskContract()?.task_id, taskId)
+})
+
+test('a directly requested test can have protected paths without a bound verifier command', t => {
+  const { root } = fixture(t)
+  const authority = (task: string, protectedPaths?: string[]) => resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'],
+    ...(protectedPaths ? { protectedPaths } : {}),
+  }).taskContract
+  const direct = authority('Fix the parser. Requirements:\n- `node --test ./parser.test.mjs` must pass.')
+  assert.deepEqual(direct.verifier_requirements, [])
+  assert.deepEqual(contractVerifierCommands(direct.acceptance), [])
+  assert.ok(direct.protected_paths.includes('parser.test.mjs'))
+  assert.equal(contractHasVerifierCustody(direct), true)
+  assert.equal(contractHasVerifierCustody(authority('Fix the parser.', ['.env', '.git', 'parser.test.mjs'])), false)
 })
 
 test('cold-resumed discovery alone keeps project tests diagnostic and editable', async t => {
