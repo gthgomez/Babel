@@ -303,6 +303,44 @@ describe('Live monomorphic ChatEngine loop', () => {
     );
   });
 
+  test('a discarded tool response arriving after cancellation does not advance progress', async () => {
+    const engine = new ChatEngine({
+      task: 'inspect file',
+      projectRoot,
+      model: 'deepseek-v4-flash',
+      maxTurns: 6,
+    });
+    installMockRunner(engine, {
+      ...makeMockRunner('complete'),
+      executeWithToolsStream: async function* () {
+        yield { type: 'tool_use', id: 'same-read', name: 'read_file', input: { path: 'hello.txt' } };
+        yield { type: 'done', finishReason: 'tool_calls' };
+      },
+    });
+
+    const host = engine as unknown as { executeActions: (...args: unknown[]) => Promise<unknown> };
+    const execute = host.executeActions.bind(host);
+    let batches = 0;
+    host.executeActions = async (...args) => {
+      const batch = ++batches;
+      const result = await execute(...args);
+      if (batch === 2) engine.cancel();
+      return result;
+    };
+
+    for await (const _event of engine.submitMessageStream('Read hello.txt and explain its contents')) {
+      // Consume the remainder of the cancelled stream to exercise late settlement.
+    }
+
+    const runtime = engine.getParityRuntime();
+    assert.equal(batches, 2);
+    assert.equal(runtime.loop.outcome, 'CANCELLED');
+    assert.equal(runtime.sessionEvents.events.filter((event) =>
+      event.kind === 'tool_started' && event.tool_name === 'read_file').length, 1);
+    assert.equal(runtime.eventLog.events.filter((event) => event.kind === 'tool_result').length, 1);
+    assert.equal(runtime.progress.receipts.length, 1);
+  });
+
   test('same-target re-read with contentHash scores no_progress on live ledger', () => {
     const engine = new ChatEngine({ task: 't', projectRoot, model: 'deepseek-v4-flash' });
     const rt = engine.getParityRuntime();
