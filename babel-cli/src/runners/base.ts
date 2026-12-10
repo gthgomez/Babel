@@ -148,6 +148,8 @@ export interface RunnerInvocationMetadata {
   observed_reasoning_effort?: string | null;
   provider_effective_output_budget?: number | null;
   provider_finish_reason?: string | null;
+  /** Provider body identifier, separate from any HTTP request identifier. */
+  provider_generation_id?: string | null;
   actual_reasoning_tokens?: number | null;
   normalized_finish_reason?: string | null;
   failure_attribution?: string | null;

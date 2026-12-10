@@ -4,9 +4,10 @@ import { getActiveExecutionPolicyChoice, getScopedExecutionProfile, resolveExecu
 import { constrainNewSessionPolicy, recordNewSessionPolicy } from '../../config/sessionExecutionPolicy.js';
 import { resolveEffectiveExecutionBoundary } from '../../config/effectiveExecutionBoundary.js';
 import { acquireSessionPolicyLease, type SessionPolicyLease } from '../../config/sessionPolicyLease.js';
-import { isHistoricalVerifierCheck, projectRecordedVerifierChecks } from '../projection/verifierCheckProjection.js';
+import { isHistoricalVerifierCheck, isRecordedWorkspaceChange, projectRecordedVerifierChecks } from '../projection/verifierCheckProjection.js';
 import { chatInspectionCoverage } from '../../agent/chatInspectionCoverage.js';
-import { terminalReasonGuidance } from '../../agent/chatTerminalReason.js';
+import { terminalReasonGuidance, type LengthStopEffects } from '../../agent/chatTerminalReason.js';
+import { classifyToolEffect } from '../../executor/contracts.js';
 import { isAmendmentPrompt, isContinuationPrompt, isStatusPrompt } from '../../agent/turnRuntime.js';
 // ─── Chat Core ──────────────────────────────────────────────────────────────
 // Shared chat execution primitives used by REPL (executeChatTask) and CLI
@@ -108,7 +109,10 @@ import {
 import { buildChatCausalEvidence } from '../../agent/chatCausalEvidence.js';
 import {
   flushSessionEventLogStrict,
+  hasRecoveredOutcomeReconciliationAuthorization,
   inspectSessionEventLogFromDir,
+  interruptedToolRecoveries,
+  type SessionEventLog,
 } from '../../agent/sessionEvents.js';
 import {
   isAcceptanceRecordingEnabled,
@@ -1152,9 +1156,46 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
   }
 }
 
-/**
- * Map ChatResult to a `run --mode chat` payload (chat_engine orchestrator).
- */
+/** Use retained tool evidence to present truthful recovery advice after a cutoff. */
+export function chatLengthStopActions(result: ChatResult, retainedLog?: SessionEventLog): string[] | undefined {
+  if (result.reason_code !== 'provider_failure' || result.reason_detail !== 'output_truncated') return undefined;
+  const turnId = result.turnTelemetry?.turnId;
+  const inspected = !retainedLog && result.runDir && turnId
+    ? inspectSessionEventLogFromDir(result.runDir, path.basename(result.runDir))
+    : null;
+  const log = retainedLog ?? (inspected?.kind === 'valid' ? inspected.log : undefined);
+  const events = log && turnId ? log.events.filter(event => event.turn_id === turnId) : [];
+  const terminal = events.filter(event => event.kind === 'turn_ended').at(-1);
+  let effects: LengthStopEffects = 'unsettled';
+  if (log && terminal?.kind === 'turn_ended' && terminal.reason_detail === 'output_truncated' &&
+      events.some(event => event.kind === 'user_submitted')) {
+    const tools = result.toolCalls ?? [];
+    const settledTools = new Set(tools
+      .filter(tool => tool.effect_status === 'confirmed_change' || tool.effect_status === 'confirmed_no_change')
+      .map(tool => tool.toolCallId));
+    const preventedStarts = new Set(events.flatMap(event =>
+      (event.kind === 'tool_completed' || event.kind === 'tool_failed' || event.kind === 'tool_cancelled') &&
+        event.preDispatchNoEffect === true ? [event.idempotency_key] : []));
+    const unknown = tools.some(tool => tool.effect_status === 'indeterminate') ||
+      events.some(event => event.kind === 'mutation_batch' &&
+        ['pending', 'reconcile_needed', 'rollback_failed'].includes(event.status ?? '')) ||
+      interruptedToolRecoveries(log).some(tool => tool.state === 'TOOL_OUTCOME_UNKNOWN' && tool.effectClass !== 'read_only') ||
+      log.events.some(event => event.kind === 'tool_cancelled' && event.recovery_state === 'TOOL_OUTCOME_UNKNOWN' &&
+        (event.effect_class ?? classifyToolEffect(event.tool_name)) !== 'read_only' &&
+        !(event.args_digest && hasRecoveredOutcomeReconciliationAuthorization(log, event.idempotency_key, event.args_digest))) ||
+      events.some(event => event.kind === 'tool_started' &&
+        (event.effect_class ?? classifyToolEffect(event.tool_name)) !== 'read_only' &&
+        !settledTools.has(event.tool_call_id) && !preventedStarts.has(event.idempotency_key));
+    if (!unknown) {
+      effects = events.some(event => event.kind === 'mutation_batch' && isRecordedWorkspaceChange(event)) ||
+        tools.some(tool => isConfirmedMutation({ tool: tool.tool, error: tool.error, effectStatus: tool.effect_status, effectScope: tool.effect_scope }))
+        ? 'retained_change' : 'no_change';
+    }
+  }
+  return terminalReasonGuidance(result.reason_code, result.reason_detail, effects).nextActions;
+}
+
+/** Map ChatResult to a `run --mode chat` payload (chat_engine orchestrator). */
 export function buildChatRunPayload(
   result: ChatResult,
   context: {
@@ -1274,6 +1315,8 @@ export function buildChatRunPayload(
   if (result.reason_detail !== undefined) {
     payload['reason_detail'] = result.reason_detail;
   }
+  const cutoffActions = chatLengthStopActions(result, journal?.kind === 'valid' ? journal.log : undefined);
+  if (cutoffActions) payload['next'] = cutoffActions;
   if (result.cause_class !== undefined) {
     payload['cause_class'] = result.cause_class;
   }

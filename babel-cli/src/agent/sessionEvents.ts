@@ -27,6 +27,8 @@ import { type ProviderFailureReceiptV1 } from '../runners/providerFailureReceipt
 import {
   SESSION_EVENTS_FILENAME,
   SESSION_EVENT_SCHEMA_VERSION,
+  PROVIDER_RESPONSE_DIAGNOSTIC_FIELDS,
+  type ProviderResponseDiagnostics,
   type CapabilityBindingLifecycleEvent,
   type CompactionLifecycleEvent,
   type InterruptedToolRecovery,
@@ -468,6 +470,7 @@ export function recordModelResultDelivery(
     provider: ProviderId;
     model: string;
     status: 'delivered' | 'failed';
+    diagnostics?: ProviderResponseDiagnostics;
     observed_model_id?: string | null;
     upstream_provider?: string | null;
     output_digest?: string | null;
@@ -512,6 +515,10 @@ export function recordModelResultDelivery(
   }
   return appendSessionEvent(log, {
     kind: 'model_result_delivery',
+    ...Object.fromEntries(PROVIDER_RESPONSE_DIAGNOSTIC_FIELDS.flatMap(field => {
+      const value = input.diagnostics?.[field];
+      return value === undefined ? [] : [[field, value]];
+    })),
     turn_id: input.turn_id,
     inference_id: input.inference_id,
     provider: input.provider,

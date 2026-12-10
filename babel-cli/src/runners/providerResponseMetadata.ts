@@ -3,6 +3,7 @@ import { estimateProviderUsageCost } from '../services/modelPricingRegistry.js';
 import type { ProviderId } from './providerRegistry.js';
 import { hashCanonical } from '../intelligence/hash.js';
 import { normalizeBabelFinishReason } from '../intelligence/attribution.js';
+import { safeProviderDiagnosticId } from './providerFailureReceipt.js';
 
 
 // ─── Response shape (OpenAI-compatible subset) ────────────────────────────────
@@ -45,6 +46,32 @@ export interface OpenRouterResponseMetadata {
   pipeline?: unknown;
 }
 
+/** The two supported reasoning spellings describe the same counter in a usage frame. */
+export function hasConflictingOpenRouterReasoningCounts(usage: NonNullable<ChatResponse['usage']>): boolean {
+  const top = normalizeTokenCount(usage.reasoning_tokens);
+  const nested = normalizeTokenCount(usage.completion_tokens_details?.reasoning_tokens);
+  return top !== null && nested !== null && top !== nested;
+}
+
+/**
+ * Usage frames report counters, not increments. A sparse OpenRouter frame
+ * replaces only explicitly reported fields (including zero or explicit null).
+ * Treat the two supported reasoning count spellings as one observation.
+ */
+export function mergeOpenRouterUsage(
+  previous: ChatResponse['usage'] | null,
+  update: NonNullable<ChatResponse['usage']>,
+): NonNullable<ChatResponse['usage']> {
+  const { reasoning_tokens: top, completion_tokens_details: details, ...fields } = update;
+  if (top === undefined && details?.reasoning_tokens === undefined) return { ...previous, ...fields };
+  const { reasoning_tokens: _priorTop, completion_tokens_details: _priorDetails, ...prior } = previous ?? {};
+  return {
+    ...prior, ...fields,
+    ...(top !== undefined ? { reasoning_tokens: top } : {}),
+    ...(details?.reasoning_tokens !== undefined ? { completion_tokens_details: { reasoning_tokens: details.reasoning_tokens } } : {}),
+  };
+}
+
 interface RouterMetadataProvenance {
   hash: string;
   attemptCount: number;
@@ -76,7 +103,7 @@ export function routerMetadataProvenance(metadata: OpenRouterResponseMetadata | 
     }),
     attemptCount: attempts.length,
     fallbackOccurred: attempts.length > 1 || attempts.some((attempt) => attempt.status !== undefined && attempt.status !== 200),
-    selectedEndpoint: selected?.endpoint ?? null,
+    selectedEndpoint: safeProviderDiagnosticId(selected?.endpoint),
     contextTransformationOccurred: metadata.context_transformation === true,
   };
 }
@@ -168,9 +195,9 @@ export function buildInvocationMetadata(
         }),
     ...(router === null ? {} : {
       router_metadata_hash: router.hash,
-      openrouter_router_attempt: router.attemptCount,
+      openrouter_router_attempt: routerMetadata?.attempts ? router.attemptCount : null,
       actual_endpoint_id: router.selectedEndpoint,
-      fallback_status: router.fallbackOccurred ? 'occurred' as const : 'none' as const,
+      fallback_status: !routerMetadata?.attempts ? 'unknown' : router.fallbackOccurred ? 'occurred' : 'none',
       context_transformation_occurred: router.contextTransformationOccurred,
     }),
     latency_ms: latencyMs,

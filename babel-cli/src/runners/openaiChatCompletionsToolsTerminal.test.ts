@@ -70,6 +70,41 @@ test('OpenRouter blank stop without observed identity is never marked retryable'
   assert.equal(error?.type === 'error' && error.retryableBlankStop, undefined);
 });
 
+test('conflicting OpenRouter body ids quarantine usage through later sparse frames', async () => {
+  const { events, completions } = await collect([
+    'data: {"id":"gen-first","usage":{"prompt_tokens":12}}\n\n',
+    'data: {"id":"gen-other","usage":{"completion_tokens":51,"cost":0.00021}}\n\n',
+    'data: {"usage":{"reasoning_tokens":9}}\n\n',
+    'data: {"id":"gen-first","usage":{"total_tokens":63}}\n\n',
+    frame({}, 'length'), done,
+  ].join(''), undefined, 'openrouter');
+  assert.equal(completions.length, 1);
+  const usage = completions[0]?.usage_metadata;
+  assert.equal(usage?.provider_generation_id, null);
+  assert.equal(usage?.prompt_tokens, null);
+  assert.equal(usage?.completion_tokens, null);
+  assert.equal(usage?.total_tokens, null);
+  assert.equal(usage?.actual_reasoning_tokens, null);
+  assert.equal(usage?.estimated_cost_usd, null);
+  assert.equal(usage?.cost_precision, 'unknown');
+  assert.equal(completions[0]?.failure_receipt?.http_status, 200);
+  assert.equal(completions[0]?.failure_receipt?.retryable, false);
+  assert.equal(events.at(-1)?.type, 'error');
+});
+
+test('conflicting OpenRouter reasoning aliases leave reasoning unknown and preserve the answer and charge', async () => {
+  const packet = 'data: {"id":"gen-first","usage":{"prompt_tokens":4,"completion_tokens":32,"cost":0,"reasoning_tokens":23,"completion_tokens_details":{"reasoning_tokens":27}}}\n\n';
+  for (const tail of ['', 'data: {"usage":{"reasoning_tokens":0}}\n\n']) {
+    const { events, completions } = await collect(packet + frame({ content: 'Answer.' }, 'stop') + tail + done, undefined, 'openrouter');
+    assert.equal(lastFinish(events), 'stop');
+    assert.equal(completions.length, 1);
+    assert.equal(completions[0]?.status, 'delivered');
+    assert.equal(completions[0]?.usage_metadata?.provider_generation_id, 'gen-first');
+    assert.equal(completions[0]?.usage_metadata?.provider_reported_total_charge_usd, 0);
+    assert.equal(completions[0]?.usage_metadata?.actual_reasoning_tokens, null);
+  }
+});
+
 function frame(delta: Record<string, unknown>, finishReason: string | null): string {
   return `data: ${JSON.stringify({
     model: 'fixture-model',
@@ -77,11 +112,11 @@ function frame(delta: Record<string, unknown>, finishReason: string | null): str
   })}\n\n`;
 }
 
-async function collect(body: string, abortAfterFirstTool?: AbortController): Promise<{
+async function collect(body: string, abortAfterFirstTool?: AbortController, provider?: 'openai' | 'openrouter'): Promise<{
   events: ToolStreamEvent[];
   completions: ProviderInvocationCompleted[];
 }> {
-  const runner = new FixtureRunner(body);
+  const runner = new FixtureRunner(body, provider);
   const events: ToolStreamEvent[] = [];
   const completions: ProviderInvocationCompleted[] = [];
   for await (const event of runner.executeWithToolsStream(

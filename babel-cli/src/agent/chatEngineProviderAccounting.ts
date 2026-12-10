@@ -555,6 +555,10 @@ export function buildProviderRetryCallbacks(host: ChatProviderRetryHost, context
           provider: event.provider,
           model: event.model,
           status: event.status,
+          ...(event.provider === 'openrouter' && event.usage_metadata ? { diagnostics: {
+            ...event.usage_metadata,
+            ...(event.failure_attribution !== undefined ? { failure_attribution: event.failure_attribution } : {}),
+          } } : {}),
           ...(event.observed_model_id !== undefined
             ? { observed_model_id: event.observed_model_id }
             : {}),

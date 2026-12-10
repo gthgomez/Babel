@@ -24,10 +24,14 @@ test('length-stop guidance offers an explicit guarded continuation and a local a
   const reason = terminalReasonFromFailureText('Incomplete tool call (finish_reason: length)')!
   assert.equal(reason.code, 'provider_failure')
   assert.equal(reason.detail, 'output_truncated')
-  const actions = terminalReasonGuidance(reason.code, reason.detail).nextActions
-  assert.match(actions[0]!, /enter Continue on its own to request continuation under the existing task limits/)
-  assert.match(actions[0]!, /babel-harness conversation resume <session-id>/)
-  assert.match(actions[1]!, /If unresolved charges block continuation.*run any outstanding checks locally/)
+  const actions = terminalReasonGuidance(reason.code, reason.detail, 'retained_change').nextActions.join(' ')
+  assert.match(actions, /enter Continue on its own to request continuation under the existing task limits/)
+  assert.match(actions, /babel-harness conversation resume <session-id>/)
+  assert.match(actions, /If unresolved charges block continuation.*verify retained changes locally/)
+  assert.match(terminalReasonGuidance(reason.code, reason.detail, 'no_change').nextActions[0]!, /no file changes/)
+  const unproved = terminalReasonGuidance(reason.code, reason.detail).nextActions.join(' ')
+  assert.match(unproved, /reconcile any uncertain or in-flight effects before continuing/)
+  assert.doesNotMatch(unproved, /retained changes|no file changes/)
 })
 
 

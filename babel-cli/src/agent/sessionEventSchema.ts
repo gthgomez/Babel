@@ -9,11 +9,20 @@ import { type ProviderId } from '../runners/providerRegistry.js';
 import { type ContextManifestV1 } from './contextManifest.js';
 import { type ModelRouteReceiptV1 } from './modelRouteReceipt.js';
 import { type ProviderFailureReceiptV1 } from '../runners/providerFailureReceipt.js';
+import type { RunnerInvocationMetadata } from '../runners/base.js';
 
 
 export const SESSION_EVENT_SCHEMA_VERSION = 1 as const;
 
 export const SESSION_EVENTS_FILENAME = 'session-events.jsonl';
+
+/** Only scalar, content-free response diagnostics cross into the durable event log. */
+export const PROVIDER_RESPONSE_DIAGNOSTIC_FIELDS = [
+  'provider_generation_id', 'actual_endpoint_id', 'openrouter_router_attempt',
+  'fallback_status', 'router_metadata_hash', 'actual_reasoning_tokens',
+  'sent_reasoning_effort', 'observed_reasoning_effort', 'failure_attribution',
+] as const;
+export type ProviderResponseDiagnostics = Pick<RunnerInvocationMetadata, (typeof PROVIDER_RESPONSE_DIAGNOSTIC_FIELDS)[number]>;
 
 
 export type SessionEventObservationHook = (event: SessionEvent) => void | Promise<void>;
@@ -148,7 +157,7 @@ export type SessionEvent =
       status_code?: number;
       detail?: string;
     })
-  | (SessionEventBase & {
+  | (SessionEventBase & ProviderResponseDiagnostics & {
       /** Terminal provider/result-delivery receipt for one inference. */
       kind: 'model_result_delivery';
       inference_id: string;

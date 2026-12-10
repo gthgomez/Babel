@@ -127,9 +127,16 @@ export function providerRequestIdFromResponse(response: Response | null | undefi
     const value = response.headers.get(name)?.trim();
     // IDs are opaque but still untrusted header text. Do not persist a
     // credential-shaped or free-form value as a request identifier.
-    if (value && value.length <= 160 && /^[A-Za-z0-9._:/-]+$/.test(value) && redactSecrets(value) === value) return value;
+    const id = safeProviderDiagnosticId(value);
+    if (id !== null) return id;
   }
   return null;
+}
+
+/** Admit only bounded, content-free provider identifiers, never credential-shaped text. */
+export function safeProviderDiagnosticId(value: unknown): string | null {
+  return typeof value === 'string' && value.length <= 160 &&
+    /^[A-Za-z0-9._:/-]+$/.test(value) && redactSecrets(value) === value ? value : null;
 }
 
 /** Extract only a bounded provider error code from a JSON error envelope. */
