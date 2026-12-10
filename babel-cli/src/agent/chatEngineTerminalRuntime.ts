@@ -76,6 +76,7 @@ import type {
 } from './chatTurnTelemetry.js'
 import type { ChatExecutionProfile } from './chatEngineServices.js'
 import type { ExecutorKernel } from '../executor/kernel.js'
+import type { CompletionDecision } from '../executor/contracts.js'
 import type { BoundChatVerifierReceipt } from '../evidence/chatRevisionBinding.js'
 import type { CriterionEvidenceResultV1 } from '../evidence/evidenceGraph.js'
 import {
@@ -271,6 +272,7 @@ type TerminalAnswerInput = {
   status: ChatResult['status']
   hasMutation: boolean
   requiredExecutionBlocked?: boolean
+  requiredVerifierFailure?: CompletionDecision['requiredVerifierFailure']
   task: string
   toolCallLog: ChatTerminalSnapshot['evidence']['observability']['toolCallLog']
   verifierReceipt?: BoundChatVerifierReceipt | null | undefined
@@ -364,6 +366,17 @@ function formatTerminalAnswerForOutcome(
   const decisionDeferral = input.outcome === 'NEEDS_HUMAN_DECISION'
   if (!input.answer.trim() || satisfiesRequestedBareJsonAnswer(input.answer, input.task)) {
     return input.answer
+  }
+  if (input.outcome === 'AGENT_FAILURE' && input.requiredVerifierFailure) {
+    const { command, exitCode } = input.requiredVerifierFailure
+    const display = JSON.stringify(singleLineEvidence(redactSecrets(command), 160))
+    return [
+      `Required verification failed. ${display} exited ${exitCode}. Babel recorded no workspace edits.`,
+      '',
+      'Unverified model response:',
+      '---',
+      input.answer,
+    ].join('\n')
   }
   if (input.status === 'failed') {
     return failureExplanationWithKnownVerifierState(input.answer, input.verifierReceipt)
@@ -783,7 +796,7 @@ export function completeChatStream(
       code: stop.kind === 'budget_exhausted' ? 'budget_exhausted' : stop.kind === 'cancelled' || stop.kind === 'superseded' ? 'cancelled'
         : TerminalReasonCodeSchema.safeParse(stop.reasonCode).success ? stop.reasonCode as TerminalReasonCode : 'unknown',
       cause_class: null, detail: stop.reasonCode,
-    } : undefined),
+    } : requiredVerifierFailureReason(decision.requiredVerifierFailure)),
   )
   // R0-9: keep the tuple coherent. A read-only hard-cap that resolves a
   // `budget_exhausted` reason must not project `NO_CHANGE_REQUIRED` alongside
@@ -855,6 +868,7 @@ export function completeChatStream(
     task: snapshot.context.options.task,
     toolCallLog: snapshot.evidence.observability.toolCallLog,
     ...(requiredExecution ? { requiredExecutionBlocked: true } : {}),
+    requiredVerifierFailure: decision.requiredVerifierFailure,
     ...(preservedUnverifiedCandidate !== undefined && !requiredExecution
       ? { preservedUnverifiedCandidate }
       : {}),
@@ -1113,6 +1127,16 @@ export function resolveChatTerminalReason(
 }
 
 /** Recognize only current authoritative verifier failures. */
+function requiredVerifierFailureReason(
+  failure: CompletionDecision['requiredVerifierFailure'],
+): TerminalReason | undefined {
+  return failure ? {
+    code: 'verification_failed',
+    cause_class: 'verification',
+    detail: singleLineEvidence(redactSecrets(failure.command), 160),
+  } : undefined
+}
+
 export function resolveChatVerificationFailureReason(
   input: ChatTerminalInput,
   outcome: TerminalOutcome | undefined,
@@ -1336,7 +1360,7 @@ export function assembleChatResult(
           input,
           authoritativeOutcome ?? outcome,
           finalBlockedReport,
-          knownReason,
+          knownReason ?? requiredVerifierFailureReason(kernelDecision?.requiredVerifierFailure),
         )
   // R0-9: keep the tuple coherent on the callback/non-stream path. As on the
   // streaming path, `verification_failed` pairs with `UNVERIFIED_PATCH` when
@@ -1406,6 +1430,7 @@ export function assembleChatResult(
         task: snapshot.context.options.task,
         toolCallLog: snapshot.evidence.observability.toolCallLog,
         verifierReceipt: snapshot.outcome.lastVerifierReceipt,
+        requiredVerifierFailure: kernelDecision?.requiredVerifierFailure,
         ...(kernelDecision?.acceptanceEvidence
           ? { acceptanceEvidence: kernelDecision.acceptanceEvidence }
           : {}),
