@@ -965,7 +965,8 @@ describe('S07 ordinary-loop qualification', { concurrency: false }, () => {
         },
       });
       assert.equal(o.outcome, 'UNVERIFIED_PATCH', 'unresolved acceptance meaning stays fail-closed despite a green verifier');
-      assert.match(acceptanceReview, /acceptance_evidence_guidance:.*keep making safe progress/);
+      assert.match(acceptanceReview, /acceptance_evidence_guidance:.*Review the cases it reported before adding another check/);
+      assert.match(acceptanceReview, /proof_plan_next: review_current_check_cases_before_adding_a_check/);
       assert.match(acceptanceReview, /source: inferred/);
       assert.match(acceptanceReview, /verifier_binding: none/);
       assert.deepEqual(o.toolCalls.map((call) => call.tool), ['str_replace', 'run_command', 'read_file']);
@@ -977,7 +978,7 @@ describe('S07 ordinary-loop qualification', { concurrency: false }, () => {
         'terminal delivery includes the host-owned criterion evidence report');
       const terminal = o.events.at(-1);
       assert.ok(terminal?.type === 'done');
-      assert.equal(terminal.focusedVerificationNeeded, true, 'delivery recommends additional verification');
+      assert.equal(terminal.focusedVerificationNeeded, true, 'delivery distinguishes executed checks from the missing binding');
       assert.ok(terminal.verifierReceipt, 'delivery carries the executed verifier receipt');
       assert.equal(terminal.verifierReceipt.command, 'npm test');
       assert.equal(terminal.verifierReceipt.exit_code, 0);
@@ -990,8 +991,8 @@ describe('S07 ordinary-loop qualification', { concurrency: false }, () => {
         'the exact npm test criterion can be reported as partial evidence');
       const behavior = "parseExpression('2+3') returns 5";
       const behaviorLine = o.answer.split('\n').find(line => line.startsWith('- ') && line.includes(behavior));
-      assert.match(behaviorLine ?? '', /focused check.*still needed/,
-        'the terminal names the behavior that still needs a check');
+      assert.match(behaviorLine ?? '', /No accepted check is bound to this requirement.*Review the executed cases/,
+        'the terminal names the behavior whose evidence is still unbound');
       const completionDecision = [...o.sessionEvents].reverse().find(
         (event): event is Extract<SessionEvent, { kind: 'completion_decision' }> => event.kind === 'completion_decision',
       );
@@ -1107,12 +1108,19 @@ describe('S07 ordinary-loop qualification', { concurrency: false }, () => {
         '- `npm test` must pass.',
         '- `npm run verify` must pass.',
       ].join('\n');
+      let afterSkippedCheck = '';
       const o = await driveLoop(fixture, task, [
         [{ type: 'tool_use', id: 'w1', name: 'str_replace', input: { file_path: 'parser.ts', old_str: 'return Number(parts[0]) - Number(parts[1]);', new_str: 'return Number(parts[0]) + Number(parts[1]);' } }, { type: 'done', finishReason: 'tool_calls' }],
         [{ type: 'tool_use', id: 'v1', name: 'run_command', input: { command: 'npm test' } }, { type: 'done', finishReason: 'tool_calls' }],
         [{ type: 'text_delta', text: 'npm test exited zero, but its only test was skipped. I have not run npm run verify; neither requirement has authoritative passing evidence.' }, { type: 'done', finishReason: 'stop' }],
-      ]);
+      ], {
+        onBeforeCall(call, engine) {
+          if (call === 2) afterSkippedCheck = conversationText(engine);
+        },
+      });
 
+      assert.match(afterSkippedCheck, /reported zero passing tests/);
+      assert.doesNotMatch(afterSkippedCheck, /review_current_check_cases_before_adding_a_check|which reported passing cases/);
       assert.ok(o.outcome === 'UNVERIFIED_PATCH' || o.outcome === 'BLOCKED_POLICY');
       assert.notEqual(o.durableCompletionOutcome, 'VERIFIED_COMPLETE');
       assert.match(o.answer, /npm test.*no current criterion-bound evidence is available/);

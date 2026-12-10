@@ -213,9 +213,10 @@ function appendCriterionEvidenceSummary(
   const lines = [
     'Host criterion evidence (per-criterion report; overall completion status is unchanged):',
     ...evidence.map((item) => {
-      const label = `- ${singleLineEvidence(item.description, 180)} [${singleLineEvidence(item.requirement_id, 80)}]`
-      if (focusedVerificationNeeded && needsBehavioralCheck(item)) {
-        return `${label}: A focused check that demonstrates the requested behavior is still needed.`
+      const missingBindingAfterCheck = focusedVerificationNeeded && needsBehavioralCheck(item)
+      const label = `- ${singleLineEvidence(item.description, missingBindingAfterCheck ? 320 : 180)} [${singleLineEvidence(item.requirement_id, 80)}]`
+      if (missingBindingAfterCheck) {
+        return `${label}: No accepted check is bound to this requirement. Review the executed cases and confirm an exact check as acceptance evidence. Add a case only if this behavior is uncovered.`
       }
       const requirement = contract?.acceptance.find(candidate => candidate.id === item.requirement_id)
       const proof = missingEvidenceHint(item.proof_plan, requirement)
@@ -335,7 +336,7 @@ function describeSelectedVerifierResults(
       // A package-manager receipt can attest the process exit without an exact pass count.
       completedChecks.set(command, `${command} exited 0 on the current changes. Its receipt does not record a pass count.`)
     } else if (passed > 0 && passed <= total - skipped && receipt.tests_failed === 0) {
-      completedChecks.set(command, `Passing tests were recorded for ${command} on the current changes.`)
+      completedChecks.set(command, `Passing tests were recorded for ${command} on the current changes. The receipt records ${passed} passed and ${skipped} skipped.`)
     }
   }
 

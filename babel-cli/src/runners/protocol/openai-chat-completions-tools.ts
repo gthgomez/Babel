@@ -51,6 +51,7 @@ import {
 } from '../providerResponseStream.js';
 import {
   buildInvocationMetadata,
+  describeOpenRouterSseUsage,
   hasConflictingOpenRouterReasoningCounts,
   mergeOpenRouterUsage,
   routerMetadataProvenance,
@@ -595,6 +596,9 @@ async *executeWithToolsStream(
     let generationId: string | null = null;
     let conflictingGenerationId = false;
     let conflictingReasoningCounts = false;
+    let textFragments = 0;
+    let reasoningFragments = 0;
+    let toolFragments = 0;
     const responseDetails = { status: response.status, providerRequestId: providerRequestIdFromResponse(response) };
 
     const streamState: StreamingState = {
@@ -615,11 +619,31 @@ async *executeWithToolsStream(
       apiErrorCode?: string | null;
       errorKind?: 'protocol' | 'provider' | 'none';
       interrupted?: boolean;
+      phase?: { kind: 'provider_error' | 'response_normalization_failed'; detail: string };
     }): void => {
+      if (completionSent) return;
+      const isOpenRouter = this.providerId === 'openrouter';
+      // Finalize the observations with the receipt, including exits that never
+      // reach [DONE] or fail while normalizing the completed stream.
+      if (isOpenRouter || !failure) {
+        notifyPhase(streamState.sawDone ? 'stream_completed' : 'stream_progress', undefined, isOpenRouter
+          ? `text_fragments=${textFragments} reasoning_fragments=${reasoningFragments} tool_fragments=${toolFragments}`
+          : undefined);
+      }
+      if (isOpenRouter || !failure || failure.phase) {
+        const usageDetail = isOpenRouter ? describeOpenRouterSseUsage(
+          streamState.usage, sentOutputBudget,
+          conflictingGenerationId ? 'generation' : conflictingReasoningCounts ? 'reasoning' : null,
+        ) : undefined;
+        const detail = failure?.phase?.detail;
+        const phase = failure ? failure.phase?.kind ?? (failure.stage === 'response_normalization'
+          ? 'response_normalization_failed' : 'provider_error') : 'response_normalized';
+        notifyPhase(phase, undefined, detail && usageDetail ? `${detail} ${usageDetail}` : detail ?? usageDetail);
+      }
       const metadata = buildStreamingInvocationMetadata(
         this.providerId, this.model, Date.now() - startedAt, streamState, sentOutputBudget,
       );
-      this.lastInvocationMetadata = this.providerId === 'openrouter'
+      this.lastInvocationMetadata = isOpenRouter
         ? {
             ...metadata,
             provider_generation_id: conflictingGenerationId ? null : generationId,
@@ -717,8 +741,8 @@ async *executeWithToolsStream(
           if (json.error) {
             const apiErrorCode = providerErrorCodeFromBody(data);
             const errMessage = `[${this.providerId}] Provider stream error${apiErrorCode ? ` [${apiErrorCode}]` : ''}`;
-            notifyPhase('provider_error', undefined, 'provider_error_payload');
-            settleStream({ stage: 'stream', message: errMessage, apiErrorCode });
+            settleStream({ stage: 'stream', message: errMessage, apiErrorCode,
+              phase: { kind: 'provider_error', detail: 'provider_error_payload' } });
             yield { type: 'error', message: errMessage };
             return;
           }
@@ -726,6 +750,12 @@ async *executeWithToolsStream(
           const choice = readChatCompletionsStreamChoice(json.choices, finishReason);
           if (!choice) continue;
           const delta = choice.delta;
+          if (delta && this.providerId === 'openrouter') {
+            if (delta.content) textFragments++;
+            if (delta.reasoning_content || (typeof delta.reasoning === 'string' && delta.reasoning) ||
+                (Array.isArray(delta.reasoning_details) && delta.reasoning_details.length > 0)) reasoningFragments++;
+            toolFragments += delta.tool_calls?.length ?? 0;
+          }
           if (choice.finish_reason?.trim()) {
             finishReason = accumulateStreamFinish(finishReason, choice.finish_reason);
             reportedProviderFinish ??= choice.finish_reason;
@@ -785,8 +815,8 @@ async *executeWithToolsStream(
 
           if (finishReason === 'error') {
             const errMessage = `[${this.providerId}] Provider error during generation (finish_reason: error)`;
-            notifyPhase('provider_error', undefined, 'finish_reason_error');
-            settleStream({ stage: 'stream', message: errMessage });
+            settleStream({ stage: 'stream', message: errMessage,
+              phase: { kind: 'provider_error', detail: 'finish_reason_error' } });
             yield { type: 'error', message: errMessage };
             return;
           }
@@ -835,8 +865,8 @@ async *executeWithToolsStream(
             ? 'Incomplete tool call: truncated by provider token limit (finish_reason: length)'
             : disposition.message
         }`;
-        notifyPhase('response_normalization_failed', undefined, disposition.finishReason);
-        settleStream({ stage: 'response_normalization', message: errMessage, errorKind: disposition.errorKind });
+        settleStream({ stage: 'response_normalization', message: errMessage, errorKind: disposition.errorKind,
+          phase: { kind: 'response_normalization_failed', detail: disposition.finishReason } });
         yield {
           type: 'error', message: errMessage,
           ...(disposition.finishReason === 'tool_calls' ? { terminalFailure: 'tool_completion_without_call' } : {}),
@@ -882,15 +912,15 @@ async *executeWithToolsStream(
           seenToolIds.add(callId);
           if (!acc.name || !acc.name.trim()) {
             const errMessage = `[${this.providerId}] Incomplete tool call: missing name for tool call ${callId}`;
-            notifyPhase('response_normalization_failed', undefined, 'missing_tool_name');
-            settleStream({ stage: 'response_normalization', message: errMessage });
+            settleStream({ stage: 'response_normalization', message: errMessage,
+              phase: { kind: 'response_normalization_failed', detail: 'missing_tool_name' } });
             yield { type: 'error', message: errMessage };
             return;
           }
           if (!acc.arguments || !acc.arguments.trim()) {
             const errMessage = `[${this.providerId}] Incomplete tool call: missing arguments for tool ${acc.name} (${callId})`;
-            notifyPhase('response_normalization_failed', undefined, 'missing_tool_arguments');
-            settleStream({ stage: 'response_normalization', message: errMessage });
+            settleStream({ stage: 'response_normalization', message: errMessage,
+              phase: { kind: 'response_normalization_failed', detail: 'missing_tool_arguments' } });
             yield { type: 'error', message: errMessage };
             return;
           }
@@ -903,8 +933,8 @@ async *executeWithToolsStream(
             input = parsed as Record<string, unknown>;
           } catch {
             const errMessage = `[${this.providerId}] Malformed arguments for tool ${acc.name}: expected a JSON object`;
-            notifyPhase('response_normalization_failed', undefined, 'tool_arguments');
-            settleStream({ stage: 'response_normalization', message: errMessage });
+            settleStream({ stage: 'response_normalization', message: errMessage,
+              phase: { kind: 'response_normalization_failed', detail: 'tool_arguments' } });
             yield {
               type: 'error',
               message: errMessage,
@@ -923,8 +953,6 @@ async *executeWithToolsStream(
         }
         signal?.throwIfAborted();
       }
-      notifyPhase('stream_completed');
-      notifyPhase('response_normalized');
       settleStream();
       yield { type: 'done', finishReason: disposition.finishReason };
     } catch (err) {
@@ -938,14 +966,14 @@ async *executeWithToolsStream(
       const cancelled = isCallerCancelError(err, signal);
       const protocolError = err instanceof ConflictingStreamFinishError || err instanceof MalformedChatCompletionsResponseError;
       const errMessage = cancelled ? `[${this.providerId}] Request cancelled` : err instanceof Error ? err.message : String(err);
-      notifyPhase('provider_error', undefined, cancelled ? 'cancelled' : 'stream');
-      settleStream({ stage: protocolError ? 'response_normalization' : 'stream', message: errMessage, interrupted: cancelled });
+      settleStream({ stage: protocolError ? 'response_normalization' : 'stream', message: errMessage, interrupted: cancelled,
+        phase: { kind: 'provider_error', detail: cancelled ? 'cancelled' : 'stream' } });
       yield { type: 'error', message: errMessage };
     } finally {
       await releaseStreamReader(reader);
       if (!completionSent) {
-        notifyPhase('provider_error', undefined, 'consumer_stopped');
-        settleStream({ stage: 'stream', message: 'Provider stream consumption interrupted', interrupted: true });
+        settleStream({ stage: 'stream', message: 'Provider stream consumption interrupted', interrupted: true,
+          phase: { kind: 'provider_error', detail: 'consumer_stopped' } });
       }
     }
   }

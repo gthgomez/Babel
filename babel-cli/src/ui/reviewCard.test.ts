@@ -128,7 +128,7 @@ describe('review card — truthful terminal states', () => {
     assert.doesNotMatch(text, /\nNext\n/);
   });
 
-  it('suggests a focused check after the selected verifier ran without establishing the requested behavior', () => {
+  it('suggests reviewing the executed cases when the required binding is missing', () => {
     const result = buildReviewCard({
       outcome: 'UNVERIFIED_PATCH',
       status: 'completed',
@@ -137,8 +137,8 @@ describe('review card — truthful terminal states', () => {
       focusedVerificationNeeded: true,
     });
     assert.equal(result.kind, 'COMPLETE_UNVERIFIED');
-    assert.match(result.body, /Add a focused check for the requested behavior/);
-    assert.doesNotMatch(result.body, /Run verification/);
+    assert.match(result.body, /Review the executed cases and confirm a check for the missing requirement/);
+    assert.doesNotMatch(result.body, /Add a focused check|Run verification/);
   });
 
   it('reports a zero-exit check with no passing tests without a green mark', () => {
