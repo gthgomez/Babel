@@ -1108,12 +1108,19 @@ describe('S07 ordinary-loop qualification', { concurrency: false }, () => {
         '- `npm test` must pass.',
         '- `npm run verify` must pass.',
       ].join('\n');
+      let afterSkippedCheck = '';
       const o = await driveLoop(fixture, task, [
         [{ type: 'tool_use', id: 'w1', name: 'str_replace', input: { file_path: 'parser.ts', old_str: 'return Number(parts[0]) - Number(parts[1]);', new_str: 'return Number(parts[0]) + Number(parts[1]);' } }, { type: 'done', finishReason: 'tool_calls' }],
         [{ type: 'tool_use', id: 'v1', name: 'run_command', input: { command: 'npm test' } }, { type: 'done', finishReason: 'tool_calls' }],
         [{ type: 'text_delta', text: 'npm test exited zero, but its only test was skipped. I have not run npm run verify; neither requirement has authoritative passing evidence.' }, { type: 'done', finishReason: 'stop' }],
-      ]);
+      ], {
+        onBeforeCall(call, engine) {
+          if (call === 2) afterSkippedCheck = conversationText(engine);
+        },
+      });
 
+      assert.match(afterSkippedCheck, /reported zero passing tests/);
+      assert.doesNotMatch(afterSkippedCheck, /review_current_check_cases_before_adding_a_check|which reported passing cases/);
       assert.ok(o.outcome === 'UNVERIFIED_PATCH' || o.outcome === 'BLOCKED_POLICY');
       assert.notEqual(o.durableCompletionOutcome, 'VERIFIED_COMPLETE');
       assert.match(o.answer, /npm test.*no current criterion-bound evidence is available/);

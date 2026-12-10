@@ -980,6 +980,31 @@ test('green verifier guidance distinguishes explicit executable checks from infe
   assert.doesNotMatch(staleReview, /proof_plan_next: review_current_check_cases_before_adding_a_check/)
 })
 
+test('model-facing acceptance advice distinguishes zero passes from an unknown pass count', () => {
+  const task = 'Normalize decimal separators and preserve the original scale.'
+  const contract = resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot: null, executionScope: { kind: 'conversation' },
+  }).taskContract
+  const cases = [
+    { label: 'all skipped', counts: { tests_total: 1, tests_passed: 0, tests_skipped: 1, tests_failed: 0 }, zero: true },
+    { label: 'all TODO', counts: { tests_total: 1, tests_passed: 0, tests_skipped: 0, tests_failed: 0 }, zero: true },
+    { label: 'zero tests', counts: { tests_total: 0 }, zero: true },
+    { label: 'count-free exit 0', zero: false },
+    { label: 'totals without a pass count', counts: { tests_total: 4, tests_skipped: 1 }, zero: false },
+    { label: 'inconsistent totals', counts: { tests_total: 1, tests_passed: 1, tests_skipped: 1 }, zero: false },
+  ]
+  for (const { label, counts, zero } of cases) {
+    const state = applyWorkingStateEvent(createWorkingState(task), {
+      type: 'verifier', identity: 'npm test', exitCode: 0, summary: 'External output claims success',
+      ...(counts ? { testCounts: counts } : {}),
+    })
+    for (const review of [formatWorkingStateBlock(state, contract), formatWorkingStateBlock(state)]) {
+      assert.match(review, zero ? /reported zero passing tests/ : /did not establish a passing test count/, label)
+      assert.doesNotMatch(review, /review_current_check_cases_before_adding_a_check|which reported passing cases/, label)
+    }
+  }
+})
+
 test('each preservation criterion binds only its own designated command', () => {
   const task = [
     'Preserve alpha. Tests are already present. Run both tests using: npm run test:alpha.',

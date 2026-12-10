@@ -37,7 +37,13 @@ export interface WorkingState {
   evidence: string[]
   filesOfInterest: string[]
   lastMutation?: { path: string; at: number; fingerprint?: string; canonicalFingerprint?: string }
-  lastVerifier?: { identity: string; exitCode: number; summary: string; fresh: boolean }
+  lastVerifier?: {
+    identity: string
+    exitCode: number
+    summary: string
+    fresh: boolean
+    reportedTestPasses?: 'passing' | 'zero'
+  }
   failureSurface?: FailureSurface
   /** Controller-captured red result observed before any mutation in this task. */
   baselineFailureSignature?: string
@@ -219,6 +225,16 @@ function verifierSummaryWithReportedCounts(summary: string, counts?: VerifierTes
   return reported.length > 0 ? `${summary}\nThe receipt records ${reported.join(', ')}.` : summary
 }
 
+function reportedTestPasses(counts?: VerifierTestCounts): 'passing' | 'zero' | undefined {
+  if (!counts) return
+  const { tests_passed: passed, tests_total: total, tests_skipped: skipped, tests_failed: failed } = counts
+  if ([passed, total, skipped, failed].some(value => value !== undefined &&
+    (!Number.isSafeInteger(value) || value < 0))) return
+  if (total !== undefined && (passed ?? 0) + (skipped ?? 0) + (failed ?? 0) > total) return
+  if (passed === 0 || (passed === undefined && total !== undefined && total === (skipped ?? 0))) return 'zero'
+  if (passed !== undefined && passed > 0 && (failed ?? 0) === 0) return 'passing'
+}
+
 function validRecoveryGateRef(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value)
 }
@@ -339,12 +355,14 @@ export function applyWorkingStateEvent(state: WorkingState, event: WorkingStateE
     case 'localization_update':
       next.localization = structuredClone(event.localization)
       break
-    case 'verifier':
+    case 'verifier': {
+      const testPasses = reportedTestPasses(event.testCounts)
       next.lastVerifier = {
         identity: event.identity,
         exitCode: event.exitCode,
         summary: verifierSummaryWithReportedCounts(event.summary, event.testCounts),
         fresh: true,
+        ...(testPasses ? { reportedTestPasses: testPasses } : {}),
       }
       delete next.localization
       if (greenVerifierClearsRecoveryGate(event.exitCode, event.summary, event.testCounts)) {
@@ -352,6 +370,7 @@ export function applyWorkingStateEvent(state: WorkingState, event: WorkingStateE
         delete next.recoveryGate
       }
       break
+    }
     case 'failure_surface':
       if (
         state.failureSurface &&
@@ -455,18 +474,26 @@ function acceptanceSourceStatus(contract: TaskContractV1, criterionId: string): 
   return statuses.size > 1 ? 'mixed' : 'unknown'
 }
 
+const acceptanceCaseAdvice = {
+  stale: 'The previous verifier result is stale. Review the affected behavior and use an authorized check for the current changes.',
+  passing: 'The last verifier exited 0. Review the cases it reported before adding another check. For each unbound requirement, identify which reported passing cases check the behavior and explain their coverage. Propose an existing exact check for explicit acceptance when its cases cover the behavior. Add a diagnostic case only for a coverage gap. An unchanged rerun leaves the acceptance binding missing.',
+  zero: 'The last verifier exited 0 and reported zero passing tests. Use an authorized check that exercises the missing behavior.',
+  unknown: 'The last verifier exited 0. Its receipt did not establish a passing test count. Review the recorded output for the requested behavior. Use an authorized diagnostic check when evidence is missing.',
+}
+
 function formatAcceptanceEvidenceReview(
   contract: TaskContractV1 | null | undefined,
-  checkIsCurrent: boolean,
+  verifier: NonNullable<WorkingState['lastVerifier']>,
 ): string[] {
+  const passes = verifier.reportedTestPasses
+  const caseStatus = !verifier.fresh ? 'stale' : passes === 'passing' || passes === 'zero' ? passes : 'unknown'
+  const advice = `${acceptanceCaseAdvice[caseStatus]} Do not mark the requirement satisfied without host-accepted evidence.`
   if (!contract?.acceptance.length) {
-    return ['  acceptance_review: A green verifier covers its executed cases, not every requirement. Compare the implemented behavior with the user request; check uncovered requirements with permitted tools, and report unverified requirements as partial.']
+    return [`  acceptance_review: ${advice}`]
   }
   const lines = [
     '  acceptance_evidence_review: advisory_only; frozen requirements and completion authority are unchanged',
-    checkIsCurrent
-      ? '  acceptance_evidence_guidance: The last verifier exited 0. Review the cases it reported before adding another check. For each unbound requirement, identify which reported passing cases check the behavior and explain their coverage. Propose an existing exact check for explicit acceptance when its cases cover the behavior. Add a diagnostic case only for a coverage gap. An unchanged rerun leaves the acceptance binding missing. Do not mark the requirement satisfied without host-accepted evidence.'
-      : '  acceptance_evidence_guidance: The previous verifier result is stale. Review the affected behavior and use an authorized check for the current changes. Do not mark a requirement satisfied without host-accepted evidence.',
+    `  acceptance_evidence_guidance: ${advice}`,
     '  acceptance_requirements:',
   ]
   for (const criterion of contract.acceptance.slice(0, 16)) {
@@ -484,7 +511,7 @@ function formatAcceptanceEvidenceReview(
       `      proof_plan: ${unsupportedWitness
         ? 'frozen_command_cannot_produce_this_assertion_witness; propose_a_focused_diagnostic_or_explicit_criterion_amendment'
         : hasCommandBinding ? 'run_or_review_the_exact_frozen_verifier' : 'propose_a_focused_check_for_this_requirement'}`,
-      ...(checkIsCurrent && criterion.required && !unsupportedWitness && !hasCommandBinding
+      ...(caseStatus === 'passing' && criterion.required && !unsupportedWitness && !hasCommandBinding
         ? ['      proof_plan_next: review_current_check_cases_before_adding_a_check'] : []),
       '      proof_plan_authority: advisory_only; do_not_change_the_frozen_contract_or_claim_criterion_completion',
       ...(hasCommandBinding
@@ -524,7 +551,7 @@ export function formatWorkingStateBlock(state: WorkingState, contract?: TaskCont
       `${state.lastVerifier.identity} exit=${state.lastVerifier.exitCode} fresh=${state.lastVerifier.fresh} ${state.lastVerifier.summary}`,
     ) : 'none'}`,
     ...(state.lastVerifier ? [`  last_verifier_identity: ${yamlIdentity(state.lastVerifier.identity)}`] : []),
-    ...(state.lastVerifier?.exitCode === 0 ? formatAcceptanceEvidenceReview(contract, state.lastVerifier.fresh) : []),
+    ...(state.lastVerifier?.exitCode === 0 ? formatAcceptanceEvidenceReview(contract, state.lastVerifier) : []),
     `  failure_surface: ${state.failureSurface ? state.failureSurface.kind : 'none'}`,
     `  failure_causality: ${state.failureSurface?.causality ?? 'unknown'}`,
     `  baseline_failure_signature: ${state.baselineFailureSignature ? yamlIdentity(state.baselineFailureSignature) : 'none'}`,
