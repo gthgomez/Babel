@@ -183,6 +183,8 @@ function makeHost(
     currentRecoveryBinding: () => null,
     finishRecoveryLocalizationInspection: () => {},
     getFrozenForegroundAmendments: () => [],
+    getForegroundBinding: () => undefined,
+    getForegroundRestrictionProse: () => [],
     captureForegroundEffectFence: () => undefined,
     recoveredTaskMutationPaths: () => [],
     getResolvedRequiredVerifiers: () => [],

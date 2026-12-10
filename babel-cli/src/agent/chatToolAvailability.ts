@@ -1,3 +1,4 @@
+import type { ChatProcessRestrictions } from './chatForegroundCommitment.js'
 import type { ToolDefinition } from '../runners/base.js'
 import type { TaskOperation } from '../config/chatTaskClass.js'
 import { filterChatToolNamesForTask, readOnlyTaskShellCommands } from './chatReadOnly.js'
@@ -9,6 +10,7 @@ export interface ChatToolAvailability {
   operation?: TaskOperation | undefined
   requiredVerifiers?: readonly string[] | undefined
   foregroundCommands?: readonly string[] | undefined
+  processRestrictions?: ChatProcessRestrictions | undefined
   hostFallbackAllowed?: boolean | undefined
   env?: NodeJS.ProcessEnv | undefined
 }
@@ -22,7 +24,10 @@ export function availableChatToolNames(names: readonly string[], policy: ChatToo
   )
   const allowLsp = canUseChatLsp({ hostFallbackAllowed: policy.hostFallbackAllowed === true,
     ...(policy.operation ? { operation: policy.operation } : {}), env })
-  return [...new Set(taskNames)].filter(name => name !== 'lsp' || allowLsp)
+  return [...new Set(taskNames)].filter(name =>
+    (name !== 'lsp' || allowLsp) &&
+    !(policy.processRestrictions?.commands && ['run_command', 'test_run', 'await_command'].includes(name)) &&
+    !(policy.processRestrictions?.tests && name === 'test_run'))
 }
 
 /** Native schemas and generated text manuals share the same name projection. */

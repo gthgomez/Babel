@@ -577,7 +577,7 @@ export class ChatEngineStreamingLoop {
             : this.host.services.tools.buildDefinitions(),
            { executionScope:this.host.options.executionScope,operation: effectiveOperation,
            requiredVerifiers: isReadOnlyInspection ? this.host.getResolvedRequiredVerifiers() : [],
-           foregroundCommands: this.host.getReadOnlyForegroundCommands(),
+           ...this.host.getForegroundToolPolicy(),
           hostFallbackAllowed: this.host.isolationBrokerFlags().hostFallbackAllowed });
         const nativeActions: ChatToolAction[] = [];
         const nativeToolCallIds: string[] = [];

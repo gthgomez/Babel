@@ -688,6 +688,10 @@ export interface ChatEngineStreamingLoopHost {
   ) => string
   readonly getResolvedRequiredVerifiers: () => string[]
   readonly getReadOnlyForegroundCommands: () => string[]
+  readonly getForegroundToolPolicy: () => {
+    foregroundCommands: string[]
+    processRestrictions: import('./chatForegroundCommitment.js').ChatProcessRestrictions
+  }
   readonly isolationBrokerFlags: () => ReturnType<typeof import('./chatEngineIsolationFlags.js').resolveIsolationBrokerFlags>
   readonly handleBudgetKill: (
     reason: string,
@@ -878,6 +882,11 @@ export interface ChatEngineActionExecutorHost {
   getTurnRuntimeSnapshot: () => TurnRuntimeSnapshot | null
   getResolvedRequiredVerifiers: () => string[]
   getFrozenForegroundAmendments: () => string[]
+  getForegroundRestrictionProse: () => readonly string[]
+  getForegroundBinding: (command: string) => {
+    requested: import('./requestedLocalExecution.js').RequestedForegroundEffect
+    commitment: import('./chatForegroundCommitment.js').ForegroundCommitment | undefined
+  } | undefined
   captureForegroundEffectFence: () => (<T>(effect: () => T) => T | undefined) | undefined
   recoveredTaskMutationPaths: () => string[]
   getLiveSession: (

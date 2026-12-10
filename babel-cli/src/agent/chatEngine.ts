@@ -442,12 +442,12 @@ import {restoreTurnRuntime} from './restoreTurnRuntime.js';
 import {admitObjectiveSubmission,prepareObjectiveSubmission,type PreparedObjectiveSubmission,type ObjectiveAdmissionHost,type ObjectiveAdmissionResult} from './chatEngineObjectiveAdmission.js';
 import { evaluateCriterionCompletionV1, isForegroundOnlyAcceptance, type CriterionCompletionServiceV1 } from '../authority/criterionCompletion.js';
 import { retainCurrentPointReceipts } from './pointVerifierWitness.js';
-import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
-import { frozenExactForegroundCommands, isReadOnlyForegroundQuery, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
+import { isReadOnlyForegroundQuery, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
+import { captureForegroundCommitments, chatProcessRestrictions, foregroundRestrictionProse } from './chatForegroundCommitment.js';
 import { decisionHasExecutionLimits, matchesDecisionChoice } from './chatDecisionRequest.js';
 import { frozenForegroundAmendmentSources } from './taskAcceptanceSource.js';
 import { sha256Canonical } from '../acceptance/canonical.js';
-import { parseSingleProcessArgv } from '../utils/commandArgv.js';
+import { formatArgvAsCommand, parseSingleProcessArgv } from '../utils/commandArgv.js';
 import { chatFinalRevisionWitness, chatFinalRevisionRequiredForChat } from '../authority/finalRevision.js';
 import {requiresObjectiveLifecycle,activeObjectiveSessionLog,activeAcceptanceSessionLog} from './taskObjectiveLifecycle.js';
 
@@ -539,6 +539,8 @@ export class ChatEngine {
   private taskClass: ChatTaskClass;
   /** W0.3: last user-submission runtime (counters re-synced from live fields). */
   private lastTurnRuntime: TurnRuntimeSnapshot | null = null;
+  private foregroundCommitments: ReturnType<typeof captureForegroundCommitments> | undefined;
+  private acceptedProcessRestrictions: readonly string[] | undefined;
   private objectiveAdmissionBlocked=false;
   /** Discovered project test commands for gate rejection hints. */
   private discoveredTestCommands: DiscoveredTestCommand[] = [];
@@ -2458,6 +2460,8 @@ export class ChatEngine {
     const restoredRuntime = restoreTurnRuntime(log);
     this.parity.eventLog = log;
     this.lastTurnRuntime = restoredRuntime;
+    this.foregroundCommitments = undefined;
+    this.acceptedProcessRestrictions = undefined;
     Object.assign(this, emptyTurnCounters());
     this.clearVerifierEvidenceState({ preserveCustody: true });
     const lastTurn = [...log.events]
@@ -2647,7 +2651,7 @@ export class ChatEngine {
   }
 
   public getResolvedRequiredVerifiers(): string[] {
-    const activeProse = inferFreshTaskAcceptance(this.getTurnRuntimeSnapshot()?.taskText ?? this.options.task).activeProse;
+    const activeProse = this.getForegroundRestrictionProse();
     const commands = new Set([
       ...(this.parity.liveAuthority?.taskContract.verifier_requirements ?? []),
       ...resolveEngineRequiredVerifiers({
@@ -2781,17 +2785,51 @@ export class ChatEngine {
     });
   }
 
-  /** Advertise the same frozen foreground command identities that dispatch can admit. */
-  public getReadOnlyForegroundCommands(): string[] {
-    const runtime = this.getTurnRuntimeSnapshot();
-    const contract = this.parity.liveAuthority?.taskContract;
-    if (!contract || runtime?.effectiveOperation !== 'READ_ONLY' || runtime.presentationOnly || isReadOnlyChat() ||
+  public getForegroundRestrictionProse(): readonly string[] {
+    return this.acceptedProcessRestrictions ?? foregroundRestrictionProse(this.lastTurnRuntime?.taskText ?? this.options.task);
+  }
+
+  /** A named effect and its live attempt commitment are distinct from executor permission. */
+  public getForegroundBinding(command: string) {
+    if (!this.foregroundCommitments?.requested.size) return undefined;
+    const argv = parseSingleProcessArgv(command);
+    if (!argv) return undefined;
+    const key = formatArgvAsCommand(argv);
+    const requested = this.foregroundCommitments.requested.get(key);
+    if (!requested) return undefined;
+    const candidate = this.foregroundCommitments.committed.get(key);
+    const owner = candidate && this.currentP11Owner();
+    const authority = this.parity.liveAuthority;
+    const attempt = authority?.taskObjectiveLifecycle?.attempts.at(-1);
+    const commitment = candidate && owner && candidate.owner.threadId === owner.threadId &&
+      candidate.owner.generation === owner.generation && candidate.owner.token === owner.token &&
+      candidate.attemptId === attempt?.attempt_id && attempt.turn_id === this.parity.turnId &&
+      candidate.contractHash === authority?.taskContract.contract_hash
+      ? candidate : undefined;
+    return { requested, commitment };
+  }
+
+  private visibleForegroundCommitments() {
+    const runtime = this.lastTurnRuntime;
+    if (!runtime || runtime.presentationOnly || isReadOnlyChat() || this.options.executionScope?.kind === 'conversation' ||
         this.executionProfile === 'plan' || this.hardPlanMode) return [];
-    const activeProse = inferFreshTaskAcceptance(runtime.taskText).activeProse;
-    return [...frozenExactForegroundCommands(contract, this.getFrozenForegroundAmendments())]
-      .filter(([command, effect]) => isReadOnlyForegroundQuery(effect.argv) &&
-        !taskProhibitsRequestedCommand(activeProse, command, this.options.projectRoot))
-      .map(([command]) => command);
+    return [...this.foregroundCommitments?.committed.keys() ?? []].flatMap(command => {
+      const commitment = this.getForegroundBinding(command)?.commitment;
+      return commitment && (runtime.effectiveOperation !== 'READ_ONLY' || isReadOnlyForegroundQuery(commitment.argv))
+        ? [commitment] : [];
+    });
+  }
+
+  public getReadOnlyForegroundCommands(): string[] {
+    return this.lastTurnRuntime?.effectiveOperation === 'READ_ONLY'
+      ? this.visibleForegroundCommitments().map(commitment => commitment.command) : [];
+  }
+
+  public getForegroundToolPolicy() {
+    return {
+      processRestrictions: chatProcessRestrictions(this.getForegroundRestrictionProse()),
+      foregroundCommands: this.getReadOnlyForegroundCommands(),
+    };
   }
 
   /** Read exact amendment text from the accepted thread lineage. */
@@ -3074,6 +3112,8 @@ export class ChatEngine {
     this._logIndexToTurn.clear();
     // W0.3: branch resync drops task-scoped runtime (counters already zeroed).
     this.lastTurnRuntime = null;
+    this.foregroundCommitments = undefined;
+    this.acceptedProcessRestrictions = undefined;
   }
 
   /**
@@ -3176,6 +3216,7 @@ export class ChatEngine {
   /** Install one prepared snapshot; durable admission may precede this step. */
   applyPreparedUserSubmission(prepared: import('./turnRuntime.js').PreparedUserSubmission,accepted?:{allowance:ChatTaskAllowanceSnapshot;acceptanceChanged?:boolean;compiledChatStack?:import('./chatStackCompile.js').ChatCompiledStack}): TurnRuntimeSnapshot {
     const {input,runtime}=prepared;
+    this.acceptedProcessRestrictions = foregroundRestrictionProse(runtime.taskText);
 
     if (accepted?.acceptanceChanged) {
       this.clearVerifierEvidenceState();
@@ -3233,6 +3274,12 @@ export class ChatEngine {
       this.activeExecutionCheckpointMs=null;
     }
     this.lastTurnRuntime = runtime;
+    this.foregroundCommitments = accepted && this.options.projectRoot && !runtime.presentationOnly
+      ? captureForegroundCommitments({
+          parity: this.parity, projectRoot: this.options.projectRoot, owner: this.currentP11Owner(),
+          amendments: this.getFrozenForegroundAmendments(), restrictionProse: this.acceptedProcessRestrictions,
+        })
+      : undefined;
     this.persistTaskCostBaseline();
     this.policyEventLog.record({
       at_turn: this._turnIndex,
@@ -4200,7 +4247,7 @@ export class ChatEngine {
       executionScope:this.options.executionScope,
       operation,
       requiredVerifiers: this.getResolvedRequiredVerifiers(),
-      foregroundCommands: this.getReadOnlyForegroundCommands(),
+      ...this.getForegroundToolPolicy(),
       hostFallbackAllowed: this.isolationBrokerFlags().hostFallbackAllowed,
     });
     const nativeWireRunner = runner as {
@@ -4463,7 +4510,7 @@ export class ChatEngine {
       acceptedOperation: this.getTurnRuntimeSnapshot()?.effectiveOperation,
       executionScope:this.options.executionScope,
       requiredVerifierCommands: this.getResolvedRequiredVerifiers(),
-      foregroundCommands: this.getReadOnlyForegroundCommands(),
+      ...this.getForegroundToolPolicy(),
       hostFallbackAllowed: this.isolationBrokerFlags().hostFallbackAllowed,
       systemPrompt: (mode) => this.getOrBuildSystemPrompt(mode),
       useTextTools: () => this.shouldUseTextTools(),
@@ -4534,10 +4581,10 @@ export class ChatEngine {
     const textTools = mode === "text";
     const operation = this.lastTurnRuntime?.effectiveOperation
       ?? resolveTaskShape(this.options.task, this.options.operation).operation;
-    const foregroundCommands = this.getReadOnlyForegroundCommands();
+    const foregroundPolicy = this.getForegroundToolPolicy();
     const availableToolNames = availableChatToolNames(
       [...this.services.tools.buildDefinitions().map(tool => tool.function.name), ...TEXT_TOOL_NAMES],
-      { executionScope:this.options.executionScope, operation, foregroundCommands,
+      { executionScope:this.options.executionScope, operation, ...foregroundPolicy,
         requiredVerifiers: operation === "READ_ONLY" ? this.getResolvedRequiredVerifiers() : [],
         hostFallbackAllowed: this.isolationBrokerFlags().hostFallbackAllowed },
     );
@@ -4549,7 +4596,7 @@ export class ChatEngine {
       textTools,
       availableToolNames,
       availableToolDefinitions: availableChatTools(this.services.tools.buildDefinitions(), {
-        executionScope:this.options.executionScope, operation, foregroundCommands, requiredVerifiers: this.getResolvedRequiredVerifiers(),
+        executionScope:this.options.executionScope, operation, ...foregroundPolicy, requiredVerifiers: this.getResolvedRequiredVerifiers(),
         hostFallbackAllowed: this.isolationBrokerFlags().hostFallbackAllowed,
       }),
       executionFirst: isMutationExecutionTask(
@@ -4563,12 +4610,17 @@ export class ChatEngine {
       systemContent +=
         "\n\nRead-only capability boundary: only read_file, read_range, list_dir, grep and glob are available. Do not request shell commands, writes, subagents or shared memory. If a read/search fails, use another available reading tool or report the missing evidence; unavailable tools cannot work around this boundary.";
     }
-    const contract = this.parity.liveAuthority?.taskContract;
-    if (contract && operation !== 'READ_ONLY' && !isReadOnlyChat() &&
-        [...frozenExactForegroundCommands(contract, this.getFrozenForegroundAmendments()).values()].some(effect => effect.outputPath)) {
-      systemContent += '\n\nDeclared foreground output: use run_command with the requested process, input, and output arguments. ' +
-        'Write the output normally to the path supplied to the program. For supported native execution Babel stages that path ' +
-        'and publishes the settled file to the requested destination if it is absent. Check the published artifact against the user’s requirements.';
+    const foreground = this.visibleForegroundCommitments();
+    if (availableToolNames.includes('run_command') && foreground.length > 0) {
+      const commands = foreground.map(({ command, outputPath }) => JSON.stringify({
+        command, cwd: '.', ...(outputPath ? { output: outputPath } : {}),
+      }));
+      systemContent += '\n\nRequested foreground work: use run_command with the exact command and cwd. ' +
+        'Keep it in the foreground. The executor checks permission before starting it.\n' + commands.join('\n');
+      if (foreground.some(effect => effect.outputPath)) {
+        systemContent += '\nWrite the output normally to the supplied path in the program. For supported native execution ' +
+          'Babel stages and publishes the settled file if the destination is absent. Check the published artifact against the request.';
+      }
     }
 
     if (this.options.projectRoot) {

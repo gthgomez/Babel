@@ -254,6 +254,7 @@ export interface ChatDeliberationInput {
   hostFallbackAllowed?: boolean | undefined
   requiredVerifierCommands?: readonly string[]
   foregroundCommands?: readonly string[]
+  processRestrictions?: import('./chatForegroundCommitment.js').ChatProcessRestrictions
   systemPrompt: (mode: 'native' | 'text') => string
   useTextTools: () => boolean
   effects: ChatProviderUsageEffects
@@ -295,7 +296,7 @@ export async function deliberateChatTurn(
         : input.tools.buildDefinitions(),
       { executionScope:input.executionScope,operation: input.acceptedOperation,
        requiredVerifiers: input.requiredVerifierCommands,
-       foregroundCommands: input.foregroundCommands,
+       foregroundCommands: input.foregroundCommands, processRestrictions: input.processRestrictions,
       hostFallbackAllowed: input.hostFallbackAllowed })
     const nativeActions: ChatToolAction[] = []
     let answerText = ''
