@@ -1,3 +1,6 @@
+import { chatProcessRestrictions, matchesForegroundCommandLimit } from './chatForegroundCommitment.js';
+import { resolve } from 'node:path';
+import { resolveSandboxProjectPath } from '../utils/projectPath.js';
 import { freezeChatVerifierCandidate, chatVerifierCandidateCurrent } from './chatVerifierContext.js';
 import { verifierSemanticProgress } from './verifierSemanticProgress.js';
 import { failedVerifierContextKey } from './codingLoop/failedVerifierExecution.js';
@@ -65,7 +68,7 @@ import { isAuthoritativeVerifierCommand } from "./completionGatePolicy.js";
 import { acceptToolStop, settlePreventedChatAction } from './chatEngineRunControl.js';
 import { actionRequestFromAction } from '../authority/actionRequest.js';
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
-import { hasSettledLocalJobSetup, isReadOnlyForegroundQuery, requestedForegroundEffect, requestedProcessScope, requiredLocalExecutionDenialMarker,
+import { hasSettledLocalJobSetup, isReadOnlyForegroundQuery, requestedProcessScope, requiredLocalExecutionDenialMarker,
   requiredLocalExecutionScope, substitutesRequestedProcessOutput, taskProhibitsDirectTestEdit, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
 import { canPublishForegroundOutput, foregroundStarted, prepareForegroundEffect, settleForegroundEffect } from './foregroundEffectReceipt.js';
 import { recoverCurrentTaskMutationPaths } from './recoveredMutationWitness.js';
@@ -189,9 +192,9 @@ export class ChatEngineActionExecutor {
     const acceptedOperation = turnRuntime?.effectiveOperation;
     const taskContract = this.host.parity.liveAuthority?.taskContract;
     const projectRoot = requireProjectRoot(this.host.options);
-    const foregroundEffect = !turnRuntime?.presentationOnly && taskContract &&
-        (action.type === 'run_command' || action.type === 'test_run')
-      ? requestedForegroundEffect(taskContract, action, projectRoot, this.host.getFrozenForegroundAmendments()) : undefined;
+    const foregroundBinding = !turnRuntime?.presentationOnly && (action.type === 'run_command' || action.type === 'test_run')
+      ? this.host.getForegroundBinding(action.command) : undefined;
+    const foregroundEffect = foregroundBinding?.commitment;
     const taskReadOnlyDenied = deniesReadOnlyTaskAction(action, acceptedOperation,
       acceptedOperation === "READ_ONLY" ? this.host.getResolvedRequiredVerifiers() : [],
       foregroundEffect !== undefined && isReadOnlyForegroundQuery(foregroundEffect.argv));
@@ -216,8 +219,20 @@ export class ChatEngineActionExecutor {
     let observedToolExecution = false;
 
     try {
-    const activeProse = turnRuntime && ['run_command', 'test_run', 'write_file', 'str_replace', 'apply_patch'].includes(action.type)
-      ? inferFreshTaskAcceptance(turnRuntime.taskText).activeProse : [];
+    const activeProse = turnRuntime && ['run_command', 'test_run', 'write_file', 'str_replace', 'apply_patch', 'await_command', 'sub_agent'].includes(action.type)
+      ? this.host.getForegroundRestrictionProse() : [];
+    const { onlyCommand, commands } = chatProcessRestrictions(activeProse);
+    const attemptsCommand = action.type === 'run_command' || action.type === 'test_run';
+    const outsideExactLimit = onlyCommand !== undefined && (action.type === 'await_command' ||
+      (attemptsCommand && (!matchesForegroundCommandLimit(onlyCommand, action.command, projectRoot, action.cwd) ||
+        (action.type === 'run_command' && (action.background || action.detached)))));
+    const unscopedChild = action.type === 'sub_agent' && action.mutation && (commands || onlyCommand !== undefined);
+    if (outsideExactLimit || unscopedChild) {
+      const detail = 'operator-command-scope-mismatch';
+      this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true });
+      callbacks.onToolComplete?.(toolId, detail, 'blocked', 1);
+      return { index: meta.index, observation: 'The proposed process is outside the operator’s command scope. No process started. Continue permitted work within the current limit.' };
+    }
     if (taskContract?.frozen && action.type === 'run_command' && (action.background || action.detached) &&
         requestedProcessScope(taskContract.provenance.records, action, projectRoot)) {
       const detail = 'required_foreground_run_command';
@@ -246,6 +261,18 @@ export class ChatEngineActionExecutor {
       this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true });
       callbacks.onToolComplete?.(toolId, detail, 'blocked', 1);
       return { index: meta.index, observation: 'The task restricts this command or the output it would generate. No process started. Continue permitted work or ask the user to resolve any remaining ambiguity.' };
+    }
+    if (foregroundBinding && (action.type === 'run_command' || action.type === 'test_run')) {
+      const cwdMatches = resolveSandboxProjectPath(projectRoot, action.cwd ?? '.', true) === resolve(projectRoot);
+      if (!foregroundEffect || !cwdMatches) {
+        const detail = !cwdMatches ? 'foreground_directory_mismatch' : foregroundBinding.requested.outputPath
+          ? 'foreground_output_owner_unavailable' : 'foreground_owner_unavailable';
+        this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true });
+        callbacks.onToolComplete?.(toolId, detail, 'blocked', 1);
+        return { index: meta.index, observation: !cwdMatches
+          ? 'Use the project root for the requested foreground command. No process started.'
+          : 'The requested process needs a current execution owner. No process started; reopen the task before running it.' };
+      }
     }
     const frozenVerifierDispatch = action.type === 'run_command' || action.type === 'test_run' ? {
       owner: this.host.currentVerifierOwner(), candidate: this.host.currentRecoveryBinding(),
@@ -1412,8 +1439,16 @@ export class ChatEngineActionExecutor {
           })
         : null;
       const effectRoot = frozenVerifierDispatch?.owner?.workspaceRoot;
-      const requestedEffect = taskContract && effectRoot && frozenVerifierDispatch?.identity.cwd === effectRoot &&
-        !this.host.options.toolExecutorForTesting ? foregroundEffect : undefined;
+      if (foregroundEffect && (foregroundEffect.cwd !== effectRoot ||
+          foregroundEffect.cwd !== frozenVerifierDispatch?.identity.cwd)) {
+        const detail = 'foreground_directory_mismatch';
+        this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true });
+        callbacks.onToolComplete?.(toolId, detail, 'blocked', 1);
+        return { index: meta.index, observation: 'The physical project directory no longer matches this request. No process started.' };
+      }
+      const requestedEffect = !this.host.options.toolExecutorForTesting ? foregroundEffect : undefined;
+      const foregroundOwnerCurrent = () => !requestedEffect ||
+        this.host.getForegroundBinding(requestedEffect.command)?.commitment === requestedEffect;
       if (requestedEffect && action.type === 'test_run') {
         const detail = 'required_foreground_run_command';
         this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true });
@@ -1469,9 +1504,12 @@ export class ChatEngineActionExecutor {
               }
             : {}),
            ...(authoritySession ? { authoritySession } : {}),
-           onDispatchAuthorized: () => foregroundAlreadyStarted()
-             ? { allowed: false, message: 'The required foreground operation already crossed dispatch for this task.' }
-             : recoveryDispatchAuthorization(),
+           onDispatchAuthorized: () => {
+             if (!foregroundOwnerCurrent()) return { allowed: false, message: 'The foreground attempt is no longer current. No process started.' };
+             return foregroundAlreadyStarted()
+               ? { allowed: false, message: 'The required foreground operation already crossed dispatch for this task.' }
+               : recoveryDispatchAuthorization();
+           },
              ...(requestedEffect ? { requestedForegroundEffect: true as const } : {}),
              ...(requestedEffect ? { taskAuthoredForegroundExecution: { argv: requestedEffect.argv } as const } : {}),
              ...(acceptedOperation === 'READ_ONLY' && requestedEffect && isReadOnlyForegroundQuery(requestedEffect.argv)
@@ -1490,6 +1528,7 @@ export class ChatEngineActionExecutor {
                settle: record => foregroundFence(record),
             } } : {}),
            onBeforeExecutorExecute: () => {
+             if (!foregroundOwnerCurrent()) throw new Error('The foreground attempt is no longer current. No process started.');
              if (requestedEffect) refreshDryRunState();
              const foreground = isInvocationLive() ? requestedEffect : undefined;
              if (foreground && effectRoot) preparedEffect = prepareForegroundEffect(effectRoot, foreground);
