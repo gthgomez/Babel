@@ -1,6 +1,17 @@
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
 
 /**
+ * An explicit runner pass count must be positive before it can support a
+ * passing-test claim. Missing counts stay unknown for runners that report only
+ * totals; callers retain their existing total/skip and count-free policies.
+ * Runner test counts do not establish that behavioral assertions executed.
+ */
+export function hasKnownNonPassingTests(counts: { tests_passed?: number }): boolean {
+  return counts.tests_passed !== undefined
+    && (!Number.isSafeInteger(counts.tests_passed) || counts.tests_passed <= 0)
+}
+
+/**
  * Parse only a complete, arithmetically consistent native Node result footer.
  *
  * A single `ℹ tests 5` line is not enough: an ordinary script can print that

@@ -13,6 +13,8 @@ import type { FailureLocalization } from './failureLocalization.js'
 import { isAcceptanceMeaningDerivedRef, type AcceptanceMeaningStatus } from '../taskAcceptanceMeaning.js'
 import type { TaskContractV1 } from '../taskContract.js'
 import { chatCannotSettleProofTarget } from '../chatVerifierProofAdvice.js'
+import type { ExecutorVerifierReceipt } from '../../executor/contracts.js'
+import { hasKnownNonPassingTests } from '../nativeTestResultCounts.js'
 
 export const WORKING_STATE_NAME = 'working_state'
 export const WORKING_STATE_MARKER = '<!-- BABEL_WORKING_STATE -->'
@@ -145,6 +147,8 @@ export interface RecoveryReadRecord extends RecoveryReadEvidence {
   id: string
 }
 
+export type VerifierTestCounts = Pick<ExecutorVerifierReceipt, 'tests_total' | 'tests_skipped' | 'tests_passed' | 'tests_failed'>
+
 export type WorkingStateEvent =
   | { type: 'set_goal'; goal: string }
   | { type: 'set_hypothesis'; hypothesis: string; evidence?: string[] }
@@ -157,7 +161,7 @@ export type WorkingStateEvent =
     }
   | { type: 'recovery_strategy'; strategy: string; evidence?: string[] }
   | { type: 'mutation'; path: string; fingerprint?: string; canonicalFingerprint?: string }
-  | { type: 'verifier'; identity: string; exitCode: number; summary: string }
+  | { type: 'verifier'; identity: string; exitCode: number; summary: string; testCounts?: VerifierTestCounts }
   | { type: 'failure_surface'; surface: FailureSurface }
   | { type: 'diagnosis'; diagnosis: RepairDiagnosis }
   | { type: 'invalidate'; assumption: string }
@@ -181,17 +185,27 @@ export type WorkingStateEvent =
 
 /**
  * Sentence `verifierEvidenceCaveats` appends when `tests_total === 0`.
- * The verifier event only carries that summary, not the structured count.
+ * Retained for older summary-only observations. Current events also carry counts.
  */
 export const ZERO_TEST_GREEN_NON_EVIDENCE =
   'verifier executed zero tests: a green exit with no tests is not test evidence'
 
 /**
- * A real green exit may erase an open recovery gate. A zero-test green exit
- * is not evidence that the open failure is gone.
+ * A real green exit may erase an open recovery gate. Known zero-pass, skipped
+ * or failed tests are not evidence that the open failure is gone. Count-free
+ * checks (for example type checking) retain their existing exit-code behavior.
  */
-export function greenVerifierClearsRecoveryGate(exitCode: number, summary: string): boolean {
-  return exitCode === 0 && !summary.includes(ZERO_TEST_GREEN_NON_EVIDENCE)
+export function greenVerifierClearsRecoveryGate(exitCode: number, summary: string, counts?: VerifierTestCounts): boolean {
+  if (exitCode !== 0 || summary.includes(ZERO_TEST_GREEN_NON_EVIDENCE)) return false
+  if (!counts) return true
+  if (hasKnownNonPassingTests(counts)) return false
+  if ([counts.tests_total, counts.tests_skipped, counts.tests_failed]
+    .some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 0))) return false
+  if ((counts.tests_failed ?? 0) > 0) return false
+  if (counts.tests_total !== undefined &&
+    (counts.tests_total === 0 || (counts.tests_skipped ?? 0) >= counts.tests_total ||
+      (counts.tests_passed ?? 0) > counts.tests_total - (counts.tests_skipped ?? 0))) return false
+  return true
 }
 
 function validRecoveryGateRef(value: unknown): value is string {
@@ -322,7 +336,7 @@ export function applyWorkingStateEvent(state: WorkingState, event: WorkingStateE
         fresh: true,
       }
       delete next.localization
-      if (greenVerifierClearsRecoveryGate(event.exitCode, event.summary)) {
+      if (greenVerifierClearsRecoveryGate(event.exitCode, event.summary, event.testCounts)) {
         delete next.failureSurface
         delete next.recoveryGate
       }

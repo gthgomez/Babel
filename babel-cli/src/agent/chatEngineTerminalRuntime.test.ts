@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import type { BoundChatVerifierReceipt } from '../evidence/chatRevisionBinding.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -646,6 +647,43 @@ test('terminal guidance distinguishes selected passing tests from unproven behav
         else assert.match(event.answer, /no executable witness is bound yet/)
         if (fixture.name === 'missing') assert.match(event.answer, /No authoritative verifier execution is recorded/)
         if (fixture.name === 'red') assert.match(event.answer, /returned exit status 1/)
+      }
+    })
+  }
+})
+
+test('diagnostic terminal guidance follows the latest ordered outcome of each check', async t => {
+  for (const scenario of ['later red', 'later TODO', 'red then green'] as const) {
+    await t.test(scenario, nested => {
+      const input = terminalInput(nested)
+      input.snapshot.outcome.hasMutation = true
+      input.snapshot.outcome.readOnly = false
+      const receipt = (seq: number, exit_code: number, passed: number, command = 'npm test'): BoundChatVerifierReceipt => ({
+        command, exit_code, authority: true, stale: false, summary: 'Observed test result',
+        tests_total: 1, tests_skipped: 0, tests_passed: passed, tests_failed: exit_code === 0 ? 0 : 1,
+        order: { sessionId: 'fixture', seq },
+      })
+      const first = receipt(1, scenario === 'red then green' ? 1 : 0, scenario === 'red then green' ? 0 : 1)
+      const latest = receipt(2, scenario === 'later red' ? 1 : 0, scenario === 'red then green' ? 1 : 0)
+      const other = receipt(3, 0, 1, 'node --test other.test.mjs')
+      input.effects.decideCompletion = () => ({ requestedOutcome: 'VERIFIED_COMPLETE', finalOutcome: 'UNVERIFIED_PATCH',
+        allowed: false, reason: 'completion_downgraded:evidence_incomplete', evidenceRefs: [], policyVersion: 'fixture',
+        // Deliberately unordered input: durable sequence owns the latest outcome.
+        selectedVerifierReceipts: [latest, other, first],
+        acceptanceEvidence: [{ requirement_id: 'behavior', description: 'The behavior is correct.', required: true,
+          status: 'missing', evidence_refs: [], proof_plan: 'propose_focused_check' }],
+      })
+      const event = completeChatStream(input, 'Updated the implementation.')
+      assert.ok('answer' in event)
+      assert.equal(event.outcome, 'UNVERIFIED_PATCH')
+      if (scenario === 'red then green') {
+        assert.match(event.answer, /Passing tests were recorded for "npm test"/)
+        assert.equal('focusedVerificationNeeded' in event && event.focusedVerificationNeeded, true)
+      } else {
+        assert.doesNotMatch(event.answer, /Passing tests were recorded for "npm test"/)
+        assert.equal('focusedVerificationNeeded' in event, false)
+        if (scenario === 'later red') assert.match(event.answer, /"npm test" most recently returned exit status 1/)
+        else assert.match(event.answer, /"npm test" exited 0 and recorded no passing tests/)
       }
     })
   }

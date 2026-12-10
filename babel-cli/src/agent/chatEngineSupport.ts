@@ -163,7 +163,7 @@ export function describeDirectMutationEffect(
 /** Compact one-line detail for tool result logging / UI. */
 export function formatResultDetail(
   action: ChatToolAction,
-  result: { stdout?: string; stderr?: string; exit_code?: number; glob_result?: import('../sandbox.js').ToolResult['glob_result'] },
+  result: Partial<Pick<ToolResult, 'stdout' | 'stderr' | 'exit_code' | 'glob_result' | 'simulated' | 'process_started' | 'process_termination' | 'launch_failure'>>,
   effect?: { status: MutationEffectStatus; reason: string } | null,
 ): string {
   const stdout = result.stdout ?? '';
@@ -182,6 +182,10 @@ export function formatResultDetail(
     case 'run_command':
     case 'await_command':
     case 'test_run':
+      if (result.simulated === true) return 'preview (not executed)';
+      if (result.launch_failure !== undefined) return 'launch failed';
+      if (result.process_started === false) return 'not executed';
+      if (result.process_termination !== undefined && result.process_termination !== 'exited') return `process ${result.process_termination}`;
       return `exit ${result.exit_code ?? -1}`;
     // A mutation's user-facing detail must reflect the SETTLED effect, never
     // the process exit alone: a proposed diff or exit 0 is not proof that

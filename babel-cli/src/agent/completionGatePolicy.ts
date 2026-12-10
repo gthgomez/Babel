@@ -22,7 +22,7 @@ import {
   type VerifierScope,
 } from './verifierKernel.js';
 import { isCatOrTypeCommand } from './codingLoop/verificationStages.js';
-import { parseNativeNodeFooter } from './nativeTestResultCounts.js';
+import { hasKnownNonPassingTests, parseNativeNodeFooter } from './nativeTestResultCounts.js';
 import { parseCommandArgv } from '../utils/commandArgv.js';
 import { isNodeTestCommand, isPythonTestCommand } from '../authority/commandDecoder.js';
 import { isVerifierCommand } from '../services/terminalStatus.js';
@@ -505,6 +505,7 @@ export type VerifierReceipt = {
   environment_policy?: string;
   target?: string;
   scope?: VerifierScope;
+  tests_passed?: number;
   tests_failed?: number;
   command: string;
   exit_code: number;
@@ -1177,13 +1178,17 @@ function evidenceOutput(entry: VerifierEvidence | GateToolLogEntry): string {
 
 function explicitExecutedTestCounts(
   entry: VerifierEvidence | GateToolLogEntry,
-): { tests_total: number; tests_skipped: number } | null {
-  const counted = entry as { tests_total?: unknown; tests_skipped?: unknown };
+): { tests_total: number; tests_skipped: number; tests_passed?: number } | null {
+  const counted = entry as { tests_total?: unknown; tests_skipped?: unknown; tests_passed?: unknown };
   if (typeof counted.tests_total !== 'number' || !Number.isFinite(counted.tests_total)) return null;
   const testsSkipped = typeof counted.tests_skipped === 'number' && Number.isFinite(counted.tests_skipped)
     ? counted.tests_skipped
     : 0;
-  return { tests_total: counted.tests_total, tests_skipped: testsSkipped };
+  return {
+    tests_total: counted.tests_total,
+    tests_skipped: testsSkipped,
+    ...(typeof counted.tests_passed === 'number' ? { tests_passed: counted.tests_passed } : {}),
+  };
 }
 
 /**
@@ -1200,7 +1205,7 @@ function receiptProvesExecutedTests(entry: VerifierEvidence | GateToolLogEntry):
     ?? parseExecutedTestCounts(evidenceOutput(entry), command);
   if (!counts || !Number.isFinite(counts.tests_total) || counts.tests_total <= 0) return false;
   if (counts.tests_skipped >= counts.tests_total) return false;
-  return true;
+  return !hasKnownNonPassingTests(counts);
 }
 
 function integerCount(value: number): boolean {
@@ -1217,7 +1222,7 @@ function collectCountWords(phrase: string): Record<string, number> {
   return found;
 }
 
-function parseNodeTestCounts(text: string): { tests_total: number; tests_skipped: number } | null {
+function parseNodeTestCounts(text: string): { tests_total: number; tests_skipped: number; tests_passed?: number; tests_failed?: number } | null {
   // Require Node's complete native footer. A bare `ℹ tests 5` line can be
   // printed by any green script and is not evidence that a runner executed.
   return parseNativeNodeFooter(text);
@@ -1321,7 +1326,7 @@ function parseMochaCounts(text: string): { tests_total: number; tests_skipped: n
 export function parseExecutedTestCounts(
   output: string,
   command?: string,
-): { tests_total: number; tests_skipped: number } | null {
+): { tests_total: number; tests_skipped: number; tests_passed?: number; tests_failed?: number } | null {
   const text = output.replace(/\r/g, '').replace(/\u001b\[[0-9;]*m/g, '');
   const family = command ? analyzeVerifierIdentity(command)?.family : undefined;
   if (family === 'node-test') return parseNodeTestCounts(text);
@@ -1817,6 +1822,7 @@ export function evaluateCompletionGateForEngine(opts: {
       authoritative: isAuthoritativeReceipt(r), freshness: r.stale === false ? 'fresh' : 'unknown',
       ...(r.tests_total !== undefined ? { tests_total: r.tests_total } : {}),
       ...(r.tests_skipped !== undefined ? { tests_skipped: r.tests_skipped } : {}),
+      ...(r.tests_passed !== undefined ? { tests_passed: r.tests_passed } : {}),
       ...(r.tests_failed !== undefined ? { tests_failed: r.tests_failed } : {}),
     }));
     // Live workspace revision must come from the workspace, not the receipt self-hash.

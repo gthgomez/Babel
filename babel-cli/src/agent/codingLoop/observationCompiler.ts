@@ -8,6 +8,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { stripVTControlCharacters } from 'node:util'
 import { basename, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
+import type { ToolResult } from '../../sandbox.js'
 
 export const OBSERVATION_HEAD_CHARS = 1800
 export const OBSERVATION_TAIL_CHARS = 1800
@@ -22,7 +23,7 @@ export interface CompiledFailure {
   parser: string
 }
 
-export interface CompiledObservation {
+export interface CompiledObservation extends Pick<ToolResult, 'simulated' | 'process_started' | 'process_termination' | 'launch_failure'> {
   tool: string
   target: string
   command?: string
@@ -41,7 +42,7 @@ export interface CompiledObservation {
   summary: string
 }
 
-export interface CompileObservationInput {
+export interface CompileObservationInput extends Pick<ToolResult, 'simulated' | 'process_started' | 'process_termination' | 'launch_failure'> {
   tool: string
   target: string
   command?: string
@@ -72,7 +73,15 @@ export function compileObservation(input: CompileObservationInput): CompiledObse
 
   const stdoutParts = splitHeadTail(stdout)
   const stderrParts = splitHeadTail(stderr)
-  const summary = buildSummary(exitCode, parsed.failures, stdoutPresent, stderrPresent, parsed.parserName)
+  const summary = input.simulated === true
+    ? 'preview only; no process started and no tests executed'
+    : input.launch_failure !== undefined
+      ? 'process launch failed; no completed test result'
+      : input.process_started === false
+        ? 'not executed; no process started'
+        : input.process_termination !== undefined && input.process_termination !== 'exited'
+          ? `${input.process_termination}; process did not complete normally`
+          : buildSummary(exitCode, parsed.failures, stdoutPresent, stderrPresent, parsed.parserName)
 
   return {
     tool: input.tool,
@@ -80,6 +89,10 @@ export function compileObservation(input: CompileObservationInput): CompiledObse
     ...(input.command !== undefined ? { command: input.command } : {}),
     ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
     exitCode,
+    ...(input.simulated !== undefined ? { simulated: input.simulated } : {}),
+    ...(input.process_started !== undefined ? { process_started: input.process_started } : {}),
+    ...(input.process_termination !== undefined ? { process_termination: input.process_termination } : {}),
+    ...(input.launch_failure !== undefined ? { launch_failure: input.launch_failure } : {}),
     stdoutPresent,
     stderrPresent,
     stdoutHead: stdoutParts.head,
@@ -101,6 +114,10 @@ export function formatCompiledObservation(compiled: CompiledObservation): string
   const lines: string[] = [
     `### ${compiled.tool} ${compiled.target}`,
     `exit_code: ${formatObservationExitCode(compiled.exitCode)}`,
+    ...(compiled.simulated !== undefined ? [`simulated: ${compiled.simulated}`] : []),
+    ...(compiled.process_started !== undefined ? [`process_started: ${compiled.process_started}`] : []),
+    ...(compiled.process_termination !== undefined ? [`process_termination: ${compiled.process_termination}`] : []),
+    ...(compiled.launch_failure !== undefined ? [`launch_failure: ${compiled.launch_failure.code}`] : []),
     `summary: ${compiled.summary}`,
   ]
   if (compiled.command) lines.push(`command: ${compiled.command}`)

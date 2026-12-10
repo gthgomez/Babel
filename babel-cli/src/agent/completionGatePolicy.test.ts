@@ -646,6 +646,26 @@ describe('isAgentOwnedAdHocVerifier / isAuthoritativeVerifierCommand (B2)', () =
     assert.equal(r.reason, null);
   });
 
+  test('strict honesty honors explicit zero passes without rejecting count-free typechecks', () => {
+    for (const [counts, allow] of [
+      [{ tests_total: 1, tests_passed: 0, tests_skipped: 0 }, false],
+      [{ tests_total: 0, tests_passed: 0, tests_skipped: 0 }, false],
+      [{ tests_total: 1, tests_passed: 0, tests_skipped: 1 }, false],
+      [{ tests_total: 1, tests_passed: 1, tests_skipped: 0 }, true],
+    ] as const) {
+      const result = evaluateExecuteCompletionHonesty({
+        hasWrite: true, policy: 'strict', toolCallLog: [], requiredVerifierCommands: ['npm test'],
+        lastVerifierReceipt: { command: 'npm test', exit_code: 0, summary: '', authority: true, ...counts },
+      });
+      assert.equal(result.allow, allow, JSON.stringify(counts));
+    }
+    const typecheck = evaluateExecuteCompletionHonesty({
+      hasWrite: true, policy: 'strict', toolCallLog: [], requiredVerifierCommands: ['npm run typecheck'],
+      lastVerifierReceipt: { command: 'npm run typecheck', exit_code: 0, summary: '', authority: true },
+    });
+    assert.equal(typecheck.allow, true);
+  });
+
   test('honesty allows full suite when required is targeted (directional)', () => {
     const r = evaluateExecuteCompletionHonesty({
       hasWrite: true,

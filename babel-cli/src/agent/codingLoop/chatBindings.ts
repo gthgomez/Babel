@@ -10,6 +10,7 @@ import {
   sameRecoveryBinding,
   type WorkingState,
   type RecoveryCandidateBinding,
+  type VerifierTestCounts,
 } from './workingState.js'
 import { rememberReadInjection, selectReadWindow } from './readWindow.js'
 import { recoveryTargetIdentity } from './recoveryIdentity.js'
@@ -27,6 +28,7 @@ export function ingestVerifierResult(input: {
   stdout: string
   stderr: string
   summary: string
+  testCounts?: VerifierTestCounts
   knownBaselineSignature?: string
   verifierId?: string
   workspaceRevision?: string
@@ -38,6 +40,7 @@ export function ingestVerifierResult(input: {
     identity: input.target,
     exitCode: input.exitCode,
     summary: input.summary,
+    ...(input.testCounts ? { testCounts: input.testCounts } : {}),
   })
   if (input.exitCode !== 0) {
     const compiled = compileObservation({
@@ -127,7 +130,7 @@ export function ingestVerifierResult(input: {
       }
     }
   } else if (
-    !greenVerifierClearsRecoveryGate(input.exitCode, input.summary) &&
+    !greenVerifierClearsRecoveryGate(input.exitCode, input.summary, input.testCounts) &&
     input.state.localization
   ) {
     // The verifier event drops localization along with a real green. A
@@ -138,7 +141,7 @@ export function ingestVerifierResult(input: {
       localization: input.state.localization,
     })
   }
-  return { state, lastVerifierFailed: !greenVerifierClearsRecoveryGate(input.exitCode, input.summary) }
+  return { state, lastVerifierFailed: !greenVerifierClearsRecoveryGate(input.exitCode, input.summary, input.testCounts) }
 }
 
 /**

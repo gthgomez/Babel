@@ -7,7 +7,7 @@ import * as fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { after, describe, mock, test, type TestContext } from 'node:test'
 
-import { captureChatVerifierReceipt, captureCompletionWorkspaceRevisionHash, prepareKernelVerifierInput, refreshChatCompletionVerifierCurrency, shouldReuseCachedVerifierReceipt } from './chatEngineVerifierAdapter.js'
+import { captureChatVerifierReceipt, captureCompletionWorkspaceRevisionHash, prepareKernelVerifierInput, refreshChatCompletionVerifierCurrency, shouldReuseCachedVerifierReceipt, verifierEvidenceCaveats } from './chatEngineVerifierAdapter.js'
 import { evaluateCompletionGateForEngine } from './completionGatePolicy.js'
 import {
   bindChatVerifierReceipt,
@@ -58,6 +58,33 @@ function project(): string {
   temporaryRoots.push(root)
   return realpathSync.native(root)
 }
+
+test('declared npm Node tests preserve the runner pass count, including all-TODO results', async () => {
+  const root = project()
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test proof.test.cjs' } }))
+  writeFileSync(join(root, 'value.txt'), 'unchanged\n')
+  for (const passed of [0, 1]) {
+    writeFileSync(join(root, 'proof.test.cjs'), passed === 0
+      ? "require('node:test').todo('pending behavior')\n"
+      : "require('node:test')('checked behavior', () => require('node:assert/strict').equal(2 + 3, 5))\n")
+    const childEnv = { ...process.env }
+    delete childEnv.NODE_TEST_CONTEXT
+    const child = spawnSync(process.execPath, ['--test', '--test-reporter=tap', 'proof.test.cjs'], {
+      cwd: root, encoding: 'utf8', env: childEnv,
+    })
+    assert.equal(child.status, 0, child.stderr)
+    const receipt = await captureChatVerifierReceipt({
+      projectRoot: root, command: 'npm test', exitCode: child.status!, summary: child.stdout,
+      mutationPaths: ['value.txt'], stdout: child.stdout, stderr: child.stderr,
+    })
+    assert.ok(receipt)
+    assert.equal(receipt.tests_total, 1, `${child.stdout}\n${child.stderr}`)
+    assert.equal(receipt.tests_skipped, 0)
+    assert.equal(receipt.tests_passed, passed)
+    assert.equal(receipt.tests_failed, 0)
+    assert.equal(verifierEvidenceCaveats(receipt).some(message => message.includes('no passing tests')), passed === 0)
+  }
+})
 
 test('Python test-module execution captures a bound authoritative receipt, but probes do not', async () => {
   const root = project()

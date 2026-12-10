@@ -2842,8 +2842,12 @@ export class ChatEngine {
       ...decision, acceptanceEvidence: criterionEvidence.slice(0, 16),
       ...(criterionEvidence.length > 16 ? { acceptanceEvidenceOmitted: criterionEvidence.length - 16 } : {}),
       ...((decision.reason === 'completion_downgraded:acceptance_unverified' ||
-        decision.reason === 'completion_downgraded:acceptance_partial')
-        ? { selectedVerifierReceipts: verifierInput.selectedChatReceipts } : {}),
+        decision.reason === 'completion_downgraded:acceptance_partial' ||
+        decision.reason === 'completion_downgraded:evidence_incomplete')
+        // Current diagnostic attempts can explain an unverified result even
+        // when no named requirement selected them as covering proof. This is
+        // presentation only; buildCompletionProof still uses selectedChatReceipts.
+        ? { selectedVerifierReceipts: verifierInput.criterionChatReceipts } : {}),
     } : decision
   }
   private streamDone(answer: string, extra?: ChatStreamDoneExtra): ChatEvent {
