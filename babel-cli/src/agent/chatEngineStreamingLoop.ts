@@ -1277,6 +1277,7 @@ export class ChatEngineStreamingLoop {
         // R0-8: a superseded generator must not reserve the new task's
         // tool-call identity or propose its tools.
         if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
+        const currentResponseTurnId = this.host.parity.turnId;
         // Capture toolCallLog start index BEFORE execution so the
         // per-turn slice is correct even as the log grows across turns.
         this.host._turnToolCallLogStart = this.host.toolCallLog.length;
@@ -1523,6 +1524,7 @@ export class ChatEngineStreamingLoop {
         try {
           cycleReceipt = parityRecordToolBatch(this.host.parity, {
             at_turn: turn,
+            currentResponseTurnId,
             ...(turnResult.type === "tool_calls" && turnResult.thinking
               ? { thinking: turnResult.thinking }
               : {}),

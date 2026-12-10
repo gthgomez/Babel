@@ -19,6 +19,7 @@ import type { ChatEngine } from '../chatEngine.js'
 import {
   checkpointParityEventLogStrict,
   createParityRuntime,
+  parityArbitrateCycle,
   parityOnUserTurn,
   parityRecordToolBatch,
   paritySettleInterruptedOnResume,
@@ -197,6 +198,58 @@ test('a late result after terminal settlement is not published', () => {
     assert.equal(runtime.loop.phase, 'orient')
     assert.equal(runtime.loop.terminal, false)
     assert.equal(runtime.progress.receipts.length, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a live response with only closed results advances the no-progress guard once', () => {
+  const root = tempDir('babel-settle-closed-progress-')
+  try {
+    const runtime = startedRun(root, 'closed-call')
+    paritySettleInterruptedOnResume(runtime)
+    const turnId = runtime.turnId
+    assert.ok(turnId)
+    const report = (at_turn: number, currentResponseTurnId: string) =>
+      parityRecordToolBatch(runtime, {
+        at_turn,
+        currentResponseTurnId,
+        settleAlreadyProposed: true,
+        patchAttempted: true,
+        verifierChanged: true,
+        toolCalls: [{
+          id: 'closed-call',
+          type: 'function',
+          function: { name: 'run_command', arguments: '{}' },
+        }],
+        results: [{
+          tool_call_id: 'closed-call',
+          tool_name: 'run_command',
+          content: 'Late executor result',
+          exit_code: 0,
+        }],
+      })
+    const eventsBefore = terminals(runtime.sessionEvents.events)
+    const resultsBefore = toolResults(runtime.eventLog.events)
+
+    report(1, 'superseded-turn')
+    assert.equal(runtime.progress.receipts.length, 0)
+
+    for (let cycle = 1; cycle <= 8; cycle++) {
+      const receipt = report(cycle, turnId)
+      assert.strictEqual(report(cycle, turnId), receipt)
+      assert.deepEqual(receipt.deltas, ['no_progress'])
+      assert.equal(runtime.progress.consecutiveNoProgress, cycle)
+      const decision = parityArbitrateCycle({
+        rt: runtime,
+        fuseLabels: [],
+        isReadOnlyInspection: true,
+      })
+      assert.equal(decision.terminalAnswer !== null, cycle === 8)
+    }
+    assert.equal(runtime.progress.receipts.length, 8)
+    assert.deepEqual(terminals(runtime.sessionEvents.events), eventsBefore)
+    assert.equal(toolResults(runtime.eventLog.events), resultsBefore)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
