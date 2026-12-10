@@ -1,6 +1,6 @@
 /**
- * Admission-side verifier freeze command set for ChatEngine. Expands the
- * dependency hash seed list without changing verifierIntegrity resolution (#507).
+ * Admission-side custody for accepted verification inputs. Project discovery
+ * supplies diagnostic tools; discovery alone does not make a test immutable.
  */
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
 import {
@@ -35,7 +35,9 @@ export function contractMeaningCommands(
 
 export function admissionVerifierFreezeCommands(input: {
   task: string;
+  /** Explicit user/host verifier obligations, excluding discovery fallback. */
   resolvedVerifierCommands: readonly string[];
+  /** Compatibility input: discovery alone never grants verifier custody. */
   discoveredTestCommands: readonly string[];
   /** Meaning-derived executable criteria already frozen by admission (witness/relevance). */
   meaningVerifierCommands?: readonly string[];
@@ -45,7 +47,6 @@ export function admissionVerifierFreezeCommands(input: {
     ...input.resolvedVerifierCommands,
     ...explicitCriterionVerifierCommands(meaning),
     ...(input.meaningVerifierCommands ?? []),
-    ...input.discoveredTestCommands.map((command) => command.trim()).filter(Boolean),
   ])];
 }
 

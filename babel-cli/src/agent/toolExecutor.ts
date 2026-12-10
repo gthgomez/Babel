@@ -148,11 +148,9 @@ function resetBlocks(runId: string): void {
 }
 
 /**
- * Runs whose default-dry-run governed mutation was confirmed. A later
- * authoritative verifier in the same run may execute without flipping the
- * process-wide dry-run flag. Explicit dry-run and shadow capture never enter.
+ * Dispatch epochs keep a retired task from publishing mutation ownership or
+ * acquiring invocation-live execution after its authority was replaced.
  */
-const liveCertifiedRunIds = new Set<string>();
 const liveCertificationEpochs = new Map<string, symbol>();
 
 function certificationEpochForRun(runId: string): symbol {
@@ -166,7 +164,6 @@ function certificationEpochForRun(runId: string): symbol {
 
 export function resetCircuitBreaker(): void {
   sessionBlocks.clear();
-  liveCertifiedRunIds.clear();
   liveCertificationEpochs.clear();
 }
 
@@ -175,14 +172,12 @@ export function resetCircuitBreakerForRun(runId: string): void {
 }
 
 /**
- * Retire the same-task live-verifier handoff when a fresh task starts or the
- * owning run is disposed. Kept separate from breaker reset because successful
- * tool calls reset that counter between a governed mutation and its verifier.
+ * Retire the task's dispatch epoch when a fresh task starts or its run is
+ * disposed. Breaker resets do not retire active execution ownership.
  *
- * @param runId - engine/run identity whose task certification is no longer live
+ * @param runId - engine/run identity whose task dispatch epoch is retired
  */
 export function retireLiveCertificationForRun(runId: string): void {
-  liveCertifiedRunIds.delete(runId);
   liveCertificationEpochs.delete(runId);
 }
 
@@ -810,7 +805,7 @@ export async function executeActionWithPolicy(
     onDispatchAuthorized?: () => { allowed: boolean; message?: string };
     /** B2: persist the tool dispatch marker before opening its effect ledger intent. */
     onBeforeExecutorExecute?: () => void;
-    /** Host-only continuation proof, consulted only for certification commands under the default mode. */
+    /** Compatibility-only: governed verifier execution no longer depends on a prior mutation. */
     hasRecoveredMutationWitness?: () => boolean;
     /** Exact frozen foreground effect, already subject to all tool policy and lease checks. */
     requestedForegroundEffect?: true;
@@ -855,8 +850,8 @@ export async function executeActionWithPolicy(
     return {action,terminal:true,results:[policyBlockedToolResult(action,'deny','PROJECT_REQUIRED: Conversation scope grants no tool effects')],policyDecision:'deny',policyBlocked:true,preDispatchNoEffect:true};
   }
   // Capture task identity before any asynchronous policy/approval/executor
-  // suspension. A completion from a retired task cannot hand certification
-  // to a later task that reuses the same engine run id.
+  // suspension. A completion from a retired task cannot publish ownership
+  // into a later task that reuses the same engine run id.
   const certificationEpoch = certificationEpochForRun(context.runId);
   const mutationOwnership = getExecutionContext()?.mutationOwnership;
   const ownedRoot = mutationWorkspaceRoot(context, deps.mutationRoot);
@@ -1364,15 +1359,17 @@ export async function executeActionWithPolicy(
     // isolated. An operator's explicit choice (persisted flags, BABEL_DRY_RUN,
     // BABEL_LIVE) and shadow capture runs are unaffected.
     const defaultLive = resolveInvocationLiveDefault();
-    // This changes only the default simulation mode after the normal dispatch
-    // gates pass. Explicit dry-run and shadow capture still take precedence.
+    // Baseline tests need the same execution opportunity as post-edit tests.
+    // This changes only default simulation after policy, capability, lease,
+    // scope and isolation gates pass; it grants no execution authority.
+    // Explicit dry-run, plan mode and shadow capture remain previews/denials.
     const invocationLive = defaultLive && (
       effectClass === 'reconcilable_mutation' ||
       deps.requestedForegroundEffect === true ||
       (
+        deps.mode !== 'plan' &&
         liveCertificationEpochs.get(context.runId) === certificationEpoch &&
-        isCertificationCommand(action) &&
-        (liveCertifiedRunIds.has(context.runId) || deps.hasRecoveredMutationWitness?.() === true)
+        isCertificationCommand(action)
       )
     );
     const executionContext: ToolContext = {
@@ -1704,14 +1701,6 @@ export async function executeActionWithPolicy(
       }
     }
 
-    if (
-      invocationLive &&
-      effectClass === 'reconcilable_mutation' &&
-      context.runId &&
-      liveCertificationEpochs.get(context.runId) === certificationEpoch
-    ) {
-      liveCertifiedRunIds.add(context.runId);
-    }
     return {
       ...execution,
       policyDecision,

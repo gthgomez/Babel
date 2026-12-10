@@ -31,6 +31,7 @@ import {
 } from './taskAcceptanceExecutableBinding.js';
 import { isExplicitMultiFilePointEntry, snapshotPointVerifierInputs } from './pointVerifierWitness.js';
 import { designatedWitnessProtectedInputs, existingNodeVerifierInputFiles } from './taskAcceptanceProtectedInputs.js';
+import { contractVerifierCommands } from './verifierDependencyAdmission.js';
 import {
   computePublicApiSurface,
   hasPublicApiPreservationClause,
@@ -391,14 +392,16 @@ export function resolveLiveSessionAuthority(input: {
   // A designated regression witness makes the already-present tests and their
   // script definitions protected inputs, enforced by the execution gate from
   // admission through completion. A relevance-bound inferred goal freezes the
-  // verifier inputs that establish its relevance. Ordinary tasks keep the
-  // default set.
+  // verifier inputs that establish its relevance. Discovery candidates that
+  // did not bind any criterion remain editable diagnostic project tests.
   const protectedPaths = new Set(input.protectedPaths ?? DEFAULT_PROTECTED_PATHS);
   if (input.projectRoot) {
     for (const path of [
       ...designatedWitnessProtectedInputs(input.projectRoot, meaning),
       ...relevanceBoundVerifierInputFiles(input.projectRoot, meaning),
-      ...existingVerifierInputFiles,
+      ...existingNodeVerifierInputFiles(input.projectRoot, meaning, undefined, [
+        ...(input.verifierRequirements ?? []), ...contractVerifierCommands(meaning.criteria),
+      ]),
     ]) {
       protectedPaths.add(path);
     }

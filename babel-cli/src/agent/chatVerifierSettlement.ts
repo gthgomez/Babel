@@ -230,6 +230,7 @@ export async function settleChatVerifierResult(input: {
       surfaceKind === "RUNTIME_FAILURE";
     if (
       implementationRepairSurface &&
+      host.workingState.lastMutation &&
       host.workingState.failureSurface &&
       host.workingState.failureSurface.causality !==
         "pre_existing" &&

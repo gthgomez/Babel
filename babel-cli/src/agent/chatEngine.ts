@@ -418,7 +418,7 @@ import {
   hashContent as hashContentFn,
 } from "./chatEngineVerifierSession.js";
 import { resolveAcceptedReadOnlyTerminal } from "./chatEngineMutatingNoChangeTerminal.js";
-import { contractMeaningCommands, contractPreservationErrors, seedChatVerifierDependencyHashes } from "./verifierDependencyAdmission.js";
+import { contractMeaningCommands, contractPreservationErrors, contractVerifierCommands, seedChatVerifierDependencyHashes } from "./verifierDependencyAdmission.js";
 import { admitVerifierCustodyViolation } from "./verifierCustodyAdmission.js";
 import { RepetitionDetector } from "./repetitionDetector.js";
 import { captureThought } from "./thoughtCapture.js";
@@ -4596,7 +4596,12 @@ export class ChatEngine {
       task: this.options.task,
       projectRoot: requireProjectRoot(this.options),
       hashes: this.verifierDependencyHashes,
-      resolvedVerifierCommands: this.getResolvedRequiredVerifiers(),
+      resolvedVerifierCommands: [...new Set([
+        ...(this.parity.liveAuthority?.taskContract.verifier_requirements ?? []),
+        ...contractVerifierCommands(this.parity.liveAuthority?.taskContract.acceptance),
+        ...resolveEngineRequiredVerifiers({ task: this.options.task,
+          requiredVerifierCommands: this.options.requiredVerifierCommands ?? null }),
+      ])],
       discoveredTestCommands: this.discoveredTestCommands.map((entry) => entry.command),
       meaningVerifierCommands: contractMeaningCommands(this.parity.liveAuthority?.taskContract.acceptance),
     });

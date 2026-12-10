@@ -558,6 +558,26 @@ describe('H5 verifier promotion + adversarial fixtures', () => {
     assert.ok(wrong.denials.includes('wrong_revision'));
   });
 
+  it('explicit zero passes cannot promote a green test run, while passes and count-free checks remain valid', () => {
+    for (const [counts, expected] of [
+      [{ tests_total: 1, tests_passed: 0, tests_failed: 0, tests_skipped: 0 }, false],
+      [{ tests_total: 0, tests_passed: 0, tests_failed: 0, tests_skipped: 0 }, false],
+      [{ tests_total: 1, tests_passed: 0, tests_failed: 0, tests_skipped: 1 }, false],
+      [{ tests_total: 1, tests_passed: 1, tests_failed: 0, tests_skipped: 0 }, true],
+    ] as const) {
+      const r = evaluateVerifierPromotion({
+        mutating: true, task_class: 'general_swe', required_verifier_commands: ['npm test'],
+        receipts: [receipt({ ...counts })], current_revision_hash: 'rev-current',
+      });
+      assert.equal(r.authorize_verified_complete, expected, JSON.stringify(counts));
+    }
+    const typecheck = evaluateVerifierPromotion({
+      mutating: true, task_class: 'general_swe', required_verifier_commands: ['npm run typecheck'],
+      receipts: [receipt({ command: 'npm run typecheck' })], current_revision_hash: 'rev-current',
+    });
+    assert.equal(typecheck.authorize_verified_complete, true);
+  });
+
   it('verifier tampering and shortcut solutions fail (kernel adversarial signals)', () => {
     // Pure VerifierKernel: adversarial flags are first-class inputs for specialized
     // detectors / review roles. Live wrong-revision is tested via
