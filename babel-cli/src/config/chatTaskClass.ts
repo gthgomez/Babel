@@ -585,6 +585,29 @@ export function stripTaskRequestPrefix(taskText: string): string {
   return taskText.replace(new RegExp(`^${TASK_REQUEST_PREFIX_SOURCE}`, 'i'), '');
 }
 
+// "Bring ... up to date with ..." expresses an edit when the opening
+// directive names an artifact and a reference to align it with. Keep this
+// separate from the general verb scan: "bring me/the team up to date" is a
+// briefing, and a quoted or pasted directive is evidence.
+const ARTIFACT_ALIGNMENT_DIRECTIVE = new RegExp(
+  String.raw`^bring[ \t]+(?:` +
+  String.raw`(?:the|this|these|those|our)[ \t]+(?:(?!(?:and|or|who|whom|whose|which|that)\b)[a-z][\w-]*[ \t]+){0,6}(?:configs?|docs|documentation|files?|fixtures?|labels?|manifests?|modules?|schemas?)|` +
+  String.raw`\x60[\w./-]+\.[a-z0-9]{1,12}\x60|[\w./-]+\.[a-z0-9]{1,12})` +
+  String.raw`[ \t]+up[ \t]+to[ \t]+date[ \t]+with[ \t]+(?:[a-z][\w-]*[ \t]+){0,8}` +
+  String.raw`(?:rules?|schemas?|specs?|specifications?|contracts?|requirements?|polic(?:y|ies)|versions?)` +
+  String.raw`(?:[ \t]+in[ \t]+(?:the|this)[ \t]+(?:repo(?:sitory)?|codebase))?[ \t]*([.!?]|$)(?=[ \t]|$)`,
+  'i',
+);
+const ALIGNMENT_NO_EDIT_CLAUSE = /(?:^|[.!?]\s+|[;\r\n][ \t]*)no[ \t]+(?:edits?|(?:file|code)[ \t]+changes?)(?:,[ \t]*please)?[ \t]*(?=[.!?;]|$)/i;
+
+function hasOpeningArtifactAlignment(taskText: string, opening: string | undefined): boolean {
+  if (!opening || !/^ {0,3}\S/.test(opening)) return false;
+  const directive = ARTIFACT_ALIGNMENT_DIRECTIVE.exec(stripTaskRequestPrefix(opening));
+  return directive !== null
+    && (directive[1] !== '?' || /^\s*(?:can|could|would)[ \t]+you\b/i.test(opening))
+    && !ALIGNMENT_NO_EDIT_CLAUSE.test(stripFencedCodeBodies(taskText));
+}
+
 /** An explanation/review topic is not an imperative, even if named add/fix. */
 export function isReadOnlyTaskFrame(taskText: string): boolean {
   const unfenced = stripTaskRequestPrefix(stripFencedCodeBodies(taskText));
@@ -670,6 +693,7 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
     (allowDeclarativePoint && isDeclarativeProjectSpec(taskText)) ||
     foreground ||
     transposedRepair ||
+    (allowDeclarativePoint && hasOpeningArtifactAlignment(taskText, firstProseLine)) ||
     /^(?:(?:can|could|would)\s+you\s+|please\s+)?(?:make|order|sort)\b/i.test(positiveMutationScope.trim()) ||
     /\b(?:and|then)\s+(?:make|order|sort)\s+(?:this|it|the|[\w-]+\s+(?:by|from))\b/i.test(positiveMutationScope) ||
     new RegExp(`\\b(clean\\s*up\\s+and\\s+delete|${MUTATION_VERB_SOURCE})\\b`, 'i').test(

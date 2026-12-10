@@ -78,6 +78,46 @@ describe('chatTaskClass', () => {
       assert.equal(resolveTaskShape(`${opening}${requirement}`).operation, 'READ_ONLY', opening);
     }
   });
+  test('an opening artifact alignment request expresses an owned edit', () => {
+    const update = 'Bring the dashboard labels up to date with the current rendering rules in the repo.';
+    const mixed = `${update} Keep the public interface and check the cases that changed.`;
+    assert.equal(resolveTaskShape(mixed).operation, 'HYBRID');
+    assert.equal(classifyChatTaskClassFromText(mixed), 'default');
+    assert.equal(resolveTaskShape(
+      'Could you bring the ledger export fixtures up to date with the current record schema in this repository?',
+    ).operation, 'MUTATING');
+    assert.equal(resolveTaskShape(
+      'Please bring `config/flags.json` up to date with the current flag contract.',
+    ).operation, 'MUTATING');
+    assert.equal(analyzeTaskShape(update, false).operation, 'READ_ONLY');
+    assert.equal(resolveTaskShape(mixed, 'READ_ONLY').operation, 'READ_ONLY');
+    assert.equal(resolveTaskShape(`${update} Do not edit the public interface.`).operation, 'HYBRID');
+
+    for (const readOnly of [
+      'Bring me up to date with the current rendering rules in the repo.',
+      'Bring the review team up to date with the current rendering rules in the repo.',
+      'Bring the reviewers who maintain the labels up to date with the current rendering rules.',
+      'Bring the team or their docs up to date with the current rendering rules.',
+      'Bring it up to date with the current rendering rules in the repo.',
+      'Bring the project up to date.',
+      'Bring the labels up to date with whatever you find.',
+      'Should we bring the labels up to date with the current rendering rules?',
+      'Explain how to bring the labels up to date with the current rendering rules.',
+      'Bring the labels up to date with the current rendering rules?',
+      'Bring the labels up to date with the rules or tell me what differs.',
+      "Don't bring the labels up to date with the current rendering rules.",
+      `"${update}"`,
+      `> ${update}\n\n\`\`\`text\nexample\n\`\`\``,
+      `    ${update}`,
+      `\`\`\`text\n${update}\n\`\`\``,
+      `Prior request, for context:\n${update}`,
+      `${update} Do not edit any files.`,
+      `${update} No edits, please.`,
+    ]) {
+      assert.equal(resolveTaskShape(readOnly).operation, 'READ_ONLY', readOnly);
+    }
+  });
+
   test('protecting existing tests does not deny a separate implementation request', () => {
     const task = 'Add an exported clamp function to calc.js. Add tests in a new file, do not modify existing tests. Run npm test and report the actual result.';
     assert.equal(hasExplicitEditDenial(task), false);
