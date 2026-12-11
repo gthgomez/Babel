@@ -630,7 +630,7 @@ export function isReadOnlyTaskFrame(taskText: string): boolean {
   // Evaluate the first line independently of a trailing check. A distinct
   // later imperative can still request work outside the illustrative line.
   const first = unfenced.split(/\r?\n/, 1)[0]!
-  const illustrative = (/^(?:let|allow|enable)\s+/i.test(first) || CAPABILITY_REQUEST.test(first)) && (
+  const illustrative = (/^(?:let|allow|enable|make\s+it\s+possible\s+for)\s+/i.test(first) || CAPABILITY_REQUEST.test(first)) && (
     /\(\s*(?:example only|not required)(?:\s*[,;]\s*(?:example only|not required))*\s*\)[.!]?\s*$/i.test(first) ||
     (first.trimEnd().endsWith('?') && /\bor\b/i.test(first))
   )

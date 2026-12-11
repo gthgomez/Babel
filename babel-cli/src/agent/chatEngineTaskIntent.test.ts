@@ -390,6 +390,9 @@ test('opening capability labels preserve scope and do not activate examples or o
       'Let users download files (example only).',
       'Let users add rows (not required).',
       'Let users filter rows (example only; not required).',
+      'Make it possible for users to download files (example only).',
+      'Make it possible for users to export CSV (not required).',
+      'Make it possible for users to download or leave that out?',
       'I want staff to be able to sort rows (example only).',
       'Let me see the code.',
     ]) {
