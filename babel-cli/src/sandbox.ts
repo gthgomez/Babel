@@ -967,6 +967,11 @@ export class SafeExecutor {
         );
       }
 
+      const workbookFormat = /\.(?:xlsx|xlsm|xlsb|xls|ods)$/i.exec(inputPath)?.[0]?.toLowerCase();
+      const tooLarge = workbookFormat
+        ? 'Workbook exceeds the 1 MiB file_read limit. No worksheet cells or formulas were read.'
+        : 'File is too large for file_read; use read_range to inspect it.';
+
       // Shadow Read-Through
       if (this.shadowRoot) {
         const relativePath = relative(this.projectRoot, safePath);
@@ -982,7 +987,7 @@ export class SafeExecutor {
           const stats = statSync(effectiveShadowPath);
           if (!stats.isDirectory()) {
             if (stats.size > MAX_FILE_READ_SOURCE_BYTES) {
-              throw new Error('File is too large for file_read; use read_range to inspect it.');
+              throw new Error(tooLarge);
             }
             const shadowRoot = this.shadowRoot;
             const content = checkedFileBytes(effectiveShadowPath, MAX_FILE_READ_SOURCE_BYTES, () => {
@@ -990,7 +995,7 @@ export class SafeExecutor {
               return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) && realpathSync(shadowPath) === effectiveShadowPath;
             }, stats, exactStats);
             if (!content) throw new Error('File changed or escaped its approved read boundary.');
-            return this.formatFileContent(content.toString('utf8'), options);
+            return this.formatFileContent(content, workbookFormat, options);
           }
         }
       }
@@ -1001,7 +1006,7 @@ export class SafeExecutor {
         return { exit_code: 1, stdout: '', stderr: 'file_read requires a regular file; use directory_list for a guarded directory listing.' };
       }
       if (stats.size > MAX_FILE_READ_SOURCE_BYTES) {
-        throw new Error('File is too large for file_read; use read_range to inspect it.');
+        throw new Error(tooLarge);
       }
       const content = checkedFileBytes(safePath, MAX_FILE_READ_SOURCE_BYTES, () =>
         this.resolveSafeRead(inputPath) === safePath && realpathSync(safePath) === safePath, stats, exactStats);
@@ -1017,7 +1022,7 @@ export class SafeExecutor {
         } finally { if (probe !== undefined) closeSync(probe) }
         throw new Error('File changed or escaped its approved read boundary.');
       }
-      return this.formatFileContent(content.toString('utf8'), options);
+      return this.formatFileContent(content, workbookFormat, options);
     } catch (err) {
       const denied = maybePolicyDeniedResult(err, 'file_read', [inputPath]);
       if (denied) return denied;
@@ -1031,10 +1036,19 @@ export class SafeExecutor {
    * a header line explains the range shown.
    */
   private formatFileContent(
-    content: string,
+    content: Buffer,
+    workbookFormat: string | undefined,
     options?: { offset?: number; limit?: number; raw?: boolean },
   ): ToolResult {
-    return formatFileReadContent(content, options);
+    if (workbookFormat) {
+      return {
+        exit_code: 1,
+        stdout: '',
+        stderr: `Workbook preview is unavailable for ${workbookFormat}. No worksheet cells or formulas were read. ` +
+          'If permitted, provide a text or CSV excerpt and paste any formulas needed for the task.',
+      };
+    }
+    return formatFileReadContent(content.toString('utf8'), options);
   }
 
   async listDirectoryGuarded(inputPath: string, signal?: AbortSignal, page?: { after?: string | undefined; revision?: string | undefined }): Promise<ToolResult> {
