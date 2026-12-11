@@ -535,10 +535,15 @@ const CAPABILITY_REQUEST = new RegExp(
   `^(?:let[ \\t]+${AUDIENCE}|(?:allow|enable)[ \\t]+${AUDIENCE}to |(?:i|we) (?:want|need) ${AUDIENCE}to (?:be able to )?|${AUDIENCE}should be able to )${CAPABILITY_ACTION}\\b`, 'i',
 )
 
+// Only the first line may introduce a capability. Keep labels on the
+// general mutation scan and the historical acceptance projection untouched.
+const CAPABILITY_LABEL = /^ {0,3}(?:feature request:[ \t]*|(?:(?:goal|objective):|\*\*(?:goal|objective):\*\*)[ \t]+)/i
+
 function isCapabilityRequest(opening: string | undefined): boolean {
   if (!opening || !/^ {0,3}\S/.test(opening)) return false
-  const request = stripTaskRequestPrefix(opening.replace(/^\s*feature request:\s*/i, '')).replace(/[ \t]+/g, ' ')
-  return CAPABILITY_REQUEST.test(request) || /^(?:make it possible for|enable (?!is\b|was\b)[a-z][\w-]*)(?=\s|[.!?]?$)/i.test(request)
+  const request = stripTaskRequestPrefix(opening.replace(CAPABILITY_LABEL, '')).replace(/[ \t]+/g, ' ')
+  const capability = CAPABILITY_REQUEST.test(request) || /^(?:make it possible for|enable (?!is\b|was\b)[a-z][\w-]*)(?=\s|[.!?]?$)/i.test(request)
+  return capability && !isReadOnlyTaskFrame(request)
 }
 
 const SEQUENCED_MUTATION_SOURCE =
@@ -620,14 +625,18 @@ export function stripTaskRequestPrefix(taskText: string): string {
 /** An explanation/review topic is not an imperative, even if named add/fix. */
 export function isReadOnlyTaskFrame(taskText: string): boolean {
   const unfenced = stripTaskRequestPrefix(stripQuotedTaskEvidence(stripFencedCodeBodies(taskText)
+    .replace(CAPABILITY_LABEL, '')
     .replace(new RegExp(`\\b(?:${FILE_ARTIFACT_VERB_SOURCE})\\b`, 'gi'), 'write')))
-  // A quoted requirement can also be marked as illustrative in plain prose.
-  // Preserve an actual follow-up instruction by limiting this to one clause.
-  if (/^(?:let|allow|enable)\s+[^;!?\r\n]+\(\s*(?:example only|not required)\s*\)[.!]?\s*$/i.test(unfenced) ||
-      /^(?:let|allow|enable)\s+[^;!?\r\n]*\bor\b[^;!?\r\n]*\?\s*$/i.test(unfenced)) return true
+  // Evaluate the first line independently of a trailing check. A distinct
+  // later imperative can still request work outside the illustrative line.
+  const first = unfenced.split(/\r?\n/, 1)[0]!
+  const illustrative = (/^(?:let|allow|enable)\s+/i.test(first) || CAPABILITY_REQUEST.test(first)) && (
+    /\(\s*(?:example only|not required)(?:\s*[,;]\s*(?:example only|not required))*\s*\)[.!]?\s*$/i.test(first) ||
+    (first.trimEnd().endsWith('?') && /\bor\b/i.test(first))
+  )
   const adviceQuestion = /^(?:(?:should|can|could|would)\s+(?:i|we)\b|tell\s+me\s+whether\b|if\s+(?:i|we)\b[^.;!?\n]*\?|(?:i|we)\s+want\s+to\s+know\b|is\s+it\s+possible\b)/i.test(unfenced)
-  const topicOnly = /^(?:let\s+(?:me|us)\s+(?:see|know|discuss|consider)\b|(?:do\s+not|don['’]t|never)\s+(?:let|allow|enable)\b|(?:research|suggest|recommend|propose|plan)\b|read\s+(?:(?:this|the|these)\s+)?(?:requirements?|ticket|proposal)\b|(?:examples?|samples?|quoted text):)/i.test(unfenced)
-  const prose = stripInformationalFrames(unfenced);
+  const topicOnly = illustrative || /^(?:let\s+(?:me|us)\s+(?:see|know|discuss|consider)\b|(?:do\s+not|don['’]t|never)\s+(?:let|allow|enable)\b|(?:research|suggest|recommend|propose|plan)\b|read\s+(?:(?:this|the|these)\s+)?(?:requirements?|ticket|proposal)\b|(?:examples?|samples?|quoted text):)/i.test(unfenced)
+  const prose = stripInformationalFrames(illustrative ? unfenced.slice(first.length) : unfenced)
   if (!adviceQuestion && !topicOnly && !/^\s*(?:explain|describe|summarize|review|audit|what|why|how)\b/i.test(unfenced)) return false;
   // Bare coordinated names ("explain add and remove behavior") are topics.
   // A separate imperative, an immediate "review and fix", or an explicit

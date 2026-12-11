@@ -375,3 +375,34 @@ test('non-operative examples and open choices are not requested capabilities', (
   }
   assert.equal(admit('Could you enable CSV downloads?').effectiveOperation, 'MUTATING')
 })
+
+test('opening capability labels preserve scope and do not activate examples or open choices', () => {
+  const checks = '\nRequirements:\n- `npm test` must pass.'
+  for (const label of ['', 'Goal: ', '**Goal:** ', 'Objective: ', '**Objective:** ', 'Feature request: ']) {
+    const request = label + 'Let users download their orders.' + checks
+    assert.equal(admit(request).effectiveOperation, 'MUTATING', request)
+    assert.equal(admit(request).taskText, request)
+    assert.equal(admit(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY')
+    assert.equal(admit(request + '\nDon’t edit files.', 'CHANGE').effectiveOperation, 'READ_ONLY')
+    assert.equal(resolveTaskShape(request, 'AUTO', false).operation, 'READ_ONLY')
+    for (const example of [
+      'Enable or disable downloads?',
+      'Let users download files (example only).',
+      'Let users add rows (not required).',
+      'Let users filter rows (example only; not required).',
+      'I want staff to be able to sort rows (example only).',
+      'Let me see the code.',
+    ]) {
+      for (const text of [label + example, label + example + checks]) {
+        assert.equal(admit(text).effectiveOperation, 'READ_ONLY', text)
+        assert.equal(classifyChatTaskIntent(text), 'explain', text)
+      }
+    }
+  }
+  for (const context of ['    ', '> ', 'Examples:\n', '## Context\n', 'Review this:\n']) {
+    const request = context + 'Goal: Let users download their orders.' + checks
+    assert.equal(admit(request).effectiveOperation, 'READ_ONLY', request)
+  }
+  assert.equal(admit('Goal: Make sure your explanation is clear.').effectiveOperation, 'READ_ONLY')
+  assert.equal(admit('Let users download files (example only).\nFix the parser.').effectiveOperation, 'MUTATING')
+})
