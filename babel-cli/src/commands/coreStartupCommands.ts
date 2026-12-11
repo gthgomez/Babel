@@ -574,8 +574,8 @@ Examples:
   $ babel-harness dry off --json
 
 Notes:
-  - Dry mode ON keeps mutating tools in dry-run mode.
-  - Dry mode OFF enables live mutating tools, but they still run through Babel sandbox protections.
+  - With no override, authorized chat edits can be live. Use dry on to simulate edits.
+  - Dry mode OFF permits live edits subject to the selected execution profile and policy.
 `,
     )
     .action(async () => {
@@ -629,8 +629,8 @@ Examples:
 
 Notes:
   - suggest maps to plan mode plus dry-run.
-  - auto-edit maps to act mode with live sandboxed edits.
-  - full-auto keeps sandbox/policy gates but records the highest-autonomy intent.
+  - auto-edit and full-auto permit live edits subject to policy.
+  - The execution profile controls isolation. Host-native actions run on the host.
 `,
     )
     .action((profileArg: string | undefined, options: { json?: boolean }) => {

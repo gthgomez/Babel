@@ -26,8 +26,9 @@ export function handlePermissions(_ctx: ReplContext, args: string[]): void {
     console.log(`    ${muted(padRight('Profile', 14))} ${accentBright(status.profile)}`);
     console.log(`    ${muted(padRight('Runtime', 14))} ${status.runtimeMode}`);
     console.log(
-      `    ${muted(padRight('Dry run', 14))} ${status.dryRun.effective ? accentBright('on') : muted('off')}`,
+      `    ${muted(padRight('Dry fallback', 14))} ${status.dryRun.effective ? accentBright('on') : muted('off')}`,
     );
+    console.log('    ' + status.dryRun.chatEdits.summary)
     console.log(muted('\n  Available profiles:'));
     APPROVAL_PROFILES.forEach((profile) => {
       console.log(
@@ -47,9 +48,7 @@ export function handlePermissions(_ctx: ReplContext, args: string[]): void {
 
   const status = writeApprovalProfile(profile);
   console.log(primary(`\n  Approval profile set to ${accentBright(status.profile)}`));
-  console.log(
-    muted(`  Runtime: ${status.runtimeMode}; dry-run: ${status.dryRun.effective ? 'on' : 'off'}`),
-  );
+  console.log(muted('  ' + status.dryRun.chatEdits.summary))
 }
 
 export function handleSettings(ctx: ReplContext, args: string[]): void {

@@ -114,6 +114,7 @@ export interface DryRunState {
   sessionOverride: boolean | null;
   effective: boolean;
   runtimeFlagsPath: string;
+  chatEdits: { summary: string }
 }
 
 export interface OperatorHeaderState {
@@ -466,7 +467,7 @@ export function renderResumeSummary(
 export function renderDryRunSummary(state: DryRunState): string {
   const persisted =
     state.persisted === null
-      ? "(unset; defaults to dry-run)"
+      ? "(unset)"
       : state.persisted
         ? "on"
         : "off";
@@ -477,18 +478,14 @@ export function renderDryRunSummary(state: DryRunState): string {
         ? "on"
         : "off";
   const effective = state.effective ? "on" : "off";
-  const modeDetail = state.effective
-    ? "dry-run executor"
-    : "live executor via sandbox";
-
   return [
     renderProductBanner("Dry Mode", "executor safety control"),
     renderSection(
       "STATUS",
       [
         renderStatusRows([
-          { label: "Effective", value: effective, tone: "accent" },
-          { label: "Behavior", value: modeDetail },
+          { label: 'Chat edits', value: state.chatEdits.summary },
+          { label: 'Executor dry run', value: effective, tone: 'accent' },
           { label: "Persisted Default", value: persisted },
           { label: "Session Override", value: sessionOverride },
           { label: "Config", value: state.runtimeFlagsPath },

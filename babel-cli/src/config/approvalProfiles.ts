@@ -41,14 +41,14 @@ export const APPROVAL_PROFILE_DEFINITIONS: Record<ApprovalProfile, ApprovalProfi
     profile: 'auto-edit',
     runtimeMode: 'act',
     dryRun: false,
-    description: 'Default coding mode: live edits are allowed through Babel sandbox protections.',
+    description: 'Allows live edits under the selected execution profile and project permissions.',
   },
   'full-auto': {
     profile: 'full-auto',
     runtimeMode: 'act',
     dryRun: false,
     description:
-      'Highest autonomy profile: live edits are allowed; sandbox and policy gates still apply.',
+      'Requests maximum autonomy within the selected execution profile and project permissions.',
   },
 };
 
