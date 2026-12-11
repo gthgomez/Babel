@@ -243,7 +243,6 @@ export function handleTarget(ctx: ReplContext, _args: string[]): void {
   if (target.workspaceRoot) {
     console.log(`    ${muted(padRight('Workspace', 14))} ${muted(target.workspaceRoot)}`);
   }
-  ctx.scheduleIndexWarmup(target.targetRoot);
   console.log(muted('\n  Use /retarget <path> to override, or /retarget to clear the override.'));
 }
 

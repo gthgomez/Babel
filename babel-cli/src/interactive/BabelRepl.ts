@@ -185,6 +185,7 @@ export class BabelRepl {
       onExternalEditor: () => this.handleExternalEditor(),
       isTaskRunning: () => this.isRunning || this.preparingRun,
       onVoiceToggle: () => this.toggleVoice(),
+      getMentionRoot: () => this.resolveCurrentTarget().targetRoot,
     }) as unknown as readline.Interface;
     registerReadlineInterface(this.rl);
 

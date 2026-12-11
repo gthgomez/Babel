@@ -71,7 +71,6 @@ export async function executeTask(
       ? explicitDailyCommand.task
       : Turn.resolveInteractiveTask(ctx, input, chatOwnsConversation);
     const currentTarget = ctx.resolveCurrentTarget();
-    ctx.scheduleIndexWarmup(currentTarget.targetRoot);
     const target =
       Turn.isFollowUpInput(ctx, input) && !ctx.targetOverrideRoot && ctx.lastTargetRoot
         ? {
