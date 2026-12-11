@@ -88,26 +88,42 @@ export function captureWorkspaceRevisionIdentity(projectRoot: string): Workspace
       ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
       {
         cwd: projectRoot,
+        env: { ...process.env, LC_ALL: 'C' },
         encoding: 'utf-8',
         timeout: 5000,
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     )
-    if (head.status === 0 && files.status === 0) {
-      const gitCommitHash = String(head.stdout ?? '').trim() || null
+    const listing = String(files.stdout ?? '')
+    // Git can exit 0 with a partial list. Only the known C-locale startup
+    // deprecation for an object-write setting is independent of enumeration.
+    const listingDiagnosticsClear = String(files.stderr ?? '').split(/\r?\n/).every(line =>
+      !line.trim() || line === 'warning: core.fsyncObjectFiles is deprecated; use core.fsync instead')
+    const listingComplete = files.status === 0 && !files.error && listingDiagnosticsClear &&
+      (listing === '' || listing.endsWith('\0'))
+    if (head.status === 0 || (files.status === 0 && !listingComplete)) {
+      const gitCommitHash = head.status === 0 ? String(head.stdout ?? '').trim() || null : null
       const fileHashes: Record<string, string> = {}
-      const paths = String(files.stdout ?? '').split('\0').filter(Boolean)
-      let snapshotComplete = true
+      // Ignore a trailing fragment if the subprocess stopped mid-path.
+      const paths = listing.split('\0').slice(0, -1).filter(Boolean)
+      let snapshotComplete = listingComplete
       for (const rel of paths) {
         if (Object.keys(fileHashes).length >= 5000) {
           snapshotComplete = false
           break
         }
         if (isCredentialReadPath(rel)) continue
+        let effectivePath: string
         try {
-          const absolute = join(projectRoot, rel)
-          const effectivePath = realpathSync(absolute)
-          if (isCredentialReadPath(effectivePath)) continue
+          effectivePath = realpathSync(join(projectRoot, rel))
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | null)?.code
+          // Git still lists tracked files that have been removed from the working tree.
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') snapshotComplete = false
+          continue
+        }
+        if (isCredentialReadPath(effectivePath)) continue
+        try {
           const stat = statSync(effectivePath)
           if (!stat.isFile()) continue
           fileHashes[rel.replaceAll('\\', '/')] = createHash('sha256')
@@ -115,7 +131,7 @@ export function captureWorkspaceRevisionIdentity(projectRoot: string): Workspace
             .update(String(stat.mode))
             .digest('hex')
         } catch {
-          // A concurrently changed file is represented by its absence.
+          snapshotComplete = false
         }
       }
       const state = [
@@ -145,6 +161,7 @@ export function captureWorkspaceRevisionIdentity(projectRoot: string): Workspace
     try {
       entries = readdirSync(dir, { withFileTypes: true })
     } catch {
+      snapshotComplete = false
       continue
     }
     for (const entry of entries) {
@@ -163,7 +180,7 @@ export function captureWorkspaceRevisionIdentity(projectRoot: string): Workspace
             .update(String(stat.mode))
             .digest('hex')
         } catch {
-          // A concurrently changed file is represented by its absence.
+          snapshotComplete = false
         }
       }
       if (Object.keys(fileHashes).length >= 5000) {

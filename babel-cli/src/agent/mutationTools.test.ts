@@ -151,6 +151,28 @@ describe('assessMutationEffect', () => {
     }).status, 'indeterminate');
   });
 
+  test('withholds change and restoration claims from incomplete revision comparisons', () => {
+    const pre = { compositeTreeHash: 'before', snapshotComplete: false };
+    for (const status of ['commit', 'rollback'] as const) {
+      for (const compositeTreeHash of ['before', 'after']) {
+        const effectTransaction = {
+          status,
+          rollback_result: 'success' as const,
+          pre_revision: pre,
+          post_revision: { compositeTreeHash, snapshotComplete: true },
+        };
+        assert.deepEqual(assessMutationEffect({ tool: 'run_command', exitCode: 0, effectTransaction }), {
+          status: 'indeterminate', reason: 'workspace revision capture was incomplete',
+        });
+      }
+    }
+    assert.equal(assessMutationEffect({
+      tool: 'write_file', exitCode: 0,
+      mutationReceipt: { status: 'committed', preImageHashes: { 'a.txt': 'old' }, postImageHashes: { 'a.txt': 'new' } },
+      effectTransaction: { status: 'commit', pre_revision: { compositeTreeHash: 'before', snapshotComplete: true }, post_revision: pre },
+    }).status, 'confirmed_change');
+  });
+
   test('preserves explicit policy denial as not applicable', () => {
     assert.equal(assessMutationEffect({
       tool: 'apply_patch',

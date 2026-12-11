@@ -1759,6 +1759,13 @@ export class ChatEngineActionExecutor {
         ? settleForegroundEffect({ root: effectRoot, command: target, contract: taskContract,
             effect: requestedEffect, prepared: preparedEffect, result, toolCallId }) : undefined;
 
+      if (preparedEffect && !settledForegroundEffect && observedToolExecution &&
+          lastResult?.process_started === true && lastResult.process_termination === 'exited' && lastResult.exit_code === 0 &&
+          [result.effectTransaction?.pre_revision, result.effectTransaction?.post_revision]
+            .some(revision => revision && 'snapshotComplete' in revision && revision.snapshotComplete === false)) {
+        obsParts.push('The command exited 0, but Babel could not read the full workspace revision. Current proof was not recorded. Review the existing output before considering another run.');
+      }
+
       let executionDenial: string | undefined;
       if (result.policyDecision === 'deny' && result.policyBlocked && result.preDispatchNoEffect === true &&
           result.reasonCode === 'DENY_MISSING_AUTHORITY' && (action.type === 'run_command' || action.type === 'test_run')) {
