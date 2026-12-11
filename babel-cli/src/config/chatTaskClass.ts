@@ -509,8 +509,13 @@ const COORD_SEPARATOR = '\\s*(?:,?\\s*(?:or|nor|and)|,|/)\\s*';
 const READ_ONLY_VERB_LIST = `${READ_ONLY_VERB_SOURCE}(?:${COORD_SEPARATOR}${READ_ONLY_VERB_SOURCE})*`;
 const READ_ONLY_GERUND_LIST = `${READ_ONLY_VERB_GERUND_SOURCE}(?:${COORD_SEPARATOR}${READ_ONLY_VERB_GERUND_SOURCE})*`;
 const READ_ONLY_MODE = String.raw`(?:read[- ]?only|dry[- ]?run|(?:explain|advice|research|plan)[ -]only|(?:just|only)\s+explain)`
-const CHANGE_NOUN = String.raw`(?:(?:code|file)\s+)?(?:edits|changes|writes)`
-const READ_ONLY_DIRECTIVE_SOURCE = String.raw`\b(?:without\s+(?:any\s+)?(?:${READ_ONLY_GERUND_LIST}|(?:making\s+(?:any\s+)?)?${CHANGE_NOUN})|${READ_ONLY_MODE}|(?:do\s*not|don['’]t|never)\s+(?:${READ_ONLY_VERB_LIST}|make\s+(?:any\s+)?${CHANGE_NOUN})|no\s+${CHANGE_NOUN}(?=\s*(?:please\b|allowed\b|[.,;!?]|$)))\b`
+// Include the preposition in the directive so that "no edits to tests"
+// uses exactly the same protected-object test as "do not edit tests".
+const CHANGE_NOUN = String.raw`(?:(?:code|file|source|project|repository|repo)\s+)?(?:edits|changes|writes|modifications)(?:\s+to)?`
+const READ_ONLY_DIRECTIVE_SOURCE = String.raw`\b(?:` +
+  String.raw`without\s+(?:any\s+)?(?:${READ_ONLY_GERUND_LIST}|(?:making\s+(?:any\s+)?)?${CHANGE_NOUN})|` +
+  String.raw`(?:do\s*not|don['’]t|never)\s+(?:${READ_ONLY_VERB_LIST}|make\s+(?:any\s+)?${CHANGE_NOUN})|` +
+  String.raw`${READ_ONLY_MODE}|no\s+${CHANGE_NOUN}(?!\s+(?:needed|required|necessary|detected)\b))\b`
 // An instruction document can declare an input and required output without
 // using an edit verb. Admit only that narrow headed form; this is intent
 // classification only — executor authority and leases remain required.
@@ -616,6 +621,10 @@ export function stripTaskRequestPrefix(taskText: string): string {
 export function isReadOnlyTaskFrame(taskText: string): boolean {
   const unfenced = stripTaskRequestPrefix(stripQuotedTaskEvidence(stripFencedCodeBodies(taskText)
     .replace(new RegExp(`\\b(?:${FILE_ARTIFACT_VERB_SOURCE})\\b`, 'gi'), 'write')))
+  // A quoted requirement can also be marked as illustrative in plain prose.
+  // Preserve an actual follow-up instruction by limiting this to one clause.
+  if (/^(?:let|allow|enable)\s+[^;!?\r\n]+\(\s*(?:example only|not required)\s*\)[.!]?\s*$/i.test(unfenced) ||
+      /^(?:let|allow|enable)\s+[^;!?\r\n]*\bor\b[^;!?\r\n]*\?\s*$/i.test(unfenced)) return true
   const adviceQuestion = /^(?:(?:should|can|could|would)\s+(?:i|we)\b|tell\s+me\s+whether\b|if\s+(?:i|we)\b[^.;!?\n]*\?|(?:i|we)\s+want\s+to\s+know\b|is\s+it\s+possible\b)/i.test(unfenced)
   const topicOnly = /^(?:let\s+(?:me|us)\s+(?:see|know|discuss|consider)\b|(?:do\s+not|don['’]t|never)\s+(?:let|allow|enable)\b|(?:research|suggest|recommend|propose|plan)\b|read\s+(?:(?:this|the|these)\s+)?(?:requirements?|ticket|proposal)\b|(?:examples?|samples?|quoted text):)/i.test(unfenced)
   const prose = stripInformationalFrames(unfenced);

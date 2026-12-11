@@ -338,3 +338,40 @@ test('continued and replayed operations respect explicit denials without reclass
   }
   assert.equal(beginUserSubmission({ ...input, userInput: previous.taskText, replayOperation: 'legacy' }).effectiveOperation, 'READ_ONLY')
 })
+
+test('noun prohibitions narrow a requested feature unless they protect a specific artifact', () => {
+  const goal = 'Let the team download the orders they’re looking at.'
+  for (const restriction of [
+    'No edits to files.', 'No file modifications.', 'No edits to the repo.',
+    'No writes to disk.', 'Don’t make any file modifications.', 'No code edits or file changes.',
+    'No edits to tests or files.', 'Without making any changes to the project.',
+  ]) {
+    const request = goal + ' ' + restriction
+    assert.equal(hasExplicitEditDenial(request), true, request)
+    assert.equal(admit(request).effectiveOperation, 'READ_ONLY', request)
+    assert.equal(admit(request, 'CHANGE').effectiveOperation, 'READ_ONLY', request)
+    assert.equal(classifyChatTaskIntent(request), 'explain', request)
+  }
+  for (const restriction of [
+    'No changes to dependencies.', 'No edits to `CaseSensitive.test.ts`.',
+    'Don’t make changes to package scripts or tests.',
+  ]) {
+    const request = goal + ' ' + restriction
+    assert.equal(hasExplicitEditDenial(request), false, request)
+    assert.equal(admit(request).effectiveOperation, 'HYBRID', request)
+    assert.equal(admit(restriction).effectiveOperation, 'READ_ONLY', restriction)
+  }
+})
+
+test('non-operative examples and open choices are not requested capabilities', () => {
+  for (const request of [
+    'Let users download files (example only).',
+    'Let users add rows (not required).',
+    'Enable or disable downloads?',
+    'Enable downloads or keep them off?',
+  ]) {
+    assert.equal(admit(request).effectiveOperation, 'READ_ONLY', request)
+    assert.equal(classifyChatTaskIntent(request), 'explain', request)
+  }
+  assert.equal(admit('Could you enable CSV downloads?').effectiveOperation, 'MUTATING')
+})
