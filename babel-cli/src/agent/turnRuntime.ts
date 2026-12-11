@@ -192,6 +192,9 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const preserveReadOnly = input.replayOperation !== 'legacy' &&
     amendment && input.operation !== 'CHANGE' && prev?.taskShape?.operation === 'READ_ONLY';
   const narrowerOperation = preserveReadOnly || input.operation === 'READ_ONLY' ||
+    // An explicit continuation retains the objective but cannot discard a
+    // new restriction on this submission, even with a carried CHANGE mode.
+    (continueTask && hasExplicitEditDenial(input.userInput)) ||
     (replayOperation !== undefined && hasExplicitEditDenial(taskText));
   const taskShape: TaskShape = {
     ...classifiedShape,

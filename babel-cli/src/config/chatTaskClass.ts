@@ -443,6 +443,12 @@ export function stripFencedCodeBodies(text: string): string {
   return prose(intentMarkdown.lexer(text.replace(/\r\n?/g, '\n')), '\n');
 }
 
+/** Project quoted examples out of the positive intent scan only. Keep the
+ * original prose for denials, literal targets, commands, and task identity. */
+export function stripQuotedTaskEvidence(text: string): string {
+  return text.replace(/^[ \t]*>.*$|(?<!\x60)(\x60{1,2})(?!\x60)[^\x60\r\n]+\1|(?<!\\)"(?:\\.|[^"\\\r\n])*"|“[^“”\r\n]*”|(?<!\w)'(?:(?<=\w)'\w|[^'\r\n])*'|‘(?:’\w|[^‘’\r\n])*’/gm, ' ')
+}
+
 /**
  * D-T02: informational frames ("how to fix …", "best way to refactor …",
  * "how should we delete …", "whether we should update …") describe a *topic*,
@@ -454,7 +460,7 @@ function stripInformationalFrames(text: string): string {
   // imperative ("and then fix …", "then delete …") so explicit follow-up
   // actions keep their mutation intent.
   return text.replace(/\bif\s+(?:i|we)\b[^.;!?\n]*\?/gi, ' ').replace(
-    /\b(?:should\s+(?:i|we)|whether\s+to|how\s+(?:to|do\s+(?:i|we|you)|can\s+(?:i|we|you)|should\s+(?:i|we|you))|best\s+way\s+to|ways?\s+to|whether\s+(?:i|we|you)\s+should)\b(?:(?!\b(?:and\s+then|then|afterwards)\b)[^.;!?])*/gi,
+    /\b(?:(?:should|can|could|would)\s+(?:i|we)|whether\s+to|how\s+(?:to|do\s+(?:i|we|you)|can\s+(?:i|we|you)|should\s+(?:i|we|you))|best\s+way\s+to|ways?\s+to|whether\s+(?:i|we|you)\s+should)\b(?:(?!\b(?:and\s+then|then|afterwards)\b)[^.;!?])*/gi,
     ' ',
   );
 }
@@ -502,7 +508,9 @@ const READ_ONLY_VERB_GERUND_SOURCE =
 const COORD_SEPARATOR = '\\s*(?:,?\\s*(?:or|nor|and)|,|/)\\s*';
 const READ_ONLY_VERB_LIST = `${READ_ONLY_VERB_SOURCE}(?:${COORD_SEPARATOR}${READ_ONLY_VERB_SOURCE})*`;
 const READ_ONLY_GERUND_LIST = `${READ_ONLY_VERB_GERUND_SOURCE}(?:${COORD_SEPARATOR}${READ_ONLY_VERB_GERUND_SOURCE})*`;
-const READ_ONLY_DIRECTIVE_SOURCE = `\\b(without (any )?${READ_ONLY_GERUND_LIST}|read-?only|(?:do\\s*not|don't|never)\\s+${READ_ONLY_VERB_LIST}|dry-?run)\\b`;
+const READ_ONLY_MODE = String.raw`(?:read[- ]?only|dry[- ]?run|(?:explain|advice|research|plan)[ -]only|(?:just|only)\s+explain)`
+const CHANGE_NOUN = String.raw`(?:(?:code|file)\s+)?(?:edits|changes|writes)`
+const READ_ONLY_DIRECTIVE_SOURCE = String.raw`\b(?:without\s+(?:any\s+)?(?:${READ_ONLY_GERUND_LIST}|(?:making\s+(?:any\s+)?)?${CHANGE_NOUN})|${READ_ONLY_MODE}|(?:do\s*not|don['’]t|never)\s+(?:${READ_ONLY_VERB_LIST}|make\s+(?:any\s+)?${CHANGE_NOUN})|no\s+${CHANGE_NOUN}(?=\s*(?:please\b|allowed\b|[.,;!?]|$)))\b`
 // An instruction document can declare an input and required output without
 // using an edit verb. Admit only that narrow headed form; this is intent
 // classification only — executor authority and leases remain required.
@@ -512,6 +520,22 @@ const DECLARATIVE_PROJECT_SPEC =
 function isDeclarativeProjectSpec(taskText: string): boolean {
   return DECLARATIVE_PROJECT_SPEC.test(taskText) && !new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'i').test(taskText);
 }
+
+// An opening product request describes a capability for someone, not an
+// instruction to perform that action now. Never scan examples, file names or
+// answer text for the bare words "let", "enable", or "download".
+const AUDIENCE = String.raw`(?:(?!(?:not|never|know)\b)[a-z][\w-]*[ \t]+){1,4}`
+const CAPABILITY_ACTION = String.raw`(?:access|browse|view|see|show|search|filter|sort|select|choose|download|upload|import|export|print|copy|share|save|bookmark|preview|open|close|hide|toggle|reset|reorder|customize|track|manage|submit|cancel|sign\s+(?:in|out|up))`
+const CAPABILITY_REQUEST = new RegExp(
+  `^(?:let[ \\t]+${AUDIENCE}|(?:allow|enable)[ \\t]+${AUDIENCE}to |(?:i|we) (?:want|need) ${AUDIENCE}to (?:be able to )?|${AUDIENCE}should be able to )${CAPABILITY_ACTION}\\b`, 'i',
+)
+
+function isCapabilityRequest(opening: string | undefined): boolean {
+  if (!opening || !/^ {0,3}\S/.test(opening)) return false
+  const request = stripTaskRequestPrefix(opening.replace(/^\s*feature request:\s*/i, '')).replace(/[ \t]+/g, ' ')
+  return CAPABILITY_REQUEST.test(request) || /^(?:make it possible for|enable (?!is\b|was\b)[a-z][\w-]*)(?=\s|[.!?]?$)/i.test(request)
+}
+
 const SEQUENCED_MUTATION_SOURCE =
   '\\b(?:then|afterwards|and\\s+then)\\s+(?:fix|implement|repair|modify|update|apply|patch|change|edit|optimize|bump|convert|migrate)\\b';
 // Protecting these inputs is compatible with a production repair. Admit only
@@ -568,10 +592,13 @@ export function stripScopedEditProhibitions(text: string): string {
 /** Explicit no-edit language, independent of topic nouns such as "patch" or "fix". */
 export function hasExplicitEditDenial(taskText: string): boolean {
   const evidence = stripFencedCodeBodies(taskText);
-  if (new RegExp(SEQUENCED_MUTATION_SOURCE, 'i').test(evidence)) return false;
   for (const directive of evidence.matchAll(new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'))) {
-    if (/^(?:read-?only|dry-?run)$/i.test(directive[0])) return true;
+    if (new RegExp(READ_ONLY_MODE, 'i').test(directive[0])) return true
     const objectClause = editDenialObjectClause(evidence, directive.index + directive[0].length).trim();
+    // Only an explicitly sequenced inspection can end its own "without ... "
+    // restriction. A later denial or a quoted "then fix" remains independent.
+    if (/^without\b/i.test(directive[0]) &&
+        new RegExp(`(?:,\\s*|\\band\\s+)${SEQUENCED_MUTATION_SOURCE}`, 'i').test(stripQuotedTaskEvidence(objectClause))) continue
     if (!isScopedEditObject(objectClause)) return true;
   }
   return false;
@@ -587,10 +614,12 @@ export function stripTaskRequestPrefix(taskText: string): string {
 
 /** An explanation/review topic is not an imperative, even if named add/fix. */
 export function isReadOnlyTaskFrame(taskText: string): boolean {
-  const unfenced = stripTaskRequestPrefix(stripFencedCodeBodies(taskText));
-  const adviceQuestion = /^\s*(?:should\s+(?:i|we)\b|tell\s+me\s+whether\b|if\s+(?:i|we)\b[^.;!?\n]*\?)/i.test(unfenced);
+  const unfenced = stripTaskRequestPrefix(stripQuotedTaskEvidence(stripFencedCodeBodies(taskText)
+    .replace(new RegExp(`\\b(?:${FILE_ARTIFACT_VERB_SOURCE})\\b`, 'gi'), 'write')))
+  const adviceQuestion = /^(?:(?:should|can|could|would)\s+(?:i|we)\b|tell\s+me\s+whether\b|if\s+(?:i|we)\b[^.;!?\n]*\?|(?:i|we)\s+want\s+to\s+know\b|is\s+it\s+possible\b)/i.test(unfenced)
+  const topicOnly = /^(?:let\s+(?:me|us)\s+(?:see|know|discuss|consider)\b|(?:do\s+not|don['’]t|never)\s+(?:let|allow|enable)\b|(?:research|suggest|recommend|propose|plan)\b|read\s+(?:(?:this|the|these)\s+)?(?:requirements?|ticket|proposal)\b|(?:examples?|samples?|quoted text):)/i.test(unfenced)
   const prose = stripInformationalFrames(unfenced);
-  if (!adviceQuestion && !/^\s*(?:explain|describe|summarize|review|audit|what|why|how)\b/i.test(unfenced)) return false;
+  if (!adviceQuestion && !topicOnly && !/^\s*(?:explain|describe|summarize|review|audit|what|why|how)\b/i.test(unfenced)) return false;
   // Bare coordinated names ("explain add and remove behavior") are topics.
   // A separate imperative, an immediate "review and fix", or an explicit
   // object after the paired verb is needed to leave the read-only frame.
@@ -637,7 +666,7 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
     ? `${goal.operative ? goal.text : ''}${taskText.slice(goal.end)}`.toLowerCase()
     : t;
   const mutationScope = stripInformationalFrames(
-    stripPathLikeTokens(stripScopedEditProhibitions(stripFencedCodeBodies(mutationText))),
+    stripQuotedTaskEvidence(stripPathLikeTokens(stripScopedEditProhibitions(stripFencedCodeBodies(mutationText)))),
   );
   const positiveMutationScope = mutationScope.replace(
     new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'),
@@ -667,7 +696,7 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
     .test(stripTaskRequestPrefix(positiveMutationScope.trim()));
   const hasMutationTokens =
     declarativePoint ||
-    (allowDeclarativePoint && isDeclarativeProjectSpec(taskText)) ||
+    (allowDeclarativePoint && (isDeclarativeProjectSpec(taskText) || isCapabilityRequest(firstProseLine))) ||
     foreground ||
     transposedRepair ||
     /^(?:(?:can|could|would)\s+you\s+|please\s+)?(?:make|order|sort)\b/i.test(positiveMutationScope.trim()) ||

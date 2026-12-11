@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { classifyChatTaskIntent } from './chatEngineTaskIntent.js'
+import { beginUserSubmission } from './turnRuntime.js'
 import { analyzeTaskShape, hasExplicitEditDenial, resolveTaskShape } from '../config/chatTaskClass.js'
 
 test('keeps evidence and read-only directives from granting execution authority', () => {
@@ -234,4 +235,106 @@ test('later imperative words in advice, evidence and read-only topics grant no e
     "Explain this quoted command: 'The output is unordered. Sort the results by date.'",
     'The documentation says `The output is unordered. Sort the results by date.`',
   ]) assert.equal(resolveTaskShape(task).operation, 'READ_ONLY', task)
+})
+
+function admit(userInput: string, operation?: 'CHANGE' | 'READ_ONLY') {
+  return beginUserSubmission({ userInput, projectRoot: '/repo', classifyIntent: classifyChatTaskIntent, operation })
+}
+
+test('ordinary product capabilities reach the same submission path as explicit implementation', () => {
+  for (const request of [
+    'Let the team download the orders they’re looking at.',
+    "Please let the team download the orders they're looking at. Run the project tests.",
+    'Could you please let staff filter the queue by owner?',
+    'Allow customers to bookmark products.',
+    'Let the team preview uppercase labels and accurate sums.',
+    'Could you please make it possible for staff to download their reports?',
+    'Enable CSV downloads for the current view.',
+    'I want the team to be able to download the visible rows.',
+    'We need users to be able to sort invoices.',
+    'Members should be able to share a playlist.',
+    'Make it possible for customers to bookmark products.',
+    'Implement invoice sorting.',
+  ]) {
+    const state = admit(request)
+    assert.equal(classifyChatTaskIntent(request), 'execute', request)
+    assert.equal(state.taskIntent, 'execute', request)
+    assert.equal(state.effectiveOperation, 'MUTATING', request)
+    assert.equal(state.taskText, request)
+    assert.equal(admit(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY', request)
+  }
+})
+
+test('feature topics, evidence, and conversational let phrases stay read-only', () => {
+  for (const request of [
+    'How would we let the team download the visible rows?',
+    'Research how to add downloads and recommend a design.',
+    'Suggest a way to enable CSV downloads.',
+    'Could we let users export this list?',
+    'Let me know if we can add downloads.',
+    'Let me see the code.',
+    'Let the team know how to download the orders.',
+    'Read these requirements: Add a CSV download.',
+    'Can we let users download and add comments?',
+    'Plan how to let users filter invoices.',
+    'Do not let users add notes.',
+    'Let us discuss how to enable downloads.',
+    '“Let the team download the orders they’re looking at.”',
+    '"Add an export button."',
+    'The ticket says “Add downloads and update the toolbar.”',
+    'Review this requirement: “Let users sort results and add filters.”',
+    'Review this ticket: `Add filters and remove the old button.`',
+    '> Add a download button.',
+    'Inspect src/enable.ts and docs/let.md.',
+    'Example: Let users filter reports.',
+    'Do not let users download the results.',
+  ]) {
+    const state = admit(request)
+    assert.equal(state.effectiveOperation, 'READ_ONLY', request)
+    assert.equal(state.taskIntent, 'explain', request)
+    assert.equal(classifyChatTaskIntent(request), 'explain', request)
+  }
+})
+
+test('global edit denials narrow even explicit change requests, scoped exclusions keep their target', () => {
+  for (const request of [
+    'Don’t edit any files. Explain how to add an export button.',
+    "Don't edit any files. Let users download their invoices.",
+    'Let users download their invoices. Don’t modify or write any files.',
+    'Let users export results. No edits.',
+    'Let users export results. No code changes please.',
+    'Let users export results without any edits.',
+    'Let users export results. Explain only.',
+    'Let the team download the data. Just explain how.',
+    'Let users export results. Don’t make any changes.',
+    'Dry run only. Add a filter.',
+    'Read only. Investigate then fix sorting.',
+    'Inspect then implement the feature. Do not edit files.',
+    'Don’t edit files. The ticket says “inspect then fix it”.',
+  ]) {
+    assert.equal(hasExplicitEditDenial(request), true, request)
+    assert.equal(classifyChatTaskIntent(request), 'explain', request)
+    for (const operation of [undefined, 'CHANGE'] as const) {
+      const state = admit(request, operation)
+      assert.equal(state.effectiveOperation, 'READ_ONLY', request)
+      assert.equal(state.taskIntent, 'explain', request)
+    }
+  }
+  const request = 'Let users export rows. Don’t change `src/CaseSensitive.ts` or tests.'
+  assert.equal(admit(request).effectiveOperation, 'HYBRID')
+  assert.equal(admit(request).taskText, request)
+  assert.equal(admit('Review this without changing anything, then fix the bug.').effectiveOperation, 'HYBRID')
+})
+
+test('continued and replayed operations respect explicit denials without reclassifying old goals', () => {
+  const previous = admit('Let staff download the reports.')
+  const input = { userInput: 'Don’t edit any files.', projectRoot: '/repo', classifyIntent: classifyChatTaskIntent }
+  for (const state of [
+    beginUserSubmission({ ...input, previous, continueTask: true }),
+    beginUserSubmission({ ...input, replayOperation: 'MUTATING' }),
+  ]) {
+    assert.equal(state.effectiveOperation, 'READ_ONLY')
+    assert.equal(state.taskIntent, 'explain')
+  }
+  assert.equal(beginUserSubmission({ ...input, userInput: previous.taskText, replayOperation: 'legacy' }).effectiveOperation, 'READ_ONLY')
 })
