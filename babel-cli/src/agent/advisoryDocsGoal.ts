@@ -5,16 +5,16 @@
  * parseSum usage"). A lexical token in an unrelated or unchanged file is not
  * evidence of the requested artifact, so the goal stays mandatory: partial
  * source delivery is preserved, but completion cannot be certified until a
- * host-supported observation exists. The mechanical check below never
- * certifies by itself; it only distinguishes a missing/irrelevant target from
- * a present one.
+ * host-supported observation exists. The inferred target is recorded without
+ * opening it. Content evidence must come through the existing evidence gate.
  */
-import { readFileSync, realpathSync } from 'node:fs'
-import { join, posix } from 'node:path'
+import { posix } from 'node:path'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import type { AcceptanceRequirementV1 } from './taskContract.js'
 
 export const ADVISORY_DOC_STRATEGY =
+  'advisory documentation goal (requires independent evidence)'
+const LEGACY_ADVISORY_DOC_STRATEGY =
   'advisory documentation goal (recorded; mechanically checked at completion)'
 export const ADVISORY_DOC_REF_PREFIX = 'babel:advisory-doc-goal:v1:'
 
@@ -64,25 +64,9 @@ function lexicallyContained(relativePath: string): boolean {
   return !relativePath.startsWith('../') && !relativePath.includes('/../') && !/^[A-Za-z]:|^\//.test(relativePath)
 }
 
-/** Paths escaping the project root are never admitted as documentation targets. */
-function contained(projectRoot: string, relativePath: string): string | null {
-  if (!lexicallyContained(relativePath)) return null
-  const absolute = join(projectRoot, relativePath)
-  try {
-    const root = realpathSync.native(projectRoot)
-    const resolved = realpathSync.native(absolute)
-    const path = posix.relative(root.replace(/\\/g, '/'), resolved.replace(/\\/g, '/'))
-    if (!path || path.startsWith('../') || posix.isAbsolute(path)) return null
-    return path
-  } catch {
-    return null
-  }
-}
-
 /**
- * Record the documentation obligation and its mechanical target. The criterion
- * stays required: a matching token is a diagnostic, not proof of a requested
- * runnable example. Admission only adds provenance here.
+ * Record the required documentation obligation and candidate target. Admission
+ * adds provenance without establishing content, freshness, or verifier proof.
  */
 export function markAdvisoryDocsGoals(input: {
   criteria: readonly AcceptanceRequirementV1[]
@@ -111,21 +95,11 @@ export function markAdvisoryDocsGoals(input: {
   return { criteria: changed ? criteria : [...input.criteria], refs }
 }
 
-/**
- * Mechanical completion check for advisory documentation goals. A missing
- * file or a missing distinctive token is a violation; it never certifies.
- */
-export function advisoryDocsViolations(input: {
-  acceptance: readonly AcceptanceRequirementV1[]
-  projectRoot: string
-  readFile?: (path: string) => string | null
-}): string[] {
-  const read = input.readFile ?? ((path: string) => {
-    try { return readFileSync(path, 'utf8') } catch { return null }
-  })
+/** Report unsafe or uncheckable target descriptions without reading the workspace. */
+export function advisoryDocsTargetErrors(acceptance: readonly AcceptanceRequirementV1[]): string[] {
   const violations: string[] = []
-  for (const criterion of input.acceptance) {
-    if (criterion.verification_strategy !== ADVISORY_DOC_STRATEGY) continue
+  for (const criterion of acceptance) {
+    if (!isAdvisoryDocsGoal(criterion)) continue
     const goal = advisoryDocsGoal(criterion.description)
     if (!goal) {
       violations.push(`${criterion.id}: advisory documentation goal has no checkable target`)
@@ -133,26 +107,12 @@ export function advisoryDocsViolations(input: {
     }
     if (!lexicallyContained(goal.path)) {
       violations.push(`${criterion.id}: documentation target ${goal.path} escapes the project root`)
-      continue
-    }
-    const lexical = contained(input.projectRoot, goal.path)
-    if (!lexical) {
-      violations.push(`${criterion.id}: documentation target ${goal.path} is missing or unsafe`)
-      continue
-    }
-    const content = read(join(input.projectRoot, lexical))
-    if (content === null) {
-      violations.push(`${criterion.id}: documentation target ${goal.path} is missing`)
-      continue
-    }
-    if (!goal.tokens.some(token => content.includes(token))) {
-      violations.push(`${criterion.id}: documentation target ${goal.path} does not mention the requested behavior`)
     }
   }
   return violations
 }
 
-/** True when the acceptance contains a mechanically checked documentation goal. */
-export function hasAdvisoryDocsGoal(acceptance: readonly AcceptanceRequirementV1[]): boolean {
-  return acceptance.some(criterion => criterion.verification_strategy === ADVISORY_DOC_STRATEGY)
+function isAdvisoryDocsGoal(criterion: AcceptanceRequirementV1): boolean {
+  return criterion.verification_strategy === ADVISORY_DOC_STRATEGY ||
+    criterion.verification_strategy === LEGACY_ADVISORY_DOC_STRATEGY
 }
