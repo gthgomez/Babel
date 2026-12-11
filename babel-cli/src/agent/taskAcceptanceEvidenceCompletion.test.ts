@@ -26,8 +26,7 @@ import { chatVerifierOwner, chatVerifierRequirements } from './chatVerifierConte
 import type { ExecutorVerifierReceipt } from '../executor/contracts.js'
 import {
   ADVISORY_DOC_STRATEGY,
-  advisoryDocsViolations,
-  hasAdvisoryDocsGoal,
+  advisoryDocsTargetErrors,
 } from './advisoryDocsGoal.js'
 import {
   computePublicApiSurface,
@@ -158,23 +157,14 @@ test('P2-3 positive: a relevance-bound witness certifies VERIFIED_COMPLETE', asy
   assert.equal(decision.finalOutcome, 'VERIFIED_COMPLETE', JSON.stringify(decision))
 })
 
-test('P1-3: a documentation goal stays mandatory and is mechanically checked', t => {
-  const { root, contract } = fixture([GOAL, DOC_GOAL, 'Requirements:', `- \`${VERIFIER}\` must pass.`].join('\n'), {
-    readme: '# Parser\n\nUsage: parseSum adds two numbers.\n',
-  })
+test('P1-3: documentation admission retains its required goal and target provenance', t => {
+  const { root, contract } = fixture([GOAL, DOC_GOAL, 'Requirements:', `- \`${VERIFIER}\` must pass.`].join('\n'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const docs = contract.acceptance.find(item => item.description === DOC_GOAL)!
-  assert.equal(docs.required, true, 'a requested documentation artifact is not silently optional')
-  assert.equal(hasAdvisoryDocsGoal(contract.acceptance), true)
-  assert.deepEqual(advisoryDocsViolations({ acceptance: contract.acceptance, projectRoot: root }), [],
-    'the written README satisfies the recorded goal')
-
-  writeFileSync(join(root, 'README.md'), '# Parser\n\nNo usage yet.\n')
-  assert.equal(advisoryDocsViolations({ acceptance: contract.acceptance, projectRoot: root }).length, 1,
-    'a README without the requested behavior is still a violation')
-  rmSync(join(root, 'README.md'))
-  assert.equal(advisoryDocsViolations({ acceptance: contract.acceptance, projectRoot: root }).length, 1,
-    'a missing documentation target is still a violation')
+  assert.equal(docs.required, true)
+  assert.equal(docs.verification_strategy, ADVISORY_DOC_STRATEGY)
+  assert.ok(contract.provenance.records.some(record => record.ref.startsWith('babel:advisory-doc-goal:v1:')))
+  assert.deepEqual(advisoryDocsTargetErrors(contract.acceptance), [])
 })
 
 test('P1-2: a public-surface rename is a preservation violation', t => {
@@ -204,67 +194,75 @@ test('P1-2 control: no freeze is recorded without the preservation clause', t =>
   assert.equal(publicApiPreservationViolation({ records: contract.provenance.records, projectRoot: root }), null)
 })
 
-test('P1-3: an unverified documentation obligation keeps the result partial', async t => {
-  const task = [GOAL, DOC_GOAL, 'Requirements:', `- \`${VERIFIER}\` must pass.`].join('\n')
-  const { root, contract } = fixture(task, { readme: '# Parser\n\nUsage: parseSum adds two numbers.\n' })
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const docs = contract.acceptance.find(item => item.description === DOC_GOAL)
-  assert.equal(docs?.required, true)
-  assert.deepEqual(advisoryDocsViolations({ acceptance: contract.acceptance, projectRoot: root }), [])
+for (const [label, readme] of [
+  ['relevant prose', '# Parser\n\nUsage: parseSum adds two numbers.\n'],
+  ['unrelated prose', '# Parser\n\nProject license information.\n'],
+  ['missing document', undefined],
+] as const) {
+  test(`P1-3: ${label} cannot satisfy an obligation with only a code verifier`, async t => {
+    const task = [GOAL, DOC_GOAL, 'Requirements:', `- \`${VERIFIER}\` must pass.`].join('\n')
+    const { root, contract } = fixture(task, readme === undefined ? {} : { readme })
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const docs = contract.acceptance.find(item => item.description === DOC_GOAL)
+    assert.equal(docs?.required, true)
 
-  const sessionId = 'round2-multigoal'
-  const owner = chatVerifierOwner({
-    projectRoot: root,
-    sessionId,
-    taskId: contract.task_id,
-    contractHash: contract.contract_hash,
+    const sessionId = 'round2-multigoal'
+    const owner = chatVerifierOwner({
+      projectRoot: root,
+      sessionId,
+      taskId: contract.task_id,
+      contractHash: contract.contract_hash,
+    })
+    assert.ok(owner)
+    const requiredVerifiers = chatVerifierRequirements(owner, [VERIFIER], contract.user_request, root)
+    const receipt = await captureChatVerifierReceipt({
+      projectRoot: root,
+      command: VERIFIER,
+      exitCode: 0,
+      summary: 'parseSum passed',
+      stdout: TAP,
+      mutationPaths: ['src/parser.js', 'README.md'],
+      executionContext: requiredVerifiers[0]!.executionContext,
+      execution: { working_directory: '.', environment_policy: 'host-process' },
+    })
+    assert.ok(receipt)
+    receipt.order = { sessionId, seq: 1 }
+    const candidate = resolveGovernedCriterionCandidateRevisionSha(root, receipt)
+    assert.ok(candidate)
+    const service = createCriterionCompletionServiceV1(() => ({ contract, runId: sessionId, projectRoot: root }))
+    service.refreshPrivateEvidence({
+      proof: { compliant: true },
+      receipts: [receipt],
+      candidate_sha: candidate,
+      has_mutation: true,
+    })
+    const documentEvidence = service.reportAdvisoryEvidence().find(item => item.requirement_id === docs.id)
+    assert.ok(documentEvidence?.required)
+    assert.ok(documentEvidence.status === 'missing' || documentEvidence.status === 'unknown')
+    const prepared = prepareKernelVerifierInput(receipt, [receipt])
+    const kernelReceipt = prepared.executedVerifierLedger?.[0] as ExecutorVerifierReceipt | undefined
+    assert.ok(kernelReceipt)
+    const decision = createExecutorKernel('chat').completion.decide({
+      mode: 'chat',
+      requestedOutcome: 'VERIFIED_COMPLETE',
+      hasWrite: true,
+      verificationPolicy: 'none',
+      toolCallLog: [],
+      proof: { compliant: true },
+      acceptance: service.currentRequest(),
+      requiredVerifierCommands: [VERIFIER],
+      requiredVerifiers,
+      verifierOwner: owner,
+      lastVerifierReceipt: prepared.lastVerifierReceipt ?? kernelReceipt,
+      executedVerifierLedger: prepared.executedVerifierLedger ?? [kernelReceipt],
+      verifierEvidenceErrors: prepared.verifierEvidenceErrors,
+      currentReceiptRevisionHashes: kernelReceipt.receiptId ? { [kernelReceipt.receiptId]: candidate } : {},
+      currentWorkspaceRevisionHash: candidate,
+    })
+    assert.equal(decision.allowed, false, JSON.stringify(decision))
+    assert.equal(decision.finalOutcome, 'UNVERIFIED_PATCH', JSON.stringify(decision))
   })
-  assert.ok(owner)
-  const requiredVerifiers = chatVerifierRequirements(owner, [VERIFIER], contract.user_request, root)
-  const receipt = await captureChatVerifierReceipt({
-    projectRoot: root,
-    command: VERIFIER,
-    exitCode: 0,
-    summary: 'parseSum passed',
-    stdout: TAP,
-    mutationPaths: ['src/parser.js', 'README.md'],
-    executionContext: requiredVerifiers[0]!.executionContext,
-    execution: { working_directory: '.', environment_policy: 'host-process' },
-  })
-  assert.ok(receipt)
-  receipt.order = { sessionId, seq: 1 }
-  const candidate = resolveGovernedCriterionCandidateRevisionSha(root, receipt)
-  assert.ok(candidate)
-  const service = createCriterionCompletionServiceV1(() => ({ contract, runId: sessionId, projectRoot: root }))
-  service.refreshPrivateEvidence({
-    proof: { compliant: true },
-    receipts: [receipt],
-    candidate_sha: candidate,
-    has_mutation: true,
-  })
-  const prepared = prepareKernelVerifierInput(receipt, [receipt])
-  const kernelReceipt = prepared.executedVerifierLedger?.[0] as ExecutorVerifierReceipt | undefined
-  assert.ok(kernelReceipt)
-  const decision = createExecutorKernel('chat').completion.decide({
-    mode: 'chat',
-    requestedOutcome: 'VERIFIED_COMPLETE',
-    hasWrite: true,
-    verificationPolicy: 'none',
-    toolCallLog: [],
-    proof: { compliant: true },
-    acceptance: service.currentRequest(),
-    requiredVerifierCommands: [VERIFIER],
-    requiredVerifiers,
-    verifierOwner: owner,
-    lastVerifierReceipt: prepared.lastVerifierReceipt ?? kernelReceipt,
-    executedVerifierLedger: prepared.executedVerifierLedger ?? [kernelReceipt],
-    verifierEvidenceErrors: prepared.verifierEvidenceErrors,
-    currentReceiptRevisionHashes: kernelReceipt.receiptId ? { [kernelReceipt.receiptId]: candidate } : {},
-    currentWorkspaceRevisionHash: candidate,
-  })
-  assert.equal(decision.allowed, false, JSON.stringify(decision))
-  assert.equal(decision.finalOutcome, 'UNVERIFIED_PATCH', JSON.stringify(decision))
-})
+}
 
 test('P1-2: the same constraint without a Requirements section is not unsatisfiable prose', t => {
   const task = [GOAL, 'Do not change public APIs.'].join('\n')
@@ -340,17 +338,11 @@ test('P2 containment: an outside documentation path is never admitted or read', 
   assert.ok(outside)
   assert.equal(outside.required, true, 'an escaping target stays a required (non-advisory) obligation')
 
-  const crafted = {
-    ...outside,
-    required: false,
-    verification_strategy: ADVISORY_DOC_STRATEGY,
+  for (const strategy of [
+    ADVISORY_DOC_STRATEGY,
+    'advisory documentation goal (recorded; mechanically checked at completion)',
+  ]) {
+    const violations = advisoryDocsTargetErrors([{ ...outside, verification_strategy: strategy }])
+    assert.match(violations.join('\n'), /escapes the project root/)
   }
-  let reads = 0
-  const violations = advisoryDocsViolations({
-    acceptance: [crafted],
-    projectRoot: root,
-    readFile: () => { reads += 1; return 'parseSum' },
-  })
-  assert.match(violations.join('\n'), /escapes the project root/)
-  assert.equal(reads, 0, 'an outside path is rejected before any read')
 })

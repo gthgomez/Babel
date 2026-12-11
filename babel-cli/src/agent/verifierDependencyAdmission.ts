@@ -11,7 +11,7 @@ import {
 import { initializeVerifierDependencyHashes } from './chatEngineVerifierSession.js';
 import { verifierCommandInputFiles } from './verifierCommandInputs.js';
 import type { AcceptanceRequirementV1, TaskContractV1 } from './taskContract.js';
-import { advisoryDocsViolations } from './advisoryDocsGoal.js';
+import { advisoryDocsTargetErrors } from './advisoryDocsGoal.js';
 import { publicApiPreservationViolation, requestedExportNames } from './publicApiPreservation.js';
 import { explicitNodeTestFileArgs } from './completionGatePolicy.js';
 import { normalizeVerifierCustodyKey } from './verifierCustodyAdmission.js';
@@ -98,13 +98,13 @@ export function seedChatVerifierDependencyHashes(input: {
   return unfrozen.length > 0;
 }
 
-/** Mechanically checked preservation/documentation obligations, if admitted. */
+/** Check admitted preservation and advisory target descriptions. */
 export function contractPreservationErrors(
   contract: TaskContractV1 | undefined,
   projectRoot: string | null | undefined,
 ): string[] {
   if (!contract || !projectRoot) return [];
-  const errors = advisoryDocsViolations({ acceptance: contract.acceptance, projectRoot });
+  const errors = advisoryDocsTargetErrors(contract.acceptance);
   const publicApi = publicApiPreservationViolation({
     records: contract.provenance.records,
     projectRoot,
