@@ -145,11 +145,14 @@ export function isQuantifiedArithmeticBehavior(description: string): boolean {
 // The user's request frame establishes the obligation. Recognizing a result
 // verb or proving that result is a separate concern for the verifier.
 function requestsOutcome(body: string): boolean {
-  const request = body.replace(/^(?:(?:can|could|would) you\s+)?(?:please\s+)?/i, '')
+  const request = body.replace(/^(?:feature request:\s*)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?/i, '')
   if (/^make\s+(?:sure\s+)?(?:the\s+)?(?:tests?|test suite|`[^`]+`|npm test)\s+(?:pass(?:es)?|succeed(?:s)?)[.!]?$/i.test(request)) return false
-  if (/^(?:make|let|allow|enable)\s+\S+\s+\S/i.test(request)) return true
+  // A requested addition can name its deliverable directly, with no "so"
+  // clause. Keep it separate from checks just as we do an explicit outcome.
+  if (/^(?:add|create|implement|introduce|allow|enable)\s+\S/i.test(request) ||
+      /^(?:make|let)\s+\S+\s+\S/i.test(request)) return true
   const directive = OPERATIVE_GOAL_START.exec(request) ?? /^(?:we|i)\s+(?:need|want)\b/i.exec(request)
-  return !!directive && /\S\s+(?:so|to|that)\s+\S/i.test(request.slice(directive[0].length))
+  return !!directive && /\S(?:\s+(?:so|to|that)|:)\s+\S/i.test(request.slice(directive[0].length))
 }
 
 function isCurrentBehavioralGoal(body: string, includeDirect: boolean): boolean {
