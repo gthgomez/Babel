@@ -403,6 +403,11 @@ function resolveFtsDbPath(): string {
   return join(process.cwd(), '.babel', 'fts-index.db');
 }
 
+interface ProjectIndexSearchOptions {
+  ftsOnly: true;
+  isCurrent?: () => boolean;
+}
+
 export class SemanticIndexer {
   private ftsIndex: FtsSearchIndex | null = null;
   private vecIndex: VectorIndex | null = null;
@@ -513,6 +518,7 @@ export class SemanticIndexer {
     rootPath: string,
     allowIndex: boolean,
     search: () => Promise<T>,
+    options?: ProjectIndexSearchOptions,
   ): Promise<T> {
     let root: string;
     try {
@@ -524,12 +530,19 @@ export class SemanticIndexer {
       return Promise.reject(error);
     }
     return this.withIndexLock(async (lifetime) => {
+      if (options?.isCurrent?.() === false) throw new Error('Semantic search superseded');
       if (!this.isReadyForRoot(root)) {
         if (!allowIndex) throw new Error('Semantic search unavailable: no already-open index for this project in the read-only lane.');
-        await this.indexProjectUnlocked(root, undefined, lifetime);
+        await this.indexProjectUnlocked(root, options, lifetime);
+      } else if (allowIndex && !options?.ftsOnly && this.embedFn && !this.vecIndex) {
+        // The picker may have prepared the lexical view without opening the vector view.
+        // Reuse the indexed rows while the same root is held by the index lock.
+        await this.indexVectors();
       }
       if (lifetime !== this.lifetime) throw new Error('Semantic index lifetime retired');
+      if (options?.isCurrent?.() === false) throw new Error('Semantic search superseded');
       const result = await search();
+      if (options?.isCurrent?.() === false) throw new Error('Semantic search superseded');
       if (lifetime !== this.lifetime || !this.isReadyForRoot(root)) {
         throw new Error('Semantic index query view retired');
       }
@@ -548,17 +561,22 @@ export class SemanticIndexer {
 
   private async indexProjectUnlocked(
     root: string,
-    options?: { force?: boolean; onProgress?: (indexed: number, total: number) => void; maxFiles?: number },
+    options?: { force?: boolean; onProgress?: (indexed: number, total: number) => void; maxFiles?: number; ftsOnly?: boolean; isCurrent?: () => boolean },
     lifetime = this.lifetime,
   ): Promise<number> {
+      const shouldContinue = () => lifetime === this.lifetime && options?.isCurrent?.() !== false;
+      const checkCurrent = () => {
+        if (!shouldContinue()) throw new Error('Semantic index lifetime retired or search superseded');
+      };
       let scanIncomplete = false;
       const files = await collectTextFiles(root, [], {
         ...(options?.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
+        checkCurrent,
         onDepthLimit: () => { scanIncomplete = true; },
         onUnreadableDirectory: () => { scanIncomplete = true; },
       });
       if (files.length >= (options?.maxFiles ?? MAX_INDEX_FILES)) scanIncomplete = true;
-      if (lifetime !== this.lifetime) throw new Error('Semantic index lifetime retired');
+      checkCurrent();
 
       const fileEntries: Array<{ filePath: string; relativePath: string }> = [];
       for (const filePath of files) {
@@ -575,11 +593,11 @@ export class SemanticIndexer {
         await nextFts.indexFiles(fileEntries, {
           ...options,
           rootPath: root,
-          shouldContinue: () => lifetime === this.lifetime,
+          shouldContinue,
         });
         await nextFts.pruneMissing(root, scanIncomplete ? undefined : discoveredPaths,
-          () => lifetime === this.lifetime);
-        if (lifetime !== this.lifetime) throw new Error('Semantic index lifetime retired');
+          shouldContinue);
+        checkCurrent();
 
         if (!sameRoot) {
           this.vecIndex?.close();
@@ -597,23 +615,21 @@ export class SemanticIndexer {
         throw error;
       }
 
-      // ── Vector embedding generation (R2.5) ──────────────────────────────
-      // After FTS indexing completes, generate embeddings for newly indexed
-      // files. Skipped when no embedding provider is configured (graceful no-op).
-      this.initializeVectorIndex();
-      if (this.embedFn && this.vectorIndex) {
-        try {
-          await this.vectorIndex.indexEmbeddings(
-            this.embedFn,
-            options?.onProgress,
-          );
-        } catch {
-          // Embedding generation failed — FTS search remains available
-        }
-      }
-
-      if (lifetime !== this.lifetime) throw new Error('Semantic index lifetime retired');
+      if (!options?.ftsOnly) await this.indexVectors(options?.onProgress);
+      checkCurrent();
       return nextFts.count;
+  }
+
+  /** Materialize vectors for existing lexical rows; failures retain lexical search. */
+  private async indexVectors(onProgress?: (indexed: number, total: number) => void): Promise<void> {
+    this.initializeVectorIndex();
+    const vector = this.vectorIndex;
+    if (!this.embedFn || !vector) return;
+    try {
+      await vector.indexEmbeddings(this.embedFn, onProgress);
+    } catch {
+      // Embedding generation failed — FTS search remains available.
+    }
   }
 
   /**
@@ -772,12 +788,14 @@ export async function collectTextFiles(
     currentDepth?: number;
     /** Hard cap on total files collected. Defaults to {@link MAX_INDEX_FILES}. */
     maxFiles?: number;
+    checkCurrent?: () => void;
     onDepthLimit?: () => void;
     onUnreadableDirectory?: () => void;
     /** Enumerate names for glob without restricting to indexable text extensions. */
     includeNonTextPaths?: boolean;
   } = {},
 ): Promise<string[]> {
+  options.checkCurrent?.();
   const projectRoot = options.projectRoot ? resolve(options.projectRoot) : undefined;
   const maxDepth = options.maxDepth ?? MAX_INDEX_DEPTH;
   const currentDepth = options.currentDepth ?? 0;
@@ -829,6 +847,7 @@ export async function collectTextFiles(
     }
   }
 
+  options.checkCurrent?.();
   try {
     if (!statSync(resolvedDir).isDirectory()) return allFiles;
   } catch {
@@ -836,6 +855,7 @@ export async function collectTextFiles(
     return allFiles;
   }
 
+  options.checkCurrent?.();
   let entries;
   try {
     entries = await fs.readdir(resolvedDir, { withFileTypes: true });
@@ -844,6 +864,7 @@ export async function collectTextFiles(
     return allFiles;
   }
 
+  options.checkCurrent?.();
   for (const entry of entries) {
     // Early exit once the cap is hit — don't waste I/O on remaining entries.
     if (allFiles.length >= maxFiles) return allFiles;
@@ -1199,8 +1220,8 @@ export const globalIndexer = {
   searchWithEmbedding(query: string, limit?: number) {
     return getGlobalIndexer().searchWithEmbedding(query, limit);
   },
-  withProjectIndex<T>(rootPath: string, allowIndex: boolean, search: () => Promise<T>): Promise<T> {
-    return getGlobalIndexer().withProjectIndex(rootPath, allowIndex, search);
+  withProjectIndex<T>(rootPath: string, allowIndex: boolean, search: () => Promise<T>, options?: ProjectIndexSearchOptions): Promise<T> {
+    return getGlobalIndexer().withProjectIndex(rootPath, allowIndex, search, options);
   },
   close(): void {
     return getGlobalIndexer().close();

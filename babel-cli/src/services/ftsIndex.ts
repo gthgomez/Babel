@@ -108,6 +108,7 @@ export class FtsSearchIndex {
   static readFileContent(
     filePath: string,
     rootPath?: string,
+    shouldContinue?: () => boolean,
   ): { content: string; hash: string; sizeBytes: number; indexedBytes: number; complete: boolean } | null {
     let fd: number | undefined;
     try {
@@ -116,19 +117,23 @@ export class FtsSearchIndex {
         const rel = relative(realpathSync(rootPath), realpathSync(filePath));
         return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
       };
+      if (shouldContinue?.() === false) return null;
       const before = lstatSync(filePath);
       if (!before.isFile()) return null;
       if (!withinRoot()) return null;
+      if (shouldContinue?.() === false) return null;
       fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       const opened = fstatSync(fd);
       if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size) return null;
       const buffer = Buffer.allocUnsafe(Math.min(opened.size, MAX_CONTENT_BYTES));
       let indexedBytes = 0;
       while (indexedBytes < buffer.length) {
+        if (shouldContinue?.() === false) return null;
         const bytesRead = readSync(fd, buffer, indexedBytes, buffer.length - indexedBytes, indexedBytes);
         if (bytesRead === 0) break;
         indexedBytes += bytesRead;
       }
+      if (shouldContinue?.() === false) return null;
       const after = fstatSync(fd);
       const pathAfter = lstatSync(filePath);
       if (
@@ -201,8 +206,9 @@ export class FtsSearchIndex {
   private indexSingleFile(
     filePath: string,
     rootPath?: string,
+    shouldContinue?: () => boolean,
   ): { content: string; hash: string; sizeBytes: number; indexedBytes: number; complete: boolean; name: string; ext: string } | null {
-    const fileData = FtsSearchIndex.readFileContent(filePath, rootPath);
+    const fileData = FtsSearchIndex.readFileContent(filePath, rootPath, shouldContinue);
     if (!fileData) return null;
     return {
       ...fileData,
@@ -246,7 +252,11 @@ export class FtsSearchIndex {
     const pending: PendingInsert[] = [];
     const pendingPaths = new Set<string>();
 
+    const checkCurrent = () => {
+      if (options?.shouldContinue?.() === false) throw new Error('Semantic index lifetime retired or search superseded');
+    };
     const flushPendingBatch = (): void => {
+      checkCurrent();
       if (pending.length === 0) return;
       let batchTransactionOpen = false;
       try {
@@ -284,43 +294,40 @@ export class FtsSearchIndex {
     };
 
     for (const { filePath, relativePath } of files) {
-      if (options?.shouldContinue && !options.shouldContinue()) throw new Error('Semantic index lifetime retired');
+      checkCurrent();
       if (pendingPaths.has(relativePath)) {
         flushPendingBatch();
       }
-      const data = this.indexSingleFile(filePath, options?.rootPath);
-      if (!data) continue;
-      options?.onReadFile?.(relativePath);
-
-      if (!options?.force) {
-        const row = selectHash.get(relativePath) as { content_hash: string } | undefined;
-        const storedHash = row?.content_hash ?? null;
-        if (data.complete && storedHash === data.hash) continue;
+      const data = this.indexSingleFile(filePath, options?.rootPath, options?.shouldContinue);
+      checkCurrent();
+      if (data) {
+        options?.onReadFile?.(relativePath);
+        checkCurrent();
+        const known = options?.force ? undefined
+          : selectHash.get(relativePath) as { content_hash: string } | undefined;
+        if (!data.complete || known?.content_hash !== data.hash) {
+          pending.push({
+            relativePath,
+            name: data.name,
+            content: data.content,
+            ext: data.ext,
+            hash: data.hash,
+            sizeBytes: data.sizeBytes,
+            indexedBytes: data.indexedBytes,
+            complete: data.complete,
+          });
+          pendingPaths.add(relativePath);
+        }
       }
 
-      pending.push({
-        relativePath,
-        name: data.name,
-        content: data.content,
-        ext: data.ext,
-        hash: data.hash,
-        sizeBytes: data.sizeBytes,
-        indexedBytes: data.indexedBytes,
-        complete: data.complete,
-      });
-      pendingPaths.add(relativePath);
+      // Cached and unreadable files still perform I/O. Yield so the owner can cancel.
       operationsSinceYield++;
-
-      if (pending.length >= BATCH_SIZE) {
-        flushPendingBatch();
-      }
-
       if (operationsSinceYield >= BATCH_SIZE) {
         flushPendingBatch();
         operationsSinceYield = 0;
         options?.onProgress?.(indexed, total);
         await new Promise((resolve) => setImmediate(resolve));
-        if (options?.shouldContinue && !options.shouldContinue()) throw new Error('Semantic index lifetime retired');
+        checkCurrent();
       }
     }
 
@@ -336,6 +343,7 @@ export class FtsSearchIndex {
   async pruneMissing(rootPath: string, readablePaths?: ReadonlySet<string>, shouldContinue?: () => boolean): Promise<number> {
     const BATCH_SIZE = 100;
 
+    if (shouldContinue?.() === false) throw new Error('Semantic index lifetime retired or search superseded');
     const allPaths = this.db.prepare('SELECT path FROM fts_files').all() as Array<{ path: string }>;
 
     let removed = 0;
@@ -343,7 +351,7 @@ export class FtsSearchIndex {
     const del = this.db.prepare('DELETE FROM fts_files WHERE path = ?');
 
     for (const row of allPaths) {
-      if (shouldContinue && !shouldContinue()) throw new Error('Semantic index lifetime retired');
+      if (shouldContinue?.() === false) throw new Error('Semantic index lifetime retired or search superseded');
       const absPath = join(rootPath, row.path);
       let isFile = true;
       try {
@@ -355,6 +363,7 @@ export class FtsSearchIndex {
         isFile = code !== 'ENOENT' && code !== 'ENOTDIR';
       }
       if (!isFile || (readablePaths && !readablePaths.has(row.path))) {
+        if (shouldContinue?.() === false) throw new Error('Semantic index lifetime retired or search superseded');
         del.run(row.path);
         removed++;
       }
@@ -366,6 +375,7 @@ export class FtsSearchIndex {
       }
     }
 
+    if (shouldContinue?.() === false) throw new Error('Semantic index lifetime retired or search superseded');
     if (removed > 0) {
       this.rebuildFts();
     }

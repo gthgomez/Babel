@@ -127,6 +127,7 @@ export function createPromptInputAdapter(config: {
   isTaskRunning?: () => boolean;
   /** Voice dictation toggle (Ctrl+Shift+V). Returns true if the key was consumed. */
   onVoiceToggle?: () => boolean;
+  getMentionRoot?: () => string;
   presentationTarget?: PromptInputPresentationTarget;
 }): Interface {
   if (!shouldUsePromptInputV2()) {
@@ -209,6 +210,7 @@ class PromptInputAdapterImpl implements PromptInputAdapter {
     vimMode?: boolean;
     isTaskRunning?: () => boolean;
     onVoiceToggle?: () => boolean;
+    getMentionRoot?: () => string;
     presentationTarget?: PromptInputPresentationTarget;
   }) {
     this.currentPrompt = !config.prompt || stripAnsi(config.prompt) === '› ' ? 'Input › ' : config.prompt;
@@ -294,6 +296,7 @@ class PromptInputAdapterImpl implements PromptInputAdapter {
       vimMode: this.vimMode,
       ...(config.isTaskRunning !== undefined ? { isTaskRunning: config.isTaskRunning } : {}),
       ...(config.onVoiceToggle !== undefined ? { onVoiceToggle: config.onVoiceToggle } : {}),
+      ...(config.getMentionRoot !== undefined ? { getMentionRoot: config.getMentionRoot } : {}),
       getQueuedMessages: getComposerQueueSnapshot,
       onQueue: enqueueComposerMessage,
     });

@@ -68,6 +68,7 @@ import { isWindowsTerminal } from "./terminalProbe.js";
 import { fuzzyScore } from "../utils/fuzzy.js";
 import { searchFilesGlob, type MentionResult } from "./mentionPopup.js";
 import { type SearchHit } from "../services/indexer.js";
+import { detectMentionTrigger } from "./mentionParser.js";
 import path from "node:path";
 import { PasteBurst } from "./pasteBurst.js";
 import {
@@ -142,6 +143,8 @@ export interface PromptInputConfig {
   /** Called when the voice dictation hotkey is pressed (Ctrl+Shift+V).
    *  Return true if the key was consumed (voice toggled), false to pass through. */
   onVoiceToggle?: () => boolean;
+  /** Host-selected project root for index creation from an explicit picker query. */
+  getMentionRoot?: () => string;
 }
 
 export interface PromptInputState {
@@ -234,6 +237,7 @@ export class PromptInput {
     getQueuedMessages: (() => readonly string[]) | undefined;
     onQueue: ((text: string) => boolean) | undefined;
     onVoiceToggle: (() => boolean) | undefined;
+    getMentionRoot: (() => string) | undefined;
   };
   private submitListeners: Array<(text: string) => void> = [];
 
@@ -300,6 +304,7 @@ export class PromptInput {
 
   // Phase C modules
   private typeahead: TypeaheadEngine;
+  private mentionSearchGeneration = 0;
   private composerHistory: ComposerHistory = new ComposerHistory();
   private pasteBurst: PasteBurst = new PasteBurst();
   private pasteStore: PastePlaceholderStore = new PastePlaceholderStore();
@@ -332,6 +337,7 @@ export class PromptInput {
       getQueuedMessages: config.getQueuedMessages,
       onQueue: config.onQueue,
       onVoiceToggle: config.onVoiceToggle,
+      getMentionRoot: config.getMentionRoot,
     };
 
     this.typeahead = new TypeaheadEngine({
@@ -436,6 +442,7 @@ export class PromptInput {
   deactivate(): void {
     if (!this.active) return;
     this.active = false;
+    this.mentionSearchGeneration++;
 
     // Stop paste flush tick
     if (this.unregisterPasteFlush) {
@@ -890,6 +897,7 @@ export class PromptInput {
     if (this.typeahead.hasPopup()) {
       // Escape dismisses any popup
       if (event.name === "escape") {
+        this.mentionSearchGeneration++;
         this.typeahead.dismiss();
         this.syncBackwardCompatPopupFields();
         this.render();
@@ -2059,46 +2067,58 @@ export class PromptInput {
     }
   }
 
-  /**
-   * Search the FTS index for files matching the @mention query.
-   * Falls back to a filesystem glob walk when the index is unavailable.
-   */
+  /** Show filename matches immediately, then use the existing lexical index on demand. */
   private async startMentionSearch(query: string): Promise<void> {
+    const generation = ++this.mentionSearchGeneration;
+    const getRoot = () => this.config.getMentionRoot?.()
+      ?? (process.env["BABEL_PROJECT_ROOT"] || process.cwd());
+    const projectRoot = getRoot();
+    const isCurrent = () => this.active && generation === this.mentionSearchGeneration
+      && this.typeahead.isMentionActive()
+      && detectMentionTrigger(this.lines, this.cursorLine, this.cursorCol)?.query === query
+      && getRoot() === projectRoot;
+    let hits: SearchHit[];
     try {
       const { globalIndexer } = await import("../services/indexer.js");
-      const projectRoot = process.env["BABEL_PROJECT_ROOT"] || process.cwd();
-      const hits: SearchHit[] = globalIndexer.isReadyForRoot(projectRoot)
-        ? globalIndexer.search(query, 20) : [];
-
-      if (hits.length > 0) {
-        const results: MentionResult[] = hits.map((r) => ({
-          type: "file" as const,
-          label: r.id,
-          description: r.snippet ?? "",
-          insertText: r.id,
-          score: r.score,
-        }));
-        this.typeahead.setMentionResults(results);
-        if (this.active) this.render();
-        return;
+      if (!isCurrent()) return;
+      if (globalIndexer.isReadyForRoot(projectRoot)) {
+        hits = globalIndexer.search(query, 20);
+      } else {
+        this.searchMentionGlob(query, projectRoot);
+        if (!query.trim() || !this.config.getMentionRoot) return;
+        const { isIndexWriteDenied, getExecutionContext } = await import("../agent/executionContext.js");
+        const allowIndex = () => {
+          const context = getExecutionContext();
+          return !isIndexWriteDenied() && (context === undefined || context.root === projectRoot);
+        };
+        if (!isCurrent() || !allowIndex()) return;
+        hits = await globalIndexer.withProjectIndex(
+          projectRoot, true, async () => globalIndexer.search(query, 20),
+          { ftsOnly: true, isCurrent: () => isCurrent() && allowIndex() },
+        );
+        if (hits.length === 0) return;
       }
     } catch {
-      // FTS index unavailable — fall through to filesystem glob
-    }
-    this.searchMentionGlob(query);
-  }
-
-  /**
-   * Fallback: search the filesystem for files matching the @mention query.
-   */
-  private searchMentionGlob(query: string): void {
-    if (query.length < 2) {
-      this.typeahead.setMentionResults([]);
-      if (this.active) this.render();
+      if (isCurrent()) this.searchMentionGlob(query, projectRoot);
       return;
     }
-    const projectRoot = process.env["BABEL_PROJECT_ROOT"] || process.cwd();
-    const results = searchFilesGlob(query, projectRoot, {
+    if (!isCurrent()) return;
+    if (hits.length === 0) {
+      this.searchMentionGlob(query, projectRoot);
+      return;
+    }
+    this.typeahead.setMentionResults(hits.map((hit) => ({
+      type: "file",
+      label: hit.id,
+      description: hit.snippet ?? "",
+      insertText: hit.id,
+      score: hit.score,
+    })));
+    this.render();
+  }
+
+  private searchMentionGlob(query: string, projectRoot: string): void {
+    const results = query.length < 2 ? [] : searchFilesGlob(query, projectRoot, {
       maxResults: 20,
       maxDepth: 10,
     });
