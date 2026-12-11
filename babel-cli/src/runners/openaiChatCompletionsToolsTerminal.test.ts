@@ -358,10 +358,8 @@ test('tool arguments cannot be completed after the provider reports a finish', a
   assert.equal(completions[0]?.partial_model_output, true);
 });
 
-test('a provider length finish attributes the sent cap only with matching usage', async () => {
-  for (const [completionTokens, attribution] of [
-    [2048, 'UNKNOWN'], [32_000, 'HARNESS_POLICY_CONSTRAINT'], [32_001, 'UNKNOWN'], [null, 'UNKNOWN'],
-  ] as const) {
+test('a provider length finish preserves reported usage without attributing it to the sent cap', async () => {
+  for (const completionTokens of [2048, 32_000, 32_001, null]) {
     const usage = completionTokens === null ? '' : 'data: ' + JSON.stringify({
       usage: { prompt_tokens: 45, completion_tokens: completionTokens },
     }) + '\n\n';
@@ -371,7 +369,7 @@ test('a provider length finish attributes the sent cap only with matching usage'
     assert.equal(completions[0]?.provider_finish_reason, 'length');
     assert.equal(completions[0]?.sent_output_budget, 32_000);
     assert.equal(completions[0]?.provider_effective_output_budget, null);
-    assert.equal(completions[0]?.failure_attribution, attribution, `reported completion tokens: ${completionTokens}`);
+    assert.equal(completions[0]?.failure_attribution, 'UNKNOWN', `reported completion tokens: ${completionTokens}`);
     assert.equal(completions[0]?.usage_metadata?.completion_tokens ?? null, completionTokens);
   }
 });
