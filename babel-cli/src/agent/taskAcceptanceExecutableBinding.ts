@@ -298,7 +298,7 @@ function normalizedCriterionText(value: string, meaning: TaskAcceptanceMeaning):
   // simply leave the inferred criterion unbound and therefore unverified.
   const text = value.trim()
   const behavior = meaning.interpretation_version >= 4
-    ? labeledBehavioralGoalText(text, meaning.interpretation_version >= 5, meaning.interpretation_version >= 6) ?? text
+    ? labeledBehavioralGoalText(text, meaning.interpretation_version) ?? text
     : text
   return behavior.replace(/[.!?]+$/, '')
 }

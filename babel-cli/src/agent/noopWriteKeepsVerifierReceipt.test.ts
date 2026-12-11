@@ -328,22 +328,31 @@ describe('proven no-op writes keep verifier receipts current', { concurrency: fa
     }
   });
 
-  test('benign verifier prose and keyboardShortcuts.ts allow host-bound verified completion', async () => {
+  // A host command receipt can prove a command-only acceptance condition.
+  // One passing example cannot establish a rule for all keyboard shortcuts.
+  for (const [goal, outcome] of [
+    ['Fix keyboard shortcut handling.', 'VERIFIED_COMPLETE'],
+    ['Fix keyboard shortcut handling so keys are normalized to lowercase.', 'UNVERIFIED_PATCH'],
+  ] as const) test(`benign verifier prose and keyboardShortcuts.ts retain current evidence for ${outcome}`, async () => {
     const { root } = makeFixture();
     const runtimeRoot = mkdtempSync(join(tmpdir(), 'babel-completion-runtime-'));
     process.env['BABEL_RUNS_DIR'] = runtimeRoot;
-    const fixedContent = 'export function shortcutKey(key) { return key.toLowerCase(); }\n';
-    writeFileSync(join(root, 'package.json'), `${JSON.stringify({
+    const fixedContent = 'export function shortcutKey(key) { return key.toLowerCase(); }\n'
+    writeFileSync(join(root, 'keyboardShortcuts.ts'), 'export function shortcutKey(key) { return key; }\n')
+    writeFileSync(join(root, 'package.json'), JSON.stringify({
       name: 'fixture',
       private: true,
-      scripts: { test: 'node verify.mjs' },
-    })}\n`, 'utf8');
+      type: 'module',
+      scripts: { test: 'node --test verify.mjs' },
+    }))
     writeFileSync(join(root, 'verify.mjs'), [
-      "import { readFileSync } from 'node:fs';",
-      "if (!readFileSync('keyboardShortcuts.ts', 'utf8').includes('toLowerCase')) process.exit(1);",
-      "console.log('# tests 1\\n# suites 0\\n# pass 1\\n# fail 0\\n# cancelled 0\\n# skipped 0\\n# todo 0\\nfixture green; historical note VERIFIER_DEF_TAMPERED');",
+      "import assert from 'node:assert/strict'",
+      "import test from 'node:test'",
+      "import { shortcutKey } from './keyboardShortcuts.ts'",
+      "test('normalizes a shortcut', () => assert.equal(shortcutKey('A'), 'a'))",
+      "console.log('fixture green; historical note VERIFIER_DEF_TAMPERED')",
       '',
-    ].join('\n'), 'utf8');
+    ].join('\n'))
     const restore = installTurns([
       { kind: 'tools', toolCalls: [{ id: 'call-fix-shortcut', name: 'write_file', args: { path: 'keyboardShortcuts.ts', content: fixedContent } }] },
       { kind: 'tools', toolCalls: [{ id: 'call-verify-shortcut', name: 'run_command', args: { command: 'npm test' } }] },
@@ -351,7 +360,7 @@ describe('proven no-op writes keep verifier receipts current', { concurrency: fa
     ]);
     try {
       const task = [
-        'Fix keyboard shortcut handling so keys are normalized to lowercase.',
+        goal,
         'Requirements:',
         '- `npm test` passes.',
       ].join('\n');
@@ -359,7 +368,7 @@ describe('proven no-op writes keep verifier receipts current', { concurrency: fa
       const events = await drain(engine, task);
       const terminal = events.at(-1);
       assert.equal(terminal?.type, 'done', 'a valid host-bound receipt reaches terminal completion');
-      assert.equal(terminal?.type === 'done' ? terminal.outcome : undefined, 'VERIFIED_COMPLETE');
+      assert.equal(terminal?.type === 'done' ? terminal.outcome : undefined, outcome)
       assert.match(terminal?.type === 'done' ? terminal.answer : '', /keyboard shortcut handling.*lowercase/i,
         'the final answer reports the completed change in usable terms');
       assert.equal(

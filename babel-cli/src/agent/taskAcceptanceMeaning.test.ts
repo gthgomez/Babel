@@ -5,6 +5,7 @@ import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
 import { bindExecutableVerifiersToTaskAcceptance } from './taskAcceptanceExecutableBinding.js'
 import { buildTaskContractV1, freezeTaskContract } from './taskContract.js'
 import {
+  inferFreshTaskAcceptance,
   inferTaskAcceptance,
   inferTaskAcceptanceV1,
   inferTaskAcceptanceV2,
@@ -72,7 +73,7 @@ test('initial acceptance captures explicit user criteria before publishing the f
   assert.ok(contract.acceptance.every(criterion => criterion.required))
   assert.equal(new Set(contract.acceptance.map(criterion => criterion.verification.verifier_id)).size, 2,
     'Different behavioral requirements cannot inherit one generic verification identity')
-  assert.ok(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v6:explicit:')))
+  assert.ok(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v7:explicit:')))
 })
 
 test('fenced, quoted and introduced example requirements cannot become acceptance authority', () => {
@@ -95,15 +96,15 @@ test('fenced, quoted and introduced example requirements cannot become acceptanc
 test('inferred requirements stay distinguishable from explicit acceptance', () => {
   const contract = acceptance('The startup must succeed without Docker.')
   assert.deepEqual(contract.acceptance_criteria, ['The startup must succeed without Docker.'])
-  assert.ok(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v6:inferred:')))
-  assert.equal(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v6:explicit:')), false)
+  assert.ok(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v7:inferred:')))
+  assert.equal(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v7:explicit:')), false)
 })
 
 test('fresh admission captures short vague prose as provisional inferred requirements', () => {
   const contract = acceptance('Fix it')
   assert.deepEqual(contract.acceptance_criteria, ['Fix it'])
-  assert.ok(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v6:inferred:')))
-  assert.equal(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v6:unresolved:')), false)
+  assert.ok(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v7:inferred:')))
+  assert.equal(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v7:unresolved:')), false)
   assert.equal(contract.acceptance[0]!.required, true)
 })
 
@@ -141,6 +142,70 @@ const TEST_CRITERION = '`npm test` must pass.'
 const EXPORT_GOAL_LABELS = ['Goal: ', '**Goal:** ', 'Objective: ']
 const OBJECTIVE_CRASH_INITIAL = 'Explain fixture A.\nRequirements:\n- Preserve its public API.'
 
+test('fresh projection keeps direct outcomes independently of the result verb and check layout', () => {
+  for (const goal of [
+    'Fix counter.js so increment adds one to every input.',
+    'Fix counter.js so increment returns one more than every input.',
+    'Change the parser so it rejects duplicate keys.',
+    'Update import to skip blank rows.',
+    'Make the calendar show local time.',
+    'Make sure the cart clears its badge.',
+    'Let the team download the orders they’re looking at.',
+    'We need the cart to clear its badge when the last item is removed.',
+    'Could you fix search to ignore case?',
+  ]) {
+    for (const request of [
+      goal,
+      `${goal} ${TEST_CRITERION}`,
+      `${goal}\n${TEST_CRITERION}`,
+      `${goal}\nRequirements: ${TEST_CRITERION}`,
+      `${goal}\nRequirements:\n- ${TEST_CRITERION}`,
+      `## Task\r\n**Goal:** ${goal}\r\n## Requirements\r\n- ${TEST_CRITERION}`,
+      `Requirements:\n- ${goal}\n- ${TEST_CRITERION}`,
+    ]) {
+      const meaning = inferFreshTaskAcceptance(request)
+      const criterion = meaning.criteria.find(item => item.required && item.description.includes(goal))
+      assert.ok(criterion, request)
+      const source = meaning.sources.find(item => item.criterion_id === criterion.id)
+      assert.ok(source && request.slice(source.start, source.end).includes(goal), request)
+      assert.equal(meaning.unresolved, false, request)
+      assert.deepEqual(inferTaskAcceptanceForVersion(request, requireAcceptanceMeaningVersion(meaning.provenance)), meaning)
+    }
+  }
+})
+
+test('an inferred outcome never borrows a separate command or retroactively changes v6', () => {
+  const goal = 'Fix counter.js so increment adds one to every input.'
+  const request = `${goal}\nRequirements:\n- ${TEST_CRITERION}`
+  const { taskContract } = resolveLiveSessionAuthority({
+    mode: 'chat', task: request, projectRoot: null, executionScope: { kind: 'conversation' }, projectTestCommands: ['npm test'],
+  })
+  assert.deepEqual(taskContract.acceptance_criteria, [goal, TEST_CRITERION])
+  assert.match(taskContract.acceptance[0]!.verification.verifier_id, /^meaning:/)
+  assert.equal(taskContract.acceptance[1]!.verification.executable_id, 'npm')
+  assert.deepEqual(inferTaskAcceptanceForVersion(request, 6).criteria.map(item => item.description), [TEST_CRITERION])
+})
+
+test('direct outcomes in evidence and non-operative lines do not pollute command-only tasks', () => {
+  const goal = 'Change import to skip blank rows.'
+  for (const framing of [
+    '', 'Run the tests.', 'Make sure the tests pass.', 'Make `npm test` pass.', 'Fix the parser bug.',
+    `> ${goal}`, `"${goal}"`, `    ${goal}`, `~~~text\n${goal}\n~~~`,
+    `Examples:\n${goal}`, `Non-goals:\n${goal}`, `Logs:\n${goal}`,
+    `${goal.slice(0, -1)} (not required).`, `Goal: ${goal.slice(0, -1)} (example only).`,
+  ]) {
+    const request = `${framing}\nRequirements:\n- ${TEST_CRITERION}`
+    assert.deepEqual(acceptance(request).acceptance_criteria, [TEST_CRITERION], request)
+  }
+})
+
+test('an overlong direct outcome cannot disappear behind an executable requirement', () => {
+  const request = `Change import to skip ${'x'.repeat(4096)}.\nRequirements:\n- ${TEST_CRITERION}`
+  const meaning = inferFreshTaskAcceptance(request)
+  assert.equal(meaning.unresolved, true)
+  assert.ok(meaning.criteria.every(item => item.description.length <= 4096))
+})
+
 for (const label of ['', ...EXPORT_GOAL_LABELS]) {
   test(`fresh Chat separately admits export behavior and the command for ${label.trim() || 'a bare goal'}`, () => {
     const task = `${label}${EXPORT_GOAL}\nRequirements:\n- ${TEST_CRITERION}`
@@ -165,7 +230,7 @@ test('fresh Chat keeps CRLF source spans over the original labeled line', () => 
   const task = `\r\n## Task\r\n\r\n${line}\r\nRequirements:\r\n- ${TEST_CRITERION}`
   const contract = acceptance(task)
   const version = requireAcceptanceMeaningVersion(contract.provenance.records, contract)
-  assert.equal(version, 6)
+  assert.equal(version, 7)
   const replay = inferTaskAcceptanceForVersion(task, version)
   assert.deepEqual(contract.acceptance_criteria, [EXPORT_GOAL, TEST_CRITERION])
   assert.deepEqual(replay.criteria.map(item => item.description), contract.acceptance_criteria)
@@ -628,12 +693,12 @@ test('v2 compatibility: frozen harness J03 J08 J13 admit ordinary prose unproven
   }
 })
 
-test('v6 fresh admission keeps the v3 criteria for existing journey prompts', () => {
+test('v7 fresh admission keeps the v3 criteria for existing journey prompts', () => {
   for (const task of [J03_PROMPT, J08_PROMPT, J13_PROMPT]) {
     const contract = acceptance(task)
     const meaning = inferTaskAcceptanceV3(task)
     assert.deepEqual(contract.acceptance_criteria, meaning.criteria.map(item => item.description))
-    assert.equal(requireAcceptanceMeaningVersion(contract.provenance.records, contract), 6)
+    assert.equal(requireAcceptanceMeaningVersion(contract.provenance.records, contract), 7)
   }
 })
 
