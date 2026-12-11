@@ -147,6 +147,7 @@ export function verifyInstalledExplanationScope(bin, root) {
     assert.equal(primary.flatMap(row => row.tools).some(tool => denied.includes(tool)), false, 'Explanation exposed mutation or shell tools')
     assert.equal(f.events().some(event => event.kind === 'tool_started' && denied.includes(event.tool_name)), false, 'Explanation dispatched a mutation or shell action')
     assert.equal(readFileSync(join(f.project, 'math.js'), 'utf8'), original)
+    assert.equal(readFileSync(join(f.project, 'format.js'), 'utf8'), label)
     return primary.length
   }
   const explanationRequests = assertReadOnly(fixture(bin, root),
@@ -163,7 +164,8 @@ export function verifyInstalledExplanationScope(bin, root) {
   const ordinary = fixture(bin, join(root, 'ordinary request'), { useDefaults: true })
   const notes = join(ordinary.project, 'notes.txt')
   writeFileSync(notes, 'developer notes')
-  ordinary.run('explicit', 'Let the team preview uppercase labels and accurate sums.')
+  const delivered = ordinary.run('explicit', 'Let the team preview uppercase labels and accurate sums.')
+  assert.equal(delivered.terminal_outcome, 'UNVERIFIED_PATCH', 'The project test covers only the sum')
   assert.equal(readFileSync(join(ordinary.project, 'math.js'), 'utf8'), repaired)
   assert.equal(readFileSync(join(ordinary.project, 'format.js'), 'utf8'), upperLabel)
   assert.equal(readFileSync(notes, 'utf8'), 'developer notes')
