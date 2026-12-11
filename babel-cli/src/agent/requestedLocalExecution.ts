@@ -1,5 +1,6 @@
 import { basename, relative, resolve } from 'node:path'
 import { sha256Canonical } from '../acceptance/canonical.js'
+import { hasExplicitEditDenial, isReadOnlyTaskFrame } from '../config/chatTaskClass.js'
 import { isConventionallyNamedTestSource } from '../sandboxFileWrites.js'
 import type { BlockedReport } from '../schemas/agentContracts.js'
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause, parseSingleProcessArgv } from '../utils/commandArgv.js'
@@ -22,11 +23,23 @@ const DECLARED_SCRIPT = new RegExp(String.raw`^(?:please\s+)?(?:add|create|write
 const LOCAL_JOB = new RegExp(String.raw`^(?:please\s+)?(?:run|execute)\s+(?:the exporter|\x60?(${SCRIPT_PATH})\x60?)\s+to\s+(?:create|generate)\s+\x60?(${FILE_PATH})\x60?\s+from\s+\x60?(${FILE_PATH})\x60?(?:\s+and\s+leave\s+both\b[^.;]*)?$`, 'iu')
 const INPUT_FIRST_JOB = new RegExp(String.raw`^(?:please\s+)?(?:run|execute)\s+(?:the exporter|\x60?(${SCRIPT_PATH})\x60?)\s+(?:using|with)\s+\x60?(${FILE_PATH})\x60?\s+and\s+(?:save|write)\s+the\s+(?:result|output|resulting\s+(?:CSV|JSON|text))\s+(?:as|to)\s+\x60?(${FILE_PATH})\x60?$`, 'iu')
 const DECLARED_CLI_PARAMETERS = /^,\s+an?\s+[\w -]*\bCLI (?:taking an input [\w -]+ file and an output [\w -]+ path|with input and output (?:arguments|parameters))$/i
+const ONE_TIME_NPM_SCRIPT = /^(?:please\s+)?(?:run|execute)\s+(?:`(npm run [a-z\d][a-z\d_:-]*)`|(npm run [a-z\d][a-z\d_:-]*))\s+(?:exactly\s+once|once|one\s+time)\b(.*)$/i
+const LOCAL_ARTIFACT_PURPOSE = /^\s+to\s+(?:create|generate|produce|write)\s+[\p{L}\p{N}][\p{L}\p{N}_ /.-]*$/iu
+const PURPOSE_QUALIFIER = /\b(?:and|or|if|unless|when|until|before|after|then|once|only|without)\b/i
 
 type LocalRun = Extract<ChatToolAction, { type: 'run_command' | 'test_run' }>
 type DirectEdit = Extract<ChatToolAction, { type: 'write_file' | 'str_replace' | 'apply_patch' }>
 type ExecutionScope = 'standalone' | 'mixed'
 export type MissingLocalExecutionAuthority = 'no_lease' | 'missing_capability' | 'unresolved'
+
+/** A fresh owner's exact package script and one-time limit name one local process. */
+function parseOneTimeNpmScript(clause: string, request: string): string[] | null {
+  const match = ONE_TIME_NPM_SCRIPT.exec(clause)
+  if (!match || hasExplicitEditDenial(request) || isReadOnlyTaskFrame(request)) return null
+  const purpose = match[3]!
+  if (purpose.trim() && (!LOCAL_ARTIFACT_PURPOSE.test(purpose) || PURPOSE_QUALIFIER.test(purpose))) return null
+  return parseSingleProcessArgv((match[1] ?? match[2])!)
+}
 
 function operationDigest(argv: readonly string[]): string {
   return sha256Canonical({ argv, cwd: '.' })
@@ -91,7 +104,8 @@ export function requestedLocalExecutionAcceptance(input: {
     // Amendment descriptors require exact offsets. Fresh admission can still
     // bind a repeated active clause by digest without inventing a span.
     if (input.amendment && !uniqueSource) continue
-    const exactArgv = parseForegroundCommandClause(clause)
+    const exactArgv = parseForegroundCommandClause(clause) ??
+      (input.amendment ? null : parseOneTimeNpmScript(clause, input.request))
     // Frozen amendment descriptors replay their original operation grammar.
     const argvAlternatives = (exactArgv ? [exactArgv] : jobArgv(clause, declaredScripts, !input.amendment))
       .filter(argv => !prohibits(input.activeProse, formatArgvAsCommand(argv)))
@@ -182,9 +196,10 @@ export function frozenExactForegroundCommands(
     if (claim.length !== 1) continue
     const sourceDigest = claim[0]!.split(':')[4]
     if (!sourceDigest || !/^[a-f0-9]{64}$/.test(sourceDigest)) continue
-    const exact = parseForegroundCommandClause(clause)
     const source = inputs.get(sourceDigest)
     if (!source?.clauses.includes(clause)) continue
+    const exact = parseForegroundCommandClause(clause) ??
+      (source.amendment ? null : parseOneTimeNpmScript(clause, contract.user_request))
     const sourceProse = [...activeProse, ...source.clauses]
     const candidates = (exact ? [exact] : jobArgv(clause, source.scripts, !source.amendment)).filter(argv => {
       const command = formatArgvAsCommand(argv)

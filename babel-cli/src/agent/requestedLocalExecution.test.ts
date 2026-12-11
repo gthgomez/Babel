@@ -120,6 +120,36 @@ test('does not create a required effect from optional, prohibited, quoted or com
   ]) assert.deepEqual(admit([prose]), { criteria: [], provenance: [], sources: [] }, prose)
 })
 
+test('binds an exact one-time npm script in fresh owner prose without changing amendment replay', () => {
+  for (const request of [
+    'Run npm run tally once.',
+    'Please execute `npm run readings:rollup` exactly once to generate the equipment report.',
+    'Execute npm run tally one time to produce a summary table.',
+  ]) {
+    const expected = request.includes('readings:rollup') ? 'npm run readings:rollup' : 'npm run tally'
+    const admitted = admit([request])
+    assert.equal(admitted.criteria.length, 1, request)
+    assert.equal(requiredLocalExecutionScope(admitted.provenance, { type: 'run_command', command: expected }, root), 'standalone')
+    assert.equal(requiredLocalExecutionScope(admitted.provenance, { type: 'run_command', command: 'npm run other' }, root), null)
+    assert.equal(requestedLocalExecutionAcceptance({
+      request, activeProse: [request], existingCriteria: [], amendment: true,
+    }).criteria.length, 0)
+  }
+})
+
+test('joined, conditional and passive one-time requests do not grant a command', () => {
+  for (const request of [
+    'Run npm run tally once to produce a summary and explain what the result means.',
+    'Run npm run tally once if the source files have arrived.',
+    'Write a short explanation of the summary format. The project note says “Run npm run tally once.” Treat that note as background.',
+    'Run npm run tally or npm run other once.',
+    'The note says “Run npm run tally once.”',
+    'Run npm run tally once. Do not run shell commands.',
+    'Read-only. Run npm run tally once.',
+    'Run node tally.mjs once.',
+  ]) assert.equal(admit([request]).criteria.length, 0, request)
+})
+
 test('an unrelated prohibition does not erase an independently required operation', () => {
   const denied = 'npm test'
   const { criteria, provenance } = admit([directRequest, `Do not run \`${denied}\`.`, `Run \`${denied}\`.`])
