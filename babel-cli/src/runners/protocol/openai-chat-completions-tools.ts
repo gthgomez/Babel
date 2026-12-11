@@ -72,6 +72,20 @@ import {
 } from './openai-chat-completions-sse.js';
 import { OpenAiCompatibleRunnerBase } from './openai-chat-completions-base.js';
 
+function hasNonblankReasoning(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function hasReasoningDetailContent(detail: unknown): boolean {
+  if (!detail || typeof detail !== 'object' || !('type' in detail)) return false;
+  switch (detail.type) {
+    case 'reasoning.encrypted': return 'data' in detail && hasNonblankReasoning(detail.data);
+    case 'reasoning.text': return 'text' in detail && hasNonblankReasoning(detail.text);
+    case 'reasoning.summary': return 'summary' in detail && hasNonblankReasoning(detail.summary);
+    default: return false;
+  }
+}
+
 export class OpenAiCompatibleRunner extends OpenAiCompatibleRunnerBase {
 async *executeWithToolsStream(
     messages: ProviderMessage[],
@@ -598,6 +612,7 @@ async *executeWithToolsStream(
     let conflictingReasoningCounts = false;
     let textFragments = 0;
     let reasoningFragments = 0;
+    let hasOpenRouterReasoningContent = false;
     let toolFragments = 0;
     const responseDetails = { status: response.status, providerRequestId: providerRequestIdFromResponse(response) };
 
@@ -754,6 +769,8 @@ async *executeWithToolsStream(
             if (delta.content) textFragments++;
             if (delta.reasoning_content || (typeof delta.reasoning === 'string' && delta.reasoning) ||
                 (Array.isArray(delta.reasoning_details) && delta.reasoning_details.length > 0)) reasoningFragments++;
+            hasOpenRouterReasoningContent ||= hasNonblankReasoning(delta.reasoning) ||
+              (Array.isArray(delta.reasoning_details) && delta.reasoning_details.some(hasReasoningDetailContent));
             toolFragments += delta.tool_calls?.length ?? 0;
           }
           if (choice.finish_reason?.trim()) {
@@ -883,6 +900,7 @@ async *executeWithToolsStream(
           typeof streamState.observedModelId === 'string' &&
           streamState.observedModelId.trim().length > 0 &&
           pendingToolCalls.size === 0 &&
+          !hasOpenRouterReasoningContent &&
           outputReceipt.trim().length === 0 &&
           !signal?.aborted;
         if (retryableBlankStop) {

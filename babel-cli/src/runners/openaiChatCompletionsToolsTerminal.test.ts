@@ -70,6 +70,42 @@ test('OpenRouter blank stop without observed identity is never marked retryable'
   assert.equal(error?.type === 'error' && error.retryableBlankStop, undefined);
 });
 
+test('OpenRouter reasoning-only stops do not qualify for a blank-response retry', async () => {
+  for (const delta of [
+    { reasoning_content: 'fixture' },
+    { reasoning: 'fixture' },
+    { reasoning_details: [{ type: 'reasoning.encrypted', data: 'fixture' }] },
+    { reasoning_details: [{ type: 'reasoning.text', text: 'fixture' }] },
+    { reasoning_details: [{ type: 'reasoning.summary', summary: 'fixture' }] },
+  ]) {
+    const { events, completions } = await collect(
+      frame(delta, null) + frame({}, 'stop') +
+      'data: {"usage":{"prompt_tokens":4,"completion_tokens":7,"cost":0.00001}}\n\n' + done,
+      undefined, 'openrouter',
+    );
+    const error = events.at(-1);
+    assert.equal(error?.type, 'error');
+    assert.equal(error?.type === 'error' && error.retryableBlankStop, undefined, Object.keys(delta)[0]);
+    assert.equal(events.some(event => event.type === 'tool_use' || event.type === 'text_delta'), false);
+    assert.equal(completions.length, 1);
+    assert.equal(completions[0]?.usage_metadata?.provider_reported_total_charge_usd, 0.00001);
+  }
+});
+
+test('OpenRouter reasoning metadata without content preserves the blank-response retry', async () => {
+  for (const delta of [
+    { reasoning: ' \n\t' },
+    { reasoning_details: [{ type: 'reasoning.encrypted', id: 'fixture', index: 0 }] },
+    { reasoning_details: [{ type: 'reasoning.encrypted', data: '' }] },
+    { reasoning_details: [{ type: 'reasoning.encrypted', data: '  ' }] },
+    { reasoning_details: [{ type: 'reasoning.text', signature: 'fixture', text: '' }] },
+  ]) {
+    const { events } = await collect(frame(delta, null) + frame({}, 'stop') + done, undefined, 'openrouter');
+    const error = events.at(-1);
+    assert.equal(error?.type === 'error' && error.retryableBlankStop, true, JSON.stringify(delta));
+  }
+});
+
 test('conflicting OpenRouter body ids quarantine usage through later sparse frames', async () => {
   const { events, completions } = await collect([
     'data: {"id":"gen-first","usage":{"prompt_tokens":12}}\n\n',
@@ -322,10 +358,8 @@ test('tool arguments cannot be completed after the provider reports a finish', a
   assert.equal(completions[0]?.partial_model_output, true);
 });
 
-test('a provider length finish attributes the sent cap only with matching usage', async () => {
-  for (const [completionTokens, attribution] of [
-    [2048, 'UNKNOWN'], [32_000, 'HARNESS_POLICY_CONSTRAINT'], [32_001, 'UNKNOWN'], [null, 'UNKNOWN'],
-  ] as const) {
+test('a provider length finish preserves reported usage without attributing it to the sent cap', async () => {
+  for (const completionTokens of [2048, 32_000, 32_001, null]) {
     const usage = completionTokens === null ? '' : 'data: ' + JSON.stringify({
       usage: { prompt_tokens: 45, completion_tokens: completionTokens },
     }) + '\n\n';
@@ -335,7 +369,7 @@ test('a provider length finish attributes the sent cap only with matching usage'
     assert.equal(completions[0]?.provider_finish_reason, 'length');
     assert.equal(completions[0]?.sent_output_budget, 32_000);
     assert.equal(completions[0]?.provider_effective_output_budget, null);
-    assert.equal(completions[0]?.failure_attribution, attribution, `reported completion tokens: ${completionTokens}`);
+    assert.equal(completions[0]?.failure_attribution, 'UNKNOWN', `reported completion tokens: ${completionTokens}`);
     assert.equal(completions[0]?.usage_metadata?.completion_tokens ?? null, completionTokens);
   }
 });
