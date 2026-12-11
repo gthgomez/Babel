@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +21,7 @@ import { parseSessionEventLog, serializeSessionEventLog } from './sessionEvents.
 import { SafeExecutor, type ForegroundOutputCapture } from '../sandbox.js';
 import { __testOnlySetWriteUtf8ToFd } from '../sandboxFileWrites.js';
 
-for(const scenario of ['host','docker','file-output','captured-output','concurrent-output','concurrent-file-output','failed-file-output','missing-owner-output','partial-publication-output','invalid-staged-file-output','dry-run','retained-read-only'] as const)test(`a scoped ${scenario} session enforces its boundary through a real engine tool call`, {timeout:45000},async()=>{
+for(const scenario of ['host','docker','file-output','captured-output','concurrent-output','concurrent-file-output','failed-file-output','missing-owner-output','partial-publication-output','invalid-staged-file-output','dry-run','retained-read-only','revision-read-failure','revision-enumeration-failure'] as const)test(`a scoped ${scenario} session enforces its boundary through a real engine tool call`, {timeout:45000},async t=>{
   const fixtureRoot=mkdtempSync(join(tmpdir(),'babel-engine-scope-'));
   const root=join(fixtureRoot,'project');
   mkdirSync(root);
@@ -27,11 +29,14 @@ for(const scenario of ['host','docker','file-output','captured-output','concurre
   const prior=keys.map(key=>[key,process.env[key]] as const);
   const canary='synthetic-scoped-provider-canary';
   let engine:ChatEngine | undefined;
+  const revisionReadFailure = scenario === 'revision-read-failure';
+  const revisionEnumerationFailure = scenario === 'revision-enumeration-failure';
+  const incompleteRevision = revisionReadFailure || revisionEnumerationFailure;
   try{
     process.env['BABEL_RUNS_DIR']=join(fixtureRoot,'runs');process.env['BABEL_EXECUTION_PROFILE']=scenario!=='docker'?'safe_repo':'host_native';
     delete process.env['BABEL_ALLOW_HOST_FALLBACK'];delete process.env['BABEL_DOCKER_DISABLE'];delete process.env['BABEL_BENCHMARK_DOCKER_IMAGE'];setDockerAvailableForTest(false);
     process.env['BABEL_BENCHMARK_MODE']='1';process.env['BABEL_BENCHMARK_AUTO_APPROVE']='1';
-    if(scenario.endsWith('output')){
+    if(scenario.endsWith('output') || incompleteRevision){
       delete process.env['BABEL_DRY_RUN'];delete process.env['BABEL_DRY_RUN_SOURCE'];
     }else{
       process.env['BABEL_DRY_RUN']=scenario==='dry-run'?'1':'0';process.env['BABEL_DRY_RUN_SOURCE']='session';
@@ -45,7 +50,7 @@ for(const scenario of ['host','docker','file-output','captured-output','concurre
     const missingOwner = scenario === 'missing-owner-output';
     const partialPublication = scenario === 'partial-publication-output';
     const invalidStage = scenario === 'invalid-staged-file-output';
-    const fileOutput = scenario.endsWith('output');
+    const fileOutput = scenario.endsWith('output') || incompleteRevision;
     const retainedReadOnly = scenario === 'retained-read-only';
     writeFileSync(join(root,'check.mjs'), fileOutput ? [
       "import { existsSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';",
@@ -69,7 +74,49 @@ for(const scenario of ['host','docker','file-output','captured-output','concurre
     ].join('\n') : retainedReadOnly ? "console.log('checked in a real process');"
         : "import {writeFileSync} from 'node:fs'; const bad=['OPENROUTER_API_KEY','COMMAND_CODE_API_KEY'].some(k=>Object.hasOwn(process.env,k)); writeFileSync('result.txt',bad?'present':'absent');");
     if(fileOutput)writeFileSync(join(root,'input.txt'),'café\n');
+    const notes = join(root, 'notes.txt');
+    if (scenario === 'file-output' || incompleteRevision) writeFileSync(notes, 'Fixture notes\n');
+    if (scenario === 'file-output' || revisionEnumerationFailure) {
+      writeFileSync(join(root, '.gitignore'), 'ignored.txt\n');
+      writeFileSync(join(root, 'ignored.txt'), 'Untracked exclusion\n');
+    }
+    const readFile = fs.readFileSync;
+    let readFailure = revisionReadFailure;
+    let faults = 0;
+    if (scenario === 'file-output' || revisionReadFailure) {
+      const mocked = t.mock.method(fs, 'readFileSync', (path: Parameters<typeof fs.readFileSync>[0], ...options: unknown[]) => {
+        if (readFailure && path === notes && new Error().stack?.includes('captureWorkspaceRevisionIdentity')) {
+          faults++;
+          throw Object.assign(new Error('synthetic workspace read failure'), { code: 'EIO' });
+        }
+        return Reflect.apply(readFile, fs, [path, ...options]);
+      });
+      syncBuiltinESMExports();
+      t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+    }
+
     for(const args of [['init','-q','--initial-branch=main'],['add','--','.'],['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture']])execFileSync('git',args,{cwd:root,windowsHide:true,stdio:'ignore'});
+    let listingFailure = revisionEnumerationFailure;
+    let listFaults = 0;
+    if (scenario === 'file-output' || revisionEnumerationFailure) {
+      const spawn = childProcess.spawnSync;
+      const mocked = t.mock.method(childProcess, 'spawnSync', (command: string, args?: string[], options?: unknown) => {
+        const result = Reflect.apply(spawn, childProcess, [command, args, options]);
+        if (command === 'git' && args?.[0] === 'ls-files' &&
+            new Error().stack?.includes('captureWorkspaceRevisionIdentity') &&
+            result.status === 0 && typeof result.stdout === 'string') {
+          const deprecation = 'warning: core.fsyncObjectFiles is deprecated; use core.fsync instead\n';
+          if (listingFailure) {
+            listFaults++;
+            return { ...result, stdout: result.stdout.replace('notes.txt\0', ''), stderr: deprecation + 'synthetic enumeration diagnostic\n' };
+          }
+          return { ...result, stderr: deprecation };
+        }
+        return result;
+      });
+      syncBuiltinESMExports();
+      t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+    }
     const command=retainedReadOnly?'node --version':fileOutput?'node check.mjs input.txt result.txt':'node check.mjs';
     let calls=0;
     const runner={
@@ -136,7 +183,27 @@ for(const scenario of ['host','docker','file-output','captured-output','concurre
     });
     const rows=(engine as unknown as {toolCallLog:Array<Record<string,unknown>>}).toolCallLog;
     const tools=rows.map(row=>({tool:row['tool'],detail:scrub(row['detail']),error:scrub(row['error']),stderr:scrub(row['stderr']),exit:row['exit_code'],started:row['processExecuted']}));
-    if(scenario==='host'||(fileOutput&&!concurrentOutput&&!failedOutput&&!missingOwner&&!partialPublication&&!invalidStage)){
+    if (incompleteRevision) {
+      const log = engine.getParityRuntime().sessionEvents;
+      const ledger = loadEffectLedger(chatSessionDir(engine.getEngineRunId()));
+      assert.ok((revisionReadFailure ? faults : listFaults) >= 2, 'both shell revision captures must hit the injected failure');
+      assert.ok(existsSync(join(root, 'result.txt')), JSON.stringify({summary, tools}));
+      assert.equal(readFileSync(join(root, 'result.txt'), 'utf8'), 'CAFÉ\n');
+      assert.equal(rows.filter(row => row['target'] === command && row['processCompleted'] === true).length, 1);
+      assert.equal(log.events.filter(event => event.kind === 'tool_started' && event.target_summary === command).length, 1);
+      assert.equal(log.events.some(event => event.kind === 'tool_completed' && event.exit_code === 0 &&
+        event.target_summary === command), true, 'a physically successful command is still reported');
+      assert.equal(log.events.some(event => event.kind === 'tool_completed' && event.foreground_effect), false,
+        'a partial revision cannot publish foreground proof');
+      assert.equal(rows.some(row => row['target'] === command && row['effect_status'] === 'indeterminate'), true);
+      assert.ok(engine.getParityRuntime().eventLog.events.some(event => event.kind === 'tool_result' &&
+        event.content.includes('The command exited 0, but Babel could not read the full workspace revision.')));
+
+      const restored = parseSessionEventLog(serializeSessionEventLog(log), log.session_id);
+      assert.deepEqual(currentForegroundEffects(root, engine.getTaskContract()!, restored, ledger), []);
+      assert.notEqual((events.at(-1) as { outcome?: string })?.outcome, 'VERIFIED_COMPLETE');
+    } else if(scenario==='host'||(fileOutput&&!concurrentOutput&&!failedOutput&&!missingOwner&&!partialPublication&&!invalidStage)){
+
       assert.equal(existsSync(join(root,'result.txt')),true,`the actual host child must have run; event summary ${JSON.stringify(summary)} tool summary ${JSON.stringify(tools)}`);
       assert.equal(readFileSync(join(root,'result.txt'),'utf8'),fileOutput?'CAFÉ\n':'absent');
       assert.equal(rows.filter(row=>row['target']===command&&row['processCompleted']===true).length,1);
@@ -157,6 +224,20 @@ for(const scenario of ['host','docker','file-output','captured-output','concurre
       assert.equal(effects.length,1);
       const restored = parseSessionEventLog(serializeSessionEventLog(log), log.session_id);
       assert.deepEqual(currentForegroundEffects(root, engine.getTaskContract()!, restored, ledger), effects);
+      if (scenario === 'file-output') {
+        readFailure = true;
+        assert.deepEqual(currentForegroundEffects(root, engine.getTaskContract()!, restored, ledger), []);
+        assert.ok(faults > 0);
+        readFailure = false;
+        listingFailure = true;
+        assert.deepEqual(currentForegroundEffects(root, engine.getTaskContract()!, restored, ledger), []);
+        assert.ok(listFaults > 0);
+        listingFailure = false;
+        writeFileSync(join(root, 'ignored.txt'), 'Changed exclusion\n');
+        assert.deepEqual(currentForegroundEffects(root, engine.getTaskContract()!, restored, ledger), effects);
+        writeFileSync(notes, 'Changed tracked input\n');
+        assert.deepEqual(currentForegroundEffects(root, engine.getTaskContract()!, restored, ledger), []);
+      }
       const wrongArgv = structuredClone(restored);
       for (const event of wrongArgv.events) {
         if (event.kind === 'tool_completed' && event.foreground_effect) event.foreground_effect.argv.push('extra');
