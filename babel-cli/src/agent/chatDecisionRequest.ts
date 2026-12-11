@@ -40,7 +40,7 @@ export function buildDecisionRequestDeferral(input: {
     ...request.options.map(option => `- ${option}`),
     '',
     `Why it matters: ${request.impact}`,
-    'No actions in this turn were started. Earlier changes, if any, remain unverified.',
+    'No additional actions were dispatched with this decision request. Earlier changes, if any, remain unverified.',
   ].join('\n')
   const outcomes = actions.map((action, index) => {
     const toolCallId = callIds[index] ?? `decision_${turn}_${index}`

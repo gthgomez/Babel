@@ -201,7 +201,7 @@ test(`response contract ${scenario} settles without speculative continuation`, a
     `I need your decision before proceeding: ${decisionQuestion}`,
     '', 'Options:', ...decisionOptions.map(option => `- ${option}`), '',
     'Why it matters: This changes the exported result and error behavior.',
-    'No actions in this turn were started. Earlier changes, if any, remain unverified.',
+    'No additional actions were dispatched with this decision request. Earlier changes, if any, remain unverified.',
   ].join('\n')
   const expectedAnswer = scenario === 'json_format' ? payload
     : isChoice ? structuredDecisionAnswer
