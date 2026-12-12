@@ -822,6 +822,7 @@ describe('completion_verification in buildChatRunPayload', () => {
       [{ processTermination: 'cancelled' }, /was cancelled/, /effects/],
       [{ processTermination: 'terminated' }, /was terminated/, /effects/],
       [{ preDispatchNoEffect: true }, /blocked before dispatch/, /permissions/],
+      [{ verifierExecuted: false, processExecuted: false, processUnsettled: true }, /started.*settled process result/, /child processes/],
       [{ verifierExecuted: false, error: 'process timed_out' }, /invocation.*unconfirmed/, /effects/],
       [{ target: 'npm test -- --token=private', processCompleted: true }, /exited with code 1/, /output/],
     ] as const) {

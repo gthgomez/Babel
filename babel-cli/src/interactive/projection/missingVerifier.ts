@@ -86,6 +86,10 @@ export function missingVerifierDiagnostic(
       break
     case 'cancelled': return { reason: `${attempt} was cancelled. ${evidence}`, next: reviewEffects }
     case 'terminated': return { reason: `${attempt} was terminated. ${evidence}`, next: reviewEffects }
+    case 'unsettled': return {
+      reason: `${attempt} started, but the host could not confirm a settled process result. ${evidence}`,
+      next: 'Inspect the process log, child processes and partial effects before considering further execution.',
+    }
     case 'started': return { reason: `${attempt} started. Its exit is unknown. ${evidence}`, next: reviewEffects }
   }
   if (result.toolCallAggregates?.verifier_execution_count) return {

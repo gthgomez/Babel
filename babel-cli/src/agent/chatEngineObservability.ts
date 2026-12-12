@@ -128,6 +128,8 @@ export type ToolCallLogEntry = {
   /** Host-observed process lifecycle for cwd-sensitive action recovery. */
   processExecuted?: boolean;
   processCompleted?: boolean;
+  /** The host saw a start but failed to establish a settled process result. */
+  processUnsettled?: true;
   processTermination?: import('../sandbox.js').ToolResult['process_termination'];
   detail?: string;
   error?: string;
@@ -151,7 +153,7 @@ export type ToolCallLogEntry = {
 // Process facts follow the in-memory call through object spreads, never the JSON wire.
 // A deserialized call has no such provenance and falls back to the aggregate evidence.
 const verifierProcess = Symbol('verifierProcess')
-type VerifierProcess = 'blocked' | 'started' | NonNullable<ToolCallLogEntry['processTermination']>
+type VerifierProcess = 'blocked' | 'started' | 'unsettled' | NonNullable<ToolCallLogEntry['processTermination']>
 
 /** Read a host observation without parsing user-controlled output or a synthetic tool exit. */
 export function observedVerifierProcess(call: ExportedToolCall): VerifierProcess | undefined {
@@ -296,6 +298,7 @@ export function exportToolCallsWithTurns(
     if (entry.toolCallId !== undefined) out.toolCallId = entry.toolCallId;
     if (entry.tool === 'test_run' || entry.tool === 'run_command') {
       if (entry.preDispatchNoEffect) out[verifierProcess] = 'blocked'
+      else if (entry.processUnsettled && !entry.simulated) out[verifierProcess] = 'unsettled'
       else if (entry.verifierExecuted && entry.processExecuted && !entry.simulated) {
         out[verifierProcess] = entry.processCompleted ? 'exited'
           : entry.processTermination && entry.processTermination !== 'exited' ? entry.processTermination : 'started'

@@ -43,10 +43,18 @@ function processStatFields(path: string): { state: string; processGroup: number 
   }
 }
 
+// Busy Linux hosts can lose a short-lived PID before a long /proc scan
+// reaches it. Inspect likely recent allocations first. PID order is only a
+// scheduling heuristic. Every entry and thread must still be accounted for,
+// even after PID wraparound, and incomplete observations remain inconclusive.
+function linuxProcessIds(procRoot: string): string[] {
+  return readdirSync(procRoot).filter(entry => /^\d+$/.test(entry)).sort((a, b) => Number(b) - Number(a))
+}
+
 export function isLinuxProcessGroupAliveInProc(groupLeaderPid: number, procRoot = '/proc'): boolean {
   let processIds: string[];
   try {
-    processIds = readdirSync(procRoot).filter(entry => /^\d+$/.test(entry));
+    processIds = linuxProcessIds(procRoot);
   } catch {
     linuxGroupSnapshots.delete(groupLeaderPid);
     return true;
@@ -144,7 +152,7 @@ interface LinuxGroupObservation {
 function observeLinuxProcessGroup(groupLeaderPid: number, procRoot = '/proc'): LinuxGroupObservation {
   let processIds: string[];
   try {
-    processIds = readdirSync(procRoot).filter(entry => /^\d+$/.test(entry));
+    processIds = linuxProcessIds(procRoot);
   } catch {
     return { complete: false, groupDead: false, nonLeaderLive: false, leaderRunnable: false, leaderOnlyLive: false };
   }
