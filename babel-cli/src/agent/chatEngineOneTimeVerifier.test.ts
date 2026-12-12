@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -61,10 +61,10 @@ const providerPolicy: ResolvedModelPolicy = {
   waterfall: [], stagePolicies: [], contextWindow: 128000, contextLimit: 128000, maxOutputTokens: 1024, nativeToolUse: true,
 }
 
-for (const scenario of ['process', 'file', 'missing', 'failed', 'stale', 'empty', 'existing'] as const) {
+for (const scenario of ['process', 'file', 'missing', 'failed', 'stale', 'empty', 'existing', 'denied'] as const) {
   test(`one-time npm ${scenario} respects actual completion evidence on duplicate proposals`, { timeout: 45000 }, async t => {
     const projectRoot = fixture(t)
-    const task = scenario === 'process' ? once + '.' : named
+    const task = scenario === 'process' ? once + '.' : scenario === 'denied' ? named + ' Do not touch counts.csv.' : named
     const output = join(projectRoot, 'counts.csv')
     if (scenario === 'existing') writeFileSync(output, 'preexisting\n')
     Object.assign(process.env, {
@@ -79,7 +79,7 @@ for (const scenario of ['process', 'file', 'missing', 'failed', 'stale', 'empty'
       "import { appendFileSync, writeFileSync } from 'node:fs'",
       "appendFileSync('starts.txt', '1')",
       ...(scenario === 'empty' ? ["writeFileSync('counts.csv', '')"] : []),
-      ...(scenario === 'file' || scenario === 'stale' ? ["writeFileSync('counts.csv', 'qty\\n3\\n')"] : []),
+      ...(scenario === 'file' || scenario === 'stale' || scenario === 'denied' ? ["writeFileSync('counts.csv', 'qty\\n3\\n')"] : []),
       ...(scenario === 'failed' ? ['process.exitCode = 7'] : []),
     ].join('\n'))
     let calls = 0
@@ -105,6 +105,13 @@ for (const scenario of ['process', 'file', 'missing', 'failed', 'stale', 'empty'
     for await (const event of engine.submitMessageStream(task)) events.push(event)
     const final = events.at(-1) as { outcome?: string; reason_code?: string }
     const log = engine.getParityRuntime().sessionEvents.events
+    if (scenario === 'denied') {
+      assert.equal(log.some(event => event.kind === 'tool_started' && event.target_summary === command), false)
+      assert.equal(existsSync(join(projectRoot, 'starts.txt')), false)
+      assert.equal(existsSync(output), false)
+      assert.notEqual(final.outcome, 'VERIFIED_COMPLETE')
+      return
+    }
     if (scenario === 'missing') assert.match(JSON.stringify(engine.getParityRuntime().eventLog.events), /Do not rerun the command/)
     if (scenario === 'existing') assert.equal(readFileSync(output, 'utf8'), 'preexisting\n')
     assert.equal(log.filter(event => event.kind === 'tool_started' && event.target_summary === command).length, 1, final.reason_code)

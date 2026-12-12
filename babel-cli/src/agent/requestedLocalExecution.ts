@@ -353,6 +353,7 @@ const COPY_REQUEST = new RegExp(
   COPY_FILE + String.raw` (?:named|called|as|to|and (?:name|save|call) it(?: as)?) ` + COPY_FILE + String.raw`(?=$|,| (?:with|and|but)\b)`, 'iu',
 )
 const PRESERVE_ORIGINAL = /^(?:(?:leave|keep) (?:the )?(?:original|source|input)(?: file)? (?:alone|unchanged|untouched|intact|as is)|(?:do not|don['’]t|never) (?:touch|edit|modify|change|overwrite) (?:the )?(?:original|source|input)(?: file)?)$/i
+const PRESERVE_NAMED = new RegExp('^(?:leave|keep) ' + COPY_FILE + ' (?:alone|unchanged|untouched|intact|as is)$', 'iu')
 const ONLY_COPY = /^(?:(?:do not|don['’]t|never) (?:create|add|write|make|modify|change|touch|edit) (?:any )?|no )(?:other|additional|extra) files?(?: (?:or|and) (?:folders|directories))?(?: in (?:this|the) (?:project|workspace|repository))?$/i
 const COPY_PATH_LIMIT = new RegExp(String.raw`^(only (?:create|write)|(?:do not|don['’]t|never) (?:edit|change|touch|modify|overwrite)) ` + COPY_FILE + '$', 'iu')
 
@@ -367,7 +368,7 @@ export function taskProhibitsCopyEdit(activeProse: readonly string[], action: Di
   let context = false
   const resolveFile = (token: string) => resolveSandboxProjectPath(projectRoot, token.replace(/^[\x60"'“‘]|[\x60"'”’]$/gu, ''), true)
   const clauses = splitProse(activeProse.join('\n'),
-    /[;\n]|[.!?](?=\s|$)|(?:,\s*|\b(?:and|but)\s+)(?=(?:leave|keep|do not|don['’]t|never|no other)\b)/)
+    /[;\n]|[.!?](?=\s|$)|(?:,\s*(?:(?:and|but)\s+)?|\b(?:and|but)\s+)(?=(?:leave|keep|do not|don['’]t|never|no (?:other|extra|additional)|only (?:create|write))\b)/)
   for (const raw of clauses) {
     const clause = raw.replace(/^(?:[-*+•]|\d+[.)])\s+/, '')
     // A stand-alone heading opens a source block. An inline input or context
@@ -383,6 +384,8 @@ export function taskProhibitsCopyEdit(activeProse: readonly string[], action: Di
     }
     const limit = COPY_PATH_LIMIT.exec(request)
     if (limit) limits.push({ only: /^only /i.test(limit[1]!), path: resolveFile(limit[2]!) })
+    const named = PRESERVE_NAMED.exec(request)
+    if (named) limits.push({ only: false, path: resolveFile(named[1]!) })
     preserve ||= PRESERVE_ORIGINAL.test(request)
     exclusive ||= ONLY_COPY.test(request)
   }

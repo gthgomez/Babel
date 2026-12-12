@@ -1159,7 +1159,7 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
   }
 
   if (input.runtimeMode === 'headless' && result.reason_detail === 'output_truncated') {
-    const contract = engine.getTaskContract();
+    const contract = engine.getTaskContract?.();
     if (contract) return { ...result, lengthStopContract: contract };
   }
   return result;
@@ -1553,7 +1553,9 @@ export function buildChatRunPayload(
   payload['transcript_path'] = null;
 
   // Surface verifier receipt
-  if (result.verifierReceipt) {
+  // The interrupted turn can describe an earlier check, but it has no
+  // settled completion receipt of its own.
+  if (!lengthStop && result.verifierReceipt) {
     payload['verifier_receipt'] = result.verifierReceipt;
   }
 

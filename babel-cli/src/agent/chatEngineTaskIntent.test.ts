@@ -531,6 +531,10 @@ for (const task of [
   'Enable CSV export? I am only asking for advice.',
   'Enable CSV export? I’m only asking for advice.',
   'Fix parser.js. Keep every file unchanged.',
+  'Let users download CSV. Please leave all files unchanged.',
+  'Let users download CSV. Keep all files untouched.',
+  'Review and then fix the parser. The working tree must remain intact.',
+  'Let users download CSV. No more retries. Do not edit files.',
 ]) test('explicit limits override implied capabilities and requested changes: ' + task, () => {
   assert.equal(hasExplicitEditDenial(task), true)
   assert.equal(resolveTaskShape(task, 'CHANGE').operation, 'READ_ONLY')

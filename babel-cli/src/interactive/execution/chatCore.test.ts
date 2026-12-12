@@ -852,6 +852,16 @@ describe('completion_verification in buildChatRunPayload', () => {
     }
   });
 
+  it('never republishes an older receipt as current after an interrupted turn', () => {
+    const payload = buildChatRunPayload({
+      ...failedResult('Provider stopped'),
+      outcome: 'INFRA_FAILURE', reason_detail: 'output_truncated',
+      verifierReceipt: { command: 'npm test', exit_code: 0, summary: 'Passed', stale: true },
+    }, { task: 'fix', projectRoot: '/tmp/project' });
+    assert.equal(payload['verifier_receipt'], undefined);
+    assert.equal((payload['completion_verification'] as { status: string }).status, 'stale');
+  });
+
   it('verifierReceipt with exit_code 0 sets status=pass required=true', () => {
     const payload = buildChatRunPayload(
       {

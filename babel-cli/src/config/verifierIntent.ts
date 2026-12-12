@@ -54,7 +54,7 @@ export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'inte
       // Only an immediately qualified verifier request is optional. Availability
       // of documentation or a later action must never erase a mandatory test.
       clause = clause.replace(/\b(?:if|when)\s+(?:available|possible|feasible)\s*,?\s*(?:please\s+)?(?:run|execute|verify)\b[^,;\n.!?]*/gi, '')
-      clause = clause.replace(/\b(?:run|execute)\s+(?:(?:the|all|full|existing|project(?:['’]s)?|repository|repo|targeted|relevant|unit|integration)\s+)*(?:tests?(?:\s+suite)?|lint|npm\s+(?:test|run\s+[\w:.-]+)|pytest|cargo\s+test|make\s+test|\uE000\d+\uE001)\s+(?:if|when)\s+(?:available|possible|feasible)\b(?:\s+before\s+completing\b)?/gi, '')
+      clause = clause.replace(/\b(?:run|execute)\s+(?:(?:the|all|full|existing|project(?:['’]s)?|repository|repo|targeted|relevant|unit|integration)\s+)*(?:tests?(?:\s+suite)?|lint|npm\s+(?:test|run\s+[\w:.-]+)|pytest|cargo\s+test|make\s+test|\uE000\d+\uE001)\s+(?:only\s+)?(?:if|when)\s+(?:available|possible|feasible)\b(?:\s+before\s+completing\b)?/gi, '')
       return clause.replace(/\b(?:do\s+not|don['’]t|must not|never|skip|avoid)\s+(?:(?:run|running|execute|executing|verify|verifying)\b)[^,]*/i, '')
     }).join('')
     .replace(/\uE000(\d+)\uE001/g, (_match, index: string) => {
@@ -74,16 +74,22 @@ const assessment = /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:assess|eval
 function activeVerifierLines(text: string): string {
   let excludedDepth: number | undefined
   let plain = false
+  let background = false
   return text.split('\n').filter(line => {
     const heading = /^(#{1,6})\s+/.exec(line)
     const label = line.slice(heading?.[0].length ?? 0).trim()
     if (excludedDepth !== undefined) {
-      if (heading ? heading[1]!.length > excludedDepth : !plain || !/^(?:requirements?|acceptance criteria):$/i.test(label)) return false
+      // A new owner label can close plain background prose. A "Task:"
+      // inside a quoted example or a nested Markdown heading cannot.
+      const ownerLabel = /^(?:requirements?|acceptance criteria):/i.test(label) ||
+        (background && /^(?:task|goal|objective|instructions?|verification):/i.test(label))
+      if (heading ? heading[1]!.length > excludedDepth : !plain || !ownerLabel) return false
       excludedDepth = undefined
     }
     if (evidenceIntroduction.test(label) || assessment.test(label)) {
       excludedDepth = heading?.[1]?.length ?? 1
       plain = !heading
+      background = /^(?:context|background|input)(?:\s*:|$)/i.test(label)
       return false
     }
     return !heading
@@ -93,12 +99,12 @@ function activeVerifierLines(text: string): string {
 // Match a directive and a complete suite noun, never take a command from its
 // suffix. Runner choice remains with explicit commands and host discovery.
 const suiteRequest = new RegExp(
-  String.raw`(?:^|[,:—–]\s+|\b(?:and|then|also|but)\s+|^(?:requirements?|acceptance criteria|verification):\s*)` +
+  String.raw`(?:^|[,:—–]\s+|\b(?:and|then|also|but)\s+|^(?:task|goal|objective|instructions?|requirements?|acceptance criteria|verification):\s*)` +
   String.raw`(?:(?:(?:make|be)\s+sure|remember)\s+to\s+)?` +
   String.raw`(?:(?:(?:can|could|would)\s+you|you\s+(?:must|should))\s+)?(?:please\s+)?(?:run|execute|verify\s+(?:with|via))\s+` +
   String.raw`(?:(?:all|the|our|full|existing|project(?:['’]s)?|repository|repo)\s+)*` +
   String.raw`(?:tests\b|test\s+suite\b|test(?=$|[,;.!?]|\s+(?:before|after|when|to verify)\b))` +
-  String.raw`(?!-|,?\s+(?:if\b|when\s+(?:available|possible|feasible)\b|\(\s*(?:example only|not required)\b))`, 'i',
+  String.raw`(?!-|,?\s+(?:only\s+)?(?:if\b|when\s+(?:available|possible|feasible)\b|\(\s*(?:example only|not required)\b))`, 'i',
 )
 
 /** Recognize requests for existing project tests in filtered operator prose. */
@@ -107,6 +113,8 @@ export function requestsProjectTests(prose: string): boolean {
     const text = sentence.trim()
     // In an indirect question, “and run” continues the subject being
     // discussed. A separate sentence can still require the suite.
+    const review = /^(?:(?:can|could|would) you\s+)?(?:please\s+)?review\s+(.+?),\s+then\s+(.+)$/i.exec(text)
+    if (review && !/\b(?:how|whether|why|if|to)\b/i.test(review[1]!)) return suiteRequest.test(review[2]!)
     if (/^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:if|unless|optionally|how|why|what|should we|explain|show me|describe|research|review|do not|don['’]t|never)\b/i.test(text)) return false
     return suiteRequest.test(text)
   })

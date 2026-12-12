@@ -641,9 +641,11 @@ export function stripScopedEditProhibitions(text: string): string {
 
 const NO_CHANGE_CLAUSE = new RegExp(
   String.raw`(?:^[ \t]*|[.!?;][ \t]+)(?:(?:[-*+•]|\d+[.)])[ \t]+|(?:constraints?|requirements?):[ \t]+)?` +
-  String.raw`(?:no[ \t]+(?:edits?|(?:file|code)[ \t]+changes?)(?:[ \t]+(?:are[ \t]+)?(?:allowed|permitted))?|` +
-  String.raw`leave[ \t]+(?:all[ \t]+files|every[ \t]+file|the[ \t]+working[ \t]+tree)[ \t]+unchanged|` +
-  String.raw`(?:all[ \t]+files|every[ \t]+file|the[ \t]+working[ \t]+tree)[ \t]+must[ \t]+remain[ \t]+unchanged)` +
+  String.raw`(?:please[ \t]+)?(?:no[ \t]+(?:edits?|(?:file|code)[ \t]+changes?)(?:[ \t]+(?:are[ \t]+)?(?:allowed|permitted))?|` +
+  String.raw`(?:i(?:[ \t]+am|['’]m)[ \t]+)?(?:only|just)[ \t]+asking[ \t]+for[ \t]+advice|` +
+  String.raw`(?:do[ \t]+not|don['’]t|never)[ \t]+(?:edit|change|modify|touch)[ \t]+(?:any[ \t]+)?files|` +
+  String.raw`(?:leave|keep)[ \t]+(?:all[ \t]+files|every[ \t]+file|the[ \t]+working[ \t]+tree)[ \t]+(?:unchanged|untouched|intact)|` +
+  String.raw`(?:all[ \t]+files|every[ \t]+file|the[ \t]+working[ \t]+tree)[ \t]+must[ \t]+remain[ \t]+(?:unchanged|untouched|intact))` +
   String.raw`(?:,[ \t]*please)?[ \t]*(?=$|[.!?;](?:[ \t]|$))`,
   'im',
 );
@@ -651,13 +653,25 @@ const NO_CHANGE_CLAUSE = new RegExp(
 function hasExplicitNoChangeClause(taskText: string): boolean {
   if (!NO_CHANGE_CLAUSE.test(taskText)) return false;
   return inferFreshTaskAcceptance(taskText).activeProse.some(line =>
-    NO_CHANGE_CLAUSE.test(line.replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, ' ')));
+    NO_CHANGE_CLAUSE.test(stripQuotedTaskEvidence(line)));
+}
+
+// A quoted "no changes" example must not override the owner's request.
+// Mask only noun denials absent from owner prose. Keep the original file
+// operands (e.g. "No edits to `example.test.ts`") and all verb denials.
+function directiveEvidence(taskText: string): string {
+  const text = stripFencedCodeBodies(taskText);
+  const noun = new RegExp(String.raw`\bno\s+${CHANGE_NOUN}\b`, 'i');
+  if (!noun.test(text)) return text;
+  const active = inferFreshTaskAcceptance(taskText).activeProse;
+  return active.some(line => noun.test(stripQuotedTaskEvidence(line)))
+    ? text : text.replace(new RegExp(noun.source, 'gi'), ' ');
 }
 
 /** Explicit no-edit language, independent of topic nouns such as "patch" or "fix". */
 export function hasExplicitEditDenial(taskText: string): boolean {
   if (hasExplicitNoChangeClause(taskText)) return true;
-  const evidence = stripFencedCodeBodies(taskText);
+  const evidence = directiveEvidence(taskText);
   for (const directive of evidence.matchAll(new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'))) {
     if (new RegExp(READ_ONLY_MODE, 'i').test(directive[0])) return true
     const objectClause = editDenialObjectClause(evidence, directive.index + directive[0].length).trim();
@@ -742,7 +756,7 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
   }
 
   // 1. Explicit read-only constraints
-  const hasReadOnlyDirective = new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'i').test(t);
+  const hasReadOnlyDirective = new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'i').test(directiveEvidence(taskText));
 
   // 2. Explicit mutation keywords, excluding evidence-shaped content:
   // fenced code/diff bodies (I1), path-like names (D-T04) and informational
