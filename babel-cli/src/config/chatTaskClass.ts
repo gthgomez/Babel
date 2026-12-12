@@ -639,8 +639,24 @@ export function stripScopedEditProhibitions(text: string): string {
   return result;
 }
 
+const NO_CHANGE_CLAUSE = new RegExp(
+  String.raw`(?:^[ \t]*|[.!?;][ \t]+)(?:(?:[-*+•]|\d+[.)])[ \t]+|(?:constraints?|requirements?):[ \t]+)?` +
+  String.raw`(?:no[ \t]+(?:edits?|(?:file|code)[ \t]+changes?)(?:[ \t]+(?:are[ \t]+)?(?:allowed|permitted))?|` +
+  String.raw`leave[ \t]+(?:all[ \t]+files|every[ \t]+file|the[ \t]+working[ \t]+tree)[ \t]+unchanged|` +
+  String.raw`(?:all[ \t]+files|every[ \t]+file|the[ \t]+working[ \t]+tree)[ \t]+must[ \t]+remain[ \t]+unchanged)` +
+  String.raw`(?:,[ \t]*please)?[ \t]*(?=$|[.!?;](?:[ \t]|$))`,
+  'im',
+);
+
+function hasExplicitNoChangeClause(taskText: string): boolean {
+  if (!NO_CHANGE_CLAUSE.test(taskText)) return false;
+  return inferFreshTaskAcceptance(taskText).activeProse.some(line =>
+    NO_CHANGE_CLAUSE.test(line.replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, ' ')));
+}
+
 /** Explicit no-edit language, independent of topic nouns such as "patch" or "fix". */
 export function hasExplicitEditDenial(taskText: string): boolean {
+  if (hasExplicitNoChangeClause(taskText)) return true;
   const evidence = stripFencedCodeBodies(taskText);
   for (const directive of evidence.matchAll(new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'))) {
     if (new RegExp(READ_ONLY_MODE, 'i').test(directive[0])) return true
@@ -660,6 +676,27 @@ export const TASK_REQUEST_PREFIX_SOURCE = String.raw`\s*(?:(?:can|could|would)\s
 /** Remove conversational wrappers without consuming an action clause. */
 export function stripTaskRequestPrefix(taskText: string): string {
   return taskText.replace(new RegExp(`^${TASK_REQUEST_PREFIX_SOURCE}`, 'i'), '');
+}
+
+// A bare artifact name can be the thing being updated. A modifier governed
+// by a clause or preposition can instead name the topic of a briefing.
+const ARTIFACT_NAME_MODIFIER = String.raw`(?!(?:and|or|who|whom|whose|which|that|about|by|for|from|in|of|on|to|with|without|the)\b)[a-z][\w-]*[ \t]+`;
+const ARTIFACT_ALIGNMENT_DIRECTIVE = new RegExp(
+  String.raw`^bring[ \t]+(?:` +
+  String.raw`(?:the|this|these|those|our)[ \t]+(?:${ARTIFACT_NAME_MODIFIER}(?:(?![\w-]+(?:ing|ed)[ \t])${ARTIFACT_NAME_MODIFIER})?)?` +
+  String.raw`(?:configs?|docs|documentation|files?|fixtures?|labels?|manifests?|modules?|schemas?)|` +
+  String.raw`\x60[\w./-]+\.[a-z0-9]{1,12}\x60|[\w./-]+\.[a-z0-9]{1,12})` +
+  String.raw`[ \t]+up[ \t]+to[ \t]+date[ \t]+with[ \t]+(?:[a-z][\w-]*[ \t]+){0,8}` +
+  String.raw`(?:rules?|schemas?|specs?|specifications?|contracts?|requirements?|polic(?:y|ies)|versions?)` +
+  String.raw`(?:[ \t]+in[ \t]+(?:the|this)[ \t]+(?:repo(?:sitory)?|codebase))?[ \t]*([.!?]|$)(?=[ \t]|$)`,
+  'i',
+);
+
+function hasOpeningArtifactAlignment(opening: string | undefined): boolean {
+  if (!opening || !/^ {0,3}\S/.test(opening)) return false;
+  const directive = ARTIFACT_ALIGNMENT_DIRECTIVE.exec(stripTaskRequestPrefix(opening));
+  return directive !== null
+    && (directive[1] !== '?' || /^\s*(?:can|could|would)[ \t]+you\b/i.test(opening));
 }
 
 /** An explanation/review topic is not an imperative, even if named add/fix. */
@@ -758,6 +795,7 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
     (allowDeclarativePoint && requestsProjectOutcome(taskText)) ||
     foreground ||
     transposedRepair ||
+    (allowDeclarativePoint && hasOpeningArtifactAlignment(firstProseLine)) ||
     /^(?:(?:can|could|would)\s+you\s+|please\s+)?(?:make|order|sort)\b/i.test(positiveMutationScope.trim()) ||
     /\b(?:and|then)\s+(?:make|order|sort)\s+(?:this|it|the|[\w-]+\s+(?:by|from))\b/i.test(positiveMutationScope) ||
     new RegExp(`\\b(clean\\s*up\\s+and\\s+delete|${MUTATION_VERB_SOURCE})\\b`, 'i').test(
@@ -765,7 +803,8 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
     ) ||
     (!hasReadOnlyDirective &&
       new RegExp(`\\b(?:${DESTRUCTIVE_VERB_SOURCE})\\b`, 'i').test(positiveMutationScope));
-  const hasMutation = foreground || (hasMutationTokens && !isReadOnlyTaskFrame(t));
+  const hasMutation = !hasExplicitNoChangeClause(taskText) &&
+    (foreground || (hasMutationTokens && !isReadOnlyTaskFrame(t)));
 
   // 3. Exploratory keywords (find, scan, list, check, explain, analyze, review, compare)
   const hasExploratory =
