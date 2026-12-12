@@ -1927,7 +1927,21 @@ export function hasOnlyTestCountGap(selection: CompletionProofSelection): boolea
     selection.missingRequirements.every(requirement => unresolved.some(receipt => receiptCoversRequirement(requirement, receipt)))
 }
 
-export type GateFeedback = { message: string; testCountUnproven?: true }
+/** Report counts from a distinct current check without treating it as a substitute.
+ * Never put raw commands, paths or tool output into the controller message. */
+function separateTestResult(selection: CompletionProofSelection): string | undefined {
+  const latest = selection.currentAttempts.at(-1)
+  if (!latest || !greenProof(latest) || strictCountPolicy(latest.command) === 'count_free') return
+  const { tests_passed: passed, tests_skipped: skipped, tests_total: total } = latest
+  if (passed === undefined || skipped === undefined || total === undefined || latest.tests_failed !== 0 ||
+      ![passed, skipped, total].every(Number.isSafeInteger) || passed <= 0 || skipped < 0 || passed > total - skipped) return
+  const test = analyzeVerifierIdentity(latest.command)?.family === 'node-test' ? 'Node test' : 'test'
+  const required = selection.unresolvedRelevantFailures.every(receipt => receipt.command === 'npm test')
+    ? 'npm test' : 'the required invocation'
+  return `A separate ${test} run reported ${passed} passed and ${skipped} skipped. It cannot supply counts for ${required}.`
+}
+
+export type GateFeedback = { message: string; testCountUnproven?: true; separateResult?: string }
 
 /** Keep the controller decision separate from the text shown to the provider. */
 export function buildGateFeedbackForEngine(opts: {
@@ -1990,7 +2004,10 @@ export function buildGateFeedbackForEngine(opts: {
     verification.requiredVerifiers.some(requirement => requirement.greenRequired)
   if (opts.hasAnyWrites && requiresGreen && (honesty.reason === 'verifier_red' || honesty.allow) &&
       hasOnlyTestCountGap(selection)) {
-    return { message: buildGreenVerifierRejectionMessage('verifier_test_count_unproven', null), testCountUnproven: true }
+    const message = buildGreenVerifierRejectionMessage('verifier_test_count_unproven', null)
+    const separateResult = separateTestResult(selection)
+    return separateResult ? { message: message + ' ' + separateResult, testCountUnproven: true, separateResult }
+      : { message, testCountUnproven: true }
   }
   if (
     honesty.reason === 'verifier_missing' ||

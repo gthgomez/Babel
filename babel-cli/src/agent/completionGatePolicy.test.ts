@@ -1232,6 +1232,16 @@ test('bound gate feedback distinguishes a missing check from a different failed 
   }
 
   assert.equal(rejected([gap]).testCountUnproven, true)
+  const separate = { ...unrelated, exit_code: 0, tests_passed: 3, tests_skipped: 1, tests_total: 4, tests_failed: 0 }
+  const otherCounts = rejected([separate, gap])
+  assert.equal(otherCounts.testCountUnproven, true)
+  assert.match(otherCounts.message, /separate test run reported 3 passed and 1 skipped/)
+  assert.match(otherCounts.message, /cannot supply counts for npm test/)
+  assert.equal(rejected([gap, unrelated]).separateResult, undefined)
+  assert.equal(rejected([gap, { ...separate, stale: true }]).separateResult, undefined)
+  const laterRed = { ...unrelated, receiptId: 'last', order: { sessionId: 's', seq: 3 } }
+  assert.equal(rejected([laterRed, gap, separate]).separateResult, undefined)
+  assert.equal(rejected([gap, { ...separate, tests_passed: 5 }]).separateResult, undefined)
   const stale = rejected([{ ...gap, stale: true }])
   assert.equal(stale.testCountUnproven, undefined)
   assert.doesNotMatch(stale.message, /reported no executed-test count|tests failed|never ran|no valid verifier attempt/)

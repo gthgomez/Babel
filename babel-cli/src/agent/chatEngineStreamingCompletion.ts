@@ -126,11 +126,12 @@ export async function* settleStreamingCompletion(input: {
         turnSpan.setAttribute('babel.chat.gate_blocked', 'true')
         endSpan(turnSpan, SpanStatusCode.OK)
         if (!host.isSubmissionCurrent(submissionGeneration)) return 'done'
-        const reason = TEST_COUNT_OBSERVATION + ' The patch remains unverified.'
+        const observation = [TEST_COUNT_OBSERVATION, feedback.separateResult].filter(Boolean).join(' ')
+        const reason = observation + ' The patch remains unverified.'
         yield host.streamDone(reason + ' ' + TEST_COUNT_ACTION, { blockedReport: {
           schema_version: 1, status: 'BLOCKED', reason_code: 'recovery_exhausted', cause_class: 'harness',
           reason, missing: TEST_COUNT_ACTION,
-          checked: [{ action: 'completion_gate', target: 'test_results', finding: TEST_COUNT_OBSERVATION }],
+          checked: [{ action: 'completion_gate', target: 'test_results', finding: observation }],
         } })
         return 'done'
       }

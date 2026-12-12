@@ -50,10 +50,11 @@ test('charge per unit', () => assert.equal(total(4), 12))
   ])
   const cases = process.platform === 'win32' ? ['unsupported-platform']
     : ['repair', 'implicit-repair', 'correct', 'wrong', 'prior', 'baseline', 'ordinary', 'prohibited', 'tamper', 'lifecycle', 'once', ...withheld.keys()]
-  cases.push('silent', 'silent-read', 'silent-explicit')
+  cases.push('silent', 'silent-read', 'silent-explicit', 'silent-separate')
   for (const scenario of cases) test('stop after edit: ' + scenario, async () => {
     const repair = scenario.endsWith('repair')
-    const task = scenario === 'silent' || scenario === 'silent-read'
+    const separate = scenario === 'silent-separate'
+    const task = scenario === 'silent' || scenario === 'silent-read' || separate
       ? 'Fix the price calculation and run the project tests.'
       : withheld.has(scenario) ? 'Fix rate.js. ' + withheld.get(scenario) : repair ? 'Let customers see the full price with shipping at checkout.'
       : scenario === 'ordinary' ? 'Let customers see their final charge.'
@@ -76,6 +77,9 @@ test('charge per unit', () => assert.equal(total(4), 12))
         "import assert from 'node:assert/strict'", "import { total } from './rate.js'", 'assert.equal(total(4), 12)', '',
       ].join('\n'))
       calls.push({ type: 'tool_use', id: 'provider-check', name: 'test_run', input: { command: 'npm test' } })
+      if (separate) calls.push(null, {
+        type: 'tool_use', id: 'separate-check', name: 'test_run', input: { command: 'node --test rate.test.mjs' },
+      })
       if (scenario === 'silent-read') calls.push(null, {
         type: 'tool_use', id: 'read-report', name: 'read_file', input: { path: 'rate.test.mjs' },
       })
@@ -128,14 +132,14 @@ test('free shipping starts at 50', () => assert.equal(total(5000), 5000))
     else assert.equal(readFileSync(join(root, 'rate.js'), 'utf8'), source.replace('n }', replacement + ' }'))
     const starts = events.flatMap(e => e.kind === 'tool_started' && e.tool_name === 'test_run' ? [e.tool_call_id] : [])
     const denied = withheld.has(scenario) || ['prohibited', 'tamper', 'lifecycle', 'once', 'unsupported-platform'].includes(scenario)
-    const expected = denied ? [] : repair || scenario === 'baseline' ? [1, 0] : [scenario === 'wrong' ? 1 : 0]
+    const expected = denied ? [] : separate ? [0, 0] : repair || scenario === 'baseline' ? [1, 0] : [scenario === 'wrong' ? 1 : 0]
     assert.equal(starts.length, expected.length)
     const receipts = events.flatMap(e => e.kind === 'verifier_attempt' && e.authoritative ? [e] : [])
     assert.deepEqual(receipts.map(e => e.exit_code), expected)
     if (silent) {
       const feedback = engine.getParityEventLog().events.flatMap(e => e.kind === 'assistant_message' &&
         e.provenance === 'controller' && e.content.includes('COMPLETION_GATE_REJECTED') ? [e.content] : [])
-      assert.equal(feedback.length, scenario === 'silent-read' ? 2 : 1)
+      assert.equal(feedback.length, scenario === 'silent-read' || separate ? 2 : 1)
       for (const message of feedback) {
         assert.match(message, /test counts/)
         assert.doesNotMatch(message, /tests failed|verifier_red|fix the code/i)
@@ -143,9 +147,16 @@ test('free shipping starts at 50', () => assert.equal(total(5000), 5000))
       assert.equal(result.outcome, 'BLOCKED_POLICY')
       assert.match(result.blockedReport?.reason ?? '', /exited with code 0/)
       assert.match(result.blockedReport?.missing ?? '', /test counts/)
-      assert.deepEqual(starts, ['provider-check'])
+      if (separate) {
+        for (const summary of [feedback.at(-1), result.blockedReport?.reason]) {
+          assert.match(summary ?? '', /separate Node test run reported 1 passed and 0 skipped/)
+          assert.match(summary ?? '', /cannot supply counts for npm test/)
+        }
+        assert.doesNotMatch(feedback[0] ?? '', /separate Node test run/)
+      }
+      assert.deepEqual(starts, separate ? ['provider-check', 'separate-check'] : ['provider-check'])
     }
-    const ids = starts.filter(id => id !== 'provider-check')
+    const ids = starts.filter(id => id !== 'provider-check' && id !== 'separate-check')
     assert.deepEqual(events.flatMap(e => e.kind === 'policy_intervened' && e.source === 'completion_gate' &&
       e.action === 'host_check_snapshot' ? [e.detail] : []), ids)
     for (const id of ids) {
