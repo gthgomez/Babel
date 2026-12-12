@@ -667,6 +667,32 @@ test('a denied write and one completed check do not verify the task', () => {
   assert.equal(payload['terminal_outcome'], 'UNVERIFIED_PATCH')
 })
 
+test('headless next actions distinguish uncovered behavior from a missing or failed check', () => {
+  const context = { task: 'Support CSV downloads', projectRoot: '/fixture' }
+  const receipt = { command: 'npm test', exit_code: 0, summary: 'Passed', tests_passed: 1 }
+  const result: ChatResult = {
+    ...completedResult('The check passed.'),
+    outcome: 'UNVERIFIED_PATCH',
+    focusedVerificationNeeded: true,
+    verifierReceipt: receipt,
+  }
+  const payload = buildChatRunPayload(result, context)
+  assert.deepEqual(payload['next'], ['Review the executed cases and confirm a check for the missing requirement'])
+  assert.equal(payload['terminal_outcome'], 'UNVERIFIED_PATCH')
+  assert.equal((payload['completion_verification'] as { status: string }).status, 'not_run')
+  const { focusedVerificationNeeded, ...noGuidance } = result
+  for (const other of [
+    noGuidance, { ...result, outcome: 'VERIFIED_COMPLETE' as const },
+    { ...result, verifierReceipt: null },
+    { ...result, verifierReceipt: { ...receipt, stale: true } },
+    { ...result, verifierReceipt: { ...receipt, exit_code: 1 } },
+    { ...result, verifierTampered: true },
+    { ...result, reason_code: 'verification_failed' as const },
+  ]) {
+    assert.deepEqual(buildChatRunPayload(other, context)['next'], [])
+  }
+})
+
 test('consumeChatStream returns failed result on failed event', async () => {
   async function* mockStream(): AsyncGenerator<ChatEvent, void, undefined> {
     yield { type: 'answer_chunk', text: 'partial' };

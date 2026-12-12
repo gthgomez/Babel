@@ -6,7 +6,7 @@ import { resolveEffectiveExecutionBoundary } from '../../config/effectiveExecuti
 import { acquireSessionPolicyLease, type SessionPolicyLease } from '../../config/sessionPolicyLease.js';
 import { isHistoricalVerifierCheck, isRecordedWorkspaceChange, projectRecordedVerifierChecks } from '../projection/verifierCheckProjection.js';
 import { chatInspectionCoverage } from '../../agent/chatInspectionCoverage.js';
-import { terminalReasonGuidance, type LengthStopEffects } from '../../agent/chatTerminalReason.js';
+import { FOCUSED_VERIFICATION_ACTION, terminalReasonGuidance, type LengthStopEffects } from '../../agent/chatTerminalReason.js';
 import { classifyToolEffect } from '../../executor/contracts.js';
 import { isAmendmentPrompt, isContinuationPrompt, isStatusPrompt } from '../../agent/turnRuntime.js';
 // ─── Chat Core ──────────────────────────────────────────────────────────────
@@ -1319,6 +1319,11 @@ export function buildChatRunPayload(
   }
   const cutoffActions = chatLengthStopActions(result, journal?.kind === 'valid' ? journal.log : undefined);
   if (cutoffActions) payload['next'] = cutoffActions;
+  else if (isExecute && result.outcome === 'UNVERIFIED_PATCH' && result.focusedVerificationNeeded &&
+      !result.reason_code && !result.verifierTampered && displayedCheck?.exit_code === 0 &&
+      !displayedCheck.historical && Array.isArray(payload['next']) && payload['next'].length === 0) {
+    payload['next'] = [FOCUSED_VERIFICATION_ACTION]
+  }
   if (result.cause_class !== undefined) {
     payload['cause_class'] = result.cause_class;
   }
