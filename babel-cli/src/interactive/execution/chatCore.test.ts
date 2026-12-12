@@ -810,6 +810,72 @@ for (const terminal of [
 }
 
 describe('completion_verification in buildChatRunPayload', () => {
+  it('budget exhaustion preserves an observation without waiving or certifying completion', () => {
+    for (const [exit, stale, status] of [[0, false, 'incomplete'], [1, false, 'incomplete'], [0, true, 'stale']] as const) {
+      const payload = buildChatRunPayload({
+        ...failedResult('Task budget used'), outcome: 'BUDGET_EXHAUSTED', reason_code: 'budget_exhausted',
+        gatePolicy: 'required', verifierReceipt: { command: 'npm test', exit_code: exit, summary: 'Observed', stale },
+      }, { task: 'Fix the checkout and run tests', projectRoot: '/tmp/project' })
+      const cv = payload['completion_verification'] as Record<string, unknown>
+      assert.equal(cv['required'], true)
+      assert.equal(cv['status'], status)
+      assert.equal(cv['authority'], null)
+      assert.equal(cv['verification'], null)
+      assert.equal(payload['verifier_receipt'], undefined)
+      assert.equal(payload['terminal_outcome'], 'BUDGET_EXHAUSTED')
+      assert.match(String(cv['reason']), stale ? /stale/ : /budget/)
+      assert.match(String(payload['next']), /inspect|review/i)
+      assert.doesNotMatch(String(payload['next']), /retry|rerun/i)
+    }
+  })
+
+  it('a missing gate result at budget exhaustion is unknown unless an obligation is established', () => {
+    for (const required of [true, false]) {
+      const payload = buildChatRunPayload({
+        ...failedResult('Task budget used'), outcome: 'BUDGET_EXHAUSTED', reason_code: 'budget_exhausted',
+        ...(required ? { interruptionContract: { task_id: 'task', contract_hash: 'contract',
+          verifier_requirements: ['npm test'], acceptance: [] } } : {}),
+      }, { task: 'Update checkout', projectRoot: '/tmp/project' })
+      const cv = payload['completion_verification'] as Record<string, unknown>
+      assert.equal(cv['required'], required ? true : null)
+      assert.equal(cv['status'], required ? 'not_run' : 'unknown')
+      assert.match(String(cv['reason']), /budget/)
+      assert.doesNotMatch(String(cv['reason']), /not required|provider length stop/)
+    }
+  })
+
+  it('does not certify a read-only check after budget exhaustion', () => {
+    const payload = buildChatRunPayload({
+      ...failedResult('Budget used'), outcome: 'BUDGET_EXHAUSTED', reason_code: 'budget_exhausted',
+      verifierReceipt: { command: 'npm test', exit_code: 0, summary: 'Observed' },
+    }, { task: 'Check the current test results and explain them', projectRoot: '/tmp/project' }, { taskIntent: 'explain' })
+    const cv = payload['completion_verification'] as Record<string, unknown>
+    assert.equal(cv['status'], 'incomplete')
+    assert.equal(cv['authority'], null)
+    assert.equal(payload['verifier_receipt'], undefined)
+    assert.equal((payload['verification'] as { status: string }).status, 'passed')
+  })
+
+  it('keeps the process state alongside the budget stop and avoids proposing a retry', () => {
+    for (const [change, expected, next] of [
+      [{ processTermination: 'timed_out', verifierExecuted: true, processExecuted: true }, /timed out/, /timeout/],
+      [{ processUnsettled: true }, /started.*settled process result/, /child processes/],
+      [{ preDispatchNoEffect: true }, /blocked before dispatch/, /permissions/],
+    ] as const) {
+      const calls = [{ index: 1, tool: 'test_run', target: 'npm test', error: 'private stderr', exit_code: 1, ...change }]
+      const payload = buildChatRunPayload({
+        ...failedResult('Budget used'), outcome: 'BUDGET_EXHAUSTED', reason_code: 'budget_exhausted', gatePolicy: 'strict',
+        toolCalls: exportToolCallsWithTurns(calls), toolCallAggregates: computeToolCallAggregates(calls),
+      }, { task: 'Fix checkout and run tests.', projectRoot: '/tmp/project' })
+      const cv = payload['completion_verification'] as Record<string, unknown>
+      assert.equal(cv['status'], 'not_run')
+      assert.match(String(cv['reason']), /budget/)
+      assert.match(String(cv['reason']), expected)
+      assert.match(String(payload['next']), next)
+      assert.doesNotMatch(JSON.stringify([cv, payload['next']]), /private|rerun|retry/i)
+    }
+  })
+
   it('reports the host process outcome without turning a tool exit into verification', () => {
     const task = 'Let users download CSV. Run the project tests.'
     const entry = { index: 8, tool: 'test_run', target: 'npm test', exit_code: 1,
@@ -996,19 +1062,24 @@ describe('completion_verification in buildChatRunPayload', () => {
         const telemetry = new ChatTurnTelemetryCollector(0, () => 10).finalize({
           turnId, taskClass: 'general_swe', cumulativeSessionTokens: 0,
         });
-        const payload = buildChatRunPayload({ ...failedResult('Provider stopped'), runDir,
-          outcome: 'INFRA_FAILURE', reason_detail: 'output_truncated',
-          lengthStopContract: { task_id: 'task', contract_hash: 'contract', verifier_requirements: ['npm test'], acceptance: [] },
-          turnTelemetry: telemetry,
-        }, { task: 'Fix the calculation and run npm test', projectRoot: dir });
-        const completion = payload['completion_verification'] as Record<string, unknown>;
-        assert.equal(payload['terminal_outcome'], 'INFRA_FAILURE');
-        assert.equal(completion['status'], status);
-        assert.equal(completion['verification'], null);
-        assert.equal(completion['authority'], null);
-        const observed = payload['verification'] as { exit_code?: number; historical_check?: { exit_code: number } };
-        assert.equal(historical ? observed.historical_check?.exit_code : observed.exit_code, exit);
-        assert.equal(payload['verifier_receipt'], undefined, 'do not manufacture a live receipt');
+        for (const stop of [
+          { outcome: 'INFRA_FAILURE', reason_detail: 'output_truncated' },
+          { outcome: 'BUDGET_EXHAUSTED', reason_code: 'budget_exhausted' },
+        ] as const) {
+          const payload = buildChatRunPayload({ ...failedResult('Provider stopped'), runDir,
+            ...stop,
+            interruptionContract: { task_id: 'task', contract_hash: 'contract', verifier_requirements: ['npm test'], acceptance: [] },
+            turnTelemetry: telemetry,
+          }, { task: 'Fix the calculation and run npm test', projectRoot: dir });
+          const completion = payload['completion_verification'] as Record<string, unknown>;
+          assert.equal(payload['terminal_outcome'], stop.outcome);
+          assert.equal(completion['status'], status);
+          assert.equal(completion['verification'], null);
+          assert.equal(completion['authority'], null);
+          const observed = payload['verification'] as { exit_code?: number; historical_check?: { exit_code: number } };
+          assert.equal(historical ? observed.historical_check?.exit_code : observed.exit_code, exit);
+          assert.equal(payload['verifier_receipt'], undefined, 'do not manufacture a live receipt');
+        }
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
