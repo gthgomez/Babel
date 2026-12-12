@@ -157,6 +157,7 @@ export class ChatEngineStreamingLoop {
       providerName,
       maxTurns,
     } = prepared;
+    const recovery: { countGapTurn?: number } = {}
     const missingCheck = prepareMissingLocalCheck(this.host, runtime, submissionGeneration)
     let allToolObservations = "";
     let _turnSpan: Span | null = null;
@@ -2099,6 +2100,7 @@ export class ChatEngineStreamingLoop {
         // as missing verifier evidence. Successful inspection may finish with
         // no change; a parallel write-count/text-only escalation is unnecessary.
         const disposition = yield* settleStreamingCompletion({
+          recovery,
           host: this.host,
           answer,
           turnResult: { ...turnResult, answer },

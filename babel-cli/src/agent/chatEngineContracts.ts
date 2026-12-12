@@ -627,7 +627,7 @@ export interface ChatEngineStreamingLoopHost {
   readonly buildCriticBlockedReport: (
     verdict: DiffCriticVerdict,
   ) => BlockedReport
-  readonly buildGateRejectUserMessage: () => string
+  readonly buildGateFeedback: () => import('./completionGatePolicy.js').GateFeedback
   readonly buildRejectionMessage: () => string
   readonly buildTamperBlockedReport: () => BlockedReport
   readonly buildTextToolResults: (startIndex: number) => string

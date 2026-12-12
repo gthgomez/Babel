@@ -551,3 +551,59 @@ test('file-specific preservation and quoted restrictions do not deny the actual 
     assert.notEqual(resolveTaskShape(task).operation, 'READ_ONLY', task)
   }
 })
+
+test('reproducing a defect before a capability request keeps the intended change in scope', () => {
+  for (const request of [
+    'The order export is broken. Reproduce the failure first, then let the team download the orders they’re looking at.',
+    'Reproduce this regression, then allow customers to bookmark products.',
+    'Please reproduce it first and then let staff filter the queue.',
+    'Reproduce the issue, then let managers export selected rows.',
+    'Reproduce this bug, then allow the team to view the records they are editing.',
+    'Our report filter stopped working. Reproduce the problem. Then enable customers to filter orders.',
+  ]) {
+    assert.equal(classifyChatTaskIntent(request), 'execute', request)
+    assert.equal(admit(request).effectiveOperation, 'MUTATING', request)
+    assert.equal(admit(request).taskText, request)
+    assert.equal(admit(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY', request)
+    assert.equal(resolveTaskShape(request, 'AUTO', false).operation, 'READ_ONLY', request)
+    for (const restriction of [' No edits.', '\nDon’t change any files.', ' Just explain how.']) {
+      assert.equal(admit(request + restriction).effectiveOperation, 'READ_ONLY', request + restriction)
+    }
+  }
+})
+
+test('reproduction, advice and evidence do not independently authorize a feature', () => {
+  const request = 'Reproduce the issue first, then let users download reports.'
+  for (const text of [
+    'Reproduce the failure first.', 'The export is broken. Reproduce it and report back.',
+    'Reproduce the issue, then let me see what happened.',
+    'Reproduce the issue, then let users download files (example only).',
+    'Reproduce the bug, then allow staff to export or print?',
+    'Reproduce the bug, then do not let users download reports.',
+    'Reproduce the failure. Then explain how to let users view the list.',
+    'Reproduce this issue and report back. Then let users download reports.',
+    'Reproduce the issue first, then let us discuss the behavior.',
+    'The order export is broken. Reproduce the failure, then let users download files. Explain only.',
+    'Reproduce the issue first, then allow users to download reports (not required).',
+    ...['No implementation.', 'No implementation yet.', 'Only describe the solution.',
+      'Just give me advice.', 'Analysis only.', 'Stop after reproducing.',
+      'Only reproduce it for now.', 'For illustration only.', 'This is just an example.',
+      'Wait for my go-ahead.', 'Not now.'].map(note => request + ' ' + note),
+    ...['only after I authorize it.', 'after I give the go-ahead.', 'pending review.',
+      'when approved.', 'if authorized.', 'later.', ', but not yet.', '(out of scope).',
+      'as an example.', 'subject to permission.', 'for illustration.'].map(note =>
+        'Reproduce the failure, then let users download reports ' + note),
+    'Reproduce the issue first, then enable it only after I give the go-ahead.',
+    'Reproduce the bug, then let me view the logs.',
+    'Reproduce the failure, then allow us to see the results.',
+    request + ' Wait for my approval.', request + '\nAsk before making edits.',
+    'Reproduce the issue, then let users export reports only if I approve.',
+    'Reproduce the issue, then allow staff to print reports as an example only.',
+    'If possible, ' + request, 'Should we ' + request, 'Review this plan. ' + request,
+    'The ticket says ' + request, 'Example: ' + request, '    ' + request,
+    '> ' + request, '“' + request + '”', '```text\n' + request + '\n```',
+  ]) {
+    assert.equal(admit(text).effectiveOperation, 'READ_ONLY', text)
+    assert.equal(resolveTaskShape(text, 'AUTO').operation, 'READ_ONLY', text)
+  }
+})

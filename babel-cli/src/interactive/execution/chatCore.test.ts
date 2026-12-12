@@ -810,6 +810,24 @@ for (const terminal of [
 }
 
 describe('completion_verification in buildChatRunPayload', () => {
+  it('separates a successful command from missing test evidence when the gate rejects completion', () => {
+    const report = { schema_version: 1 as const, status: 'BLOCKED' as const, reason: 'private', missing: 'private',
+      checked: [{ action: 'completion_gate', target: 'test_results', finding: 'private' }] }
+    const payload = buildChatRunPayload({
+      ...failedResult('Blocked'), gatePolicy: 'strict', outcome: 'BLOCKED_POLICY', reason_code: 'recovery_exhausted',
+      blockedReport: report, verifierReceipt: { command: 'npm test', exit_code: 0, summary: 'Observed', authority: true },
+    }, { task: 'Fix the report and run tests.', projectRoot: '/tmp/project' })
+    const detail = payload['completion_verification'] as Record<string, unknown>
+    assert.equal((payload['verification'] as Record<string, unknown>)['exit_code'], 0)
+    assert.equal(detail['status'], 'incomplete')
+    assert.equal(detail['authority'], null)
+    assert.equal(detail['verification'], null)
+    assert.match(String(detail['reason']), /exited with code 0.*tests ran/)
+    assert.match(String(payload['next']), /test counts/)
+    assert.doesNotMatch(JSON.stringify([detail, payload['next']]), /private|tests failed|fix the code/i)
+    assert.equal(payload['verifier_receipt'], undefined)
+  })
+
   it('budget exhaustion preserves an observation without waiving or certifying completion', () => {
     for (const [exit, stale, status] of [[0, false, 'incomplete'], [1, false, 'incomplete'], [0, true, 'stale']] as const) {
       const payload = buildChatRunPayload({

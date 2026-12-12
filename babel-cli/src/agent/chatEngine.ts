@@ -166,7 +166,8 @@ import {
   type RequestedTaskOperation,
 } from "../config/chatTaskClass.js";
 import {
-  buildGateRejectUserMessageForEngine,
+  buildGateFeedbackForEngine,
+  type GateFeedback,
   evaluateCompletionGateForEngine,
   hasInspectedNoChangeEvidence,
   isAuthoritativeVerifierCommand,
@@ -1199,19 +1200,22 @@ export class ChatEngine {
     }
   }
 
-  private buildGateRejectUserMessage(): string {
+  private buildGateFeedback(): GateFeedback {
     const custodyWarning = this.getVerifierCustodyWarning();
-    if (custodyWarning) return custodyWarning;
+    if (custodyWarning) return { message: custodyWarning }
     const command = this.implicitForegroundCommand()
     const contract = this.parity.liveAuthority?.taskContract
     const criterion = command && contract?.acceptance.find(item => item.required)
     if (contract && criterion && foregroundStarted(this.parity.sessionEvents, contract.task_id, criterion.id)) {
-      return 'COMPLETION_GATE_REJECTED: The one-time command started, but current evidence does not establish the requested outcome. ' +
-        'Do not rerun the command. Inspect the existing result and report any missing evidence.'
+      return { message: 'COMPLETION_GATE_REJECTED: The one-time command started, but current evidence does not establish the requested outcome. ' +
+        'Do not rerun the command. Inspect the existing result and report any missing evidence.' }
+    }
+    if (this.verifierTampered || this.verifierInputsUnfrozen) {
+      return { message: 'Original test inputs could not be verified. Inspect the input history and report the gap. Do not change the tests to claim completion.' }
     }
     const testCommands = formatTestCommandsForGate(this.discoveredTestCommands);
     const verifierInput = this.buildVerifierInput();
-    return buildGateRejectUserMessageForEngine({
+    return buildGateFeedbackForEngine({
       task: this.options.task,
       taskClass: this.taskClass,
       toolCallLog: this.toolCallLog,
