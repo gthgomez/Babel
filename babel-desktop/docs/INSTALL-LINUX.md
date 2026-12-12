@@ -1,6 +1,6 @@
 # Babel Desktop — Linux installation
 
-This guide matches current source. No Linux Desktop build is published yet. The next tagged release is what attaches `Babel-Desktop-<version>-linux-x64.AppImage`. Until that draft is published, build from source with the command in the [Desktop README](../README.md).
+Find `Babel-Desktop-<version>-linux-x64.AppImage` in the assets for your chosen [release](https://github.com/gthgomez/Babel/releases). If that release has no Linux build, use the npm CLI or build from source with the command in the [Desktop README](../README.md).
 
 The AppImage includes Babel Desktop, the Babel CLI, prompt assets, production dependencies, and Node 24.13.1. It is an unsigned linux x64 build. You do not need a separate Node or CLI install to open the window. Docker is not included.
 
