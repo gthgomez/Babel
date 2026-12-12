@@ -10,6 +10,8 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { execFileSync, spawn } from 'node:child_process';
 import { describe, it } from 'node:test';
 
@@ -115,6 +117,75 @@ describe('waitForProcessExit', () => {
 });
 
 describe('waitForProcessGroupExit', () => {
+  it('confirms a lost Linux census once at the natural-close deadline without accepting an incomplete scan', async t => {
+    if (process.platform !== 'linux') return t.skip('Linux procfs only')
+    // A pid disappears between enumeration and stat. The initial scan consumes
+    // the polling budget. No signals, real clocks or ambient process load needed.
+    const unavailable = '999999999'
+    const stat = readFileSync('/proc/self/stat', 'utf8')
+    const ownGroup = Number(stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/)[2])
+    assert.ok(Number.isSafeInteger(ownGroup) && ownGroup > 0)
+    let time = 0
+    let scans = 0
+    let finalIds: string[] = []
+    const original = fs.readdirSync
+    try {
+      t.mock.method(Date, 'now', () => time)
+      t.mock.method(fs, 'readdirSync', (...args: Parameters<typeof original>) => {
+        if (args[0] !== '/proc') return original(...args)
+        time += 100
+        return ++scans === 1 ? [unavailable] : finalIds
+      })
+      syncBuiltinESMExports()
+      for (const ids of [[], [unavailable], [String(process.pid)]]) {
+        scans = 0
+        finalIds = ids
+        assert.equal(await waitForProcessGroupExit(ownGroup, 50, { leaderOnlyGraceMs: 20 }), ids.length === 0)
+        assert.equal(scans, 2)
+      }
+    } finally {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+  })
+
+  it('does not lose a live process when its thread stat disappears before the deadline', async t => {
+    if (process.platform !== 'linux') return t.skip('Linux procfs only')
+    const group = 999999997
+    let current = group
+    let state = 'R'
+    let scans = 0
+    let time = 0
+    const list = fs.readdirSync
+    const read = fs.readFileSync
+    try {
+      t.mock.method(Date, 'now', () => time)
+      t.mock.method(fs, 'readdirSync', (...args: Parameters<typeof list>) => {
+        if (args[0] === '/proc') {
+          time += 100
+          return ++scans === 1 ? [String(current)] : []
+        }
+        if (args[0] === `/proc/${current}/task`) return [String(current)]
+        return list(...args)
+      })
+      t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof read>) => {
+        if (args[0] === `/proc/${current}/stat`) return `${current} (fixture) ${state} 1 ${group}`
+        return read(...args)
+      })
+      syncBuiltinESMExports()
+      for (const [pid, observed] of [[group + 1, 'R'], [group + 1, 'S'], [group, 'R']] as const) {
+        current = pid
+        state = observed
+        scans = 0
+        assert.equal(await waitForProcessGroupExit(group, 50, { leaderOnlyGraceMs: 20 }), false)
+        assert.equal(scans, 1)
+      }
+    } finally {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+  })
+
   it('retains stability across polling and resets it for changed or incomplete snapshots', async () => {
     const procRoot = mkdtempSync(join(tmpdir(), 'babel-proc-snapshot-'));
     const groupId = 77123;

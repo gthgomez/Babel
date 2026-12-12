@@ -736,7 +736,7 @@ export interface RunChatEngineOnceInput {
 
 type ChatRunResult = ChatResult & {
   /** The already accepted contract, for display when the completion gate was interrupted. */
-  lengthStopContract?: Pick<TaskContractV1, 'task_id' | 'contract_hash' | 'verifier_requirements' | 'acceptance'>;
+  interruptionContract?: Pick<TaskContractV1, 'task_id' | 'contract_hash' | 'verifier_requirements' | 'acceptance'>;
 };
 
 export function runChatEngineOnce(input: RunChatEngineOnceInput): Promise<ChatRunResult> {
@@ -1160,9 +1160,9 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
     recordAcceptanceArtifacts(result.runDir, acceptanceBundle);
   }
 
-  if (input.runtimeMode === 'headless' && result.reason_detail === 'output_truncated') {
+  if (input.runtimeMode === 'headless' && (result.reason_detail === 'output_truncated' || result.outcome === 'BUDGET_EXHAUSTED')) {
     const contract = engine.getTaskContract?.();
-    if (contract) return { ...result, lengthStopContract: contract };
+    if (contract) return { ...result, interruptionContract: contract };
   }
   return result;
   } finally {
@@ -1236,23 +1236,28 @@ export function buildChatRunPayload(
   const displayedCheck = journal?.kind === 'valid' ? recordedChecks.at(-1)
     : journal?.kind === 'invalid' || !verifier ? undefined
       : { ...verifier, historical: isHistoricalVerifierCheck(verifier, false) };
-  const lengthStop = result.reason_detail === 'output_truncated';
+  const isExecute = opts?.taskIntent === 'execute' || opts?.taskIntent === undefined;
+  const budgetStop = result.reason_detail !== 'output_truncated' && (
+    result.outcome === 'BUDGET_EXHAUSTED' ||
+    (result.outcome === undefined && result.status === 'failed' && result.budgetExceeded === true)
+  );
+  const interrupted = budgetStop || result.reason_detail === 'output_truncated';
   const checkReceiptId = displayedCheck?.receiptId;
-  const lengthStopAttempt = lengthStop && displayedCheck && checkReceiptId !== undefined ? turnEvents.find(event =>
+  const interruptedAttempt = interrupted && displayedCheck && checkReceiptId !== undefined ? turnEvents.find(event =>
     event.kind === 'verifier_attempt' && event.authoritative &&
     event.receipt?.receiptId === checkReceiptId && event.receipt.authority === true &&
     event.receipt.command === displayedCheck.command && event.receipt.exit_code === displayedCheck.exit_code
   ) : undefined;
-  const lengthStopReceipt = lengthStopAttempt?.kind === 'verifier_attempt' ? lengthStopAttempt.receipt : undefined;
-  let lengthStopCurrency;
-  if (context.projectRoot && lengthStopReceipt && !displayedCheck?.historical) {
+  const interruptedReceipt = interruptedAttempt?.kind === 'verifier_attempt' ? interruptedAttempt.receipt : undefined;
+  let interruptedCurrency;
+  if (context.projectRoot && interruptedReceipt && !displayedCheck?.historical) {
     try {
-      lengthStopCurrency = evaluateChatVerifierReceiptCurrencySync(context.projectRoot, lengthStopReceipt);
+      interruptedCurrency = evaluateChatVerifierReceiptCurrencySync(context.projectRoot, interruptedReceipt);
     } catch {
       // An unreadable revision is insufficient to associate the check with the current files.
     }
   }
-  const historicalCheck = displayedCheck?.historical || lengthStopCurrency?.stale === true;
+  const historicalCheck = displayedCheck?.historical || interruptedCurrency?.stale === true;
   // Map truthful TerminalOutcome to legacy AskAnswer status.
   // Falls back to old heuristics when outcome is absent (test fixtures).
   const answerStatus = (() => {
@@ -1287,7 +1292,6 @@ export function buildChatRunPayload(
     return 'NEEDS_MORE_CONTEXT' as const;
   })();
 
-  const isExecute = opts?.taskIntent === 'execute' || opts?.taskIntent === undefined;
   const liteCommand = isExecute ? ('fix' as const) : ('ask' as const);
 
   const payload = buildAskResultPayload({
@@ -1308,7 +1312,7 @@ export function buildChatRunPayload(
     sessionLoopSteps: [],
     lite: true,
     liteCommand,
-    suppressImplementationNext: isExecute,
+    suppressImplementationNext: isExecute || budgetStop,
     ...(result.runDir !== undefined ? { runDir: result.runDir } : {}),
     ...(result.outcome !== undefined ? { outcome: result.outcome } : {}),
   }) as unknown as Record<string, unknown>;
@@ -1377,7 +1381,7 @@ export function buildChatRunPayload(
         historical_check: checkResult,
       }
     : checkResult ?? {
-        status: !lengthStop && (gatePolicy === 'none' || !isExecute) ? 'not_required' : 'skipped',
+        status: !interrupted && (gatePolicy === 'none' || !isExecute) ? 'not_required' : 'skipped',
         commands: [],
         skipped_reason: 'No settled verifier receipt was recorded',
       };
@@ -1400,8 +1404,9 @@ export function buildChatRunPayload(
   /** W1: only allowlisted project/dataset commands may green completion_verification. */
   let authority: boolean | null = null;
 
-  if (lengthStop) {
-    const contract = result.lengthStopContract;
+  if (interrupted) {
+    const stop = budgetStop ? 'the task budget ran out' : 'the provider length stop';
+    const contract = result.interruptionContract;
     const requiredCommands = contract?.verifier_requirements ?? [];
     const requiredCriteria = contract?.acceptance.filter(criterion => criterion.required &&
       ['unit_test', 'integration_test', 'e2e', 'build', 'lint', 'typecheck', 'security'].includes(criterion.type)) ?? [];
@@ -1412,37 +1417,52 @@ export function buildChatRunPayload(
     verification = null;
     if (displayedCheck && historicalCheck) {
       status = 'stale';
-      reason = `Previous check "${displayedCheck.command}" is stale for the current files.`;
+      reason = `Previous check "${displayedCheck.command}" is stale for the current files.`
+      if (budgetStop) reason += ' The task budget ran out.'
     } else if (displayedCheck) {
-      const owner = lengthStopReceipt?.executionContext;
-      const settledTool = lengthStopAttempt?.kind === 'verifier_attempt' && lengthStopAttempt.tool_call_id &&
+      const owner = interruptedReceipt?.executionContext;
+      const settledTool = interruptedAttempt?.kind === 'verifier_attempt' && interruptedAttempt.tool_call_id &&
         turnEvents.some(event => (event.kind === 'tool_completed' || event.kind === 'tool_failed') &&
-          event.tool_call_id === lengthStopAttempt.tool_call_id && !event.preDispatchNoEffect &&
+          event.tool_call_id === interruptedAttempt.tool_call_id && !event.preDispatchNoEffect &&
           event.exit_code === displayedCheck.exit_code);
       const boundToTask = contract && owner?.taskId === contract.task_id && owner.contractHash === contract.contract_hash &&
-        settledTool && lengthStopCurrency?.stale === false && (
+        settledTool && interruptedCurrency?.stale === false && (
           (owner.workingDirectory === owner.workspaceRoot &&
             requiredCommands.some(command => commandsMatchForExecutableBinding(command, displayedCheck.command))) ||
           requiredCriteria.some(({ verification: criterion }) =>
             frozenVerificationMatchesTrustedCommand(criterion, displayedCheck.command) &&
             owner.workingDirectory === path.resolve(owner.workspaceRoot, criterion.working_directory ?? '.') &&
-            (!criterion.environment_policy || criterion.environment_policy === lengthStopReceipt?.environment_policy) &&
-            (!criterion.target || criterion.target === lengthStopReceipt?.target))
+            (!criterion.environment_policy || criterion.environment_policy === interruptedReceipt?.environment_policy) &&
+            (!criterion.target || criterion.target === interruptedReceipt?.target))
         );
       status = boundToTask && displayedCheck.exit_code !== 0 ? 'fail' : 'incomplete';
       const observed = displayedCheck.exit_code === 0 ? 'passed' : `exited with code ${displayedCheck.exit_code}`;
-      reason = `Check "${displayedCheck.command}" ${observed} before the provider length stop.${boundToTask
+      reason = `Check "${displayedCheck.command}" ${observed} before ${stop}.${boundToTask
         ? ' Task completion remains unverified.'
         : ' Current verification of the accepted task could not be established.'}`;
     } else if (required === true) {
       status = 'not_run';
-      reason = 'The accepted task requires verification, but no settled check was recorded before the provider length stop.';
+      reason = `The accepted task requires verification, but no settled check was recorded before ${stop}.`;
     } else if (required === false) {
       status = 'not_required';
       reason = 'Verification policy is none — no verifier was required.';
     } else {
       status = 'unknown';
-      reason = 'No accepted verifier obligation could be established before the provider length stop.';
+      reason = `No accepted verifier obligation could be established before ${stop}.`;
+    }
+    if (budgetStop) {
+      // An absent receipt can still represent a started or timed-out process.
+      // Preserve that evidence before the internal process state is serialized.
+      const detail = displayedCheck || required !== false
+        ? missingVerifierDiagnostic(result, context.task, displayedCheck, turnEvents, displayedCheck ? 'additional_attempt' : 'full')
+        : undefined
+      if (detail) reason += ' ' + detail.reason;
+      if (!displayedCheck && !result.verifierTampered && review.unavailable) reason += ' ' + review.unavailable;
+      if (Array.isArray(payload['next']) && payload['next'].length === 0) {
+        payload['next'] = [detail?.next ?? (displayedCheck && !historicalCheck && !result.verifierTampered
+          ? 'Review the recorded check and which requirements it covered. Inspect the remaining changes before continuing.'
+          : 'Inspect the current files and tool log for partial effects before continuing. Keep existing command restrictions in place.')];
+      }
     }
   } else if (verifier) {
     const isAuth = isAuthoritativeVerifierCommand(verifier.command);
@@ -1491,7 +1511,7 @@ export function buildChatRunPayload(
     verification = null;
   }
 
-  if (!lengthStop && required && status === 'not_run') {
+  if (!interrupted && required && status === 'not_run') {
     const diagnostic = missingVerifierDiagnostic(result, context.task, displayedCheck, turnEvents)
     if (diagnostic) {
       reason = review.unavailable && !displayedCheck && !result.verifierTampered &&
@@ -1576,7 +1596,7 @@ export function buildChatRunPayload(
   // Surface verifier receipt
   // The interrupted turn can describe an earlier check, but it has no
   // settled completion receipt of its own.
-  if (!lengthStop && result.verifierReceipt) {
+  if (!interrupted && result.verifierReceipt) {
     payload['verifier_receipt'] = result.verifierReceipt;
   }
 

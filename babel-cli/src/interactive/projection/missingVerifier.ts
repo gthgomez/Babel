@@ -18,6 +18,7 @@ type Diagnostic = { reason: string, next: string }
 /** Explain missing completion evidence without granting authority or proposing a replay. */
 export function missingVerifierDiagnostic(
   result: ChatResult, task: string, check: ProjectedVerifierCheck | undefined, events: readonly SessionEvent[],
+  scope: 'full' | 'additional_attempt' = 'full',
 ): Diagnostic | undefined {
   const missing = 'No completion verifier receipt was recorded.'
   const live = result.verifierReceipt
@@ -39,6 +40,11 @@ export function missingVerifierDiagnostic(
   // A current-turn journal can disambiguate repeated commands and exclude earlier or unrelated calls.
   const lastCheck = events.filter(event => event.kind === 'verifier_attempt' && event.tool_call_id &&
     event.exit_code !== undefined && (event.receipt || event.failed_execution)).at(-1)
+  // A budget stop already describes the prior result. Report an additional
+  // attempt without duplicating that result or inferring order from a tool list.
+  const additional = scope === 'additional_attempt'
+  const prefix = additional ? '' : prior + ' '
+  const separate = lastCheck ? 'A later' : 'A separate'
   // Rejected proposals may have no exported call. Use only the validated terminal state,
   // never the proposal target or an earlier invocation's command, to describe this denial.
   const terminal = events.filter(event =>
@@ -48,7 +54,7 @@ export function missingVerifierDiagnostic(
   const afterCheck = !lastCheck || (terminal && terminal.seq > lastCheck.seq)
   if (afterCheck && terminal?.kind === 'tool_cancelled' && terminal.recovery_state === 'TOOL_NOT_STARTED' &&
       terminal.reason === 'pre_dispatch_denied_or_invalid') {
-    const proposal = prior ? `${prior} ${lastCheck ? 'A later' : 'A separate'} check` : 'The proposed check'
+    const proposal = prior ? `${prefix}${separate} check` : 'The proposed check'
     return {
       reason: `${proposal} was blocked before dispatch because the request was denied or invalid.`,
       next: 'Review the check arguments, task restrictions and workspace permissions. Keep prohibited commands blocked.',
@@ -58,7 +64,7 @@ export function missingVerifierDiagnostic(
     terminal.tool_name === call?.tool
   const interrupted = process && process !== 'exited' && afterCheck && (!lastCheck || matchingCall)
   if (previous && !interrupted) {
-    if (live) return undefined
+    if (additional || live) return undefined
     return {
       reason: `${prior} ${missing}`,
       next: stale ? 'Review the changes made after the recorded check.'
@@ -66,7 +72,7 @@ export function missingVerifierDiagnostic(
     }
   }
   const attempt = prior && call
-    ? `${prior} ${checkName(call.target, lastCheck ? 'A later check' : 'A separate check')}`
+    ? `${prefix}${checkName(call.target, separate + ' check')}`
     : name
   const evidence = prior ? 'This attempt has no settled receipt.' : missing
   switch (process) {

@@ -63,6 +63,7 @@ describe('buildChatRunPayload budget honesty', () => {
     });
 
     assert.equal(payload['status'], 'BUDGET_EXCEEDED');
+    assert.equal((payload['completion_verification'] as { status: string }).status, 'unknown');
     assert.equal(payload['budget_exceeded'], true);
     assert.equal(payload['failure_class_hint'], 'budget_exceeded');
     // user_status stays within UserFacingStatus enum (failed), not a freeform string
