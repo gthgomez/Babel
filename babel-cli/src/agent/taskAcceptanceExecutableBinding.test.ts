@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { resolveHonestyRequiredVerifiers } from './completionGatePolicy.js'
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
 import {
   ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
@@ -170,6 +171,75 @@ test('a numeric point binds only to an exact assertion in the admitted Node test
   assert.equal(contract(goal).acceptance[0]?.verification.executable_id, undefined)
 })
 
+test('point witnesses bind only exact const observations and finite numeric expectations', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-point-equivalence-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const entry = 'node --test math.test.mjs'
+  const point = { modulePath: 'math.mjs', symbol: 'increment', args: [5], expected: 6 }
+  writeFileSync(join(root, point.modulePath), 'export const increment = n => n + 1\n')
+  const write = (body: string, title = 'increment') => writeFileSync(join(root, 'math.test.mjs'), [
+    'import test from "node:test"',
+    'import assert from "node:assert/strict"',
+    'import { increment as inc } from "./math.mjs"',
+    `test("${title}", () => { ${body} })`,
+  ].join('\n'))
+  const bind = () => pointVerifierWitness(root, entry, point, {})
+  const targets = new Set<string>()
+  for (const body of [
+    'assert.equal(inc(5), 6)',
+    'const actual = inc(5); assert.equal(actual, 6)',
+    'assert.equal(inc(5), 3 + 3)',
+    'const value = inc(5); assert.strictEqual(value, (10 - 2) * 3 / 4)',
+  ]) {
+    write(body)
+    const witness = bind()
+    assert.ok(witness, body)
+    targets.add(witness.target)
+    const snapshot = snapshotPointVerifierInputs(root, entry, new Set(['math.test.mjs']))
+    assert.ok(snapshot)
+    assert.deepEqual(snapshot.caseRefs, [pointVerifierCaseRef(snapshot.inputRef(witness.case), witness.target)])
+  }
+  assert.equal(targets.size, 4)
+  for (const body of [
+    'let actual = inc(5); assert.equal(actual, 6)',
+    'const actual = inc(5); actual = 6; assert.equal(actual, 6)',
+    'const actual = inc(5), other = 6; assert.equal(actual, 6)',
+    'const actual = inc(5); assert.equal(6, 6)',
+    'const actual = inc(5); assert.equal(actual, 7)',
+    'const actual = inc(4); assert.equal(actual, 6)',
+    'const actual = inc?.(5); assert.equal(actual, 6)',
+    'const actual = inc(5); assert.equal?.(actual, 6)',
+    'const actual = inc(5); if (false) assert.equal(actual, 6)',
+    'const actual = inc(5)',
+    'const assert = inc(5); assert.equal(assert, 6)',
+    'const inc = inc(5); assert.equal(inc, 6)',
+    'const test = inc(5); assert.equal(test, 6)',
+    'assert.equal(inc(5), 3 + 4)',
+    'assert.equal(inc(5), "3" + 3)',
+    'assert.equal(inc(5), 6 + 1 / (1 / 0))',
+    'assert.equal(inc(5), 6 + 1 / 1e400)',
+    'assert.equal(inc(5), Math.abs(-6))',
+    'assert.equal(inc(5), 6 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0)',
+    'const actual = inc(5); assert.equal(actual, 6) }); test("other", () => { assert.equal(setup(), 6)',
+    'assert.equal(inc(5), 3 + 3) }); test("other", () => { assert.equal(setup(), 6)',
+    'assert.equal(inc(5), 6) }); test("also", () => { assert.equal(inc(5), 3 + 3)',
+  ]) {
+    write(body)
+    assert.equal(bind(), undefined, body)
+  }
+  write('const actual = inc(5); assert.equal(actual, 6)')
+  // Node resolves relative imports against the real test file, so a lexical
+  // alias to another directory could silently load a different implementation.
+  assert.equal(pointVerifierWitness(root, entry, point, {
+    realpath: path => path === join(root, 'math.test.mjs') ? join(root, 'other', 'math.test.mjs') : path,
+  }), undefined)
+  write('assert.equal(inc(5), 6)', 'math.test.mjs')
+  assert.equal(bind(), undefined)
+  write('assert.equal(inc(5), -1 * 0)')
+  assert.ok(pointVerifierWitness(root, entry, { ...point, expected: -0 }, {}))
+  assert.equal(pointVerifierWitness(root, entry, { ...point, expected: 0 }, {}), undefined)
+})
+
 test('explicit Node file lists bind a unique point over the whole frozen invocation', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'babel-point-witness-multiple-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -211,6 +281,13 @@ test('explicit Node file lists bind a unique point over the whole frozen invocat
   const candidate = pointVerifierWitness(root, 'npm test', { ...point, modulePath: 'discount.js' }, snapshot.fs)
   assert.ok(candidate)
   assert.ok(snapshot.caseRefs.includes(pointVerifierCaseRef(snapshot.inputRef(candidate.case), candidate.target)))
+
+  writeFileSync(join(root, main), fixture('discount at 100',
+    '{ const result = discount(100); assert.equal(result, 5 + 5) }', primary))
+  const equivalent = bind('npm test')
+  assert.ok(equivalent)
+  assert.notEqual(equivalent.target, direct.target)
+  writeFileSync(join(root, main), fixture('discount at 100', exact, primary))
 
   const before = computeVerifierDependencyHashes(root, ['npm test', entry])
   assert.deepEqual(Object.keys(before).sort(), [...deps].sort())
@@ -296,7 +373,8 @@ test('a task-named Node invocation takes precedence over a discovered multi-file
   assert.equal(canonicalCommandFromFrozenVerification(admission(direct).behavior!), direct)
   manifest(direct)
   assert.equal(canonicalCommandFromFrozenVerification(admission('npm test').behavior!), 'npm test')
-  for (const command of [single, missing, 'node --test', 'node --test --test-only discount.test.mjs extra.test.mjs']) {
+  assert.equal(canonicalCommandFromFrozenVerification(admission(single).behavior!), single)
+  for (const command of [missing, 'node --test', 'node --test --test-only discount.test.mjs extra.test.mjs']) {
     const unsupported = admission(command)
     assert.ok(unsupported.behavior?.verifier_id.startsWith('meaning:'), command)
     assert.equal(unsupported.behavior?.target, undefined, command)
@@ -1281,4 +1359,137 @@ test('preservation claim without the tests-already-present designation does not 
   const preserved = contract.acceptance.find(item => item.description.startsWith('Fix the parser'))
   assert.ok(preserved)
   assert.ok(preserved.verification.verifier_id.startsWith('meaning:'))
+})
+
+test('single-file Node and npm run test freeze the requested argv without a second project runner', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-point-runner-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const direct = 'node --test math.test.mjs'
+  const alias = 'npm run test'
+  const goal = 'Fix math.mjs so increment(5) returns 6.'
+  const manifest = (scripts: Record<string, string>) =>
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts }))
+  manifest({ test: direct })
+  writeFileSync(join(root, 'math.mjs'), 'export const increment = n => n + 1\n')
+  writeFileSync(join(root, 'math.test.mjs'), [
+    'import test from "node:test"', 'import assert from "node:assert/strict"',
+    'import { increment } from "./math.mjs"', 'test("increment", () => assert.equal(increment(5), 6))',
+  ].join('\n'))
+  const admit = (command: string, required: string[] = [], extra = '', defaults = ['npm test']) =>
+    resolveLiveSessionAuthority({
+      mode: 'chat', projectRoot: root, verifierRequirements: required, projectTestCommands: defaults,
+      task: goal + '\nRequirements:\n- `' + command + '` must pass.' + extra,
+    }).taskContract
+  for (const command of [direct, alias]) {
+    for (const required of [[], [command]]) {
+      const contract = admit(command, required)
+      assert.deepEqual(contract.verifier_requirements, [command])
+      assert.deepEqual(contract.acceptance.map(item => canonicalCommandFromFrozenVerification(item.verification)), [command, command])
+      assert.ok(contract.acceptance[0]?.verification.target?.startsWith(POINT_TARGET_PREFIX))
+      assert.equal(contract.acceptance[1]?.verification.target, undefined)
+      assert.ok(contract.protected_paths.includes('math.test.mjs'))
+      assert.equal(contract.protected_paths.includes('package.json'), command === alias)
+    }
+    for (const blocked of [
+      admit(command, ['npm test']),
+      admit(command, [], '\n- `npm test` must pass.'),
+      admit(command, [], '\n- Do not run `' + command + '`.'),
+    ]) assert.equal(blocked.acceptance[0]?.verification.target, undefined)
+  }
+  for (const command of [direct, alias, 'npm test']) {
+    const task = goal + ' Run `' + command + '` and make sure it passes.'
+    const contract = resolveLiveSessionAuthority({
+      mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'],
+    }).taskContract
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task, projectTestCommands: ['npm test'] }), [command])
+    assert.deepEqual(contract.verifier_requirements, [command])
+    assert.deepEqual(contract.acceptance.map(row => canonicalCommandFromFrozenVerification(row.verification)), [command, command])
+    assert.ok(contract.acceptance[0]?.verification.target?.startsWith(POINT_TARGET_PREFIX))
+  }
+  for (const tail of [
+    'Do not run `node --test math.test.mjs` and make sure it passes.',
+    'Run `node --test math.test.mjs` and make sure it passes if possible.',
+    'Run `node --test math.test.mjs && npm test` and make sure it passes.',
+    'Run `node --test ../math.test.mjs` and make sure it passes.',
+  ]) {
+    const task = goal + ' ' + tail
+    const contract = resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'] }).taskContract
+    assert.ok(contract.acceptance.some(row => row.required && row.verification.verifier_id.startsWith('meaning:')))
+    assert.ok(!resolveHonestyRequiredVerifiers({ task }).some(item => item.startsWith('node --test')))
+  }
+  assert.deepEqual(admit(direct, [], '', []).verifier_requirements, [direct])
+  for (const command of ['node --test missing.mjs', 'node --test --test-only math.test.mjs']) {
+    assert.equal(admit(command).acceptance[0]?.verification.target, undefined)
+  }
+  for (const hook of ['pretest', 'posttest']) {
+    manifest({ test: direct, [hook]: 'node unrelated.mjs' })
+    assert.equal(admit(alias).acceptance[0]?.verification.target, undefined)
+    assert.deepEqual(admit(direct).verifier_requirements, [direct])
+  }
+})
+
+test('complete finite conjunctions require an exact test case for every point', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-point-list-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const command = 'node --test math.test.mjs'
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: command } }))
+  writeFileSync(join(root, 'math.mjs'), 'export const increment = n => n + 1\n')
+  const cases = [
+    'import test from "node:test"', 'import assert from "node:assert/strict"',
+    'import { increment } from "./math.mjs"',
+    'test("positive", () => assert.equal(increment(5), 6))',
+    'test("negative", () => assert.equal(increment(-1), 0))',
+    'test("zero", () => assert.equal(increment(0), 1))',
+  ]
+  const write = (rows: string[]) => writeFileSync(join(root, 'math.test.mjs'), rows.join('\n'))
+  write(cases)
+  const [a, b, c] = ['increment(5) returns 6', 'increment(-1) returns 0', 'increment(0) returns 1'] as const
+  const prefix = 'Fix math.mjs so '
+  const bullet = 'Fix math.mjs.\nRequirements:\n- '
+  const admit = (request: string) => resolveLiveSessionAuthority({
+    mode: 'chat', projectRoot: root, projectTestCommands: ['npm test'],
+    task: request + (request.includes('Requirements:') ? '' : '\nRequirements:') + '\n- `npm test` must pass.',
+  }).taskContract
+  for (const [request, count] of [
+    [prefix + a + ' and ' + b + '.', 2],
+    [bullet + a + ' and ' + b + '.', 2],
+    [bullet + a + '.\n- ' + b + '.', 2],
+    [prefix + a + ', ' + b + ' and ' + c + '.', 3],
+  ] as const) {
+    const contract = admit(request)
+    const points = contract.acceptance.slice(0, -1)
+    assert.equal(points.length, count, request)
+    assert.equal(new Set(points.map(row => row.id)).size, count)
+    assert.equal(new Set(points.map(row => row.verification.target)).size, count)
+    assert.ok(points.every(row => row.required && row.verification.target?.startsWith(POINT_TARGET_PREFIX)))
+    assert.deepEqual(contract.verifier_requirements, ['npm test'])
+  }
+  for (const text of [
+    a + ' or ' + b, a + ' and ' + b + ' for every input', 'increment adds one for every input, e.g. ' + a + ' and ' + b,
+    a + ' and ' + b + ' if enabled', a + ' and ' + b + ' without logging', a + ' and ' + b + ' and handles errors',
+  ]) {
+    const contract = admit(prefix + text + '.')
+    assert.ok(contract.acceptance.some(row => row.required && row.verification.verifier_id.startsWith('meaning:')), text)
+  }
+  const link = '; verified by: `npm test` must pass.'
+  const joined = admit(bullet + a + ' and ' + b + link)
+  assert.equal(joined.acceptance.length, 3)
+  assert.ok(joined.acceptance.slice(0, 2).every(row => row.verification.target?.startsWith(POINT_TARGET_PREFIX)))
+  for (const unsupported of [
+    a + ' and ' + b + ' for every input', a + ' without logging', a + ' and ' + b + ' if enabled',
+    a + ' or ' + b, a + ' for every input', 'increment adds one to every input, e.g. ' + a + ' and ' + b,
+    a + ' and increment(5) returns 7', 'increment adds one to every input',
+  ]) {
+    const contract = admit(bullet + unsupported + link)
+    assert.ok(contract.acceptance[0]?.required && contract.acceptance[0].verification.verifier_id.startsWith('meaning:'), unsupported)
+  }
+  const conflict = resolveLiveSessionAuthority({
+    mode: 'chat', projectRoot: root, projectTestCommands: ['npm test', command],
+    task: bullet + a + link + '\n- ' + a + '; verified by: `' + command + '` must pass.',
+  }).taskContract
+  assert.ok(conflict.acceptance.every(row => row.required && row.verification.verifier_id.startsWith('meaning:')))
+  write(cases.slice(0, -2))
+  const missing = admit(prefix + a + ' and ' + b + '.')
+  assert.ok(missing.acceptance[0]?.verification.target?.startsWith(POINT_TARGET_PREFIX))
+  assert.ok(missing.acceptance[1]?.required && missing.acceptance[1].verification.verifier_id.startsWith('meaning:'))
 })

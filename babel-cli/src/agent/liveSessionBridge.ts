@@ -17,7 +17,7 @@ import {
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import {normalizeChatExecutionScope} from './chatExecutionScope.js';
-import {inferFreshTaskAcceptance} from './taskAcceptanceMeaning.js';
+import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
 import { explicitNodeTestFileArgs, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
 import { hasRequestedLocalExecution, requestedLocalExecutionAcceptance, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
@@ -26,10 +26,11 @@ import {
   commandsMatchForExecutableBinding,
   explicitCriterionVerifierCommands,
   mergeTrustedVerifierCommands,
+  projectFreshPointRequirements,
   relevanceBoundVerifierCommands,
   relevanceBoundVerifierInputFiles,
 } from './taskAcceptanceExecutableBinding.js';
-import { isExplicitMultiFilePointEntry, snapshotPointVerifierInputs } from './pointVerifierWitness.js';
+import { isExplicitPointEntry, snapshotPointVerifierInputs } from './pointVerifierWitness.js';
 import { designatedWitnessProtectedInputs, existingNodeVerifierInputFiles } from './taskAcceptanceProtectedInputs.js';
 import { contractVerifierCommands } from './verifierDependencyAdmission.js';
 import {
@@ -350,24 +351,26 @@ export function resolveLiveSessionAuthority(input: {
     ],
   });
 
-  const inferredMeaning = inferFreshTaskAcceptance(input.task)
+  const inferred = inferFreshTaskAcceptance(input.task)
+  const inferredMeaning = input.projectRoot ? projectFreshPointRequirements(inferred, input.task) : inferred
   const declaredVerifiers = explicitCriterionVerifierCommands(inferredMeaning)
   const resolvedTaskVerifiers = resolveHonestyRequiredVerifiers({ task: input.task });
   const foregroundVerifiers = foregroundTaskClauses(inferredMeaning.activeProse).flatMap(clause => {
     const argv = parseForegroundCommandClause(clause);
     return argv ? [formatArgvAsCommand(argv)] : [];
   });
-  const preferredNodeVerifiers = [...declaredVerifiers, ...resolvedTaskVerifiers, ...foregroundVerifiers]
-    .filter(command => explicitNodeTestFileArgs(command) !== null);
-  // Direct multi-file criteria can use the exact invocation the runtime's
-  // existing task verifier resolver already recognizes. Mere foreground
-  // requests only constrain fallback; they do not add a verifier.
-  const resolvedDirectPointVerifiers = input.projectRoot && !input.verifierRequirements?.length
-    ? declaredVerifiers.filter(command => isExplicitMultiFilePointEntry(command) &&
+  // A task-authored test command constrains point evidence even if its
+  // inputs are missing or unsupported. Never substitute a discovered script.
+  const preferredPointVerifiers = [...declaredVerifiers, ...resolvedTaskVerifiers, ...foregroundVerifiers]
+    .filter(command => explicitNodeTestFileArgs(command) !== null || /^npm\s+(?:run\s+)?test(?:\s|$)/.test(command))
+  // Only positive requirements independently recognized by the runtime's
+  // resolver can add a runner. Foreground mentions alone grant no authority.
+  const resolvedPointVerifiers = input.projectRoot && !input.verifierRequirements?.length
+    ? declaredVerifiers.filter(command => (isExplicitPointEntry(command) || /^npm\s+run\s+test$/.test(command)) &&
         resolvedTaskVerifiers.some(resolved => commandsMatchForExecutableBinding(command, resolved)))
     : [];
   const trustedVerifierCommands = mergeTrustedVerifierCommands({
-    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...resolvedDirectPointVerifiers],
+    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...resolvedPointVerifiers],
     projectTestCommands: input.projectTestCommands ?? [],
   }).filter(command => !taskProhibitsRequestedCommand(inferredMeaning.activeProse, command, input.projectRoot))
   const existingVerifierInputFiles = input.projectRoot
@@ -384,7 +387,7 @@ export function resolveLiveSessionAuthority(input: {
   const meaning = bindExecutableVerifiersToTaskAcceptance({
     meaning: inferredMeaning,
     trustedVerifierCommands,
-    preferredNodeVerifiers,
+    preferredPointVerifiers,
     existingVerifierInputFiles,
     publicApiFrozen: publicApiRecords.length > 0,
     ...(input.projectRoot ? { defaultWorkingDirectory: '.', projectRoot: input.projectRoot } : {}),

@@ -62,3 +62,35 @@ export function withoutPointImplementationFraming(text: string): string {
 export function isDeclarativeBehaviorPoint(text: string): boolean {
   return DECLARATIVE.test(text.trim()) && !!taskBehaviorPoint(withoutPointImplementationFraming(text.trim()))
 }
+
+/**
+ * Split only an entire conjunction of numeric calls to the same function.
+ * Each point must parse independently. Keep the original module qualifier on
+ * every row, including when a second module exports the same symbol.
+ */
+export function finiteCallConjunction(text: string): string[] | undefined {
+  const parts = text.split(/(?:,[ \t]+(?:and[ \t]+)?|[ \t]+and[ \t]+)(?=`?[A-Za-z_$][\w$]*\()/i)
+  if (parts.length < 2 || !/[ \t]and[ \t]+(?=`?[A-Za-z_$][\w$]*\()/i.test(text)) return
+  const first = taskBehaviorPointForVerification(parts[0]!)
+  if (!first || !parts[0]!.includes('(')) return
+  const prefix = first.modulePath ? 'Fix ' + first.modulePath + ' so ' : ''
+  const descriptions = parts.map((part, index) => index ? prefix + part : part)
+  const inputs = new Set<string>()
+  for (const description of descriptions) {
+    const point = taskBehaviorPointForVerification(description)
+    if (!point || point.symbol !== first.symbol || point.modulePath !== first.modulePath) return
+    const key = point.args.map(arg => Object.is(arg, -0) ? '-0' : String(arg)).join(',')
+    if (inputs.has(key)) return
+    inputs.add(key)
+  }
+  return descriptions
+}
+
+/** A complete point request followed by one unconditional test-success instruction. */
+export function inlinePointCheck(text: string): { goal: string; command: string } | undefined {
+  const suffix = /\.[ \t]+(?:[Rr]un|[Ee]xecute)[ \t]+`(npm (?:run )?test|node --test (?:\.\/)?(?:[\w][\w.-]*\/)*[\w][\w.-]*\.[cm]?js)`[ \t]+and make sure it passes[.!]?$/.exec(text)
+  if (!suffix) return
+  const goal = text.slice(0, suffix.index + 1)
+  if (!taskBehaviorPointForVerification(goal) && !finiteCallConjunction(goal)) return
+  return { goal, command: suffix[1]! }
+}

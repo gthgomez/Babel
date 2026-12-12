@@ -33,8 +33,8 @@ const ACCEPTANCE_MEANING_REFS: ReadonlyMap<TaskAcceptanceMeaningVersion, string>
 ])
 
 const MAX_INPUT_CHARS = 65_536
-const MAX_CRITERIA = 128
-const MAX_CRITERION_CHARS = 4096
+export const MAX_CRITERIA = 128
+export const MAX_CRITERION_CHARS = 4096
 const RAW_PYTHON_FUNCTION_DEFINITION = /^\s{0,3}(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(/
 const RAW_PYTHON_TOP_LEVEL_CODE = /^\s{0,3}(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*\b|^\s{0,3}@\w/
 // A concrete behavioral objective in the user's opening request must not be

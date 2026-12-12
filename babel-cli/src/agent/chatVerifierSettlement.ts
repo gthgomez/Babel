@@ -19,7 +19,7 @@ import {
   acceptanceCriterionPoint,
   frozenVerificationMatchesTrustedCommand,
 } from './taskAcceptanceExecutableBinding.js'
-import { POINT_TARGET_PREFIX, pointVerifierWitness, type PointVerifierWitness } from './pointVerifierWitness.js'
+import { POINT_TARGET_PREFIX, revalidatePointVerifierWitness, type PointVerifierWitness } from './pointVerifierWitness.js'
 
 /** One receipt and repair-state settlement path for foreground and completed background verifiers. */
 export async function settleChatVerifierResult(input: {
@@ -95,7 +95,7 @@ export async function settleChatVerifierResult(input: {
         !frozenVerificationMatchesTrustedCommand(requirement.verification, target)) continue
       const point = acceptanceCriterionPoint(requirement)
       if (!point) continue
-      const witness = pointVerifierWitness(projectRoot, target, point, {})
+      const witness = revalidatePointVerifierWitness(projectRoot, target, point, boundTarget)
       if (witness?.target === boundTarget) pointWitnesses.set(boundTarget, witness)
     }
     // Generic source matching proves only that a test file contains a relevant
