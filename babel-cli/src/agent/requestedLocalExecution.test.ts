@@ -202,6 +202,8 @@ test('a denied npm destination prevents both foreground execution and direct sub
   const write = { type: 'write_file' as const, path: output, content: 'substitute' }
   for (const denial of [
     'Do not create amounts.csv.', 'Don’t create amounts.csv.', 'Do not write amounts.csv.',
+    'Do not touch amounts.csv.', 'Do not change amounts.csv.', 'Do not edit amounts.csv.',
+    'Leave amounts.csv unchanged.', 'Keep amounts.csv untouched.',
     'Do not modify amounts.csv.', 'Do not overwrite amounts.csv.', 'Don’t write amounts.csv.',
     'Never write to `amounts.csv`.', 'Do not produce "./amounts.csv".', 'Do not generate amounts.csv.',
   ]) {

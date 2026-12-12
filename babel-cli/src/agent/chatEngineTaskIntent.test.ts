@@ -524,3 +524,26 @@ test('an attribution or input block cannot lend its sentences to project admissi
   }
   assert.equal(admit('Input:\nevents.tsv\nPlease make counts.csv with totals.').effectiveOperation, 'MUTATING')
 })
+
+for (const task of [
+  'Let users download CSV. Leave all files unchanged.',
+  'Please generate summary.csv. Leave all files unchanged.',
+  'Enable CSV export? I am only asking for advice.',
+  'Enable CSV export? I’m only asking for advice.',
+  'Fix parser.js. Keep every file unchanged.',
+]) test('explicit limits override implied capabilities and requested changes: ' + task, () => {
+  assert.equal(hasExplicitEditDenial(task), true)
+  assert.equal(resolveTaskShape(task, 'CHANGE').operation, 'READ_ONLY')
+  assert.equal(analyzeTaskShape(task).operation, 'READ_ONLY')
+})
+
+test('file-specific preservation and quoted restrictions do not deny the actual work', () => {
+  for (const task of [
+    'Fix parser.js. Leave all test files unchanged.',
+    'Fix parser.js. The sample reads “Leave all files unchanged.”',
+    'Fix parser.js. The user wrote “I am only asking for advice.”',
+  ]) {
+    assert.equal(hasExplicitEditDenial(task), false, task)
+    assert.notEqual(resolveTaskShape(task).operation, 'READ_ONLY', task)
+  }
+})

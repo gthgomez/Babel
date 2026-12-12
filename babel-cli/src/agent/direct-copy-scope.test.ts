@@ -12,6 +12,7 @@ import { taskProhibitsCopyEdit } from './requestedLocalExecution.js'
 
 const copy = 'Create a cleaned copy of prices.csv named adjusted.csv.'
 const protectedCopy = copy + ' Leave the original alone. Do not create any other files.'
+const combined = copy + ' Leave the original unchanged and only create adjusted.csv.'
 const createFile = (name: string) => `--- /dev/null\n+++ b/${name}\n@@ -0,0 +1 @@\n+new\n`
 
 test('named copy restrictions apply to normalized direct targets and every patch section', () => {
@@ -31,6 +32,9 @@ test('named copy restrictions apply to normalized direct targets and every patch
     copy + ' Do not create any other files in this project.',
     copy + ' Only create adjusted.csv.',
     protectedCopy,
+    combined,
+    copy + ' Leave the original unchanged, and only create adjusted.csv.',
+    copy + ' Only create adjusted.csv and leave the original unchanged.',
     'Please make a revised copy of `prices.csv` as "adjusted.csv". Don’t write any other files.',
     'Copy prices.csv to adjusted.csv and leave the original unchanged. No extra files.',
     'Task: Save a copy of prices.csv called adjusted.csv.\nRequirements:\n- Do not add additional files.',
@@ -46,6 +50,10 @@ test('named copy restrictions apply to normalized direct targets and every patch
     assert.equal(denied(task, 'prices.csv'), true, task)
   }
   assert.equal(denied(copy + ' Do not edit prices.csv.', 'prices.csv'), true)
+  const byName = copy + ' Leave prices.csv unchanged.'
+  assert.equal(denied(byName, 'prices.csv'), true)
+  assert.equal(denied(byName, 'notes.md'), false)
+  assert.equal(denied(byName, 'adjusted.csv'), false)
   const quoted = 'Create a copy of "March prices.csv" named "new prices.csv". Leave the original untouched.'
   assert.equal(denied(quoted, 'March prices.csv'), true)
   assert.equal(denied(quoted, 'new prices.csv'), false)
@@ -66,9 +74,9 @@ test('ordinary work and examples do not impose a copy destination', () => {
     { type: 'write_file', path: 'app.ts', content: 'new' }, tmpdir()), false, task)
 })
 
-for (const linked of [false, true]) test(linked
+for (const [task, linked] of [[protectedCopy, false], [protectedCopy, true], [combined, false]] as const) test(linked
   ? 'a copy destination hard-linked to the original cannot be written'
-  : 'the executor refuses an extra file, a source change and a mixed patch before starting any of them', async t => {
+  : 'the executor refuses an extra file, a source change and a mixed patch before starting any of them: ' + task, async t => {
   const home = mkdtempSync(join(tmpdir(), 'babel-copy-scope-'))
   const projectRoot = join(home, 'project')
   mkdirSync(projectRoot)
@@ -102,7 +110,7 @@ for (const linked of [false, true]) test(linked
   }
   let engine: ChatEngine | undefined
   await runCliChatTask({
-    task: protectedCopy, projectRoot, outputFormat: 'json',
+    task, projectRoot, outputFormat: 'json',
     engineFactory: options => (engine = new ChatEngine({ ...options, providerPolicy: calibrationPolicy, providerRunner: runner })),
   })
   assert.ok(engine)
