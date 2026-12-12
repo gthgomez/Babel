@@ -153,7 +153,7 @@ if (!isSyntheticProviderFixtureReady()) {
         system_directive: 'Controlled Deep stage-order fixture',
       },
     });
-  for (const scenario of ['stable', 'edited', 'cancelled']) test(`Deep runs the exact named command through trace settlement (${scenario})`, async t => {
+  for (const scenario of ['stable', 'direct', 'edited', 'cancelled']) test(`Deep runs the exact named command through trace settlement (${scenario})`, async t => {
     const lateEdit = scenario === 'edited'
     const controller = new AbortController()
     const profile = process.env['BABEL_EXECUTION_PROFILE']!
@@ -164,7 +164,7 @@ if (!isSyntheticProviderFixtureReady()) {
       rmSync('dependency.mjs', { force: true })
     })
     const command = 'node --test special-check.mjs'
-    const task = `Run ${command} before completing. Do not modify any files.`
+    const task = `Run ${command}${scenario === 'direct' ? '' : ' before completing'}. Do not modify any files.`
     writeFileSync('dependency.mjs', 'export default 5')
     writeFileSync('special-check.mjs', `import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -190,10 +190,11 @@ test('owner case', () => assert.equal(value, 5))
     assert.equal(entry.processCompleted, true, entry.stderr)
     assert.ok(entry.verifier_revision?.before)
     assert.equal(entry.verifier_revision.before, entry.verifier_revision.after)
-    assert.equal(result.status, scenario === 'stable' ? 'COMPLETE_NO_MODIFICATION' : 'EXECUTOR_HALTED')
+    const verified = scenario === 'stable' || scenario === 'direct'
+    assert.equal(result.status, verified ? 'COMPLETE_NO_MODIFICATION' : 'EXECUTOR_HALTED')
     if (scenario === 'cancelled') assert.equal(result.terminalOutcome, 'CANCELLED')
     assert.equal(result.finalRevision?.status, lateEdit ? 'stale' : 'verified')
-    assert.equal(result.completionDecision?.finalOutcome === 'VERIFIED_COMPLETE', scenario === 'stable')
+    assert.equal(result.completionDecision?.finalOutcome === 'VERIFIED_COMPLETE', verified)
     assert.equal(result.verifierContractSummary?.verifierCompletionSatisfied, !lateEdit)
     assert.deepEqual(artifact('final_revision.json'), result.finalRevision)
     assert.deepEqual(artifact('verifier_execution_summary.json'), result.verifierContractSummary)

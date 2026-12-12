@@ -979,6 +979,7 @@ async function runBabelPipelineInternal(
   // The current executor owns authoritative Deep attempts. A report on disk
   // can be inspected or exported, but cannot mint or replace a live result.
   let lastToolCallLog: ToolCallLog[] = []
+  let directVerifier: string | null = null
   const traceOptions = {
     runDir: evidence.runDir,
     orchestratorVersion,
@@ -1019,7 +1020,7 @@ async function runBabelPipelineInternal(
       const { verifierContract, finalCompletion } = assessPipelineVerification({
         task, runDir: evidence.runDir, mode: finalizedMode, status: result.status,
         projectRoot: inferProjectRoot(result.manifest) ?? runtimeProjectRoot,
-        toolCallLog: terminalContext.toolCallLog,
+        toolCallLog: terminalContext.toolCallLog, directVerifier,
       })
       const terminalState = buildPipelineFinalTerminalState({
         resultStatus: finalCompletion.status,
@@ -2096,6 +2097,7 @@ async function runBabelPipelineInternal(
         `Command-only no-modification task detected; running "${commandOnlyNoModification}" through shell_exec.`,
       );
       const req = { tool: 'shell_exec' as const, command: commandOnlyNoModification, working_directory: '.', timeout_seconds: 300 }
+      if (!isOptionalVerifierRequest(task)) directVerifier = commandOnlyNoModification
       const toolResult = await executeExecutorTool(req, evidence)
       const entry = buildExecutorToolCallEntry({ step: 1, req, toolResult })
       lastToolCallLog = [entry];

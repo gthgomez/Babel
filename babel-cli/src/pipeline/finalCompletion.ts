@@ -131,7 +131,7 @@ export function decidePipelineFinalCompletion(
 
 /** Reconcile the published verifier summary and the kernel decision against one measurement. */
 export function assessPipelineVerification(
-  input: Omit<PipelineFinalCompletionInput, 'requiredVerifierCommands'> & { task: string; runDir: string },
+  input: Omit<PipelineFinalCompletionInput, 'requiredVerifierCommands'> & { task: string; runDir: string; directVerifier?: string | null },
 ): { finalCompletion: PipelineFinalCompletionResult; verifierContract: Pick<VerifierContractArtifacts, 'plan' | 'summary'> } {
   const legacy = input.mode === 'deep' ? null : buildVerifierContractArtifacts({
     ...input, requirePostMutationVerification: true,
@@ -139,7 +139,7 @@ export function assessPipelineVerification(
   const plan: VerifierContractArtifacts['plan'] = legacy?.plan ?? {
     schema_version: 1,
     artifact_type: 'babel_verifier_plan',
-    verifiers: buildVerifierPlan(input.task),
+    verifiers: buildVerifierPlan(input.task, input.directVerifier ? [input.directVerifier] : []),
   }
   const requiredVerifierCommands = plan.verifiers.filter(entry => entry.required).map(entry => entry.command)
   const finalCompletion = decidePipelineFinalCompletion({ ...input, requiredVerifierCommands })
