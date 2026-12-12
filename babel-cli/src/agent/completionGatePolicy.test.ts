@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   buildGreenVerifierRejectionMessage,
+  buildGateFeedbackForEngine,
+  selectCompletionProof,
+  type VerifierReceipt,
   evaluateCompletionGateForEngine,
   evaluateExecuteCompletionHonesty,
   groundedGreenRequiredVerifiersInToolLog,
@@ -1154,7 +1157,7 @@ describe('strict test evidence and recovery feedback', () => {
   const uncounted = { command: 'npm test', authority: true, exit_code: 0, summary: 'done' }
   test('a zero exit with no executed tests is not a test failure or sufficient evidence', () => {
     for (const receipt of [uncounted, { ...uncounted, tests_total: 0 },
-      { ...uncounted, tests_total: 2, tests_skipped: 2 }, { ...uncounted, tests_total: 2, tests_passed: 0 }]) {
+      { ...uncounted, tests_total: 2, tests_passed: 0 }]) {
       const gap = { selectedCoveringReceipts: [], unresolvedRelevantFailures: [receipt], currentAttempts: [receipt],
         evidenceErrors: [], integrityFindings: [], missingRequirements: [] }
       const result = evaluateExecuteCompletionHonesty({ policy: 'strict', toolCallLog: [], hasWrite: true,
@@ -1197,4 +1200,53 @@ describe('strict test evidence and recovery feedback', () => {
     assert.equal(result.reason, 'verifier_red')
     assert.match(buildGreenVerifierRejectionMessage(result.reason, receipt), /reported fail/i)
   })
+})
+
+test('bound gate feedback distinguishes a missing check from a different failed command', () => {
+  const owner = { workspaceRoot: '/project', taskId: 't', contractHash: 'c', sessionId: 's' }
+  const executionContext = { ...owner, workingDirectory: '/project', environmentFingerprint: 'env', targetSelectors: [] }
+  const gap: VerifierReceipt = {
+    command: 'npm test', argv: ['npm', 'test'], summary: 'done', exit_code: 0, authority: true,
+    authoritySource: 'project_discovery', scope: 'full_suite', stale: false, executionContext,
+    receiptId: 'first', order: { sessionId: 's', seq: 1 },
+    boundRevision: { gitCommitHash: null, compositeTreeHash: 'rev', fileHashes: {}, capturedAt: 1 },
+  }
+  const unrelated = { ...gap, command: 'pytest', argv: ['pytest'], exit_code: 1,
+    receiptId: 'later', order: { sessionId: 's', seq: 2 } }
+  function rejected(receipts: VerifierReceipt[], commands = ['npm test']) {
+    const requiredVerifiers = commands.map(command => ({
+      command, executionContext, requiredScope: 'full_suite' as const, greenRequired: true,
+    }))
+    const input = {
+      task: 'Fix checkout and run tests before completing', taskClass: 'general_swe' as const,
+      toolCallLog: [{ tool: 'write_file', target: 'src/cart.js', effect_status: 'confirmed_change' as const }],
+      hasAnyWrites: true, verifierOwner: owner, currentWorkspaceRevisionHash: 'rev',
+      requiredVerifiers, requiredVerifierCommands: commands, executedVerifierLedger: receipts,
+      lastVerifierReceipt: receipts.at(-1),
+    }
+    assert.equal(evaluateCompletionGateForEngine({ ...input, turnType: 'completion', taskIntent: 'execute' }), 'reject')
+    const proof = selectCompletionProof({ owner, currentRevisionHash: 'rev', requiredVerifiers, receipts })
+    assert.deepEqual(proof.evidenceErrors, [])
+    return { ...buildGateFeedbackForEngine(input), proof }
+  }
+
+  assert.equal(rejected([gap]).testCountUnproven, true)
+  const stale = rejected([{ ...gap, stale: true }])
+  assert.equal(stale.testCountUnproven, undefined)
+  assert.doesNotMatch(stale.message, /reported no executed-test count|tests failed/)
+  const priorFailure = rejected([{ ...gap, exit_code: 1 }, unrelated])
+  assert.match(priorFailure.message, /npm test/)
+  assert.doesNotMatch(priorFailure.message, /pytest/)
+
+  const skipped = rejected([{ ...gap, tests_total: 2, tests_skipped: 2 }])
+  assert.ok(skipped.proof.integrityFindings.length > 0)
+  assert.equal(skipped.testCountUnproven, undefined)
+  const failed = rejected([{ ...gap, exit_code: 1 }])
+  assert.equal(failed.testCountUnproven, undefined)
+  assert.match(failed.message, /failed|verifier_red/i)
+
+  const mixed = rejected([gap, unrelated], ['npm test', 'npm run typecheck'])
+  assert.deepEqual(mixed.proof.unresolvedRelevantFailures.map(row => row.command), ['npm test'])
+  assert.equal(mixed.testCountUnproven, undefined)
+  assert.doesNotMatch(mixed.message, /pytest|tests failed|fix the code|exit code 1/i)
 })

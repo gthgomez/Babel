@@ -118,7 +118,7 @@ export async function* settleStreamingCompletion(input: {
     });
     const feedback = (plan.kind === 'reject_continue' && plan.useGreenMessage) ||
       (plan.kind === 'blocked' && !plan.missingInspection) ? host.buildGateFeedback() : undefined
-    if (feedback?.testCountUnproven && !host.verifierTampered) {
+    if (feedback?.testCountUnproven && !host.verifierTampered && !host.verifierInputsUnfrozen) {
       // Give the provider the actual gap once. Another final answer on the
       // immediately following turn cannot supply a new test result. Any tool
       // turn breaks the sequence and keeps normal recovery available.

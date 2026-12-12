@@ -1210,6 +1210,9 @@ export class ChatEngine {
       return { message: 'COMPLETION_GATE_REJECTED: The one-time command started, but current evidence does not establish the requested outcome. ' +
         'Do not rerun the command. Inspect the existing result and report any missing evidence.' }
     }
+    if (this.verifierTampered || this.verifierInputsUnfrozen) {
+      return { message: 'Original test inputs could not be verified. Inspect the input history and report the gap. Do not change the tests to claim completion.' }
+    }
     const testCommands = formatTestCommandsForGate(this.discoveredTestCommands);
     const verifierInput = this.buildVerifierInput();
     return buildGateFeedbackForEngine({

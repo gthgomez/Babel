@@ -1422,7 +1422,7 @@ export function buildGreenVerifierRejectionMessage(
     // A different, earlier requirement may be red. The last command cannot
     // supply the name, exit code or failure reason for that earlier check.
     const report = receipt?.exit_code === 0 && !receipt.stale && (receipt.tests_failed ?? 0) > 0
-      ? 'The last check reported failures despite a successful process exit.'
+      ? 'A required check reported failures despite a successful process exit.'
       : 'A required check remains unresolved. Inspect the recorded attempts for the affected requirement.'
     return 'COMPLETION_GATE_REJECTED: verifier_red. ' + report
   }
@@ -1431,8 +1431,7 @@ export function buildGreenVerifierRejectionMessage(
     const parts = [
       preamble,
       `COMPLETION_GATE_REJECTED: verifier_red (exit code ${receipt.exit_code})`,
-      `Your tests failed. Fix the code until tests pass, then try completing again.`,
-      `Gate check: last verifier failed (exit_code=${receipt.exit_code}).`,
+      `The selected check failed (exit_code=${receipt.exit_code}). Inspect the failure before changing code.`,
       `command: ${receipt.command}`,
       isStrike
         ? 'Run the project\'s actual test command. Do NOT use shell utilities (del, echo, ls) or agent-owned scripts (_verify*.py, _test_*.py) as verification.'
@@ -2000,9 +1999,23 @@ export function buildGateFeedbackForEngine(opts: {
     honesty.reason === 'verifier_scope' ||
     honesty.reason === 'verifier_receipt_invalid'
   ) {
+    // A later command can be unrelated to the missing or failed obligation.
+    // Describe only a current failure selected for that obligation.
+    let observed = opts.lastVerifierReceipt
+    if (opts.verifierOwner || opts.requiredVerifiers !== undefined) {
+      if (honesty.reason === 'verifier_missing') observed = null
+      if (honesty.reason === 'verifier_red') {
+        const failed = selection.unresolvedRelevantFailures.find(receipt =>
+          verifierExitCode(receipt) !== 0 || (receipt.tests_failed ?? 0) > 0)
+        observed = failed ? {
+          command: failed.command, exit_code: verifierExitCode(failed), summary: '',
+          ...(failed.tests_failed !== undefined ? { tests_failed: failed.tests_failed } : {}),
+        } : null
+      }
+    }
     const message = buildGreenVerifierRejectionMessage(
       honesty.reason,
-      opts.lastVerifierReceipt,
+      observed,
       opts.projectTestCommands,
       opts.gateStrikes, // strikeCount
       verification.requiredVerifierCommands,
