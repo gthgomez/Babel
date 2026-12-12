@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { ChatEngine, type ChatEvent } from './chatEngine.js'
 import type { ProviderMessage, ToolDefinition, ToolStreamEvent } from '../runners/base.js'
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
+import { resolveGovernedCriterionCandidateRevisionSha } from '../evidence/chatRevisionBinding.js'
 import { createCriterionCompletionServiceV1 } from '../authority/criterionCompletion.js'
 import { resolveAcceptedReadOnlyTerminal } from './chatEngineMutatingNoChangeTerminal.js'
 import type { GateToolLogEntry } from './completionGatePolicy.js'
@@ -242,6 +243,49 @@ test('TF-07 journey: scoped preservation constraint cannot turn an untested repa
     'the wrong behavior stays on disk because it was never proven correct')
 })
 
+for (const task of [
+  'Run npm test and verify the existing work. Do not edit any files.',
+  'Run npm test. If it fails, fix the addition bug and rerun it.',
+]) test(`a passing baseline satisfies only the requested check: ${task}`, async t => {
+  const source = 'export function parseSum(a, b) { return a + b; }\n'
+  const root = parserFixture({ parser: source, test: RELEVANT_TEST })
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: VERIFIER } }))
+  const observed = await driveChat(root, task, [
+    [{ type: 'tool_use', id: 'baseline', name: 'run_command', input: { command: 'npm test' } },
+      { type: 'done', finishReason: 'tool_calls' }],
+    [{ type: 'text_delta', text: 'The requested check passed. No files changed.' },
+      { type: 'done', finishReason: 'stop' }],
+  ])
+  t.after(() => observed.engine.closeAdmissionStore())
+  const events = observed.engine.getParityRuntime().sessionEvents.events
+  const attempts = events.filter(event => event.kind === 'tool_completed' && event.tool_name === 'run_command')
+  assert.equal(attempts.length, 1)
+  assert.equal(readFileSync(join(root, 'src', 'parser.js'), 'utf8'), source)
+  assert.equal(observed.outcome, 'NO_CHANGE_REQUIRED', observed.answer)
+  assert.equal(events.find(event => event.kind === 'completion_decision')?.final_outcome, observed.outcome)
+})
+
+test('an already-correct implementation closes on a real executed case and leaves its bytes unchanged', async t => {
+  const source = 'export function parseSum(a, b) { return a + b; }\n'
+  const root = parserFixture({ parser: source, test: RELEVANT_TEST })
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const observed = await driveChat(root, GOAL, [
+    [{ type: 'tool_use', id: 'r1', name: 'read_file', input: { path: 'src/parser.js' } },
+      { type: 'done', finishReason: 'tool_calls' }],
+    [{ type: 'tool_use', id: 'v1', name: 'run_command', input: { command: VERIFIER } },
+      { type: 'done', finishReason: 'tool_calls' }],
+    [{ type: 'text_delta', text: 'The required case already passes.' },
+      { type: 'done', finishReason: 'stop' }],
+  ], { requiredVerifierCommands: [VERIFIER] })
+  t.after(() => observed.engine.closeAdmissionStore())
+  assert.equal(readFileSync(join(root, 'src', 'parser.js'), 'utf8'), source)
+  assert.equal(observed.outcome, 'NO_CHANGE_REQUIRED', observed.answer)
+  const decision = observed.engine.getParityRuntime().sessionEvents.events.find(e => e.kind === 'completion_decision')
+  assert.equal(decision?.final_outcome, observed.outcome)
+  assert.ok(decision?.acceptance_evidence?.some(item => item.required && item.status === 'satisfied'))
+})
+
 test('TF-12 decision: only a relevant executed case closes inspection-only no-change', async t => {
   const root = parserFixture({
     parser: 'export function parseSum(a, b) { return a + b; }\n',
@@ -301,14 +345,16 @@ test('TF-12 decision: only a relevant executed case closes inspection-only no-ch
   })
   assert.ok(receipt)
   receipt.order = { sessionId: runId, seq: 1 }
+  const candidate = resolveGovernedCriterionCandidateRevisionSha(root, receipt)
+  assert.ok(candidate)
   const { target: _pointTarget, ...commandReceipt } = receipt
   assert.equal(resolveAcceptedReadOnlyTerminal({
     ...decision,
-    buildCriterionRefresh: () => ({ criterionChatReceipts: [commandReceipt], candidate_sha: null, has_mutation: false }),
+    buildCriterionRefresh: () => ({ criterionChatReceipts: [commandReceipt], candidate_sha: candidate, has_mutation: false }),
   }), false, 'a matching receipt without point identity does not prove that case')
   const allowed = resolveAcceptedReadOnlyTerminal({
     ...decision,
-    buildCriterionRefresh: () => ({ criterionChatReceipts: [receipt], candidate_sha: null, has_mutation: false }),
+    buildCriterionRefresh: () => ({ criterionChatReceipts: [receipt], candidate_sha: candidate, has_mutation: false }),
   })
   assert.equal(allowed, true,
     'the goal is command-bound and the exact frozen command ran green on the inspected tree')

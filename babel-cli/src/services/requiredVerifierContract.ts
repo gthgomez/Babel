@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { decodeCommand } from '../authority/commandDecoder.js';
 
-import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js';
+import { extractRequiredVerifierCommandsFromTask, isDeclaredVerifierCommand } from '../pipeline/planVerifierInjection.js'
 import type { ToolCallLog } from '../schemas/agentContracts.js';
 import { isVerifierCommand, type TerminalStatus } from './terminalStatus.js';
 import {
@@ -81,6 +81,17 @@ export interface VerifierContractArtifacts {
   };
 }
 
+function invalidatesEarlierChecks(entry: ToolCallLog, plan: readonly VerifierContractEntry[]): boolean {
+  if (entry.mutation_paths?.length) return true
+  if (entry.exit_code !== 0) return false
+  if (entry.tool === 'file_write') return true
+  if (entry.tool !== 'shell_exec' && entry.tool !== 'test_run') return false
+  // A named script is a check only within the plan that admitted that exact argv.
+  return !isVerifierCommand(entry.target) && !plan.some(row => row.required && sameVerifierArgv(row.command, entry.target))
+    && decodeCommand(entry.target).semantic !== 'read_local'
+}
+
+/** Produce the planned obligations and their execution summary from one task. */
 export function buildVerifierContractArtifacts(input: {
   task: string;
   toolCallLog?: readonly ToolCallLog[];
@@ -96,9 +107,7 @@ export function buildVerifierContractArtifacts(input: {
   if (input.requirePostMutationVerification) {
     for (let index = log.length - 1; index >= 0; index--) {
       const entry = log[index]!;
-      if (entry.exit_code === 0 && (entry.tool === 'file_write' ||
-          ((entry.tool === 'shell_exec' || entry.tool === 'test_run') &&
-            !isVerifierCommand(entry.target) && decodeCommand(entry.target).semantic !== 'read_local'))) {
+      if (invalidatesEarlierChecks(entry, planned)) {
         lastMutation = index;
         break;
       }
@@ -126,7 +135,7 @@ export function buildVerifierPlan(
 ): VerifierContractEntry[] {
   const required = uniqueVerifierCommands([
     ...extractRequiredVerifierCommandsFromTask(task),
-    ...additionalRequiredVerifiers.filter((command) => isVerifierCommand(command)),
+    ...additionalRequiredVerifiers.filter(isDeclaredVerifierCommand),
   ]);
   const optional = extractOptionalVerifierCommands(task).filter(
     (command) => !required.some((item) => sameVerifierArgv(item, command)),
@@ -293,7 +302,7 @@ function extractOptionalVerifierCommands(task: string): string[] {
   for (const match of task.matchAll(optionalPattern)) {
     if (match[1]) commands.push(match[1].trim())
   }
-  return uniqueVerifierCommands(commands.filter(command => isVerifierCommand(command)))
+  return uniqueVerifierCommands(commands.filter(isDeclaredVerifierCommand))
 }
 
 function summarizeVerifierStream(text: string | null | undefined): string | null {

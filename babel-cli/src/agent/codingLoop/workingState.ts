@@ -70,6 +70,8 @@ export interface WorkingState {
     binding?: RecoveryCandidateBinding
     requiredEvidence: string
     mutationFingerprint?: string
+    /** Only newly failing checks may carry current reads into implementation. */
+    reproduction?: { initialRevision: string; remainingTargets: string[] }
     /**
      * Concrete targets implicated by the failure (failing files and the
      * mutation target). Discriminating evidence must localize one of these.
@@ -166,13 +168,13 @@ export type WorkingStateEvent =
       provenance?: RecoveryEvidenceProvenance
     }
   | { type: 'recovery_strategy'; strategy: string; evidence?: string[] }
-  | { type: 'mutation'; path: string; fingerprint?: string; canonicalFingerprint?: string }
+  | { type: 'mutation'; path: string; fingerprint?: string; canonicalFingerprint?: string; confirmedCandidate?: RecoveryCandidateBinding | undefined }
   | { type: 'verifier'; identity: string; exitCode: number; summary: string; testCounts?: VerifierTestCounts }
   | { type: 'failure_surface'; surface: FailureSurface }
   | { type: 'diagnosis'; diagnosis: RepairDiagnosis }
   | { type: 'invalidate'; assumption: string }
   | { type: 'next_experiment'; experiment: string }
-  | { type: 'recovery_candidate_drift' }
+  | { type: 'recovery_candidate_drift' | 'recovery_binding_unavailable' }
   | { type: 'recovery_plan_admitted'; plan: AdmittedRecoveryPlanV2 }
   | { type: 'recovery_plan_consumed' }
   | { type: 'recovery_proven_no_effect'; fingerprint: string }
@@ -183,6 +185,7 @@ export type WorkingStateEvent =
       type: 'recovery_gate'
       failureSignature: string
       requiredEvidence: string
+      reproduction?: { initialRevision: string; remainingTargets: string[] }
       mutationFingerprint?: string
       failingTargets?: string[]
       hypothesisAtFailure?: string
@@ -317,11 +320,29 @@ export function applyWorkingStateEvent(state: WorkingState, event: WorkingStateE
       if (next.lastVerifier) {
         next.lastVerifier = { ...next.lastVerifier, fresh: false }
       }
+      if (event.confirmedCandidate && state.recoveryGate?.reproduction) {
+        return advanceReproduction(next, state.recoveryGate, event.confirmedCandidate)
+      }
       break
+    case 'recovery_binding_unavailable':
     case 'recovery_candidate_drift':
       if (next.recoveryGate) {
-        next.recoveryGate = { ...next.recoveryGate, satisfied: false, strategyChanged: false, planAdmitted: false, permitConsumed: true, readRecords: [], observedKeys: [] }
-        next.nextExperiment = 'The failed candidate changed. Rerun the verifier before acquiring recovery evidence.'
+        const gate = next.recoveryGate
+        const unavailable = event.type === 'recovery_binding_unavailable'
+        // Losing access before admission invalidates reads. It cannot consume
+        // an unused edit, reopen a spent one, or prove external drift.
+        const spent = !unavailable || gate.permitConsumed === true || gate.planAdmitted === true
+        next.nextExperiment = !unavailable
+          ? 'The failed candidate changed. Rerun the verifier before acquiring recovery evidence.'
+          : spent || !gate.binding
+            ? 'Workspace identity is unavailable. Restore access and reconcile the failed check before repairing.'
+            : 'Workspace identity is unavailable. Restore access and reread the relevant implementation before editing.'
+        next.recoveryGate = {
+          ...gate, satisfied: false, strategyChanged: false, planAdmitted: false,
+          permitConsumed: spent, readRecords: [], observedKeys: [],
+          requiredEvidence: unavailable && !spent && gate.binding
+            ? 'Obtain fresh source reads with stable workspace access.' : next.nextExperiment,
+        }
       }
       break
     case 'recovery_plan_admitted':
@@ -409,6 +430,7 @@ export function applyWorkingStateEvent(state: WorkingState, event: WorkingStateE
       break
     case 'recovery_gate':
       if (state.recoveryGate?.binding && event.binding && state.recoveryGate.failureSignature === event.failureSignature &&
+          !reproductionEdited(state) &&
           validRecoveryGateRef(state.recoveryGate.recoveryGateRef) && sameRecoveryBinding(state.recoveryGate.binding, event.binding)) {
         next.recoveryGate = { ...state.recoveryGate, requiredEvidence: event.requiredEvidence }
         break
@@ -418,6 +440,7 @@ export function applyWorkingStateEvent(state: WorkingState, event: WorkingStateE
         recoveryGateRef: createRecoveryGateRef(state.revision, event.failureSignature, event.binding),
         ...(event.binding ? { binding: event.binding } : {}),
         requiredEvidence: event.requiredEvidence,
+        ...(event.reproduction ? { reproduction: structuredClone(event.reproduction) } : {}),
         ...(event.mutationFingerprint ? { mutationFingerprint: event.mutationFingerprint } : {}),
         ...(event.failingTargets && event.failingTargets.length > 0
           ? { failingTargets: [...event.failingTargets] }
@@ -437,6 +460,44 @@ export function applyWorkingStateEvent(state: WorkingState, event: WorkingStateE
       if (event.evidence) next.evidence = pushAll(next.evidence, event.evidence)
       next.nextExperiment = event.strategy
       break
+  }
+  return next
+}
+
+/** A red after an implementation edit is a new failed repair, even if the assertion is unchanged. */
+export function reproductionEdited(state: WorkingState): boolean {
+  const gate = state.recoveryGate
+  return !!gate?.reproduction && gate.binding?.workspaceRevision !== gate.reproduction.initialRevision
+}
+
+/** Carry only untouched reads through a proved write in the same task and execution context. */
+function advanceReproduction(
+  state: WorkingState,
+  prior: NonNullable<WorkingState['recoveryGate']>,
+  binding: RecoveryCandidateBinding,
+): WorkingState {
+  const plan = prior.admittedPlan
+  if (!prior.reproduction || !prior.permitConsumed || !prior.binding || !plan ||
+      plan.exactFingerprint !== state.lastMutation?.fingerprint || !sameRecoveryBinding(plan.binding, prior.binding) ||
+      binding.workspaceRevision === prior.binding.workspaceRevision ||
+      !sameRecoveryBinding({ ...prior.binding, workspaceRevision: binding.workspaceRevision }, binding)) return state
+  const remainingTargets = prior.reproduction.remainingTargets.filter(path => !plan.targetIdentities.includes(path))
+  const requiredEvidence = remainingTargets.length
+    ? 'Finish the related implementation edits using current source reads, then rerun the failed check.'
+    : 'Rerun the failed check against the completed implementation.'
+  let next = applyWorkingStateEvent(state, {
+    type: 'recovery_gate', binding, requiredEvidence, failureSignature: prior.failureSignature,
+    reproduction: { ...prior.reproduction, remainingTargets },
+    ...(prior.failingTargets ? { failingTargets: prior.failingTargets } : {}),
+    mutationFingerprint: plan.exactFingerprint,
+  })
+  delete next.localization
+  for (const record of prior.readRecords ?? []) {
+    if (!remainingTargets.includes(record.target) || !sameRecoveryBinding(record.binding, prior.binding)) continue
+    next = applyWorkingStateEvent(next, {
+      type: 'add_evidence', evidence: `${record.tool}:${record.target}`,
+      provenance: { ...record, binding },
+    })
   }
   return next
 }
@@ -574,9 +635,12 @@ export function formatWorkingStateBlock(state: WorkingState, contract?: TaskCont
       `  recovery_read_records: ${JSON.stringify(records.slice(-8).map(record => ({ id: record.id, target: record.target, window: record.window })))}`,
       '  recovery_read_guidance: References name delivered windows, not permission or full-file verification. Older records can be re-published by rereading their concrete target/window.',
       `  recovery_plan: ${state.recoveryGate.planAdmitted ? 'admitted' : 'required'}`,
-      '  recovery_edit: After inspecting each existing target since the failure, submit one concrete changed edit. Omit repair_plan for automatic binding to these reads. Rerun the failed check after repair.',
+      ...(state.recoveryGate.reproduction ? [
+        `  test_first_remaining_targets: ${JSON.stringify(state.recoveryGate.reproduction.remainingTargets)}`,
+        '  recovery_edit: The added checks reproduced the defect. Use current reads for related implementation edits and rerun the failed check. The failure remains open until it passes.',
+      ] : ['  recovery_edit: After inspecting each existing target since the failure, submit one concrete changed edit. Omit repair_plan for automatic binding to these reads. Rerun the failed check after repair.']),
     )
-    if (observationIds.length === 0) lines.push('  recovery_guidance: No admissible observation IDs exist yet; reread the failing assertion and relevant source after the failed verifier. Never invent observation IDs.')
+    if (observationIds.length === 0 && !state.recoveryGate.reproduction) lines.push('  recovery_guidance: No admissible observation IDs exist yet; reread the failing assertion and relevant source after the failed verifier. Never invent observation IDs.')
   }
   if (state.localization) {
     lines.push(
@@ -783,18 +847,26 @@ export function restoreWorkingStateSnapshot(value: unknown): WorkingState | null
     const recoveryGateRef = gateRefValid
       ? savedRecoveryGateRef
       : createRecoveryGateRef(restored.revision, gate.failureSignature, binding)
-    const { admittedPlan: _discardedPlan, ...restoredGate } = gate
+    // Pre-failure reads and the test-first batch are live-only. A snapshot
+    // cannot grant permission to continue a possibly interrupted write.
+    const { admittedPlan: _discardedPlan, reproduction, ...restoredGate } = gate
+    const retainReads = gateRefValid && !reproduction
     restored.recoveryGate = {
       ...restoredGate,
       recoveryGateRef,
-      readRecords: gateRefValid ? records : [],
-      observedKeys: gateRefValid ? records.map(record => record.key) : [],
-      satisfied: gateRefValid && validBinding === true && gate.satisfied === true && records.length > 0,
+      readRecords: retainReads ? records : [],
+      observedKeys: retainReads ? records.map(record => record.key) : [],
+      satisfied: retainReads && validBinding === true && gate.satisfied === true && records.length > 0,
       strategyChanged: false,
       planAdmitted: false,
       permitConsumed: gate.permitConsumed === true,
     }
-    if (!gateRefValid) {
+    if (reproduction) {
+      restored.nextExperiment = gate.permitConsumed
+        ? 'Reconcile the interrupted edit and rerun the failed check before proposing another repair.'
+        : 'Reread the relevant implementation after resuming before proposing a repair.'
+      restored.recoveryGate.requiredEvidence = restored.nextExperiment
+    } else if (!gateRefValid) {
       restored.nextExperiment = 'The saved recovery gate lacks a current host reference. Reread the relevant target before proposing a repair.'
     }
   }

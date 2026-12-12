@@ -2,7 +2,7 @@ import { lstatSync } from 'node:fs'
 import { basename, relative, resolve } from 'node:path'
 import { isCredentialTargetPath } from '../authority/protectedPath.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
-import { hasExplicitEditDenial, isReadOnlyTaskFrame } from '../config/chatTaskClass.js'
+import { hasExplicitEditDenial, isReadOnlyTaskFrame, scopedEditProhibitions } from '../config/chatTaskClass.js'
 import { isConventionallyNamedTestSource } from '../sandboxFileWrites.js'
 import type { BlockedReport } from '../schemas/agentContracts.js'
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause, parseSingleProcessArgv } from '../utils/commandArgv.js'
@@ -340,7 +340,8 @@ export function substitutesRequestedProcessOutput(
   return [...requiredOutputs].some(output => resolvedTargets.some(target => sameRequestedOutput(output, target, projectRoot)))
 }
 
-function directEditTargets(action: DirectEdit): { path: string; createOnly: boolean }[] {
+/** Enumerate the direct targets using the patch executor’s parser. */
+export function directEditTargets(action: DirectEdit): { path: string; createOnly: boolean }[] {
   if (action.type !== 'apply_patch') return [{ path: action.type === 'write_file' ? action.path : action.file_path, createOnly: false }]
   const parsed = parseUnifiedDiff(action.patch)
   if (!parsed.ok) return [] // The patch executor rejects an invalid patch before editing.
@@ -428,9 +429,21 @@ export function taskProhibitsDirectTestEdit(activeProse: readonly string[], acti
   const clauses = activeProse.flatMap(line => {
     // Sentence punctuation inside a closing quotation can end active prose.
     const unquoted = line.replace(quotedEvidence, span => span.match(/[.!?](?=[`"'”’]+$)/)?.[0] ?? ' ')
-    return foregroundTaskClauses([unquoted], true, 'keep-prefix')
+    return foregroundTaskClauses([unquoted], true, 'keep-prefix').map(clause => clause
+      .replace(/,?\s+(?:and|then)\s+(?=(?:run|rerun|execute)\s+).+$/i, '')
+      .replace(/^(?:no\s+(tests?(?: files?)?) (?:may|can|should)|(?:the )?(tests?(?: files?)?) (?:must|may|can|should) not) be (?:modified|changed|edited|touched)$/i, 'Do not edit $1$2')
+      .replace(/^no changes? to (.+)$/i, 'Do not change $1')
+      .replace(/^keep (.+) (?:unchanged|intact)$/i, 'Do not change $1')
+      .replace(/^.*\bwithout (?:editing|modifying|changing|touching) ((?:the |any |existing |current )*tests?(?: files?)?)$/i, 'Do not change $1'))
   })
-  const restrictions = clauses.flatMap(clause => [...clause.matchAll(denial)].flatMap(match => {
+  // Reuse the object list from admission. A shared verb still governs the
+  // tests when the API or scripts come first in a preservation request.
+  const shared = clauses.flatMap(clause => [...scopedEditProhibitions(clause)].flatMap(({ object }) => {
+    const parts = object.split(/,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+/i)
+    return parts.length > 1 ? parts.filter(part => /^(?:(?:the|any|all|existing|current|new)\s+)*tests?(?:\s+files?)?$/i.test(part))
+      .map(part => 'Do not change ' + part) : []
+  }))
+  const restrictions = [...clauses, ...shared].flatMap(clause => [...clause.matchAll(denial)].flatMap(match => {
     const next = clause.slice(match.index + match[0].length).match(implicitDenial)
     return next ? [match, next] : [match]
   }))

@@ -149,7 +149,7 @@ test('read-only routing cannot close an exact foreground request covered by a ve
   }), false)
 })
 
-test('argument-qualified npm run must match full frozen argv for no-change', () => {
+test('argument-qualified npm run cannot certify no-change from a tool log, even with matching argv', () => {
   const requiredCommand = 'npm run test:unit -- --filter critical'
   const criterionCompletion = {
     currentRequest: () => ({
@@ -206,10 +206,10 @@ test('argument-qualified npm run must match full frozen argv for no-change', () 
       { tool: 'read_file', target: 'src/source.js', detail: 'value=2', exit_code: 0 },
       { tool: 'run_command', target: requiredCommand, exit_code: 0, effect_status: 'confirmed_no_change' as const },
     ],
-  }), true)
+  }), false)
 })
 
-test('non-npm executable-bound verifier requires full argv identity', () => {
+test('non-npm executable-bound verifier needs a receipt beyond its exact argv', () => {
   const requiredCommand = 'node verify.mjs --mode strict'
   const criterionCompletion = {
     currentRequest: () => ({
@@ -266,7 +266,7 @@ test('non-npm executable-bound verifier requires full argv identity', () => {
       { tool: 'read_file', target: 'src/source.js', detail: 'ok', exit_code: 0 },
       { tool: 'run_command', target: requiredCommand, exit_code: 0, effect_status: 'confirmed_no_change' as const },
     ],
-  }), true)
+  }), false)
 })
 
 test('verifier_id fallback cannot satisfy command-bound acceptance after command mismatch', () => {
@@ -319,7 +319,7 @@ test('verifier_id fallback cannot satisfy command-bound acceptance after command
   }), true)
 })
 
-test('receipt argv must match frozen executable binding when provided', () => {
+test('matching argv without revision and owner binding cannot prove a required check', () => {
   const requiredCommand = 'npm run test:unit'
   const criterionCompletion = {
     currentRequest: () => ({
@@ -375,10 +375,10 @@ test('receipt argv must match frozen executable binding when provided', () => {
     verifier_id: 'verifier:npm',
     argv: ['npm', 'run', 'test:unit'],
     summary: 'ok',
-  }]), false)
+  }]), true)
 })
 
-test('quoted path spaces in tool target must match frozen command exactly', () => {
+test('quoted path spelling in a tool log cannot substitute for an executed receipt', () => {
   const requiredCommand = 'node --test "test  files/foo.test.mjs"'
   const criterionCompletion = {
     currentRequest: () => ({
@@ -434,10 +434,10 @@ test('quoted path spaces in tool target must match frozen command exactly', () =
       { tool: 'read_file', target: 'x', detail: 'ok', exit_code: 0 },
       { tool: 'run_command', target: requiredCommand, exit_code: 0, effect_status: 'confirmed_no_change' as const },
     ],
-  }), true)
+  }), false)
 })
 
-test('command-bound green npm test in tool log supports inspection-only no-change', () => {
+test('a green npm test in the tool log alone cannot certify no-change', () => {
   assert.equal(resolveAcceptedReadOnlyTerminal({
     effectiveOperation: 'MUTATING',
     ambientReadOnly: false,
@@ -452,7 +452,7 @@ test('command-bound green npm test in tool log supports inspection-only no-chang
       candidate_sha: null,
       has_mutation: false,
     }),
-  }), true)
+  }), false)
 })
 
 test('unrelated all-green receipts do not clear missing required criteria', () => {

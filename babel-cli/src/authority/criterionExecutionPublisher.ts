@@ -256,11 +256,9 @@ export function publishCriterionEvidenceFromChatExecution(input: {
     ...(input.receipts ?? []),
     ...(input.receipt ? [input.receipt] : []),
   ].filter((entry, index, all) => all.indexOf(entry) === index)
-  if (
-    !input.hasMutation ||
-    !input.candidateSha ||
-    ledger.length === 0
-  ) {
+  // The same receipt can establish an already-satisfied requirement on the
+  // starting revision. A mutation is still required for patch certification.
+  if (!input.candidateSha || ledger.length === 0) {
     return foregroundSha
   }
   const repository = realpathSync.native(input.projectRoot)

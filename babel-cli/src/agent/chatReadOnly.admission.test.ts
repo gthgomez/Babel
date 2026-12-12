@@ -42,9 +42,7 @@ if (!isSyntheticProviderFixtureReady()) {
   const { OpenCodeGoApiRunner } = await import('../runners/openCodeGoApi.js')
   const { runCliChatTask } = await import('../interactive/execution/chatCore.js')
   const { MODEL_PRICING_REGISTRY } = await import('../services/modelPricingRegistry.js')
-  // An edit request denied by policy is the engine-adjudicated no-change flow.
-  // An informational "explain ... without editing" answer is not: a denied
-  // write cannot ground it (see benchmarks/reliability-cases E09).
+  // A refusal protects the file and leaves the requested repair open.
   const task = 'Fix fixture.txt without changing it.'
   const routes = [
     { name: 'Go4.1 controlled budget seam', key: 'opencode-go/deepseek-v4.1-flash',
@@ -120,7 +118,7 @@ if (!isSyntheticProviderFixtureReady()) {
   }
 
   for (const route of routes) {
-    test(`${route.name}: ordinary prepared no-change task denies native write without an injected read-only flag`, async t => {
+    test(`${route.name}: the CLI reports a denied repair without an injected read-only flag`, async t => {
       const { root, target } = fixture(t, { physicalRoot: 'git_workspace' })
       const bodies: Array<{ messages?: Array<{ role: string; tool_call_id?: string; content: string }> }> = []
       globalThis.fetch = (async (input, init) => {
@@ -145,8 +143,9 @@ if (!isSyntheticProviderFixtureReady()) {
         } : {}),
       })
       assert.equal(readFileSync(target, 'utf8'), 'unchanged\n')
-      assert.equal(result.payload['terminal_outcome'], 'NO_CHANGE_REQUIRED')
-      assert.equal(result.exitCode, 0)
+      assert.equal(result.payload['terminal_outcome'], 'BLOCKED_POLICY')
+      assert.equal(result.payload['user_status'], 'blocked')
+      assert.equal(result.exitCode, 1)
       const denial = bodies[1]?.messages?.find(message => message.tool_call_id === 'ordinary-denied-write')
       assert.equal(denial?.role, 'tool')
       assert.ok(/denied|read.only|not allowed/i.test(denial?.content ?? ''))

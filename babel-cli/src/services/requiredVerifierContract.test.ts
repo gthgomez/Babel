@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test';
 
 import {
@@ -58,6 +62,49 @@ test('a final read-only git observation does not invalidate current Chat verific
     toolCallLog: [command('npm test', 0), { step: 2, tool: 'shell_exec', target: 'git diff --stat', exit_code: 0, stdout: '', stderr: '', verified: true }],
   })
   assert.equal(artifacts.summary.verifierCompletionSatisfied, true)
+})
+
+test('a declared named test script joins its own execution after edits and refuses substitutes or denials', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-named-check-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const named = 'npm run test:unit'
+  const task = 'Requirements:\n- npm test must pass.\n- npm run test:unit must pass.'
+  const summarize = (rows: ToolCallLog[]) => buildVerifierContractArtifacts({
+    task, runDir: root, requirePostMutationVerification: true,
+    toolCallLog: [
+      { ...command('math.js', 0), tool: 'file_write' }, command('npm test', 0, 2), ...rows,
+    ],
+  }).summary
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { 'test:unit': 'node --test unit.cjs' } }))
+  const run = (passes: boolean): ToolCallLog => {
+    writeFileSync(join(root, 'unit.cjs'), `require('node:test')('unit', () => require('node:assert').ok(${passes}))\n`)
+    const env: NodeJS.ProcessEnv = { ...process.env, npm_config_offline: 'true', npm_config_audit: 'false', npm_config_update_notifier: 'false' }
+    delete env['NODE_TEST_CONTEXT']
+    const result = spawnSync('npm', ['run', 'test:unit'], {
+      env, cwd: root, encoding: 'utf8', shell: process.platform === 'win32', timeout: 20_000,
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, passes ? 0 : 1, result.stderr)
+    return { ...command(named, result.status!, 3), stdout: result.stdout, stderr: result.stderr,
+      processExecuted: true, processCompleted: true }
+  }
+  const red = run(false)
+  const green = run(true)
+  assert.deepEqual(summarize([green]).verifiers.map(row => row.state), ['passed', 'passed'])
+  assert.deepEqual(summarize([red]).failedRequiredVerifiers, [named])
+  assert.deepEqual(summarize([]).missingRequiredVerifiers, [named])
+  assert.deepEqual(summarize([{ ...green, target: 'npm test' }]).missingRequiredVerifiers, [named])
+  assert.deepEqual(summarize([{
+    ...command(named, 126, 3), denial: {
+      category: 'sandbox_policy', reason_code: 'denied', message: 'Denied', tool: 'test_run',
+      active_mode: null, required_mode: null, evidence: null,
+    },
+  }]).skippedRequiredVerifiers, [named])
+  assert.deepEqual(summarize([green, { ...command('node update.mjs', 0, 4), tool: 'shell_exec' }])
+    .missingRequiredVerifiers, ['npm test', named])
+  assert.deepEqual(summarize([{ ...green, mutation_paths: ['math.js'] }])
+    .missingRequiredVerifiers, ['npm test', named])
+  assert.deepEqual(buildVerifierPlan('Fix the addition bug.', [named, 'npm run publish']).map(row => row.command), [named])
 })
 
 test('verifier plan creation extracts declared required commands', () => {

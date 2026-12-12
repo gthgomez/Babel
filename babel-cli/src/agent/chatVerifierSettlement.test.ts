@@ -12,6 +12,8 @@ import { createCriterionCompletionServiceV1, evaluateCriterionCompletionV1 } fro
 import { loadLiveSessionAuthorityStrict, persistLiveSessionAuthority, resolveLiveSessionAuthority, type LiveSessionAuthority } from './liveSessionBridge.js'
 import { buildTaskContractV1, freezeTaskContract } from './taskContract.js'
 import { bindRelevanceWitness } from './taskAcceptanceExecutableBinding.js'
+import { settledNodePointReport } from './pointVerifierWitness.js'
+import { contractMeaningCommands, seedChatVerifierDependencyHashes } from './verifierDependencyAdmission.js'
 import { createSessionEventLog, recordToolProposed, recordToolStarted } from './sessionEvents.js'
 import { settleChatVerifierResult } from './chatVerifierSettlement.js'
 import { createWorkingState } from './codingLoop/workingState.js'
@@ -35,7 +37,7 @@ async function captureAssertionTargetReceipt(projectRoot: string, testContent?: 
   return { requirement, receipt: await captureReceipt(projectRoot, authority), contract: authority.taskContract }
 }
 
-async function captureReceipt(projectRoot: string, authority: LiveSessionAuthority, expectedExit = 0, command = 'npm test') {
+async function captureReceipt(projectRoot: string, authority: LiveSessionAuthority, expectedExit = 0, command = 'npm test', expectedCases?: number) {
   const task = authority.taskContract.user_request
   const sessionEvents = createSessionEventLog('assertion-witness-session')
   const turnId = 'turn-1'
@@ -50,6 +52,7 @@ async function captureReceipt(projectRoot: string, authority: LiveSessionAuthori
   assert.equal(result.process_termination, 'exited')
   assert.equal(result.exit_code, expectedExit, result.stderr)
   assert.equal(getTrustedShellExecutionBackend(result), 'host-process')
+  if (expectedCases !== undefined) assert.equal(settledNodePointReport(result.stdout ?? '')?.length, expectedCases, result.stdout)
 
   const owner = {
     workspaceRoot: projectRoot,
@@ -113,6 +116,63 @@ function initializeAssertionFixtureGit(projectRoot: string, files = ['src/name.j
   execFileSync('git', ['config', 'user.email', 'babel-fixture@example.invalid'], { cwd: projectRoot })
   execFileSync('git', ['add', 'package.json', ...files], { cwd: projectRoot })
   execFileSync('git', ['commit', '-qm', 'freeze verifier fixture'], { cwd: projectRoot })
+}
+
+for (const entry of ['node --test', 'node --test --test-reporter=tap price.test.js']) {
+  test(`a governed npm script settles a named case among siblings with ${entry}`, async t => {
+    const root = createAssertionFixtureRoot('babel-node-suite-')
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'fixture', type: 'module', scripts: { test: entry } }))
+    writeFileSync(join(root, 'price.js'), 'export const discount = amount => amount / 10\n')
+    const cases = [
+      'import test from "node:test"',
+      'import assert from "node:assert/strict"',
+      'import { discount } from "./price.js"',
+      'test("regular", () => assert.equal(discount(100), 10))',
+      'test("small", () => assert.equal(discount(30), 3))',
+    ].join('\n')
+    writeFileSync(join(root, 'price.test.js'), cases)
+    initializeAssertionFixtureGit(root, ['price.js', 'price.test.js'])
+    const task = 'Fix price.js so discount(100) returns 10.\nRequirements:\n- npm test must pass.'
+    const authority = resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'] })
+    const [point, command] = authority.taskContract.acceptance
+    assert.ok(point?.verification.target)
+    assert.ok(command)
+    assert.ok(authority.taskContract.protected_paths.includes('price.test.js'))
+    const hashes = new Map<string, string>()
+    assert.equal(seedChatVerifierDependencyHashes({
+      task, projectRoot: root, hashes,
+      resolvedVerifierCommands: authority.taskContract.verifier_requirements,
+      discoveredTestCommands: ['npm test'],
+      meaningVerifierCommands: contractMeaningCommands(authority.taskContract.acceptance),
+    }), false)
+    assert.ok(hashes.has('price.test.js'))
+    const receipt = await captureReceipt(root, authority, 0, 'npm test', 2)
+    assert.ok(receipt)
+    assert.equal(receipt.tests_total, 2)
+    assert.equal(receipt.target, point.verification.target)
+    assert.equal(chatReceiptMatchesRequirement(receipt, point), true)
+    assert.equal(chatReceiptMatchesRequirement(receipt, command), true)
+
+    if (entry === 'node --test') {
+      // Node's discovery must remain closed over the entire original suite,
+      // including unrelated sibling files with clean results.
+      const sibling = join(root, 'extra.test.js')
+      writeFileSync(sibling, cases.slice(0, cases.indexOf('test("regular"')) +
+        'test("extra", () => assert.equal(discount(50), 5))')
+      const expanded = await captureReceipt(root, authority, 0, 'npm test', 3)
+      assert.ok(expanded)
+      assert.equal(chatReceiptMatchesRequirement(expanded, point), false)
+      rmSync(sibling)
+    }
+
+    // Clean current exit and identical case names are insufficient after the frozen test changes.
+    writeFileSync(join(root, 'price.test.js'), cases.replace('discount(100), 10', 'discount(0), 0'))
+    const changed = await captureReceipt(root, authority)
+    assert.ok(changed)
+    assert.equal(changed.target, undefined)
+    assert.equal(chatReceiptMatchesRequirement(changed, point), false)
+  })
 }
 
 test('a restored direct point survives an arithmetic duplicate only with its originally frozen target', async t => {

@@ -16,8 +16,14 @@ export interface ChatToolAvailability {
   env?: NodeJS.ProcessEnv | undefined
 }
 
+function scopeVerification(policy: ChatToolAvailability): ChatToolAvailability {
+  const checks = policy.processRestrictions?.verificationOnly
+  return checks ? { ...policy, operation: 'READ_ONLY', requiredVerifiers: checks } : policy
+}
+
 /** Project task scope and host-process authority into every model protocol. */
 export function availableChatToolNames(names: readonly string[], policy: ChatToolAvailability): string[] {
+  policy = scopeVerification(policy)
   if(policy.executionScope?.kind==='conversation')return []
   const env = policy.env ?? process.env
   const restrictions = policy.processRestrictions
@@ -40,15 +46,16 @@ export function availableChatToolNames(names: readonly string[], policy: ChatToo
 
 /** Native schemas and generated text manuals share the same name projection. */
 export function availableChatTools(tools: ToolDefinition[], policy: ChatToolAvailability): ToolDefinition[] {
+  policy = scopeVerification(policy)
   const names = new Set(availableChatToolNames(tools.map(tool => tool.function.name), policy))
   return tools.filter(tool => names.has(tool.function.name)).map(tool => {
     const { name, parameters } = tool.function
     const restrictions = policy.processRestrictions
     const onlyCommand = restrictions?.onlyCommand
     const fields = (parameters as { properties?: Record<string, unknown> }).properties
-    if (name === 'sub_agent' && (restrictions?.commands || onlyCommand !== undefined)) {
+    if (name === 'sub_agent' && (policy.operation === 'READ_ONLY' || restrictions?.commands || onlyCommand !== undefined)) {
       return { ...tool, function: { ...tool.function,
-        description: 'Delegate a read-only investigation. Use direct editing tools for already authorized edits.',
+        description: 'Delegate a read-only investigation. The child cannot edit the project.',
         parameters: { ...parameters, properties: { ...fields, mutation: { type: 'boolean', enum: [false] } } },
       } }
     }

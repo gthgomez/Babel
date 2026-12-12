@@ -129,6 +129,12 @@ test('a current required red check fails a no-write run without claiming a patch
   })
   assert.equal(laterGreen.finalOutcome, 'NO_CHANGE_REQUIRED')
 
+  const distinct = kernel.completion.decide({
+    ...base, requiredVerifierCommands: ['node --test "a  b.test.js"'],
+    lastVerifierReceipt: { ...red, command: 'node --test "a b.test.js"' },
+  })
+  assert.equal(distinct.finalOutcome, 'NO_CHANGE_REQUIRED')
+
   const untrusted = kernel.completion.decide({ ...base, lastVerifierReceipt: { ...red, authority: false } })
   assert.equal(untrusted.requiredVerifierFailure, undefined)
   assert.equal(untrusted.allowed, false)
@@ -138,6 +144,12 @@ test('a current required red check fails a no-write run without claiming a patch
   })
   assert.equal(realPatch.finalOutcome, 'UNVERIFIED_PATCH')
   assert.equal(realPatch.requiredVerifierFailure, undefined)
+
+  const unboundCheck = kernel.completion.decide({
+    ...base, requestedOutcome: 'UNVERIFIED_PATCH', hasWrite: false, lastVerifierReceipt: red,
+  })
+  assert.equal(unboundCheck.finalOutcome, 'UNVERIFIED_PATCH')
+  assert.equal(unboundCheck.requiredVerifierFailure, undefined, 'a display receipt cannot establish a current check failure')
 })
 
 test("executor kernel downgrades verified completion until proof is complete", () => {
@@ -359,6 +371,19 @@ test('NO_CHANGE defaults fail-closed when no witness is supplied', () => {
   assert.equal(decision.finalOutcome, 'UNVERIFIED_PATCH')
   assert.equal(decision.allowed, false)
   assert.match(decision.reason, /^final_revision_unavailable/)
+})
+
+test('implementation no-change needs positive acceptance even with inspected bytes and a current green', () => {
+  const toolCallLog = [{ tool: 'read_file', target: 'a.ts', detail: 'Read file', exit_code: 0 }]
+  const decision = createExecutorKernel('chat').completion.decide({
+    ...kernelVerifierFixture(),
+    mode: 'chat', requestedOutcome: 'NO_CHANGE_REQUIRED', hasWrite: false,
+    verificationPolicy: 'required', requireNoChangeAcceptance: true,
+    finalRevision: revisionWitness('verified'), toolCallLog,
+  })
+  assert.equal(decision.allowed, false)
+  assert.equal(decision.finalOutcome, 'UNVERIFIED_PATCH')
+  assert.match(decision.reason, /acceptance/)
 })
 
 test('policyVersion names the final-revision contract only when a witness is used', () => {

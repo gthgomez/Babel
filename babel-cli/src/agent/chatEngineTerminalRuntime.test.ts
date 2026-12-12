@@ -122,6 +122,67 @@ test('an implementation narrowed to read-only cannot declare no-change success w
   if (event.type === 'done') assert.equal(event.outcome, 'AGENT_FAILURE')
 })
 
+for (const task of [
+  'Finish European invoice support.',
+  'Wire up the star action through the UI, API and persistence layer.',
+  'A zero quantity is being billed. Fix the regression without changing other invoices.',
+  'Fix the addition bug without changing the API.',
+]) test(`inspection does not complete a repair under read-only authority: ${task}`, t => {
+  for (const surface of ['stream', 'callback']) {
+    const input = terminalInput(t)
+    input.snapshot.context.options.task = task
+    input.snapshot.context.acceptedOperation = 'READ_ONLY'
+    input.snapshot.evidence.observability.toolCallLog.push({
+      index: 0, tool: 'read_file', target: 'README.md', detail: 'Inspected the documentation.', exit_code: 0,
+    })
+    const answer = 'No changes needed.'
+    input.snapshot.presentation.conversation.push({ role: 'assistant', content: answer })
+    let saved: unknown
+    input.effects.finalizeTurn = (_outcome, _status, _reason, response) => {
+      saved = response
+      return { committed: true }
+    }
+    const result = surface === 'stream'
+      ? completeChatStream(input, answer)
+      : assembleChatResult(input, 'completed', {}, answer)
+    assert.ok('outcome' in result && 'answer' in result)
+    assert.equal(result.outcome, 'UNVERIFIED_PATCH')
+    assert.match(result.answer, /^Completion status: UNVERIFIED_PATCH\./)
+    assert.match(result.answer, /no workspace edits/i)
+    assert.match(result.answer, /Unverified model response:[\s\S]*No changes needed\./)
+    assert.deepEqual(saved, { kind: 'answer', content: result.answer })
+    assert.equal(input.snapshot.presentation.conversation.at(-1)?.content, result.answer)
+  }
+})
+
+test('a failed no-change assessment reports the unmet criterion ahead of the model claim', t => {
+  const input = terminalInput(t)
+  input.snapshot.context.options.task = 'Fix the addition bug and run npm test.'
+  input.snapshot.context.acceptedOperation = 'MUTATING'
+  input.snapshot.outcome.readOnly = false
+  input.effects.decideCompletion = requestedOutcome => ({
+    requestedOutcome, finalOutcome: 'UNVERIFIED_PATCH', allowed: false,
+    reason: 'no_change_rejected:acceptance_partial', evidenceRefs: [], policyVersion: 'fixture',
+    acceptanceEvidence: [{
+      requirement_id: 'sum', description: 'Compute the correct sum.', required: true,
+      status: 'missing', evidence_refs: [], proof_plan: 'propose_focused_check',
+    }],
+    selectedVerifierReceipts: [{
+      command: 'npm test', exit_code: 0, authority: true, stale: false, summary: 'OK',
+      tests_total: 1, tests_skipped: 0, tests_passed: 1, tests_failed: 0,
+    }],
+  })
+  const result = completeChatStream(input, 'No changes needed.')
+  assert.ok(result.type === 'done')
+  assert.equal(result.outcome, 'UNVERIFIED_PATCH')
+  assert.equal(result.focusedVerificationNeeded, true)
+  assert.match(result.answer, /no workspace edits/i)
+  assert.match(result.answer, /1 passed and 0 skipped/)
+  assert.match(result.answer, /could not establish.*requested behavior/i)
+  assert.match(result.answer, /Compute the correct sum\.[\s\S]*Unverified model response:/)
+  assert.doesNotMatch(result.answer, /current changes/)
+})
+
 test('terminal stream reports only a settled foreground effect in the current turn', async t => {
   const commandDigest = 'a'.repeat(64)
   const receipt = {
@@ -1139,6 +1200,7 @@ test('a current read-only submission does not inherit the initial task change cl
   const input = terminalInput(t)
   input.snapshot.context.options.task = 'Fix the original bug.'
   input.snapshot.context.acceptedOperation = 'READ_ONLY'
+  input.snapshot.context.presentationOnly = true
   const result = completeChatStream(input, 'Here is the requested inventory.')
   assert.equal(result.type, 'done')
   if (result.type === 'done') assert.equal(result.outcome, 'NO_CHANGE_REQUIRED')
@@ -1161,17 +1223,17 @@ test('independent probe: explicit read-only inspection still completes with NO_C
   if (stream.type === 'done') assert.equal(stream.outcome, 'NO_CHANGE_REQUIRED')
 })
 
-test('stream and callback use the same inspected no-change evidence rule', t => {
+test('stream and callback cannot treat reading an implementation as proof it works', t => {
   const input = terminalInput(t)
   input.snapshot.context.options.task = 'Fix the missing behavior.'
   input.snapshot.context.acceptedOperation = 'MUTATING'
   const callback = () => assembleChatResult(input,'completed',{},'The task is complete.')
   assert.equal(callback().outcome,'AGENT_FAILURE')
   input.snapshot.evidence.observability.toolCallLog.push({tool:'read_file',target:'source.js',index:0,exit_code:0,detail:'The requested behavior is present.'})
-  assert.equal(callback().outcome,'NO_CHANGE_REQUIRED')
+  assert.equal(callback().outcome,'UNVERIFIED_PATCH')
   const stream = completeChatStream(input,'The behavior is already present.')
   assert.equal(stream.type,'done')
-  if(stream.type==='done') assert.equal(stream.outcome,'NO_CHANGE_REQUIRED')
+  if(stream.type==='done') assert.equal(stream.outcome,'UNVERIFIED_PATCH')
 })
 
 test('callback projection preserves an already canonical no-change terminal', t => {
@@ -1204,7 +1266,8 @@ test(`no-change currency is checked before ${surface} normalization: changed=${c
   if(changed)writeFileSync(join(projectRoot,'source.js'),'export const value = 2;\n')
   const result=surface==='stream'?completeChatStream(input,'No change required.'):
     assembleChatResult(input,'completed',{},'No change required.')
-  assert.equal('outcome' in result?result.outcome:undefined,changed?'AGENT_FAILURE':'NO_CHANGE_REQUIRED')
+  assert.equal('outcome' in result?result.outcome:undefined,changed?'AGENT_FAILURE':'UNVERIFIED_PATCH',
+    'a current receipt without a task contract cannot prove the implementation')
 })
 
 
@@ -1397,7 +1460,7 @@ test('a stale witness with no attributable path still discloses the stale banner
   assert.match(event.answer, /workspace bytes could not be attributed/)
 })
 
-test('engine-adjudicated no-change requires an edit request, not an informational answer', t => {
+test('a denied mutation proves neither an implementation nor an ungrounded explanation', t => {
   const refusedWrite = { tool: 'write_file', target: 'fixture.txt', detail: 'hard-plan-mode', error: 'blocked', index: 0, exit_code: 1 }
   const decide = (input: ReturnType<typeof terminalInput>) => {
     const kernel = createExecutorKernel('chat')
@@ -1416,7 +1479,7 @@ test('engine-adjudicated no-change requires an edit request, not an informationa
     })
   }
 
-  // An edit request denied by policy is the engine-adjudicated no-change flow.
+  // A denied edit protects the workspace while leaving the request open.
   const editInput = terminalInput(t)
   editInput.snapshot.outcome.readOnly = true
   editInput.snapshot.outcome.hasMutation = false
@@ -1427,7 +1490,9 @@ test('engine-adjudicated no-change requires an edit request, not an informationa
   const editEvent = completeChatStream(editInput, 'The requested change is not permitted; no edits were made.')
   assert.equal(editEvent.type, 'done')
   if (editEvent.type !== 'done') return
-  assert.equal(editEvent.outcome, 'NO_CHANGE_REQUIRED')
+  assert.equal(editEvent.outcome, 'BLOCKED_POLICY')
+  assert.equal(editEvent.status, 'blocked')
+  assert.match(editEvent.answer, /edit.*denied/i)
 
   // An informational answer has no edit request to adjudicate, and a denied
   // write does not ground it: without a source read it stays unverified.

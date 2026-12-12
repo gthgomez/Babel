@@ -855,6 +855,7 @@ export interface ChatEngineStreamingLoopHost {
 
 /** @internal Host port for single-action execution lifecycle. */
 export interface ChatEngineActionExecutorHost {
+  readonly verifierTampered?: boolean
   _lastPhase: ChatPhase | null
   _streamNativeToolCallIds: string[]
   _turnIndex: number

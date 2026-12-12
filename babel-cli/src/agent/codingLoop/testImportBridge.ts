@@ -158,3 +158,92 @@ export function corroboratesTestImport(content: string, symbol: string, source: 
       (n.declaration.type === 'VariableDeclaration' && n.declaration.declarations.some(d => d.id.type === 'Identifier' &&
         d.id.name === symbol && (d.init?.type === 'ArrowFunctionExpression' || d.init?.type === 'FunctionExpression'))))) === true
 }
+
+/** A test-only module may carry literal fixtures alongside test registrations. */
+function fixtureValue(value: AnyNode | null | undefined): boolean {
+  if (value?.type === 'Literal') return true
+  if (value?.type === 'ArrayExpression') return value.elements.every(fixtureValue)
+  return value?.type === 'ObjectExpression' && value.properties.every(property =>
+    property.type === 'Property' && property.kind === 'init' && !property.computed && fixtureValue(property.value))
+}
+
+/**
+ * Find local implementations called by the newly registered failing cases.
+ * Names alone are insufficient. Match each native runner location to a real
+ * registration in a declarative test module, excluding mixed source edits.
+ */
+export function newTestDependencies(input: {
+  projectRoot: string
+  testPath: string
+  content: string
+  addedOffset: number
+  locations: ReadonlySet<string>
+}): string[] {
+  const ast = program(input.content)
+  if (!ast || !nodes(ast).length) return []
+  const registrations = new Set<string>()
+  const assertions = new Set<string>()
+  const modules = new Map<string, string>()
+  const pending = new Set(input.locations)
+  const targets = new Set<string>()
+  for (const statement of ast.body) {
+    if (statement.type === 'EmptyStatement') continue
+    if (statement.type === 'ImportDeclaration') {
+      const path = String(statement.source.value)
+      for (const specifier of statement.specifiers) {
+        const name = specifier.local.name
+        if (path === 'node:test') {
+          if (specifier.type === 'ImportDefaultSpecifier' || (specifier.type === 'ImportSpecifier' &&
+              specifier.imported.type === 'Identifier' && ['test', 'it'].includes(specifier.imported.name))) registrations.add(name)
+        } else if (path === 'node:assert' || path === 'node:assert/strict') {
+          assertions.add(name)
+        } else if (/^(?:\.\.?\/)+[\w./-]+$/.test(path)) {
+          const local = posix.join(posix.dirname(input.testPath), path)
+          if (local !== input.testPath && recoveryTargetIdentity(input.projectRoot, local) === local) modules.set(name, local)
+        }
+      }
+      continue
+    }
+    if (statement.type === 'VariableDeclaration' && statement.kind === 'const' &&
+        statement.declarations.every(binding => binding.id.type === 'Identifier' && fixtureValue(binding.init))) continue
+    if (statement.type !== 'ExpressionStatement' || statement.expression.type !== 'CallExpression') return []
+    const call = statement.expression
+    const [name, callback] = call.arguments
+    if (call.callee.type !== 'Identifier' || !registrations.has(call.callee.name) || call.arguments.length !== 2 ||
+        name?.type !== 'Literal' || typeof name.value !== 'string' || !call.loc ||
+        (callback?.type !== 'ArrowFunctionExpression' && callback?.type !== 'FunctionExpression')) return []
+    if (!pending.delete(`${call.loc.start.line}:${call.loc.start.column + 1}`)) continue
+    if (statement.start < input.addedOffset) return []
+    const body = nodes(callback)
+    const bindings = [...callback.params, ...body.flatMap(node =>
+      node.type === 'VariableDeclarator' ? [node.id] : node.type === 'CatchClause' && node.param ? [node.param] : [])]
+    const shadowed = new Set(bindings.flatMap(node => nodes(node).filter(n => n.type === 'Identifier').map(n => n.name)))
+    let exercises = false
+    for (const node of body) {
+      if (node !== callback && ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ClassDeclaration'].includes(node.type)) return []
+      if (node.type !== 'CallExpression') continue
+      const callee = node.callee.type === 'MemberExpression' ? node.callee.object : node.callee
+      if (callee.type !== 'Identifier' || shadowed.has(callee.name) || !assertions.has(callee.name)) continue
+      // The first argument is the observed result. Diagnostic messages,
+      // setup calls and unrelated work elsewhere in the case are not evidence.
+      const actual = node.arguments[0]
+      if (!actual) continue
+      const local = actual.type === 'Identifier' ? body.find(item => item.type === 'VariableDeclarator' &&
+        item.id.type === 'Identifier' && item.id.name === actual.name) : undefined
+      const operand = local?.type === 'VariableDeclarator' ? local.init : actual
+      if (!operand) continue
+      for (const call of nodes(operand)) {
+        if (call.type !== 'CallExpression') continue
+        const fn = call.callee.type === 'MemberExpression' ? call.callee.object : call.callee
+        if (fn.type !== 'Identifier' || shadowed.has(fn.name)) continue
+        const path = modules.get(fn.name)
+        if (path) {
+          exercises = true
+          targets.add(path)
+        }
+      }
+    }
+    if (!exercises) return []
+  }
+  return pending.size === 0 ? [...targets] : []
+}

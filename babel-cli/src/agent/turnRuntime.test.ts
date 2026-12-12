@@ -227,7 +227,7 @@ test('status and Continue preserve the admitted artifact alignment scope', () =>
   }
 });
 
-test('an explicit CHANGE operation overrides status presentation', () => {
+test('a CHANGE default cannot turn a status question into a new edit request', () => {
   const prev = snapshot({
     taskText: 'fix the failing test',
     durableObjective: 'fix the failing test',
@@ -240,6 +240,7 @@ test('an explicit CHANGE operation overrides status presentation', () => {
     classifyIntent: classify,
     previous: prev,
   });
-  assert.equal(next.presentationOnly, undefined);
-  assert.equal(next.effectiveOperation, 'MUTATING');
+  assert.equal(next.presentationOnly, true)
+  assert.equal(next.effectiveOperation, 'READ_ONLY')
+  assert.equal(next.taskShape?.operation, 'MUTATING')
 });

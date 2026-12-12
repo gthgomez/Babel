@@ -17,12 +17,12 @@ export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'inte
     // Keep command atoms (`npm run test`) intact, not imperative examples.
     if (token.type === 'codespan') return commandStart.test(token.text) || !instruction.test(token.text)
       ? protect(token.text) : ' '
-    // Keep headings and list boundaries for the intent scan without altering
-    // exact command extraction, including quoted argv.
-    if (purpose === 'intent' && token.type === 'heading') return `\n${'#'.repeat(token.depth)} ${prose(token.tokens ?? [])}\n`
+    // Preserve structural boundaries in both projections. Otherwise the first
+    // list item becomes part of its label, and a following heading can disappear.
+    if (token.type === 'heading') return `\n${'#'.repeat(token.depth)} ${prose(token.tokens ?? [])}\n`
     if (token.type === 'list') {
       const items = token.items.map((item: Tokens.ListItem) => prose(item.tokens)).join('\n')
-      return purpose === 'intent' ? '\n' + items : items
+      return '\n' + items + '\n'
     }
     if ('tokens' in token && token.tokens) return prose(token.tokens)
     return token.raw
@@ -51,6 +51,7 @@ export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'inte
   if (purpose === 'intent' && noSuiteExecution.test(masked)) return ''
   return masked.split(/(\n|;|[.!?](?=\s|$)|\b(?:but|however|and)\b)/i)
     .map(clause => {
+      if (/\b(?:must|should|has\s+to)\s+(?:pass|succeed)\s+(?:only\s+)?(?:if|when)\s+(?:available|possible|feasible)\b/i.test(clause)) return ''
       // Only an immediately qualified verifier request is optional. Availability
       // of documentation or a later action must never erase a mandatory test.
       clause = clause.replace(/\b(?:if|when)\s+(?:available|possible|feasible)\s*,?\s*(?:please\s+)?(?:run|execute|verify)\b[^,;\n.!?]*/gi, '')

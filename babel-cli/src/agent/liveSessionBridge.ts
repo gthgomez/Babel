@@ -20,6 +20,7 @@ import {normalizeChatExecutionScope} from './chatExecutionScope.js';
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
 import { explicitNodeTestFileArgs, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
+import { uniqueVerifierCommands } from '../services/verifierIdentity.js'
 import { bindRequestedOutputLine } from './requested-output-line.js';
 import { hasRequestedLocalExecution, requestedLocalExecutionAcceptance, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
 import {
@@ -28,7 +29,6 @@ import {
   explicitCriterionVerifierCommands,
   mergeTrustedVerifierCommands,
   projectFreshPointRequirements,
-  relevanceBoundVerifierCommands,
   relevanceBoundVerifierInputFiles,
 } from './taskAcceptanceExecutableBinding.js';
 import { isExplicitPointEntry, snapshotPointVerifierInputs } from './pointVerifierWitness.js';
@@ -410,13 +410,12 @@ export function resolveLiveSessionAuthority(input: {
       protectedPaths.add(path);
     }
   }
-  // A relevance-bound witness is a required verifier for this objective, not
-  // only descriptive evidence: completion must cover it with a current green
-  // receipt.
-  const requiredVerifierCommands = [...new Set([
+  // Freeze every required executable criterion in order, including named
+  // scripts. Discovery alone never contributes a completion obligation.
+  const requiredVerifierCommands = uniqueVerifierCommands([
     ...(input.verifierRequirements ?? []),
-    ...relevanceBoundVerifierCommands(meaning),
-  ])].filter(command => !taskProhibitsRequestedCommand(meaning.activeProse, command, input.projectRoot));
+    ...contractVerifierCommands(meaning.criteria.filter(item => item.required)),
+  ]).filter(command => !taskProhibitsRequestedCommand(meaning.activeProse, command, input.projectRoot))
   const amendmentInputRecords = input.projectRoot && scope.kind === 'project'
     ? requiredVerifierCommands.flatMap(command => {
         const inputs = snapshotPointVerifierInputs(input.projectRoot!, command, protectedPaths);

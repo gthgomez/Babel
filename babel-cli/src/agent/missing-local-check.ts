@@ -3,12 +3,14 @@ import { relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { getScopedExecutionProfile } from '../config/executionPolicySelection.js'
 import { hasHostCheckToolchain, type HostCheck } from '../sandboxHostCheck.js'
+import { uniqueVerifierCommands } from '../services/verifierIdentity.js'
 import type { ChatEngineStreamingLoopHost as Host } from './chatEngineContracts.js'
 import { isReadOnlyChat } from './chatReadOnly.js'
 import { isConfirmedDirectMutation, isVerifierAttemptTool } from './mutationTools.js'
 import { REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
 import { readLocalNodeCheck } from './safe-node-check.js'
 import { recordPolicyIntervened } from './sessionEvents.js'
+import { taskEditDenial } from './task-edit-constraints.js'
 import type { TurnRuntimeSnapshot } from './turnRuntime.js'
 import { hashVerifierTrackedContent } from './verifierIntegrity.js'
 
@@ -24,7 +26,10 @@ export function withholdsAutomaticCheck(prose: readonly string[]): boolean {
   // Do not infer that a preceding or following execution request waives it.
   const pending = /\b(?:ask|approv\w*|permission|consent|confirm\w*|authori[sz]\w*|wait|pause|hold (?:off|on)|check with me|go[- ]ahead|(?:edits?|patch|changes?) only|only (?:make )?(?:the )?(?:edits?|patch|changes?))\b/i
   const deferred = /\b(?:later|unless|until|only (?:if|after)|before (?:running|executing)|when I|if I|I will|I['’]ll|leave .+ to me)\b/i
-  return prose.some(line => pending.test(line) || line.split(/(?<=[.!?;])\s+/).some(clause => {
+  return prose.some(line => line.split(/(?<=[.!?;])\s+/).some(clause => {
+    // A file-specific write limit leaves a private snapshot available.
+    // An unqualified "edits only" or a separate approval condition still wins.
+    if (pending.test(clause) && !/^(?:please )?only (?:edit|change) (?:[\w-]+\/)*[\w-][\w.-]*\.\w+[.!;]?$/i.test(clause.trim())) return true
     if (/\b(?:once|one time|one run|no retries|do not (?:rerun|repeat))\b/i.test(clause)) return true
     // Protecting test files does not prohibit executing them.
     if (/^(?:please )?(?:do not|don['’]t|never) (?:edit|modify|change) (?:the )?tests?[.!;]?$/i.test(clause.trim())) return false
@@ -44,8 +49,11 @@ function allowed(host: Host, command: string): boolean {
     !withholdsAutomaticCheck(prose)
 }
 
-/** Only a completed red with a later confirmed edit to different bytes is replayable. */
-function missingAfterEdit(host: Host, command: string, files: ReadonlyMap<string, string>): boolean {
+/** A started check is replayable only after a completed red and a confirmed change to its inputs. */
+function missingAfterEdit(
+  host: Host, command: string, files: ReadonlyMap<string, string>, admitted: ReadonlyMap<string, unknown>,
+  pathLimited: boolean,
+): boolean {
   const log = host.toolCallLog
   if (log.some(row => row.tool === 'sub_agent' || row.tool === 'await_command' ||
       (row.tool !== 'test_run' && row.effect_status === 'indeterminate') || row.simulated)) return false
@@ -53,15 +61,45 @@ function missingAfterEdit(host: Host, command: string, files: ReadonlyMap<string
   const events = host.parity.sessionEvents.events.filter(e => e.turn_id === host.parity.turnId &&
     (e.kind === 'verifier_attempt' || ('tool_name' in e && isVerifierAttemptTool(e.tool_name))))
   if (!processes.length) return !host.lastVerifierReceipt && !host.executedVerifierLedger.length && !events.length
+  if (processes.every(p => p.preDispatchNoEffect) && (host.lastVerifierReceipt || host.executedVerifierLedger.length)) return false
   if (events.some(e => !('tool_call_id' in e) || !processes.some(p => p.toolCallId === e.tool_call_id))) return false
   return processes.every(prior => {
-    if (prior.tool !== 'test_run' || prior.target !== command || prior.exit_code !== 1 ||
-        !prior.processCompleted || !prior.verifierExecuted || !prior.toolCallId ||
-        prior.working_directory !== host.options.projectRoot) return false
+    if (!prior.toolCallId) return false
     const history = events.filter(e => 'tool_call_id' in e && e.tool_call_id === prior.toolCallId)
-    const result = history.find(e => e.kind === 'verifier_attempt' && e.authoritative && e.exit_code === 1)
-    const inputs = result?.kind === 'verifier_attempt' && result.receipt?.inputClosure
-    if (!inputs || inputs.mode !== 'bound' || history.filter(e => e.kind === 'tool_started').length !== 1 ||
+    if (prior.preDispatchNoEffect) {
+      // The unconfined command was never dispatched. Require both halves
+      // of that exact cancellation, with no start or execution evidence.
+      const [proposal, cancellation] = history
+      return pathLimited && !prior.toolCallId.startsWith('host-check-') && prior.target === command &&
+        (prior.tool === 'run_command' || prior.tool === 'test_run') &&
+        prior.error === 'blocked' && prior.detail === 'task-path-limit' && prior.exit_code === 1 &&
+        !prior.processExecuted && !prior.processCompleted && !prior.processExecutionId &&
+        !prior.verifierExecuted && !prior.effect_status && !prior.mutation_paths?.length &&
+        history.length === 2 && proposal?.kind === 'tool_proposed' && cancellation?.kind === 'tool_cancelled' &&
+        proposal.tool_name === prior.tool && cancellation.tool_name === prior.tool &&
+        proposal.target_summary === command && cancellation.target_summary === command &&
+        proposal.action_index === prior.index && cancellation.action_index === prior.index &&
+        proposal.idempotency_key === prior.toolCallId && cancellation.idempotency_key === prior.toolCallId &&
+        cancellation.preDispatchNoEffect === true &&
+        cancellation.recovery_state === 'TOOL_NOT_STARTED' && cancellation.reason === 'pre_dispatch_denied_or_invalid'
+    }
+    if (!prior.processExecuted || !prior.processCompleted || !prior.verifierExecuted ||
+        prior.working_directory !== host.options.projectRoot) return false
+    const result = history.find(e => e.kind === 'verifier_attempt' && e.authoritative && e.exit_code === prior.exit_code)
+    const receipt = result?.kind === 'verifier_attempt' ? result.receipt : undefined
+    const inputs = receipt?.inputClosure
+    if (!receipt || receipt.command !== prior.target || !inputs || inputs.mode !== 'bound' ||
+        history.filter(e => e.kind === 'tool_started').length !== 1) return false
+    if (prior.exit_code === 0) {
+      // A completed sibling check or npm alias cannot settle this missing
+      // argv, but neither should it bar a first attempt at that obligation.
+      const testAlias = (command === 'npm test' && prior.target === 'npm run test') ||
+        (command === 'npm run test' && prior.target === 'npm test')
+      return prior.target !== command && (admitted.has(prior.target) || testAlias) &&
+        !prior.error && !prior.mutation_paths?.length && receipt.exit_code === 0 &&
+        history.some(e => e.kind === 'tool_completed' && e.exit_code === 0)
+    }
+    if (prior.tool !== 'test_run' || prior.target !== command || prior.exit_code !== 1 ||
         !history.some(e => e.kind === 'tool_failed' && e.exit_code === 1)) return false
     return log.slice(log.indexOf(prior) + 1).some(row =>
       isConfirmedDirectMutation(row.tool, row.error, row.effect_status) && row.mutation_paths?.some(path => {
@@ -89,9 +127,19 @@ export function prepareMissingLocalCheck(
       contract.user_request !== runtime.taskText || !contract.allowed_effects.includes('idempotent')) return
   const root = scope.projectRoot
   const required = host.getResolvedRequiredVerifiers()
-  const choices = required.length ? required : host.discoveredTestCommands.map(item => item.command)
-  const command = choices.length === 1 ? choices[0] : undefined
-  const original = command && allowed(host, command) ? readLocalNodeCheck(root, command) : undefined
+  const choices = uniqueVerifierCommands(required.length ? required : host.discoveredTestCommands.map(item => item.command))
+  // Discovery alone still needs one unambiguous check. Multiple commands and
+  // named scripts must each have independently entered the frozen contract.
+  const candidates = choices.filter(command => contract.verifier_requirements.includes(command) ||
+    (!contract.verifier_requirements.length && choices.length === 1 && !command.startsWith('npm run test:')))
+  const pathLimited = (command: string) => taskEditDenial(host.getForegroundRestrictionProse(),
+    { type: 'run_command', command }, root, () => false)?.detail === 'task-path-limit'
+  const capture = (command: string) => readLocalNodeCheck(root, command, { pathLimited: pathLimited(command) })
+  const originals = new Map<string, NonNullable<ReturnType<typeof readLocalNodeCheck>>>()
+  for (const command of candidates) {
+    const original = allowed(host, command) && capture(command)
+    if (original) originals.set(command, original)
+  }
   let lastProposalAt = -1
   return () => {
     if (host.gateStrikes !== 1 || !host.gatePolicy || host.gatePolicy === 'none' ||
@@ -103,24 +151,29 @@ export function prepareMissingLocalCheck(
       })
       return undefined
     }
-    if (!command || (contract.verifier_requirements.length && !contract.verifier_requirements.includes(command))) {
-      return unavailable(HOST_CHECK_UNAVAILABLE[0])
-    }
+    if (!candidates.length) return unavailable(HOST_CHECK_UNAVAILABLE[0])
+    const priorSuccess = host.toolCallLog.some(row => isVerifierAttemptTool(row.tool) && row.exit_code === 0)
+    const missing = priorSuccess ? host.buildGateFeedback().missingVerifierCommands : candidates
+    if (!missing?.length) return
+    const pending = candidates.filter(command => missing.includes(command))
+    const command = pending.find(candidate => originals.has(candidate)) ?? pending[0]
+    if (!command) return unavailable(HOST_CHECK_UNAVAILABLE[0])
+    const original = originals.get(command)
     const current = () => host.isSubmissionCurrent(generation) && !host._cancelled && !host.abortController.signal.aborted &&
       !host.runControl?.stop() && host.checkBudgets(true).ok && host.parity.liveAuthority?.taskContract === contract &&
       allowed(host, command)
     if (!current()) return unavailable(HOST_CHECK_UNAVAILABLE[1])
     if (!original) return unavailable(HOST_CHECK_UNAVAILABLE[2])
-    const candidate = readLocalNodeCheck(root, command)
+    const candidate = capture(command)
     if (!candidate) return unavailable(HOST_CHECK_UNAVAILABLE[2])
-    if (!missingAfterEdit(host, command, candidate.files)) return
+    if (!missingAfterEdit(host, command, candidate.files, originals, pathLimited(command))) return
     if (!hasHostCheckToolchain(root, command)) return unavailable(HOST_CHECK_UNAVAILABLE[4])
     const edits = new Set(host.toolCallLog.flatMap(row =>
       isConfirmedDirectMutation(row.tool, row.error, row.effect_status)
         ? (row.mutation_paths ?? []).map(path => relative(root, path)) : []))
     const frozen = [...original.tests, 'package.json']
     const changed = [...candidate.files.keys()].filter(path => candidate.files.get(path) !== original.files.get(path))
-    if (!changed.length || !changed.every(path => edits.has(path)) ||
+    if (!isDeepStrictEqual(candidate.tests, original.tests) || !changed.length || !changed.every(path => edits.has(path)) ||
         frozen.some(path => edits.has(path) || candidate.files.get(path) !== original.files.get(path)) ||
         contract.verifier_requirements.length && frozen.some(path =>
           (path !== 'package.json' || command.startsWith('npm ')) && (!contract.protected_paths.includes(path) ||
@@ -129,7 +182,7 @@ export function prepareMissingLocalCheck(
     }
     return {
       id: 'host-check-' + randomUUID(), command, root, files: candidate.files,
-      current: () => current() && isDeepStrictEqual(candidate, readLocalNodeCheck(root, command)),
+      current: () => current() && isDeepStrictEqual(candidate, capture(command)),
     }
   }
 }

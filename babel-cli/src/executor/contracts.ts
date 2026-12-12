@@ -199,6 +199,9 @@ export interface ExecutorCompletionInput {
    * that makes no worktree claim may set false explicitly.
    */
   finalRevisionRequired?: boolean
+  /** Require governed acceptance for an already-satisfied implementation. Defaults
+   * to true with a task contract. An advisory answer makes no such claim. */
+  requireNoChangeAcceptance?: boolean
   toolCallLog: {
     tool: string
     target: string

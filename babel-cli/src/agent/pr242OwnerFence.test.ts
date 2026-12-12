@@ -708,6 +708,7 @@ test('a delayed provider iterator settles only retired A billing after B owns th
               input_digest: 'A',
             })
             yield { type: 'text_delta', text: 'A partial' }
+            yield { type: 'thought_delta', text: 'Checking A' }
             await gate
             yield { type: 'text_delta', text: 'A stale continuation' }
             callbacks.onInvocationCompleted?.({
@@ -738,6 +739,7 @@ test('a delayed provider iterator settles only retired A billing after B owns th
       let next = await a.next()
       while (!next.done && dispatches === 0) next = await a.next()
       assert.equal(dispatches, 1)
+      assert.deepEqual(next.value, { type: 'thought', text: 'Checking A' })
       const ownerA = chat.getTaskAllowanceSnapshot()!.taskOwnerId
       const bEvents = []
       for await (const event of chat.submitMessageStream('Task B')) bEvents.push(event)
@@ -784,6 +786,7 @@ test('a late delivered A receipt uses its callback tokens instead of B runner me
               input_digest: 'A',
             })
             yield { type: 'text_delta', text: 'A partial' }
+            yield { type: 'thought_delta', text: 'Checking A' }
             await gate
             callbacks.onInvocationCompleted?.({
               inference_id: 'late-known-A', provider: 'deepseek', model: 'deepseek-v4-flash',
@@ -808,6 +811,7 @@ test('a late delivered A receipt uses its callback tokens instead of B runner me
       const a = chat.submitMessageStream('Task A')
       let next = await a.next()
       while (!next.done && calls === 0) next = await a.next()
+      assert.deepEqual(next.value, { type: 'thought', text: 'Checking A' })
       const ownerA = chat.getTaskAllowanceSnapshot()!.taskOwnerId
       for await (const _event of chat.submitMessageStream('Task B')) { /* successor */ }
       const ownerB = chat.getTaskAllowanceSnapshot()!.taskOwnerId
@@ -895,18 +899,22 @@ test('R01: test_run git apply cannot mutate source while recovery admission is c
     const chat = engine(root, () => {})
     const mutable = chat as unknown as {
       workingState: ReturnType<typeof createWorkingState>
+      currentRecoveryBinding: () => import('./codingLoop/workingState.js').RecoveryCandidateBinding | null
       engineRunDir: string
       abortController: AbortController
       executeOneAction: (action: unknown, context: unknown, callbacks: unknown,
         meta: { index: number }) => Promise<{ observation: string }>
     }
     mutable.workingState = createWorkingState('repair')
+    writeFileSync(join(root, 'change.patch'),
+      '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-fixture\n+intrusion\n')
+    const binding = mutable.currentRecoveryBinding()
+    assert.ok(binding)
     mutable.workingState.recoveryGate = {
+      binding,
       failureSignature: 'fixture-red', requiredEvidence: 'inspect the failing source',
       hypothesisAtFailure: 'unknown', satisfied: false, strategyChanged: false,
     }
-    writeFileSync(join(root, 'change.patch'),
-      '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-fixture\n+intrusion\n')
     const command = 'git apply change.patch'
     const result = await mutable.executeOneAction({ type: 'test_run', command }, {
       agentId: 'pr242-r01', runId: 'pr242-r01', runDir: mutable.engineRunDir,
@@ -914,7 +922,7 @@ test('R01: test_run git apply cannot mutate source while recovery admission is c
       signal: mutable.abortController.signal,
     }, {}, { index: 0 })
     assert.equal(readFileSync(join(root, 'README.md'), 'utf8'), 'fixture\n')
-    assert.match(result.observation, /DENY_UNKNOWN_EXTERNAL_SIDE_EFFECT|RECOVERY_EVIDENCE_REQUIRED|RECOVERY_CANDIDATE_DRIFT/i)
+    assert.match(result.observation, /RECOVERY_EVIDENCE_REQUIRED/)
     } finally {
       if (priorLease === undefined) delete process.env['BABEL_AUTONOMY_LEASE']
       else process.env['BABEL_AUTONOMY_LEASE'] = priorLease

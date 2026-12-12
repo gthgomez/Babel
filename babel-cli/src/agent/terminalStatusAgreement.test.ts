@@ -238,9 +238,7 @@ describe('TF-11 grounded informational result', () => {
     assert.equal(exitCodeFromOutcome(outcome), 6);
   });
 
-  test('an edit request with a refused write is the engine-adjudicated no-change', () => {
-    // The operator asked for an edit and forbade it; refusing the write settles
-    // the request with no bytes changed, so no-change is engine-owned.
+  test('an edit request with a refused write stays blocked and exits nonzero', () => {
     const outcome = normalizeInspectedNoChange(
       snapshotFor({
         task: 'Fix this file without changing it.',
@@ -257,8 +255,9 @@ describe('TF-11 grounded informational result', () => {
       }),
       'NO_CHANGE_REQUIRED',
     );
-    assert.equal(outcome, 'NO_CHANGE_REQUIRED');
-    assert.equal(exitCodeFromOutcome(outcome), 0);
+    assert.equal(outcome, 'BLOCKED_POLICY');
+    assert.equal(userFacingStatusFromOutcome(outcome), 'blocked');
+    assert.equal(exitCodeFromOutcome(outcome), 1);
   });
 
   test('an edit-denial task with no refused write still needs a source read', () => {
@@ -359,6 +358,40 @@ describe('verification-only terminal evidence', () => {
     assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), 'UNVERIFIED_PATCH');
     assert.equal(receipt.stale, true);
   });
+
+  test('an actual current test receipt satisfies verification-only work without an edit or source read', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'babel-verify-current-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    writeFileSync(join(root, 'math.js'), 'export const double = n => 2 * n;')
+    const receipt = await captureChatVerifierReceipt({
+      projectRoot: root, command: 'npm test', exitCode: 0, summary: 'fixture pass',
+      mutationPaths: ['math.js'], stdout: '# tests 2\n# pass 2\n# fail 0\n# skipped 0\n',
+    })
+    assert.ok(receipt)
+    const task = 'Run npm test and verify the existing work. Do not edit any files.'
+    const snapshot = snapshotFor({ task, projectRoot: root, toolCallLog: [] })
+    snapshot.outcome.lastVerifierReceipt = receipt
+    snapshot.outcome.currentCheckReceipts = () => []
+    assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), 'UNVERIFIED_PATCH',
+      'an unselected last receipt cannot prove the active task')
+    snapshot.outcome.currentCheckReceipts = () => [receipt]
+    assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), 'NO_CHANGE_REQUIRED')
+    const conditional = snapshotFor({
+      task: 'Run npm test. If it fails, fix the regression and rerun it.',
+      projectRoot: root,
+      toolCallLog: [],
+    })
+    conditional.context.acceptedOperation = 'MUTATING'
+    conditional.outcome.lastVerifierReceipt = receipt
+    conditional.outcome.currentCheckReceipts = () => [receipt]
+    for (const command of [null, 'npm test -- --filter component', 'npm test']) {
+      conditional.context.conditionalRepairCommand = command
+      assert.equal(normalizeInspectedNoChange(conditional, 'VERIFIED_COMPLETE'),
+        command === 'npm test' ? 'NO_CHANGE_REQUIRED' : 'UNVERIFIED_PATCH')
+    }
+    writeFileSync(join(root, 'math.js'), 'export const double = n => n;')
+    assert.equal(normalizeInspectedNoChange(conditional, 'VERIFIED_COMPLETE'), 'UNVERIFIED_PATCH')
+  })
 
   test('a targeted check cannot stand in for a full suite or a missing second command', async t => {
     const root = mkdtempSync(join(tmpdir(), 'babel-check-scope-'));

@@ -29,7 +29,7 @@ import { OpenCodeGoApiRunner } from '../runners/openCodeGoApi.js';
 import type { ResolvedModelPolicy } from '../modelPolicy.js';
 import { assessMutationEffect } from './mutationTools.js';
 import { captureChatVerifierReceipt } from './chatEngineVerifierAdapter.js';
-import { evaluateChatVerifierReceiptCurrencySync } from '../evidence/chatRevisionBinding.js';
+import { evaluateChatVerifierReceiptCurrencySync, type BoundChatVerifierReceipt } from '../evidence/chatRevisionBinding.js'
 
 const MANAGED_ENV = [
   'BABEL_RUNS_DIR',
@@ -328,12 +328,14 @@ describe('proven no-op writes keep verifier receipts current', { concurrency: fa
     }
   });
 
-  // A host command receipt can prove a command-only acceptance condition.
-  // One passing example cannot establish a rule for all keyboard shortcuts.
+  // A host command receipt can discharge a command-only request. A repair
+  // remains a separate obligation even when it omits a result clause.
+  const check = '`npm test` passes.'
   for (const [goal, outcome] of [
-    ['Fix keyboard shortcut handling.', 'VERIFIED_COMPLETE'],
+    ['Make `npm test` pass.', 'VERIFIED_COMPLETE'],
+    ['Fix keyboard shortcut handling.', 'UNVERIFIED_PATCH'],
     ['Fix keyboard shortcut handling so keys are normalized to lowercase.', 'UNVERIFIED_PATCH'],
-  ] as const) test(`benign verifier prose and keyboardShortcuts.ts retain current evidence for ${outcome}`, async () => {
+  ] as const) test(`benign verifier prose and keyboardShortcuts.ts retain current evidence for ${outcome} — ${goal}`, async t => {
     const { root } = makeFixture();
     const runtimeRoot = mkdtempSync(join(tmpdir(), 'babel-completion-runtime-'));
     process.env['BABEL_RUNS_DIR'] = runtimeRoot;
@@ -359,13 +361,12 @@ describe('proven no-op writes keep verifier receipts current', { concurrency: fa
       { kind: 'text', text: 'Updated keyboard shortcut handling to lowercase keys, and the test passed.' },
     ]);
     try {
-      const task = [
-        goal,
-        'Requirements:',
-        '- `npm test` passes.',
-      ].join('\n');
-      const engine = makeEngine(root, 'completion-keyboard-shortcuts', task);
-      const events = await drain(engine, task);
+      const task = [goal, 'Requirements:', '- ' + check].join('\n')
+      const engine = makeEngine(root, 'completion-keyboard-shortcuts', task)
+      t.after(() => engine.closeAdmissionStore())
+      const events = await drain(engine, task)
+      assert.deepEqual(engine.getTaskContract()?.acceptance_criteria,
+        outcome === 'VERIFIED_COMPLETE' ? [check] : [goal, check])
       const terminal = events.at(-1);
       assert.equal(terminal?.type, 'done', 'a valid host-bound receipt reaches terminal completion');
       assert.equal(terminal?.type === 'done' ? terminal.outcome : undefined, outcome)
@@ -376,10 +377,11 @@ describe('proven no-op writes keep verifier receipts current', { concurrency: fa
         0,
         'benign filename and verifier prose cause no false recovery strike',
       );
-      const receipt = (
-        engine as unknown as { lastVerifierReceipt: { stale?: boolean } | null }
-      ).lastVerifierReceipt;
-      assert.ok(receipt, 'the passing verifier produced a host-bound receipt');
+      const receipt = (engine as unknown as { lastVerifierReceipt: BoundChatVerifierReceipt | null }).lastVerifierReceipt
+      assert.ok(receipt?.authority && receipt.boundRevision, 'the passing verifier produced a host-bound receipt')
+      assert.equal(receipt.command, 'npm test')
+      assert.equal(receipt.exit_code, 0)
+      assert.equal(receipt.tests_passed, 1)
       assert.equal(receipt.stale, false, 'the receipt remains current for the final revision');
       assert.equal(readFileSync(join(root, 'keyboardShortcuts.ts'), 'utf8'), fixedContent);
     } finally {

@@ -1,0 +1,120 @@
+import { strict as assert } from 'node:assert'
+import { mkdtempSync, writeFileSync, mkdirSync, linkSync, symlinkSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { foregroundRestrictionProse } from './chatForegroundCommitment.js'
+import { taskProhibitsDirectTestEdit } from './requestedLocalExecution.js'
+import { conditionalRepairCommand, soleConditionalRepairCommand, taskEditDenial } from './task-edit-constraints.js'
+import type { ChatToolAction } from './chatToolDefinitions.js'
+
+function write(path: string): ChatToolAction {
+  return { type: 'write_file', path, content: 'new' }
+}
+
+function workspace(t: { after: (fn: () => void) => void }): string {
+  const root = mkdtempSync(join(tmpdir(), 'babel-task-scope-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'))
+  writeFileSync(join(root, 'src/code.ts'), 'a')
+  writeFileSync(join(root, 'src/other.ts'), 'b')
+  return root
+}
+
+test('explicit paths constrain every edit including patches, nested names and opaque effects', t => {
+  const root = workspace(t)
+  for (const request of ['Fix the bug. Only change src/code.ts.', 'Fix src/code.ts only. Do not edit src/other.ts.', 'Please modify only `src/code.ts`.',
+    'Only change src/code.ts and run npm test.', 'Fix imports, but only edit src/code.ts.', 'Fix imports. Edit src/code.ts only.']) {
+    const guard = (action: ChatToolAction) => taskEditDenial(foregroundRestrictionProse(request), action, root, () => false)
+    assert.equal(guard(write('./src/code.ts')), undefined, request)
+    assert.equal(guard(write('/app/src/code.ts')), undefined, request)
+    for (const path of ['code.ts', 'src/code.ts.bak', 'src/other.ts', 'src/../code.ts']) {
+      assert.equal(guard(write(path))?.detail, 'task-path-limit', request + path)
+    }
+    assert.ok(guard({ type: 'apply_patch', patch: '--- a/src/code.ts\n+++ b/src/code.ts\n@@ -1 +1 @@\n-a\n+c\n--- a/src/other.ts\n+++ b/src/other.ts\n@@ -1 +1 @@\n-b\n+d\n' }))
+    assert.ok(guard({ type: 'sub_agent', task: 'fix both', mutation: true }))
+    assert.ok(guard({ type: 'run_command', command: 'node modify.mjs' }))
+    assert.equal(guard({ type: 'read_file', path: 'src/other.ts' }), undefined)
+  }
+})
+
+test('ordinary file mentions and examples never narrow the source search', t => {
+  const root = workspace(t)
+  for (const text of ['Fix src/other.ts.', 'Only change behavior for admins.', 'An old message said “Only edit other.js.”',
+    'Fix it. Example: Only change old.ts.', 'Fix the bug without changing the API.']) {
+    assert.equal(taskEditDenial(foregroundRestrictionProse(text), write('src/code.ts'), root, () => false), undefined, text)
+  }
+  const deny = ['Fix the import. Do not edit src/code.ts.']
+  assert.ok(taskEditDenial(deny, write('src/code.ts'), root, () => false))
+  assert.equal(taskEditDenial(deny, write('src/other.ts'), root, () => false), undefined)
+  assert.ok(taskEditDenial(['Only edit README.'], write('src/other.ts'), root, () => false))
+  for (const directive of ['Fix this without changing src/code.ts.', 'No changes to src/code.ts.', 'Keep src/code.ts unchanged.']) {
+    assert.ok(taskEditDenial([directive], write('src/code.ts'), root, () => false), directive)
+    assert.equal(taskEditDenial([directive], write('src/other.ts'), root, () => false), undefined, directive)
+  }
+  const scope = ['Only change src/code.ts and src/other.ts.']
+  assert.equal(taskEditDenial(scope, write('src/other.ts'), root, () => false), undefined)
+  assert.ok(taskEditDenial(scope, write('src/third.ts'), root, () => false))
+  assert.ok(taskEditDenial([...scope, 'Only edit src/other.ts.'], write('src/code.ts'), root, () => false))
+})
+
+test('scope cannot be widened with a physical alias or a hard link', t => {
+  const root = workspace(t)
+  if (process.platform !== 'win32') {
+    symlinkSync('other.ts', join(root, 'src/link.ts'))
+    assert.ok(taskEditDenial(['Only edit src/link.ts.'], write('src/link.ts'), root, () => false))
+  }
+  linkSync(join(root, 'src/code.ts'), join(root, 'alias.ts'))
+  assert.ok(taskEditDenial(['Only change alias.ts.'], write('alias.ts'), root, () => false))
+})
+
+test('protect tests consistently without prohibiting implementation writes', t => {
+  const root = workspace(t)
+  for (const request of ['Do not change any tests.', 'No changes to tests.', 'Fix this without changing the tests.',
+    'Keep the existing tests unchanged.', 'Fix the rounding bug without modifying the API or any tests.',
+    'Fix the rounding bug. Do not change tests, package scripts, or public APIs.',
+    'No test files may be modified.', 'Tests must not be edited.', 'Fix this without changing the tests and rerun npm test.',
+    'Do not edit tests and rerun npm test.', 'Do not edit test files.']) {
+    assert.ok(taskProhibitsDirectTestEdit([request], { type: 'write_file', path: 'src/case.test.ts', content: '' }, root), request)
+    assert.equal(taskProhibitsDirectTestEdit([request], { type: 'write_file', path: 'src/code.ts', content: '' }, root), false)
+  }
+})
+
+test('a conditional request requires matching observed failure before editing', t => {
+  const root = workspace(t)
+  for (const [request, command] of [
+    ['Run npm test. If it fails, fix the addition bug and rerun it.', 'npm test'],
+    ['Please run `node --test` and if it fails, fix the issue.', 'node --test'],
+    ['If npm test fails, fix it.', 'npm test'],
+    ['Run npm test and fix any failures.', 'npm test'],
+    ['Run npm test. Fix debit only if it fails.', 'npm test'],
+    ['Run npm test. If tests fail, fix debit.', 'npm test'],
+    ['Fix debit only if npm test fails.', 'npm test'],
+    ['Run npm test, then fix debit only if the tests fail.', 'npm test'],
+  ] as const) {
+    const prose = foregroundRestrictionProse(request)
+    assert.equal(conditionalRepairCommand(prose), command, request)
+    assert.equal(taskEditDenial(prose, write('src/code.ts'), root, () => false)?.detail, 'repair-prerequisite', request)
+    assert.equal(taskEditDenial(prose, write('src/code.ts'), root, c => c === command), undefined)
+    assert.equal(taskEditDenial(prose, { type: 'run_command', command }, root, () => false), undefined)
+    assert.ok(taskEditDenial(prose, { type: 'run_command', command: 'node modify.mjs' }, root, () => false))
+    assert.ok(taskEditDenial(prose, { type: 'run_command', command, cwd: 'src' }, root, () => false))
+  }
+  assert.equal(conditionalRepairCommand(['Fix debit only if tests fail.']), null)
+  assert.equal(conditionalRepairCommand(['If the suite fails, repair the project.']), null)
+  assert.equal(conditionalRepairCommand(['Fix the bug and run npm test.']), undefined)
+  assert.equal(conditionalRepairCommand(['Fix loading when the request fails.']), undefined)
+  assert.equal(conditionalRepairCommand(['Run npm test. If it fails, report what happened.']), undefined)
+})
+
+test('a passing prerequisite cannot discharge an independent deliverable', () => {
+  const check = 'Run npm test. If it fails, fix the bug and rerun it.'
+  assert.equal(soleConditionalRepairCommand([check]), 'npm test')
+  assert.equal(soleConditionalRepairCommand(['Run npm test. Fix debit only if the tests fail.']), 'npm test')
+  assert.equal(soleConditionalRepairCommand(['Run npm test and if it fails, fix the bug.']), 'npm test')
+  assert.equal(soleConditionalRepairCommand(['Implement cents rounding, if npm test fails fix the bug.']), undefined)
+  assert.equal(soleConditionalRepairCommand(['Implement cents rounding.', check]), undefined)
+  assert.equal(soleConditionalRepairCommand([check, 'Also add a test.']), undefined)
+  assert.equal(soleConditionalRepairCommand(['If npm test fails, fix it and update the docs.']), undefined)
+  assert.equal(soleConditionalRepairCommand(['Run npm test. If it fails, fix it. If it passes, add a test.']), undefined)
+})

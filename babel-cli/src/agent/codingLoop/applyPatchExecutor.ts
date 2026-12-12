@@ -51,6 +51,7 @@ export interface ApplyPatchActionContext {
   dispatchTurnId: string | null;
   recoveredAuthorization: { allowed: boolean; message?: string };
   recoveryDispatchAuthorization?: () => { allowed: boolean; message?: string };
+  confirmedCandidate?: ReturnType<typeof import('./recoveryAction.js').prepareRecoveryAction>['confirmedCandidate']
   admittedThisAction: boolean;
   proposedEdit: { exactFingerprint: string } | null;
   callbacks: ChatCallbacks;
@@ -81,7 +82,7 @@ export async function executeGovernedApplyPatchAction(
         if (!host.isSubmissionCurrent(ctx.ownerGeneration) || toolContext.signal?.aborted) return { allowed:false,message:'Patch owner retired or cancelled before dispatch.' };
         return normal;
       },
-      ...(ctx.admittedThisAction && ctx.recoveryDispatchAuthorization ? { onRecoveryBatchAuthorized: ctx.recoveryDispatchAuthorization } : {}),
+      ...(ctx.recoveryDispatchAuthorization ? { onRecoveryBatchAuthorized: ctx.recoveryDispatchAuthorization } : {}),
       onBeforeExecutorExecute: () => host.persistToolStartedAtExecutorDispatch(action, ctx.meta),
       ...(host.parity.authoritySession
         ? { authoritySession: host.parity.authoritySession }
@@ -166,6 +167,7 @@ export async function executeGovernedApplyPatchAction(
     host.workingState = applyWorkingStateEvent(host.workingState, {
       type: "mutation",
       path: primaryPath,
+      confirmedCandidate: ctx.confirmedCandidate?.(gov.fileMutationEvidence?.map(record => record.mutationReceipt) ?? []),
       fingerprint:
         edit?.exactFingerprint ?? operationFingerprint(chatActionToolName(action), action),
       ...(edit ? { canonicalFingerprint: edit.editFingerprint } : {}),
