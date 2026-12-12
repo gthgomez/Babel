@@ -1,5 +1,4 @@
 import {appendThreadEvent,type ThreadEventLog} from './threadEventLog.js'
-import {classifyChatTaskIntent} from './chatEngineTaskIntent.js'
 import {beginUserSubmission,emptyTurnCounters,isAmendmentPrompt,isStatusPrompt,type TurnRuntimeSnapshot} from './turnRuntime.js'
 
 /** Persist a conservative branch boundary without deleting retained events. */
@@ -25,7 +24,7 @@ export function restoreTurnRuntime(log:ThreadEventLog):TurnRuntimeSnapshot|null{
       operation:event.requestedOperation??'READ_ONLY',
       replayOperation:event.objectiveOperation??'legacy',
       ...(event.requestedTaskIntent!==undefined?{taskIntent:event.requestedTaskIntent}:{}),
-      continueTask,classifyIntent:classifyChatTaskIntent,previous,
+      continueTask,previous,
     })
   }
   return previous?{...previous,...emptyTurnCounters()}:null

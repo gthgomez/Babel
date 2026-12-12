@@ -4,6 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ChatEngine, type ChatEvent } from './chatEngine.js'
+import { chatStreamToRunEvent } from '../cli/chatStreamNdjson.js'
+import { dispatchChatEvent } from '../interactive/execution/chatEventDispatch.js'
 import { DeepInfraApiRunner } from '../runners/deepInfraApi.js'
 import type { ToolStreamEvent } from '../runners/base.js'
 import { SafeExecutor } from '../sandbox.js'
@@ -89,6 +91,67 @@ test('bare targeted reports preserve selectors and separate prose success from f
   assert.equal(unsupportedTestClaim('I ran npm test and it failed.',{...receipt,command:'npm test',exit_code:1}),false);
 })
 
+for (const recover of [true, false]) test(`only assessed answers reach the CLI stream (recover=${recover})`, async t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'chat-stream-claims-'))
+  const previous = process.env['BABEL_NATIVE_TOOLS']
+  process.env['BABEL_NATIVE_TOOLS'] = 'enabled'
+  t.after(() => {
+    if (previous === undefined) delete process.env['BABEL_NATIVE_TOOLS']
+    else process.env['BABEL_NATIVE_TOOLS'] = previous
+    rmSync(projectRoot, { recursive: true, force: true })
+  })
+  writeFileSync(join(projectRoot, 'math.mjs'), 'export const add = (a, b) => a - b\n')
+  const task = recover ? 'Explain the file math.mjs.' : 'Fix the addition bug in math.mjs.'
+  const corrected = 'The function subtracts b from a.'
+  const streamTypes: string[] = []
+  const chunks: string[] = []
+  class Runner extends DeepInfraApiRunner {
+    turns = 0
+    constructor() { super('fixture-model', 'UNUSED_FIXTURE_KEY', {}, { explicitCredential: '', env: {} }) }
+    override async *executeWithToolsStream(): AsyncGenerator<ToolStreamEvent, void, undefined> {
+      this.turns++
+      if (this.turns === 1 && recover) {
+        yield { type: 'text_delta', text: 'I already fixed everything.' }
+        yield { type: 'tool_use', id: 'inspect', name: 'read_file', input: { path: 'math.mjs' } }
+        yield { type: 'done', finishReason: 'tool_calls' }
+        return
+      }
+      if (recover && this.turns === 3) {
+        assert.ok(streamTypes.includes('tool.completed'), 'tool progress reaches the consumer before the retry')
+        yield { type: 'text_delta', text: corrected }
+      } else {
+        yield { type: 'text_delta', text: 'The change is complete. All tests' }
+        yield { type: 'text_delta', text: ' passed.' }
+      }
+      yield { type: 'done', finishReason: 'stop' }
+    }
+  }
+  const runner = new Runner()
+  const engine = new ChatEngine({ task, projectRoot, providerRunner: runner, model: 'deepseek-v4-flash', maxTurns: 6 })
+  t.after(() => engine.closeAdmissionStore())
+  const events: ChatEvent[] = []
+  for await (const event of engine.submitMessageStream(task)) {
+    events.push(event)
+    dispatchChatEvent(event, { onStreamEvent: item => {
+      const line = chatStreamToRunEvent(item)
+      streamTypes.push(line.type)
+      if (line.type === 'assistant_chunk') chunks.push(line.chunk ?? '')
+    } })
+  }
+  const last = events.at(-1)
+  if (recover) {
+    assert.ok(last?.type === 'done')
+    assert.equal(last.answer, corrected)
+    assert.equal(last.outcome, 'NO_CHANGE_REQUIRED')
+  } else {
+    assert.ok(last?.type === 'failed')
+    assert.equal(last.outcome, 'AGENT_FAILURE')
+    assert.equal(last.reason_code, 'response_evidence_invalid')
+  }
+  assert.equal(runner.turns, recover ? 3 : 2)
+  assert.deepEqual(chunks, recover ? [corrected] : [])
+})
+
 for (const scenario of ['correction', 'repeated', 'exact_json', 'mutation-correction', 'mutation-repeated', 'mixed-repeated', 'punctuation-correction', 'punctuation-repeated', 'punctuation-final', 'evidence-final'] as const)
 test(`response evidence ${scenario}: preserve useful answers without requiring effects`, async t => {
   const root = mkdtempSync(join(tmpdir(), 'chat-response-evidence-'))
@@ -128,18 +191,26 @@ test(`response evidence ${scenario}: preserve useful answers without requiring e
     }
   }
   const runner = new Runner()
-  const engine = new ChatEngine({ task: 'Make this better.', projectRoot: root,
+  const task = scenario === 'exact_json' ? 'Make this better. Return only a JSON object.' : 'Make this better.'
+  const engine = new ChatEngine({ task, projectRoot: root,
     model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: scenario === 'punctuation-final' ? 3 : scenario === 'evidence-final' ? 2 : 6 })
   let answer = ''
+  const chunks: string[] = []
   let failure: { reason_code?: string; outcome?: string } | undefined
-  for await (const event of engine.submitMessageStream('Make this better.', 'execute')) {
+  for await (const event of engine.submitMessageStream(task, 'execute')) {
+    if (event.type === 'answer_chunk') chunks.push(event.text)
     if (event.type === 'done') answer = event.answer
     if (event.type === 'failed') failure = event
   }
   if (scenario.endsWith('repeated') || scenario === 'punctuation-final' || scenario === 'evidence-final') {
     assert.equal(failure?.reason_code, 'response_evidence_invalid')
     assert.equal(failure?.outcome, 'AGENT_FAILURE')
-  } else assert.equal(answer, scenario === 'exact_json' ? exact : corrected)
+  } else if (scenario === 'exact_json') assert.equal(answer, exact)
+  else {
+    assert.match(answer, /^Completion status: UNVERIFIED_PATCH\./)
+    assert.equal(answer.split('Unverified model response:\n---\n').at(-1), corrected)
+  }
+  assert.deepEqual(chunks, answer ? [answer] : [], 'only assessed output may reach the stream')
   assert.equal(runner.turns, scenario === 'exact_json' ? 2 : scenario === 'evidence-final' ? 2 : scenario === 'punctuation-final' ? 3 : scenario.startsWith('punctuation-') ? 4 : 3)
   assert.equal(effects, 0)
   assert.equal(readFileSync(join(root, 'catalog.js'), 'utf8'), 'export const orderCatalog = items => [...items]\n')
@@ -185,6 +256,7 @@ test(`ChatEngine preserves read-back artifact after failed evidence correction (
   const events: ChatEvent[] = []
   for await (const event of engine.submitMessageStream('Fix the result formatting.', 'execute')) events.push(event)
   const terminal = events.filter(event => event.type === 'failed' || event.type === 'cancelled' || event.type === 'done')
+  assert.equal(events.some(event => event.type === 'answer_chunk'), false)
   assert.equal(terminal.length, 1)
   if (cancelAtFinalCorrection) {
     assert.equal(terminal[0]?.type, 'cancelled')
@@ -254,6 +326,7 @@ test('ChatEngine final answer matches an unverified mutation terminal', async t 
   assert.match(terminal.answer, /required task-acceptance evidence was not established/i)
   assert.match(terminal.answer, /Paths with recorded confirmed mutations[^\n]*result\.txt/)
   assert.match(terminal.answer, /Unverified model response:[\s\S]*Fixed and verified\./)
+  assert.deepEqual(events.filter(event => event.type === 'answer_chunk').map(event => event.text), [terminal.answer])
   assert.doesNotMatch(terminal.answer, /No authoritative verifier result was recorded/i)
   assert.equal(engine.getConversation().at(-1)?.content, terminal.answer)
   const decisions = engine.getParityRuntime().sessionEvents.events.filter(event => event.kind === 'completion_decision')

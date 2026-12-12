@@ -3,6 +3,20 @@ import test from 'node:test'
 import { resolveCompletionVerificationContext, resolveHonestyRequiredVerifiers, taskAsksForVerifier } from './completionGatePolicy.js'
 import { extractVerifierCommand } from './chatEngineVerifierSession.js'
 import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js'
+import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
+
+test('the frozen verifier contract keeps all required command criteria in declared order', () => {
+  const projectTestCommands = ['npm test', 'npm run test:unit', 'npm run test:optional']
+  for (const order of [projectTestCommands.slice(0, 2), projectTestCommands.slice(0, 2).reverse()]) {
+    const task = 'Fix the addition bug in math.mjs.\nRequirements:\n' +
+      order.map(command => '- `' + command + '` must pass.').join('\n')
+    const { taskContract } = resolveLiveSessionAuthority({
+      mode: 'chat', task, projectRoot: '/project', projectTestCommands, verifierRequirements: ['npm run typecheck'],
+    })
+    assert.deepEqual(taskContract.verifier_requirements, ['npm run typecheck', ...order])
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task, projectTestCommands }), order)
+  }
+})
 
 const nonMandatory = [
   'Fix the bug. Do not run tests.',

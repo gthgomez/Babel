@@ -62,12 +62,34 @@ function journalPoint(point: JournalPoint): JournalPoint {
 function nodeTestPaths(entry: string): string[] | undefined {
   const parsed = parseStructuredVerifierCommand(entry)
   if (parsed?.executable !== 'node' || parsed.args[0] !== '--test') return
-  const paths = parsed.args.slice(1).map(path => path.replace(/^\.\//, ''))
+  const start = parsed.args[1] === '--test-reporter=tap' ? 2 : 1
+  const paths = parsed.args.slice(start).map(path => path.replace(/^\.\//, ''))
   if (!paths.length || paths.length > 16 || paths.some(path => !/^[\w ./-]+\.[cm]?js$/.test(path))) return
   if (new Set(paths).size !== paths.length || paths.some(path =>
     path.startsWith('-') || path.split('/').some(part => !part || part === '.' || part === '..'),
   )) return
   return paths
+}
+
+const DEFAULT_NODE_TEST_ENTRY = /^node --test(?: --test-reporter=tap)?$/
+
+// Only a fixed npm entry with a fully enumerable project can supply implicit
+// cases. The host still has to observe exactly the registered names at exit.
+function defaultPointInputs(root: string): Map<string, string> | undefined {
+  const closure = discoverVerifierInputClosure(root, true)
+  if (closure.mode !== 'bound') return
+  const paths = closure.paths.filter(path =>
+    /(?:^|\/)test\/.*\.[cm]?[jt]s$|(?:^|\/)(?:test|test-[^/]+|[^/]+[._-]test)\.[cm]?[jt]s$/i.test(path))
+  if (!paths.length || paths.length > 16 || paths.some(path => !/^[\w ./-]+\.[cm]?js$/.test(path))) return
+  return new Map(paths.map(path => [path, closure.digests[path]!]))
+}
+
+/** Raw SHA-256 digests to protect only for an already admitted npm suite. */
+export function discoveredPointInputs(
+  root: string, command: string, fs: VerifierCommandInputOverrides = {},
+): ReadonlyMap<string, string> | undefined {
+  const entry = strictTestCommand(root, command, fs)
+  return entry && command !== entry && DEFAULT_NODE_TEST_ENTRY.test(entry) ? defaultPointInputs(root) : undefined
 }
 
 /** Whether the entry names a bounded explicit Node file list supported for point proof. */
@@ -265,20 +287,24 @@ type PointTestFile = {
   }[]
 }
 
-type PointSuite = { entry: string; files: PointTestFile[]; testNames: string[]; suiteDigest?: string }
+type PointSuite = { entry: string; files: PointTestFile[]; testNames: string[]; suiteDigest?: string; discovered: boolean }
 
 function readPointSuite(
   projectRoot: string, command: string, fs: VerifierCommandInputOverrides, snapshot = false,
 ): PointSuite | undefined {
   const entry = strictTestCommand(projectRoot, command, fs)
-  const paths = entry && nodeTestPaths(entry)
-  if (!entry || !paths) return
-  const inputs = verifierCommandInputFiles(projectRoot, entry, fs)
-  if (paths.some(path => !inputs.includes(path))) return
+  if (!entry) return
+  const discovered = command !== entry && DEFAULT_NODE_TEST_ENTRY.test(entry)
+  const paths = discovered ? [...(defaultPointInputs(projectRoot)?.keys() ?? [])] : nodeTestPaths(entry)
+  if (!paths?.length) return
+  if (!discovered) {
+    const inputs = verifierCommandInputFiles(projectRoot, entry, fs)
+    if (paths.some(path => !inputs.includes(path))) return
+  }
   const files: PointTestFile[] = []
   const registered = new Set<string>()
   try {
-    const multi = paths.length > 1
+    const multi = paths.length > 1 || discovered
     const fileNames = new Set(paths.map(path => posix.basename(path)))
     // Node resolves imports from the physical test location. A different
     // directory can supply a different module under the same relative name.
@@ -347,7 +373,7 @@ function readPointSuite(
     }
     if (multi && registered.size > 1024) return
     const suiteDigest = multi ? sha256Canonical(files.map(({ path, content }) => ({ path, content }))) : undefined
-    return { entry, files, testNames: [...registered], ...(suiteDigest ? { suiteDigest } : {}) }
+    return { entry, files, testNames: [...registered], discovered, ...(suiteDigest ? { suiteDigest } : {}) }
   } catch { return }
 }
 
@@ -374,6 +400,7 @@ function witnessForSuite(
   frozenTarget?: string,
 ): PointVerifierWitness | undefined {
   try {
+    if (suite.discovered && !point.modulePath) return
     if (suite.files.some(file => file.localImports.filter(item => item.symbol === point.symbol).length > 1)) return
     const matches = suite.files.flatMap(file => {
       const importedTarget = file.localImports.find(item => item.symbol === point.symbol)
@@ -477,7 +504,7 @@ export function nodePointReport(stdout: string, npmEntry?: string): string[] | u
 export function settledNodePointReport(stdout: string): string[] | undefined {
   const lines = stdout.trim().split(/\r?\n/).filter(line => line.trim() !== '')
   const entry = lines[0]?.startsWith('> ') && lines[1]?.startsWith('> ') ? lines[1].slice(2) : undefined
-  const npmEntry = entry && nodeTestPaths(entry) ? entry : undefined
+  const npmEntry = entry && (DEFAULT_NODE_TEST_ENTRY.test(entry) || nodeTestPaths(entry)) ? entry : undefined
   return nodePointReport(stdout, npmEntry)?.map(name => sha256Canonical(name))
 }
 

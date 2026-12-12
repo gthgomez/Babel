@@ -1,8 +1,7 @@
-import {runGitCommandBytes} from '../../utils/gitExec.js'
 import {createHash} from 'node:crypto'
 import {lstatSync,readlinkSync,openSync,closeSync,fstatSync,readFileSync,constants,type BigIntStats} from 'node:fs'
 import {resolve,relative,win32,posix} from 'node:path'
-import {recoveryTargetIdentity} from './recoveryIdentity.js'
+import {recoveryTargetIdentity, recoveryWorkspaceRevision} from './recoveryIdentity.js'
 import {isCredentialTargetPath} from '../autonomyEnforcement.js'
 
 type FileFact = { kind:'missing' } | { kind:'file'|'link'; dev:string; ino:string; mode:string; hash:string }
@@ -37,17 +36,17 @@ export function recoveryPatchSnapshotKey(root:string,path:string,known:Iterable<
   return [...known].find(candidate=>platform==='win32'?candidate.toLowerCase()===key.toLowerCase():candidate===key)??key
 }
 
-export function captureRecoveryPatchSnapshot(root:string,extraPaths:readonly string[]=[]):RecoveryPatchSnapshot {
-  const git=(args:string[])=>{
-    const result=runGitCommandBytes(args,root,{timeoutMs:10000,maxBuffer:16*1024*1024})
-    if(result.status!==0)throw Error('Recovery snapshot Git inspection failed')
-    return result.stdout.toString('utf8')
+/** Bind every unedited input through the same physical reader as the gate.
+ * Each edited path is checked separately, including identity and permissions. */
+export function captureRecoveryPatchSnapshot(root: string, targets: readonly string[]): RecoveryPatchSnapshot {
+  const files = new Map<string, FileFact>()
+  for (const raw of targets) {
+    const path = recoveryPatchSnapshotKey(root, raw, files.keys())
+    files.set(path, recoveryPatchFileFact(root, path))
   }
-  const index=hash(JSON.stringify([git(['rev-parse','HEAD']),git(['ls-files','--stage','-z'])]))
-  const paths=[...new Set(git(['ls-files','--cached','--others','--exclude-standard','-z']).split('\0').filter(Boolean))].sort()
-  for(const raw of extraPaths){const path=recoveryPatchSnapshotKey(root,raw,paths);if(!paths.some(key=>process.platform==='win32'?key.toLowerCase()===path.toLowerCase():key===path))paths.push(path)}
-  paths.sort()
-  return {index,files:new Map(paths.map(path=>[path,recoveryPatchFileFact(root,path)]))}
+  const index = recoveryWorkspaceRevision(root, [...files.keys()])
+  if (!index) throw Error('Recovery snapshot is unavailable')
+  return { index, files }
 }
 
 /** Only confirmed writes of this batch may replace original repository facts. */

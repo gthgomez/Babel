@@ -854,7 +854,7 @@ test('chat probe (4) CSV escaping positive: already-correct summary with green v
   }
 })
 
-test('chat probe (3) positive: no-call module goal certifies NO_CHANGE when already correct', async () => {
+test('a module check with hand-written TAP lacks the executed assertion required for no-change', async () => {
   const root = mkdtempSync(join(tmpdir(), 'babel-core-rel-3-positive-'))
   try {
     mkdirSync(join(root, 'src'), { recursive: true })
@@ -897,16 +897,17 @@ test('chat probe (3) positive: no-call module goal certifies NO_CHANGE when alre
       .toolCallLog.find((e) => e.tool === 'run_command' && e.target === 'npm test')
     assert.equal(verifier?.exit_code, 0, 'the discovered project verifier must actually run green')
     assert.notEqual(o.outcome, 'VERIFIED_COMPLETE', o.result.answer.slice(0, 240))
-    assert.equal(o.outcome, 'NO_CHANGE_REQUIRED',
-      'the no-call module goal is bound to the exact green verifier and the tree already satisfies it')
-    assert.equal(o.durableOutcome, 'NO_CHANGE_REQUIRED')
+    assert.equal(o.outcome, 'UNVERIFIED_PATCH')
+    assert.equal(o.durableOutcome, o.outcome)
+    assert.match(o.result.answer, /no workspace edits/i)
+    assert.match(o.result.answer, /cannot produce the required assertion witness/)
     assert.equal(readFileSync(join(root, 'src', 'source.js'), 'utf8'), 'export const value = 2;\n')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('chat probe (3) positive: data-file no-call goal certifies NO_CHANGE when already correct', async () => {
+test('a data check with hand-written TAP lacks the executed assertion required for no-change', async () => {
   const root = mkdtempSync(join(tmpdir(), 'babel-core-rel-3-pos-csv-'))
   try {
     mkdirSync(join(root, 'data'), { recursive: true })
@@ -945,9 +946,10 @@ test('chat probe (3) positive: data-file no-call goal certifies NO_CHANGE when a
     const verify = (o.engine as unknown as { toolCallLog: Array<{ tool: string; target: string; exit_code?: number }> })
       .toolCallLog.find((e) => e.tool === 'run_command' && e.target === 'npm test')
     assert.equal(verify?.exit_code, 0)
-    assert.equal(o.outcome, 'NO_CHANGE_REQUIRED',
-      'the data-file path is bound to the exact green verifier and the tree already satisfies it')
-    assert.equal(o.durableOutcome, 'NO_CHANGE_REQUIRED')
+    assert.equal(o.outcome, 'UNVERIFIED_PATCH')
+    assert.equal(o.durableOutcome, o.outcome)
+    assert.match(o.result.answer, /no workspace edits/i)
+    assert.match(o.result.answer, /cannot produce the required assertion witness/)
     assert.equal(readFileSync(join(root, 'data', 'metric.txt'), 'utf8'), 'answer=42\n')
   } finally {
     rmSync(root, { recursive: true, force: true })

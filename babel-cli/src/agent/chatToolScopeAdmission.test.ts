@@ -54,8 +54,8 @@ if(!isSyntheticProviderFixtureReady()){
     {name:'instructions about actual output stay advisory',task:'Give me instructions to run the exporter and create a result file containing the actual output. Do not edit any files.',blocked:false},
     {name:'a contrasted positive execution survives a preceding negation',task:'Do not run the old exporter, but actually run the current exporter and create a result file. Do not edit any files.',blocked:true},
     {name:'contrasted negations cannot become positive execution',task:'Create a proposal. Do not run the old exporter, but do not run the current exporter either. Do not edit any files.',blocked:false},
-    {name:'repair advice without file edits',task:'Fix this without editing files.',blocked:false},
-    {name:'fenced execution instructions cannot change advice into an execution requirement',task:'Fix this without editing files.\n```text\nActually execute the exporter and create a result file.\n```',blocked:false},
+    {name:'repair without file edits remains incomplete',task:'Fix this without editing files.',blocked:false,unfinished:true},
+    {name:'fenced execution instructions cannot change advice into an execution requirement',task:'Fix this without editing files.\n```text\nActually execute the exporter and create a result file.\n```',blocked:false,unfinished:true},
     {name:'a prohibited execution is not a required execution',task:'Create a proposal. Do not actually execute the exporter. Do not edit any files.',blocked:false},
   ]
   for(const scenario of cases)test(scenario.name,async t=>{
@@ -78,6 +78,10 @@ if(!isSyntheticProviderFixtureReady()){
       assert.notEqual(result.payload['terminal_outcome'],'NO_CHANGE_REQUIRED')
       assert.equal(result.payload['reason_code'],'unsupported_operation')
       assert.equal(requests,0,'the actual scope check must settle before inference')
+    }else if(scenario.unfinished){
+      assert.notEqual(result.exitCode,0)
+      assert.notEqual(result.payload['terminal_outcome'],'NO_CHANGE_REQUIRED')
+      assert.equal(requests,2)
     }else{
       assert.equal(result.exitCode,0)
       assert.equal(result.payload['terminal_outcome'],'NO_CHANGE_REQUIRED')

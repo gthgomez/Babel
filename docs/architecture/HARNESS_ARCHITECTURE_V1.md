@@ -108,6 +108,14 @@ Maturity labels: **IMPLEMENTED** | **PARTIAL** | **PROTOTYPE** | **PLANNED** | *
 | **Gaps** | No single immutable envelope on every Chat path |
 | **Target** | One frozen `TaskContractV1` per run on all modes |
 
+**Chat admission and continuation.** Keep the accepted objective, execution limits
+and named checks together across status turns and resume. A scope or approval
+limit applies to the actions it governs. An explanation, a plan, and a request
+to verify existing work give no new edit authority. Native and text providers
+share the dispatch checks. Showing a model a tool does not authorize an effect.
+A conditional repair requires an observed qualifying failure of the requested
+check. A setup error, unavailable receipt or model report cannot establish it.
+
 ### 2. Context and Instruction Compiler
 
 | | |
@@ -200,6 +208,18 @@ MUST preserve trusted simulation and process lifecycle facts. Known zero-pass te
 results MUST NOT qualify as passing test evidence. Selected current receipts MUST
 survive terminal projection without changing the completion kernel's evidence requirements.
 
+**Chat evidence.** A passing command answers a command requirement. A separate
+behavior requirement remains open until it has relevant current support. New
+acceptance interpretations retain both obligations, including when a command
+appears in a bullet list. Preserve the stored interpretation of older runs.
+A supported point assertion may witness its matching input and expected
+result. It cannot prove a general implementation. A no-change result for a
+repair requires current evidence that the requested work is already satisfied.
+Offer an eligible missing check once at a safe boundary. A confirmed non-start
+may permit a private check under the original limits. Never substitute another
+check for a named requirement or repeat an unresolved effect. Publish the
+assessed project response after the completion decision.
+
 ### 8. Failure Classification and Repair
 
 | | |
@@ -211,6 +231,13 @@ survive terminal projection without changing the completion kernel's evidence re
 | **Maturity** | **PARTIAL** |
 | **Gaps** | Not one unified failure capsule taxonomy across surfaces |
 | **Target** | Typed `FailureClass` with infra vs implementation budgets |
+
+**Test-first recovery.** Keep the failed observation and its candidate identity.
+An eligible assertion may precede a sequence of repairs. Advance only along
+confirmed authorized edits with fresh preconditions. Preserve the assertions,
+original inputs and unrelated work. A conflicting external change invalidates
+the next transition. Distinguish unavailable identity from observed drift.
+Recheck the final candidate. Baseline and intermediate evidence remains history.
 
 ### 9. Evidence and Replay Protocol
 

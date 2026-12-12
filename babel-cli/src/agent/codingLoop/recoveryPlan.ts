@@ -151,6 +151,9 @@ function validateEdit(
       !sameRecoveryBinding(gate.binding, current) || !plan) {
     return { admitted: false, state, reason: 'unbound_or_missing_plan' }
   }
+  if (gate.reproduction && actual.targetIdentities.some(path => !gate.reproduction!.remainingTargets.includes(path))) {
+    return { admitted: false, state, reason: 'target_outside_failure_scope' }
+  }
   if (plan.recoveryGateRef !== gate.recoveryGateRef) return { admitted: false, state, reason: 'recovery_gate_ref_mismatch' }
   if (plan.criterionId !== state.lastVerifier?.identity) {
     return { admitted: false, state, reason: 'criterion_identity_mismatch' }

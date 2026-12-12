@@ -8,6 +8,7 @@ import {
   applyWorkingStateEvent,
   greenVerifierClearsRecoveryGate,
   sameRecoveryBinding,
+  reproductionEdited,
   type WorkingState,
   type RecoveryCandidateBinding,
   type VerifierTestCounts,
@@ -15,6 +16,7 @@ import {
 import { rememberReadInjection, selectReadWindow } from './readWindow.js'
 import { recoveryTargetIdentity } from './recoveryIdentity.js'
 import { captureLocalizationCandidates, captureLocalizationTestHints, startFailureLocalization } from './failureLocalization.js'
+import type { TestFirstReproduction } from './testFirstRecovery.js'
 import type { ReadInjectionCache } from './readWindow.js'
 
 /**
@@ -34,6 +36,7 @@ export function ingestVerifierResult(input: {
   workspaceRevision?: string
   recoveryBinding?: RecoveryCandidateBinding
   recoveryProjectRoot?: string
+  reproduction?: TestFirstReproduction
 }): { state: WorkingState; lastVerifierFailed: boolean } {
   let state = applyWorkingStateEvent(input.state, {
     type: 'verifier',
@@ -70,9 +73,8 @@ export function ingestVerifierResult(input: {
     })
     if (
       state.failureSurface &&
-      // A pre-edit failure is the defect being investigated, not a failed
-      // repair. Existing/restored recovery gates remain fail-closed. Once an
-      // edit has occurred, an unchanged baseline is still a failed repair.
+      // Keep a bound red after every mutation. Only a demonstrated test
+      // addition can carry unchanged source reads into implementation.
       (state.lastMutation || input.state.recoveryGate) &&
       ['TEST_FAILURE', 'TYPECHECK_FAILURE', 'BUILD_FAILURE', 'LINT_FAILURE', 'RUNTIME_FAILURE', 'UNKNOWN_FAILURE', 'BASELINE_FAILURE'].includes(state.failureSurface.kind)
     ) {
@@ -91,7 +93,9 @@ export function ingestVerifierResult(input: {
       const trustedTargets = mutationTarget ? failingTargets : []
       const failureSignature = state.failureSurface.errorSignature
       const previousGate = input.state.recoveryGate
-      const sameFailedCandidate = previousGate?.binding && input.recoveryBinding &&
+      const reproduction = !previousGate && state.failureSurface.kind === 'TEST_FAILURE' && input.recoveryBinding
+        ? input.reproduction : undefined
+      const sameFailedCandidate = previousGate?.binding && input.recoveryBinding && !reproductionEdited(input.state) &&
         previousGate.failureSignature === failureSignature &&
         sameRecoveryBinding(previousGate.binding, input.recoveryBinding)
       if (sameFailedCandidate) {
@@ -105,12 +109,23 @@ export function ingestVerifierResult(input: {
           type: 'recovery_gate',
           failureSignature,
           ...(input.recoveryBinding ? { binding: input.recoveryBinding } : {}),
-          requiredEvidence: 'Acquire discriminating evidence before another mutation: reread the failing assertion and inspect the relevant caller/callee boundary.',
+          ...(reproduction && input.recoveryBinding ? { reproduction: {
+            initialRevision: input.recoveryBinding.workspaceRevision, remainingTargets: reproduction.targets,
+          } } : {}),
+          requiredEvidence: reproduction
+            ? 'Inspect each implementation target before editing. Unchanged reads already delivered for these checks remain available.'
+            : 'Acquire discriminating evidence before another mutation: reread the failing assertion and inspect the relevant caller/callee boundary.',
           ...(state.lastMutation?.fingerprint ? { mutationFingerprint: state.lastMutation.fingerprint } : {}),
           ...(trustedTargets.length > 0 ? { failingTargets: trustedTargets } : {}),
           hypothesisAtFailure: state.currentHypothesis,
         })
         if (input.recoveryBinding && input.recoveryProjectRoot) {
+          for (const read of reproduction?.reads ?? []) {
+            state = applyWorkingStateEvent(state, {
+              type: 'add_evidence', evidence: `${read.tool}:${read.target}`,
+              provenance: { ...read, binding: input.recoveryBinding, failureSignature },
+            })
+          }
           const candidates = captureLocalizationCandidates({
             projectRoot: input.recoveryProjectRoot, stdout: input.stdout,
             stderr: input.stderr, tool: input.tool, command: input.target,

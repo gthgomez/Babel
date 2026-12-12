@@ -18,10 +18,12 @@ export const ACCEPTANCE_MEANING_REF_V5 = 'task-acceptance-meaning:v5'
 export const ACCEPTANCE_MEANING_REF_V6 = 'task-acceptance-meaning:v6'
 /** V7 retains the requested outcome regardless of its result verb. */
 export const ACCEPTANCE_MEANING_REF_V7 = 'task-acceptance-meaning:v7'
+/** V8 retains the opening change request alongside explicit verification duties. */
+export const ACCEPTANCE_MEANING_REF_V8 = 'task-acceptance-meaning:v8'
 /** @deprecated Use ACCEPTANCE_MEANING_REF_V1; default export alias preserves v1 replay. */
 export const ACCEPTANCE_MEANING_REF = ACCEPTANCE_MEANING_REF_V1
 
-export type TaskAcceptanceMeaningVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7
+export type TaskAcceptanceMeaningVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
 const ACCEPTANCE_MEANING_REFS: ReadonlyMap<TaskAcceptanceMeaningVersion, string> = new Map([
   [1, ACCEPTANCE_MEANING_REF_V1],
   [2, ACCEPTANCE_MEANING_REF_V2],
@@ -30,11 +32,15 @@ const ACCEPTANCE_MEANING_REFS: ReadonlyMap<TaskAcceptanceMeaningVersion, string>
   [5, ACCEPTANCE_MEANING_REF_V5],
   [6, ACCEPTANCE_MEANING_REF_V6],
   [7, ACCEPTANCE_MEANING_REF_V7],
+  [8, ACCEPTANCE_MEANING_REF_V8],
 ])
 
 const MAX_INPUT_CHARS = 65_536
 export const MAX_CRITERIA = 128
 export const MAX_CRITERION_CHARS = 4096
+/** Shared positive-success syntax. Only executable binding can authorize a command. */
+export const POSITIVE_SUCCESS_SUFFIX =
+  /(?:must\s+|shall\s+)?(?:pass|passes|succeed|succeeds|exit(?:s)?(?:\s+with)?(?:\s+code)?\s*0)\.?$/i
 const RAW_PYTHON_FUNCTION_DEFINITION = /^\s{0,3}(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(/
 const RAW_PYTHON_TOP_LEVEL_CODE = /^\s{0,3}(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*\b|^\s{0,3}@\w/
 // A concrete behavioral objective in the user's opening request must not be
@@ -148,7 +154,7 @@ const REQUEST_PREFIX = /^(?:feature request:\s*)?(?:(?:can|could|would)\s+you\s+
 
 // The user's request frame establishes the obligation. Recognizing a result
 // verb or proving that result is a separate concern for the verifier.
-function requestsOutcome(body: string): boolean {
+function requestsOutcome(body: string, includeDirective: boolean): boolean {
   const request = body.replace(REQUEST_PREFIX, '')
   // A deliverable may follow introductory context. Inspect clauses outside
   // quoted evidence, but retain the complete original line and its source span.
@@ -162,28 +168,36 @@ function requestsOutcome(body: string): boolean {
   if (/^(?:add|create|implement|introduce|allow|enable)\s+\S/i.test(request) ||
       /^(?:make|let)\s+\S+\s+\S/i.test(request)) return true
   const directive = OPERATIVE_GOAL_START.exec(request) ?? /^(?:we|i)\s+(?:need|want)\b/i.exec(request)
-  return !!directive && /\S(?:\s+(?:so|to|that)|:)\s+\S/i.test(request.slice(directive[0].length))
+  if (!directive) return false
+  const subject = request.slice(directive[0].length)
+  // A change request can name its subject directly. Requiring a subordinate
+  // clause loses requests such as "Replace A with B" when checks follow.
+  return includeDirective ? /\S/.test(subject) : /\S(?:\s+(?:so|to|that)|:)\s+\S/i.test(subject)
 }
 
-function isCurrentBehavioralGoal(body: string, includeDirect: boolean): boolean {
+function isCurrentBehavioralGoal(body: string, includeDirect: boolean, includeDirective: boolean): boolean {
   return !NON_OPERATIVE_GOAL_QUALIFIER.test(body) &&
     (taskBehaviorPoint(withoutPointImplementationFraming(body)) !== undefined || DECLARATIVE_BEHAVIOR.test(body) ||
-      (includeDirect && requestsOutcome(body)))
+      (includeDirect && requestsOutcome(body, includeDirective)))
 }
 
 interface GoalFeatures {
   includeArithmetic: boolean
   includeDeclarative: boolean
   includeDirect: boolean
+  includeDirective: boolean
 }
 
 function goalFeatures(version: TaskAcceptanceMeaningVersion): GoalFeatures {
-  return { includeArithmetic: version >= 5, includeDeclarative: version >= 6, includeDirect: version >= 7 }
+  return {
+    includeArithmetic: version >= 5, includeDeclarative: version >= 6,
+    includeDirect: version >= 7, includeDirective: version >= 8,
+  }
 }
 
 function isOperativeBehavioralGoal(body: string, features: GoalFeatures): boolean {
   return (isObservableGoal(body, features.includeArithmetic) && OPERATIVE_GOAL_LINE.test(body)) ||
-    (features.includeDeclarative && isCurrentBehavioralGoal(body, features.includeDirect))
+    (features.includeDeclarative && isCurrentBehavioralGoal(body, features.includeDirect, features.includeDirective))
 }
 
 /** V4 comparison text: remove only a recognized behavioral goal's outer label. */
@@ -196,7 +210,7 @@ export function labeledBehavioralGoalText(line: string, version: TaskAcceptanceM
 
 /** V4 opening framing, also used by task routing. Offsets refer to the original labeled line. */
 export function findOpeningLabeledGoal(request: string, includeArithmetic = false, includeDeclarative = false): OpeningLabeledGoal | undefined {
-  return openingGoal(request, { includeArithmetic, includeDeclarative, includeDirect: false })
+  return openingGoal(request, { includeArithmetic, includeDeclarative, includeDirect: false, includeDirective: false })
 }
 
 function openingGoal(request: string, features: GoalFeatures): OpeningLabeledGoal | undefined {
@@ -262,7 +276,7 @@ function preserveBehavioralGoal(
   meaning: TaskAcceptanceMeaning,
   request: string,
   meaningRef: string,
-  { includeArithmetic, includeDeclarative, includeDirect }: GoalFeatures,
+  { includeArithmetic, includeDeclarative, includeDirect, includeDirective }: GoalFeatures,
   opening?: OpeningLabeledGoal,
 ): TaskAcceptanceMeaning {
   // Limit this bridge to a directly stated, observable opening goal. Do not
@@ -279,6 +293,10 @@ function preserveBehavioralGoal(
   let plainExclusion = false
   let plainExample = false
   let behavioral = false
+  // Keep ordinary introductory context for a list of acceptance criteria as
+  // before. A check in that list cannot replace the opening change request.
+  const keepDirective = includeDirective && !opening && meaning.criteria.some(item =>
+    POSITIVE_SUCCESS_SUFFIX.test(item.description) || /^(?:run|execute|verify)\s+/i.test(item.description))
   const seenCandidate = new Set<string>()
   const candidates: { text: string; start: number; end: number; labeled: boolean }[] = []
   for (const raw of lines) {
@@ -340,7 +358,7 @@ function preserveBehavioralGoal(
         offset += raw.length + 1
         continue
       }
-      const currentGoal = includeDeclarative && isCurrentBehavioralGoal(line.trim(), includeDirect)
+      const currentGoal = includeDeclarative && isCurrentBehavioralGoal(line.trim(), includeDirect, keepDirective)
       if (!labeled && (currentGoal || isObservableGoal(line, includeArithmetic))) behavioral = true
       if (labeled || currentGoal || OPERATIVE_GOAL_LINE.test(line)) {
         const original = labeled?.text ?? line.trim()
@@ -564,7 +582,7 @@ function interpretTaskAcceptance(request: string, opts: InterpretOptions, v4?: V
       if (inline) { requirementRegion = true; if (opts.version === 2) activeProse.push(line.trim()); add(inline[1]!, 'explicit', start, end); continue }
       const trimmedLine = line.trim()
       if (v4?.includeDeclarative && trimmedLine.length > MAX_CRITERION_CHARS &&
-        (opening?.start === start || isCurrentBehavioralGoal(trimmedLine, v4.includeDirect))) {
+        (opening?.start === start || isCurrentBehavioralGoal(trimmedLine, v4.includeDirect, v4.includeDirective))) {
         incomplete = true
         continue
       }
@@ -696,7 +714,7 @@ export function inferTaskAcceptanceV2(request: string): TaskAcceptanceMeaning {
   return interpretV2Projection(request)
 }
 
-function inferTaskAcceptanceWithBehavioralGoals(request: string, version: 3 | 4 | 5 | 6 | 7): TaskAcceptanceMeaning {
+function inferTaskAcceptanceWithBehavioralGoals(request: string, version: 3 | 4 | 5 | 6 | 7 | 8): TaskAcceptanceMeaning {
   const features = goalFeatures(version)
   const v4 = version >= 4 ? { ...features, opening: openingGoal(request, features) } : undefined
   const previous = interpretV2Projection(request, v4)
@@ -727,7 +745,7 @@ export function inferTaskAcceptanceV4(request: string): TaskAcceptanceMeaning {
 
 /** Live acceptance admission and verifier dependency selection share this policy. */
 export function inferFreshTaskAcceptance(request: string): TaskAcceptanceMeaning {
-  return inferTaskAcceptanceWithBehavioralGoals(request, 7)
+  return inferTaskAcceptanceWithBehavioralGoals(request, 8)
 }
 
 /** Default export path preserves v1 outputs for existing callers and replay tests. */
@@ -739,7 +757,7 @@ export function inferTaskAcceptanceForVersion(
   request: string,
   version: TaskAcceptanceMeaningVersion,
 ): TaskAcceptanceMeaning {
-  if (version === 7 || version === 6 || version === 5) return inferTaskAcceptanceWithBehavioralGoals(request, version)
+  if (version === 8 || version === 7 || version === 6 || version === 5) return inferTaskAcceptanceWithBehavioralGoals(request, version)
   if (version === 4) return inferTaskAcceptanceV4(request)
   if (version === 3) return inferTaskAcceptanceV3(request)
   return version === 2 ? inferTaskAcceptanceV2(request) : inferTaskAcceptanceV1(request)

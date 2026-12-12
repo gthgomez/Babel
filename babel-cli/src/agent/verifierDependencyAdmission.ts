@@ -10,6 +10,7 @@ import {
 } from './taskAcceptanceExecutableBinding.js';
 import { initializeVerifierDependencyHashes } from './chatEngineVerifierSession.js';
 import { verifierCommandInputFiles } from './verifierCommandInputs.js';
+import { discoveredPointInputs } from './pointVerifierWitness.js'
 import type { AcceptanceRequirementV1, TaskContractV1 } from './taskContract.js';
 import { advisoryDocsTargetErrors } from './advisoryDocsGoal.js';
 import { publicApiPreservationViolation, requestedExportNames } from './publicApiPreservation.js';
@@ -92,7 +93,17 @@ export function seedChatVerifierDependencyHashes(input: {
   for (const command of input.meaningVerifierCommands ?? []) {
     const files = verifierCommandInputFiles(input.projectRoot, command)
       .filter(file => file !== 'package.json');
-    if (files.length === 0) return true;
+    if (files.length === 0) {
+      // A fixed npm entry can also bind the complete default Node suite.
+      // Seed the same closure that identifies its protected cases. Mere
+      // project discovery remains diagnostic and never reaches this branch.
+      const suite = discoveredPointInputs(input.projectRoot, command)
+      if (!suite) return true
+      for (const [path, digest] of suite) {
+        if (input.hashes.has(path) && input.hashes.get(path) !== digest) return true
+        input.hashes.set(path, digest)
+      }
+    }
     if (files.some(file => !input.hashes.has(file))) return true;
   }
   return unfrozen.length > 0;

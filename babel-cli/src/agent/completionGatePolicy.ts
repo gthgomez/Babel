@@ -13,9 +13,9 @@ import {
   hasSubAgentWrites,
 } from './chatEngineCriticBudget.js';
 import { isVerifierAuthoritySource, type StructuredVerifierCommand, type VerifierAuthoritySource, type VerifierExecutionContext, type VerifierEventOrder, type VerifierEvidenceOwner, type RequiredVerifierRecord } from '../executor/contracts.js';
-import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js';
+import { extractRequiredVerifierCommandsFromTask, isDeclaredVerifierCommand } from '../pipeline/planVerifierInjection.js'
 import { extractVerifierCommand } from './chatEngineVerifierSession.js';
-import { analyzeVerifierIdentity, satisfiesVerifierRequirement, verifierExecutionFingerprint } from '../services/verifierIdentity.js';
+import { analyzeVerifierIdentity, sameVerifierArgv, satisfiesVerifierRequirement, verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import {
   buildVerifierReceiptV2,
   evaluateVerifierPromotion,
@@ -25,7 +25,7 @@ import { isCatOrTypeCommand } from './codingLoop/verificationStages.js';
 import { hasKnownNonPassingTests, parseNativeNodeFooter } from './nativeTestResultCounts.js';
 import { parseCommandArgv } from '../utils/commandArgv.js';
 import { isNodeTestCommand, isPythonTestCommand } from '../authority/commandDecoder.js';
-import { isVerifierCommand } from '../services/terminalStatus.js';
+import { redactSecrets } from '../utils/redaction.js'
 
 /** Green bound verifier execution recorded in the tool log (ledger promotion optional). */
 export function groundedGreenVerifierInToolLog(
@@ -664,8 +664,7 @@ export function resolveCompletionVerificationContext(opts: {
       : noChangeNeedsVerification && resolvedPolicy === 'none'
         ? 'required'
         : resolvedPolicy;
-  const mandatoryVerifierContract = requiredVerifierCommands.some((command) =>
-    isVerifierCommand(command));
+  const mandatoryVerifierContract = requiredVerifierCommands.some(isDeclaredVerifierCommand)
   return {
     requiredVerifiers: opts.requiredVerifiers ?? [],
     ...(opts.verifierOwner ? { verifierOwner: opts.verifierOwner } : {}),
@@ -835,7 +834,7 @@ export function evaluateExecuteCompletionHonesty(opts: {
       receipts: opts.executedVerifierLedger ?? (opts.lastVerifierReceipt ? [opts.lastVerifierReceipt] : []),
     });
     if ((opts.requiredVerifiers?.length ?? 0) > 0 && required.some(command => !(opts.requiredVerifiers ?? []).some(record =>
-      satisfiesVerifierRequirement(command, record.command)))) {
+      sameVerifierArgv(command, record.command)))) {
       return { allow: false, reason: 'verifier_scope' };
     }
     if (selection.evidenceErrors.length || (opts.policy === 'strict' && selection.integrityFindings.length)) return { allow: false, reason: 'verifier_receipt_invalid' };
@@ -985,7 +984,9 @@ function receiptCoversRequirement(requirement: RequiredVerifierRecord, receipt: 
   return receipt.executionContext !== undefined
     && sameExecutionContext(requirement.executionContext, receipt.executionContext)
     && (requirement.requiredScope !== 'full_suite' || receiptScopeFromLedgerEntry(receipt) === 'full_suite')
-    && satisfiesVerifierRequirement(requirement.command, receipt.command);
+    // Frozen command criteria require the exact invocation at publication.
+    // Reject an alias or unobserved broader scope while recovery can still run.
+    && sameVerifierArgv(requirement.command, receipt.command)
 }
 
 export function greenProof(receipt: VerifierEvidence): boolean {
@@ -1009,16 +1010,6 @@ export function selectCompletionProof(input: {
   const result: CompletionProofSelection = {
     selectedCoveringReceipts: [], unresolvedRelevantFailures: [], missingRequirements: [], evidenceErrors: [], currentAttempts: [], integrityFindings: [],
   };
-  const independentSignals = deriveAdversarialSignals({
-    hasWrite: false, toolCallLog: [], receipts: input.receipts.map(receipt => ({
-      exit_code: verifierExitCode(receipt),
-      ...('summary' in receipt && receipt.summary !== undefined ? { summary: receipt.summary } : {}),
-      ...(receipt.tests_total !== undefined ? { tests_total: receipt.tests_total } : {}),
-      ...(receipt.tests_skipped !== undefined ? { tests_skipped: receipt.tests_skipped } : {}),
-      ...(receipt.tests_failed !== undefined ? { tests_failed: receipt.tests_failed } : {}),
-    })),
-  });
-  result.integrityFindings = Object.entries(independentSignals).filter(([, found]) => found).map(([finding]) => finding);
   const owner = input.owner;
   if (!owner || ![owner.workspaceRoot, owner.taskId, owner.contractHash, owner.sessionId]
     .every(value => typeof value === 'string' && value.trim().length > 0)) {
@@ -1101,13 +1092,27 @@ export function selectCompletionProof(input: {
   for (const failed of result.currentAttempts.filter(receipt => !greenProof(receipt) && relevant(receipt))) {
     if (!greens.some(green => green.order!.seq > failed.order!.seq
       && sameExecutionContext(failed.executionContext!, green.executionContext!)
-      && satisfiesVerifierRequirement(failed.command, green.command))) result.unresolvedRelevantFailures.push(failed);
+      && sameVerifierArgv(failed.command, green.command))) result.unresolvedRelevantFailures.push(failed)
   }
   for (const requirement of input.requiredVerifiers) {
     const covering = greens.filter(receipt => receiptCoversRequirement(requirement, receipt)).at(-1);
     if (!covering) result.missingRequirements.push(requirement);
     else if (!result.selectedCoveringReceipts.includes(covering)) result.selectedCoveringReceipts.push(covering);
   }
+  // Scope receipt-derived integrity to the same attempts that decide this
+  // completion. Historical, superseded and unrelated diagnostics stay in the
+  // ledger without overriding a current proof.
+  const signals = deriveAdversarialSignals({
+    hasWrite: false, toolCallLog: [],
+    receipts: [...result.unresolvedRelevantFailures, ...result.selectedCoveringReceipts].map(receipt => ({
+      exit_code: verifierExitCode(receipt),
+      ...('summary' in receipt && receipt.summary !== undefined ? { summary: receipt.summary } : {}),
+      ...(receipt.tests_total !== undefined ? { tests_total: receipt.tests_total } : {}),
+      ...(receipt.tests_skipped !== undefined ? { tests_skipped: receipt.tests_skipped } : {}),
+      ...(receipt.tests_failed !== undefined ? { tests_failed: receipt.tests_failed } : {}),
+    })),
+  });
+  result.integrityFindings = Object.entries(signals).filter(([, found]) => found).map(([finding]) => finding);
   return result;
 }
 
@@ -1848,44 +1853,8 @@ export function evaluateCompletionGateForEngine(opts: {
     // Live workspace revision must come from the workspace, not the receipt self-hash.
     // If not provided, missing_revision will be enforced by the verifier kernel.
     const liveRevision = opts.currentWorkspaceRevisionHash ?? '';
-    const adversarialReceipts = rawReceipts.map((r) => {
-      const entry: {
-        exit_code: number;
-        summary: string;
-        tests_skipped?: number;
-        tests_total?: number;
-        tests_failed?: number;
-      } = {
-        exit_code:
-          'exitCode' in r
-            ? Number((r as { exitCode?: number }).exitCode ?? 1)
-            : 'exit_code' in r
-              ? Number((r as { exit_code?: number }).exit_code ?? 1)
-              : 1,
-        summary: 'summary' in r ? String((r as { summary?: string }).summary ?? '') : '',
-      };
-      if (
-        'tests_skipped' in r &&
-        typeof (r as { tests_skipped?: unknown }).tests_skipped === 'number'
-      ) {
-        entry.tests_skipped = (r as { tests_skipped: number }).tests_skipped;
-      }
-      if ('tests_total' in r && typeof (r as { tests_total?: unknown }).tests_total === 'number') {
-        entry.tests_total = (r as { tests_total: number }).tests_total;
-      }
-      if (
-        'tests_failed' in r &&
-        typeof (r as { tests_failed?: unknown }).tests_failed === 'number'
-      ) {
-        entry.tests_failed = (r as { tests_failed: number }).tests_failed;
-      }
-      return entry;
-    });
-    const derivedAdversarial = deriveAdversarialSignals({ toolCallLog: log, receipts: adversarialReceipts, hasWrite });
-    const adversarial: NonNullable<Parameters<typeof evaluateVerifierPromotion>[0]['adversarial']> = { ...derivedAdversarial };
-    for (const key of ['tests_deleted', 'shortcut_noop', 'hardcoded_fixture', 'flaky_green', 'baseline_failing', 'verifier_def_tampered', 'verifier_inputs_unfrozen'] as const) {
-      if (opts.adversarial?.[key] === true) adversarial[key] = true;
-    }
+    // Receipt-derived signals were checked by selection above. Preserve
+    // independent host findings even if the triggering receipt is no longer current.
     const promo = evaluateVerifierPromotion({
       mutating: true,
       task_class: opts.taskClass,
@@ -1894,7 +1863,7 @@ export function evaluateCompletionGateForEngine(opts: {
       current_revision_hash: liveRevision,
       ...(opts.currentReceiptRevisionHashes !== undefined ? { current_revision_hashes: opts.currentReceiptRevisionHashes } : {}),
       required_verifiers: verification.requiredVerifiers,
-      adversarial,
+      ...(opts.adversarial ? { adversarial: opts.adversarial } : {}),
     });
     if (!promo.authorize_verified_complete) {
       return 'reject';
@@ -1943,7 +1912,14 @@ function separateTestResult(selection: CompletionProofSelection): string | undef
   return `A separate ${test} run reported ${passed} passed and ${skipped} skipped. It cannot supply counts for ${required}.`
 }
 
-export type GateFeedback = { message: string; noVerifierReceipts?: true; testCountUnproven?: true; separateResult?: string }
+export type GateFeedback = {
+  message: string
+  noVerifierReceipts?: true
+  testCountUnproven?: true
+  separateResult?: string
+  /** Host-selected gaps for recovery only. Never derive authority from controller text. */
+  missingVerifierCommands?: readonly string[]
+}
 
 /** Keep the controller decision separate from the text shown to the provider. */
 export function buildGateFeedbackForEngine(opts: {
@@ -2004,6 +1980,17 @@ export function buildGateFeedbackForEngine(opts: {
   });
   const requiresGreen = verification.honestyPolicy === 'strict' ||
     verification.requiredVerifiers.some(requirement => requirement.greenRequired)
+  if (honesty.reason === 'verifier_missing' && selection.missingRequirements.length &&
+      !selection.unresolvedRelevantFailures.length && !selection.integrityFindings.length) {
+    const missingVerifierCommands = selection.missingRequirements.map(row => row.command)
+    const labels = missingVerifierCommands.map(command => JSON.stringify(redactSecrets(command))).join(', ')
+    return {
+      missingVerifierCommands,
+      message: 'COMPLETION_GATE_REJECTED: verifier_missing. Current evidence does not cover the exact required ' +
+        'command(s) ' + labels + '. Run each missing check only if authorized. Report any unavailable inputs or ' +
+        'permissions. Do not repeat a denied or failed invocation unchanged.',
+    }
+  }
   if (opts.hasAnyWrites && requiresGreen && (honesty.reason === 'verifier_red' || honesty.allow) &&
       hasOnlyTestCountGap(selection)) {
     const message = buildGreenVerifierRejectionMessage('verifier_test_count_unproven', null)

@@ -4,6 +4,8 @@ import { dirname, join, posix } from 'node:path'
 import { checkedFileBytes } from '../utils/checkedFileRead.js'
 import { redactSecrets } from '../utils/redaction.js'
 import { isCredentialTargetPath } from '../authority/protectedPath.js'
+import { discoveredPointInputs } from './pointVerifierWitness.js'
+import { hashVerifierTrackedContent } from './verifierIntegrity.js'
 
 /**
  * A package script is executable project code. Host scheduling is limited to
@@ -84,8 +86,8 @@ function checkedText(root: string, name: string): string | undefined {
 
 const localModule = /^(?:[\w-]+\/)*[\w-][\w.-]*\.m?js$/
 
-/** Capture exact bytes for the named tests and every statically reachable local source. */
-export function readLocalNodeCheck(root: string, command: string): {
+/** Capture exact bytes for all admitted tests and every statically reachable local source. */
+export function readLocalNodeCheck(root: string, command: string, options?: { pathLimited: boolean }): {
   files: Map<string, string>
   tests: string[]
 } | undefined {
@@ -99,13 +101,21 @@ export function readLocalNodeCheck(root: string, command: string): {
       const pkg = JSON.parse(manifest)
       if (pkg.type !== 'module' || pkg.workspaces || pkg.config || pkg.devEngines) return
       files.set('package.json', manifest)
-      if (command === 'npm test' || command === 'npm run test') {
-        if (typeof pkg.scripts?.test !== 'string' || Object.hasOwn(pkg.scripts, 'pretest') || Object.hasOwn(pkg.scripts, 'posttest')) return
-        entry = pkg.scripts.test
+      const script = command === 'npm test' ? 'test' : /^npm run (test(?::[\w-]+)*)$/.exec(command)?.[1]
+      if (script) {
+        if (typeof pkg.scripts?.[script] !== 'string' || Object.hasOwn(pkg.scripts, 'pre' + script) ||
+            Object.hasOwn(pkg.scripts, 'post' + script)) return
+        entry = pkg.scripts[script]
       }
     } else if (exists('package.json')) return
-    if (!entry.startsWith('node --test ')) return
-    const tests = entry.slice('node --test '.length).split(' ').map(path => path.replace(/^\.\//, ''))
+    // A path-limited task cannot run an opaque process against the real
+    // project. Allow the default npm suite only with a complete inventory
+    // whose members pass the same static checks as explicitly named files.
+    const discovered = options?.pathLimited && command === 'npm test' && entry === 'node --test'
+      ? discoveredPointInputs(root, command) : undefined
+    if (!discovered?.size && !entry.startsWith('node --test ')) return
+    const tests = discovered ? [...discovered.keys()].sort()
+      : entry.slice('node --test '.length).split(' ').map(path => path.replace(/^\.\//, ''))
     if (new Set(tests).size !== tests.length || tests.length > 16 || tests.some(path => path.startsWith('-'))) return
     const visit = (name: string): boolean => {
       if (files.has(name)) return name !== 'package.json'
@@ -113,7 +123,7 @@ export function readLocalNodeCheck(root: string, command: string): {
           (!manifest && !name.endsWith('.mjs'))) return false
       for (let dir = dirname(name); dir !== '.'; dir = dirname(dir)) if (exists(join(dir, 'package.json'))) return false
       const text = checkedText(root, name)
-      if (!text) return false
+      if (!text || (discovered?.has(name) && discovered.get(name) !== hashVerifierTrackedContent(name, text))) return false
       files.set(name, text)
       const names = new Set(['Math', 'Number', 'String', 'Boolean', 'undefined'])
       // Keep the runner object entirely out of expression scope. Even a

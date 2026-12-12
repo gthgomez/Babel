@@ -1082,8 +1082,11 @@ describe('ChatEngine lifecycle and crash qualification', { concurrency: false },
       const events = await collectStream(engine.submitMessageStream('exercise provider interruption'));
       const failed = events.find((event) => event.type === 'failed');
       assert.ok(failed, 'provider interruption must produce a failed event');
+      assert.equal(failed.reason_code, 'provider_failure');
+      assert.equal(failed.outcome, 'INFRA_FAILURE');
       assert.equal(events.some((event) => event.type === 'done'), false);
-      assert.ok(events.some((event) => event.type === 'answer_chunk' && event.text.includes('partial provider output')));
+      assert.equal(events.some((event) => event.type === 'answer_chunk'), false,
+        'partial provider output belongs to the failure receipt, not the assessed public answer');
       const durable = readEvents(runId);
       const modelResult = durable.find((event) => event.kind === 'model_result_delivery');
       assert.ok(modelResult, 'partial provider failure must persist a model result delivery');
@@ -1098,7 +1101,7 @@ describe('ChatEngine lifecycle and crash qualification', { concurrency: false },
       assert.ok(ended, 'partial provider failure must persist turn termination');
       if (ended?.kind === 'turn_ended') {
         assert.equal(ended.status, 'failed');
-        assert.equal(ended.outcome, undefined, 'unclassified provider failure must remain unknown');
+        assert.equal(ended.outcome, failed.outcome, 'the durable outcome must match the interrupted stream');
       }
     } finally {
       fixture.cleanup();

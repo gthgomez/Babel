@@ -41,6 +41,39 @@ test('the closed Node graph includes every local import, excludes unrelated user
   }
 })
 
+test('named npm test scripts use the same static graph and reject their own lifecycle hooks', t => {
+  const { manifest, read } = project(t)
+  const entry = 'node --test examples.test.mjs'
+  const command = 'npm run test:unit'
+  manifest('node --test other.test.mjs', { 'test:unit': entry, publish: entry })
+  assert.deepEqual(read(command)?.tests, ['examples.test.mjs'])
+  for (const candidate of ['npm run publish', 'npm run test:other', command + ' -- --watch', command + ' && npm test']) {
+    assert.equal(read(candidate), undefined, candidate)
+  }
+  for (const hook of ['pretest:unit', 'posttest:unit']) {
+    manifest(entry, { 'test:unit': entry, [hook]: 'echo extra' })
+    assert.equal(read(command), undefined, hook)
+  }
+  manifest(entry, { 'test:unit': entry + '; echo extra' })
+  assert.equal(read(command), undefined)
+})
+
+test('a confined default suite must enumerate and check every test before scheduling', t => {
+  const { root, put, manifest, read } = project(t)
+  manifest('node --test')
+  const capture = () => readLocalNodeCheck(root, 'npm test', { pathLimited: true })
+  assert.deepEqual(capture()?.tests, ['examples.test.mjs'])
+  assert.equal(read(), undefined)
+  assert.equal(readLocalNodeCheck(root, 'node --test', { pathLimited: true }), undefined)
+  put('more.test.js', "import test from 'node:test'; test('second', () => true)")
+  assert.deepEqual(capture()?.tests, ['examples.test.mjs', 'more.test.js'])
+  put('more.test.js', "import test from 'node:test'; test('second', () => process.exit(0))")
+  assert.equal(capture(), undefined)
+  put('more.test.js', "import test from 'node:test'; test('second', () => true)")
+  manifest('node --test', { posttest: 'echo extra' })
+  assert.equal(capture(), undefined)
+})
+
 test('reject secondary runners, arbitrary scripts, hooks, shell syntax, hidden configuration and flags', t => {
   const { manifest, put, read } = project(t)
   const entry = 'node --test examples.test.mjs'
@@ -104,6 +137,7 @@ test('automatic checks defer when execution is withheld or qualified in owner pr
     'Ask me first. Then run tests.', 'Run tests. Ask me first.', 'Run tests.\n- Only after approval.',
     'Hold off on running tests.', 'No subprocesses.', 'Please pause before testing.', 'Run the checks later.',
     'Edits only.', 'Only make the changes.', 'Leave running tests to me.', 'Wait for my go-ahead.',
+    'Only edit math.js. Do not run tests.', 'Only edit math.js and wait for approval.',
     'Run `node --test only.mjs` and no other tests.', 'Run the tests manually.', 'Hold off on testing until I confirm.',
   ]) {
     for (const prefix of ['', 'Requirements:\n- ', '* ', '1. ']) {
@@ -112,7 +146,7 @@ test('automatic checks defer when execution is withheld or qualified in owner pr
     }
   }
   for (const text of ['Fix checkout.', 'Fix checkout. Run npm test.', 'Fix checkout. Run the project tests.',
-    'Export without duplicates. Run tests.', 'Do not edit the tests. Run them.',
+    'Export without duplicates. Run tests.', 'Do not edit the tests. Run them.', 'Fix the bug. Only edit math.js.',
     'Fix checkout.\nRequirements:\n- `npm test` must pass.']) {
     assert.equal(withholdsAutomaticCheck(foregroundRestrictionProse(text)), false, text)
   }

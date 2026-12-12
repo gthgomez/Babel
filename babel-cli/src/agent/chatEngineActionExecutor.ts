@@ -1,3 +1,4 @@
+import { taskEditDenial } from './task-edit-constraints.js'
 import { chatProcessRestrictions, matchesForegroundCommandLimit } from './chatForegroundCommitment.js';
 import { resolve } from 'node:path';
 import { resolveSandboxProjectPath } from '../utils/projectPath.js';
@@ -24,7 +25,6 @@ import {
   invalidateReadCacheForPath,
   recordControllerRecoveryStrategy,
   sameRecoveryBinding,
-  type RecoveryCandidateBinding,
   selectReadWindow,
 } from "./codingLoop/index.js";
 import {
@@ -37,18 +37,15 @@ import {
   formatEditReflectionNote,
 } from "./codingLoop/reflection.js";
 import type { EditFormatId } from "./codingLoop/editFormatPolicy.js";
-import { recoveryBindingUnavailableReason, recoveryTargetIdentity } from "./codingLoop/recoveryIdentity.js";
+import { recoveryTargetIdentity } from "./codingLoop/recoveryIdentity.js";
 import {
   bindCapabilityRecoveryScope,
   bindIsolationPrerequisiteScope,
   shellBlockedByIsolation,
 } from "./capabilityRecoveryScope.js";
-import {
-  actualRecoveryEdit,
-  admitRecoveryPlan,
-  admitObservedEdit,
-  formatRecoveryPlanRejection,
-} from "./codingLoop/recoveryPlan.js";
+import { actualRecoveryEdit } from './codingLoop/recoveryPlan.js'
+import { currentConditionalRepair, observeConditionalFailure, type ConditionalRepair } from './codingLoop/conditionalRepair.js'
+import { prepareRecoveryAction } from './codingLoop/recoveryAction.js'
 import {
   mapChatActionToAgentAction,
   isMcpChatAction,
@@ -136,6 +133,7 @@ export class ChatEngineActionExecutor {
   private readonly editReflection = new EditReflectionTracker();
   /** Packet D2: whether any edit-format outcome has been observed this session. */
   private editFormatSawOutcome = false;
+  private conditionalRepair: ConditionalRepair | undefined
 
   constructor(private readonly host: ChatEngineActionExecutorHost) {}
 
@@ -196,9 +194,13 @@ export class ChatEngineActionExecutor {
     const foregroundBinding = !turnRuntime?.presentationOnly && (action.type === 'run_command' || action.type === 'test_run')
       ? this.host.getForegroundBinding(action.command) : undefined;
     const foregroundEffect = foregroundBinding?.commitment;
-    const taskReadOnlyDenied = deniesReadOnlyTaskAction(action, acceptedOperation,
-      acceptedOperation === "READ_ONLY" ? this.host.getResolvedRequiredVerifiers() : [],
-      foregroundEffect !== undefined && isReadOnlyForegroundQuery(foregroundEffect.argv));
+    const checks = turnRuntime?.taskShape?.verificationOnly
+    const verifierScope = (checks || acceptedOperation === 'READ_ONLY') ? this.host.getResolvedRequiredVerifiers() : []
+    const taskReadOnlyDenied = (checks && action.type === 'sub_agent' && action.mutation) ||
+      deniesReadOnlyTaskAction(action, checks ? 'READ_ONLY' : acceptedOperation,
+        checks ? verifierScope.filter(command => checks.includes(command)) : verifierScope,
+        foregroundEffect !== undefined && (isReadOnlyForegroundQuery(foregroundEffect.argv) ||
+          (acceptedOperation !== 'READ_ONLY' && checks?.includes(foregroundEffect.command) === true)));
     // R0-7: the parent turn at dispatch time. Child mutation evidence must be
     // attributed to the turn that produced it, never to whatever turn is live
     // when the child finally resolves.
@@ -218,10 +220,23 @@ export class ChatEngineActionExecutor {
     const restoreProjectRoot = pinProjectRootEnv(requireProjectRoot(this.host.options));
     const toolStart = performance.now();
     let observedToolExecution = false;
+    let conditional: ConditionalRepair | undefined
 
     try {
-    const activeProse = turnRuntime && ['run_command', 'test_run', 'write_file', 'str_replace', 'apply_patch', 'await_command', 'sub_agent'].includes(action.type)
+    const activeProse = turnRuntime && ['run_command', 'test_run', 'write_file', 'str_replace', 'apply_patch', 'await_command', 'sub_agent', 'mcp_request'].includes(action.type)
       ? this.host.getForegroundRestrictionProse() : [];
+    const editDenial = taskEditDenial(activeProse, action, projectRoot, command => {
+      if (!this.conditionalRepair || !currentConditionalRepair(this.host, projectRoot, command,
+        this.conditionalRepair, this.host.currentRecoveryBinding())) return false
+      conditional = this.conditionalRepair
+      return true
+    })
+    if (editDenial) {
+      const { detail, observation } = editDenial
+      this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true })
+      callbacks.onToolComplete?.(toolId, detail, 'blocked', 1)
+      return { index: meta.index, observation }
+    }
     const { onlyCommand, commands } = chatProcessRestrictions(activeProse);
     const attemptsCommand = action.type === 'run_command' || action.type === 'test_run';
     const outsideExactLimit = onlyCommand !== undefined && (action.type === 'await_command' ||
@@ -370,119 +385,11 @@ export class ChatEngineActionExecutor {
         return { index: meta.index, observation: phaseGate.observation ?? "" };
       }
 
-      const mutationAttempt =
-        action.type === "write_file" ||
-        action.type === "str_replace" ||
-        action.type === "apply_patch" ||
-        (action.type === "sub_agent" &&
-          (action as { mutation?: boolean }).mutation === true);
-      // run_command is an arbitrary shell, so classify it as potentially
-      // mutating before execution. A test_run command is also a process and
-      // can write source despite its verifier label. During recovery it needs
-      // the already-consumed one-shot repair plan before it may execute.
-      const activeRecoveryGate = this.host.workingState.recoveryGate;
-      const testRunWithoutRepairPermit =
-        action.type === "test_run" &&
-        activeRecoveryGate !== undefined &&
-        !(
-          activeRecoveryGate.permitConsumed === true &&
-          activeRecoveryGate.admittedPlan !== undefined
-        );
-      const shellMutationAttempt =
-        action.type === "run_command" || testRunWithoutRepairPermit;
-      const shellObservation =
-        action.type === "run_command" || action.type === "test_run";
-      let recoveryGate = this.host.workingState.recoveryGate;
-      let driftedCandidate = false;
-      let currentBinding = null as RecoveryCandidateBinding | null;
-      if (recoveryGate && (mutationAttempt || shellMutationAttempt)) {
-        currentBinding = this.host.currentRecoveryBinding();
-        if (
-          !recoveryGate.binding ||
-          !currentBinding ||
-          !sameRecoveryBinding(recoveryGate.binding, currentBinding)
-        ) {
-          this.host.workingState = applyWorkingStateEvent(
-            this.host.workingState,
-            {
-              type: "recovery_candidate_drift",
-            },
-          );
-          this.host.persistRecoveryWorkingState();
-          recoveryGate = this.host.workingState.recoveryGate;
-          driftedCandidate = true;
-        }
-      }
-      const proposedEdit =
-        recoveryGate &&
-        (action.type === "write_file" ||
-          action.type === "str_replace" ||
-          action.type === "apply_patch")
-          ? actualRecoveryEdit(action, requireProjectRoot(this.host.options))
-          : null;
-      let admittedThisAction = false;
-      let recoveryPlanRejection: string | undefined;
-      if (
-        recoveryGate?.satisfied &&
-        mutationAttempt &&
-        proposedEdit &&
-        currentBinding &&
-        !driftedCandidate
-      ) {
-        const admission = "repair_plan" in action
-          ? admitRecoveryPlan(this.host.workingState, action.repair_plan, proposedEdit, currentBinding)
-          : admitObservedEdit(this.host.workingState, proposedEdit, currentBinding);
-        recoveryPlanRejection = admission.reason;
-        if (admission.admitted) {
-          this.host.workingState = admission.state;
-          recoveryGate = this.host.workingState.recoveryGate;
-          admittedThisAction = true;
-        }
-      }
-      const recoveryAction =
-        mutationAttempt || shellMutationAttempt || shellObservation;
-      const actionFingerprint = recoveryAction
-        ? (proposedEdit?.exactFingerprint ??
-          operationFingerprint(chatActionToolName(action), action))
-        : null;
-      const equivalentRedMutation =
-        recoveryAction &&
-        recoveryGate?.satisfied === true &&
-        recoveryGate.mutationFingerprint !== undefined &&
-        recoveryGate.mutationFingerprint === actionFingerprint &&
-        this.host.workingState.failureSurface?.errorSignature ===
-          recoveryGate.failureSignature;
-      const planRequired =
-        recoveryGate !== undefined &&
-        recoveryGate.satisfied === true &&
-        !admittedThisAction;
-      if (
-        recoveryGate && !failedReplay &&
-        (((mutationAttempt || shellMutationAttempt) &&
-          !recoveryGate.satisfied) ||
-          ((mutationAttempt || shellMutationAttempt) && planRequired) ||
-          equivalentRedMutation)
-      ) {
-        const unavailableBindingReason = recoveryBindingUnavailableReason();
-        const detail = [
-          driftedCandidate
-            ? unavailableBindingReason
-              ? "[RECOVERY_SHADOW_CONTEXT_UNSUPPORTED]"
-              : "[RECOVERY_CANDIDATE_DRIFT]"
-            : equivalentRedMutation
-              ? "[RECOVERY_STRATEGY_CHANGE_REQUIRED]"
-              : planRequired
-                ? "[RECOVERY_PLAN_REQUIRED]"
-                : "[RECOVERY_EVIDENCE_REQUIRED]",
-          `failure_signature=${recoveryGate.failureSignature}`,
-          driftedCandidate
-            ? unavailableBindingReason ?? "The workspace differs from the failed candidate; rerun the verifier before repairing."
-            : equivalentRedMutation
-              ? "The proposed edit repeats the failed operation."
-              : planRequired
-                ? formatRecoveryPlanRejection(this.host.workingState, recoveryPlanRejection, proposedEdit)
-                : recoveryGate.requiredEvidence,
-        ].join(" ");
+      const recovery = prepareRecoveryAction(this.host, action, projectRoot, ownerGeneration, failedReplay, conditional)
+      const { proposedEdit, admittedThisAction, recoveryDispatchAuthorization, driftedCandidate } = recovery
+      const recoveryGate = this.host.workingState.recoveryGate
+      if (recovery.denied) {
+        const detail = recovery.denied
         this.host.toolCallLog.push({
           tool,
           target,
@@ -502,37 +409,9 @@ export class ChatEngineActionExecutor {
           observation: `### ${tool} ${target}\nexit_code: 1\n${detail}`,
         };
       }
-      // Revalidate the host admission at the last policy dispatch boundary. An
-      // absent target may have appeared while governance/approval suspended.
-      const recoveryDispatchAuthorization = () => {
-        const recovered = this.host.recoveredOperationDispatchAuthorization(action);
-        if (!recovered.allowed || !admittedThisAction || !proposedEdit) return recovered;
-        const binding = this.host.currentRecoveryBinding();
-        const actual = (action.type === "write_file" || action.type === "str_replace" || action.type === "apply_patch")
-          ? actualRecoveryEdit(action, requireProjectRoot(this.host.options)) : null;
-        if (!binding || !currentBinding || !sameRecoveryBinding(binding, currentBinding) || !actual ||
-            JSON.stringify(actual.targetIdentities) !== JSON.stringify(proposedEdit.targetIdentities) ||
-            JSON.stringify(actual.existingTargetIdentities) !== JSON.stringify(proposedEdit.existingTargetIdentities)) {
-          if (this.host.isSubmissionCurrent(ownerGeneration)) {
-            this.host.workingState = applyWorkingStateEvent(this.host.workingState, { type: "recovery_candidate_drift" });
-            this.host.persistRecoveryWorkingState();
-          }
-          return { allowed: false, message: "[RECOVERY_CANDIDATE_DRIFT] Edit targets changed before dispatch; rerun the verifier and obtain fresh reads." };
-        }
-        return recovered;
-      };
-      if (admittedThisAction) {
-        this.host.workingState = applyWorkingStateEvent(
-          this.host.workingState,
-          {
-            type: "recovery_plan_consumed",
-          },
-        );
-        this.host.persistRecoveryWorkingState();
-      }
       if (
         this.host.recoveryStatePersistenceUnavailable &&
-        (mutationAttempt || shellMutationAttempt)
+        recovery.requiresRecovery
       ) {
         const detail =
           "[RECOVERY_STATE_PERSISTENCE_UNAVAILABLE] Recovery state could not be saved before mutation.";
@@ -1133,6 +1012,7 @@ export class ChatEngineActionExecutor {
           {
             type: "mutation",
             path: gov.absolutePath,
+            confirmedCandidate: recovery.confirmedCandidate([gov.mutationReceipt]),
             fingerprint:
               edit?.exactFingerprint ??
               operationFingerprint(chatActionToolName(action), action),
@@ -1212,7 +1092,8 @@ export class ChatEngineActionExecutor {
           ownerGeneration,
           dispatchTurnId,
           recoveredAuthorization,
-          recoveryDispatchAuthorization,
+          ...(admittedThisAction || conditional ? { recoveryDispatchAuthorization } : {}),
+          confirmedCandidate: recovery.confirmedCandidate,
           admittedThisAction,
           proposedEdit,
           callbacks,
@@ -1870,6 +1751,7 @@ export class ChatEngineActionExecutor {
             {
               type: "mutation",
               path: action.path,
+              confirmedCandidate: lastResult?.exit_code === 0 ? recovery.confirmedCandidate([result.mutationReceipt]) : undefined,
               fingerprint:
                 edit?.exactFingerprint ??
                 operationFingerprint(chatActionToolName(action), action),
@@ -1948,6 +1830,9 @@ export class ChatEngineActionExecutor {
             } : {}),
           });
           if (staleSettlement) return staleSettlement;
+          this.conditionalRepair = frozenVerifierDispatch?.foreground
+            ? observeConditionalFailure(this.host, ownerGeneration, toolCallId, lastResult.stdout)
+            : undefined
 
           // A command can mutate files and then fail. Prefer the executor's
           // changed-path receipt; without one, invalidate conservatively.
@@ -2159,6 +2044,7 @@ export class ChatEngineActionExecutor {
     } finally {
       const toolEnd = performance.now();
       const lastEntry = toolCallLog.slice(toolCallLogStart).find(entry => entry.index === meta.index);
+      if (conditional && lastEntry?.effect_status === 'confirmed_no_change' && !lastEntry.preDispatchNoEffect) conditional.pending = false
       const success =
         lastEntry !== undefined && !lastEntry.error &&
         (lastEntry?.exit_code === 0 || lastEntry?.exit_code === undefined);

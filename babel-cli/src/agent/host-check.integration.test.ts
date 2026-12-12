@@ -146,6 +146,99 @@ import assert from 'node:assert/strict'
 import { total } from './rate.js'
 test('charge per unit', () => assert.equal(total(4), 12))
 `
+  const plain = 'npm test'
+  const named = 'npm run test:unit'
+  if (process.platform !== 'win32') for (const [scenario, required, supplied, recovered] of [
+    ['alias', [plain], ['npm run test'], [plain]],
+    ['alias-settled', [plain], ['npm run test', plain], []],
+    ['dual', [plain, named], [plain], [named]],
+    ['dual-reversed', [named, plain], [named], [plain]],
+    ['dual-both-missing', [plain, named], [], [plain, named]],
+    ['dual-settled', [named, plain], [plain, named], []],
+    ['dual-lifecycle', [plain, named], [plain], []],
+    ['dual-deferred', [plain, named], [plain], []],
+  ] as const) test('stop after edit: ' + scenario, async () => {
+    const task = 'Fix rate.js so total(4) returns 12.\nRequirements:\n' +
+      required.map(command => '- `' + command + '` must pass.').join('\n') +
+      (scenario === 'dual-deferred' ? '\n- Ask me before running any further tests.' : '')
+    const entry = 'node --test rate.test.mjs'
+    const scripts = { test: entry, 'test:unit': entry, 'test:other': entry,
+      ...(scenario === 'dual-lifecycle' ? { 'posttest:unit': 'echo unexpected' } : {}) }
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts }))
+    writeFileSync(join(root, 'rate.js'), source)
+    writeFileSync(join(root, 'rate.test.mjs'), check)
+    const calls: ToolStreamEvent[] = [
+      { type: 'tool_use', id: 'read', name: 'read_file', input: { path: 'rate.js' } },
+      { type: 'tool_use', id: 'edit', name: 'str_replace', input: { file_path: 'rate.js', old_str: 'return n }', new_str: 'return n * 3 }' } },
+      ...supplied.map((command, i) => ({ type: 'tool_use' as const, id: 'check-' + i, name: 'test_run', input: { command } })),
+    ]
+    const engine = new ChatEngine({
+      task, projectRoot: root, model: 'mimo-v2.5', maxTurns: 14,
+      executionPolicy: { profile: 'host_native', source: 'default', expectedBoundary: 'host' },
+      providerRunner: scriptedRunner(() => calls.shift()) as never, providerPolicy: babelReviewModelPolicy('mimo-v2.5', root),
+    })
+    const result = await engine.submitMessage(task, {})
+    const events = engine.getParityRuntime().sessionEvents.events
+    const attempts = events.flatMap(e => e.kind === 'verifier_attempt' && e.authoritative ? [e] : [])
+    assert.deepEqual(attempts.flatMap(e => e.receipt?.host_check ? [e.receipt.command] : []), recovered)
+    if (scenario === 'dual-lifecycle' || scenario === 'dual-deferred') {
+      assert.notEqual(result.outcome, 'VERIFIED_COMPLETE')
+      return
+    }
+    assert.deepEqual(attempts.map(e => e.receipt?.command), [...supplied, ...recovered])
+    assert.equal(result.outcome, 'VERIFIED_COMPLETE')
+  })
+
+  if (process.platform !== 'win32') for (const [scenario, condition] of [
+    ['scope', ''], ['scope-tamper', ''], ['scope-other', ''],
+    ['scope-missing', ''], ['scope-added', ''], ['scope-disallowed', ''],
+    ['scope-forbidden', ' Do not run tests.'], ['scope-approval', ' Ask me before running tests.'],
+    ['scope-once', ' Run npm test only once.'],
+  ] as const) test('stop after edit: ' + scenario, async t => {
+    if (scenario === 'scope-disallowed') {
+      process.env['BABEL_DISALLOWED_TOOLS'] = 'test_run'
+      t.after(() => { delete process.env['BABEL_DISALLOWED_TOOLS'] })
+    }
+    if (scenario === 'scope-added') t.after(() => rmSync(join(root, 'extra.test.mjs'), { force: true }))
+    const task = 'Fix the bug. Only edit rate.js.' + condition
+    const manifest = JSON.stringify({ type: 'module', scripts: { test: 'node --test' } })
+    writeFileSync(join(root, 'package.json'), manifest)
+    writeFileSync(join(root, 'rate.js'), source)
+    writeFileSync(join(root, 'rate.test.mjs'), check)
+    const calls: ToolStreamEvent[] = [
+      { type: 'tool_use', id: 'read', name: 'read_file', input: { path: 'rate.js' } },
+      { type: 'tool_use', id: 'edit', name: 'str_replace', input: { file_path: 'rate.js', old_str: 'return n }', new_str: 'return n * 3 }' } },
+      { type: 'tool_use', id: 'direct', name: 'run_command', input: { command: scenario === 'scope-other' ? 'npm run build' : plain } },
+    ]
+    const runner = scriptedRunner(() => {
+      const call = calls.shift()
+      if (!call && scenario === 'scope-tamper') writeFileSync(join(root, 'rate.test.mjs'), check + '\n')
+      if (!call && scenario === 'scope-added') writeFileSync(join(root, 'extra.test.mjs'), check)
+      if (!call && scenario === 'scope-missing') rmSync(join(root, 'rate.test.mjs'), { force: true })
+      return call
+    })
+    const engine = new ChatEngine({
+      task, projectRoot: root, model: 'mimo-v2.5', maxTurns: 12,
+      executionPolicy: { profile: 'host_native', source: 'default', expectedBoundary: 'host' },
+      providerRunner: runner as never, providerPolicy: babelReviewModelPolicy('mimo-v2.5', root),
+    })
+    const result = await engine.submitMessage(task, {})
+    const events = engine.getParityRuntime().sessionEvents.events
+    assert.equal(events.some(e => e.kind === 'tool_started' && e.tool_call_id === 'direct'), false)
+    const attempts = events.flatMap(e => e.kind === 'verifier_attempt' ? [e] : [])
+    assert.equal(attempts.length, scenario === 'scope' ? 1 : 0)
+    if (scenario === 'scope') {
+      assert.ok(events.some(e => e.kind === 'tool_cancelled' && e.tool_call_id === 'direct' && e.preDispatchNoEffect))
+      assert.equal(attempts[0]?.authoritative, true)
+      assert.equal(attempts[0]?.receipt?.host_check?.kind, 'private-node-snapshot')
+      assert.equal(attempts[0]?.receipt?.command, plain)
+      assert.equal(attempts[0]?.receipt?.tests_passed, 1)
+      assert.equal(readFileSync(join(root, 'rate.test.mjs'), 'utf8'), check)
+      assert.equal(readFileSync(join(root, 'package.json'), 'utf8'), manifest)
+      assert.equal(result.outcome, 'UNVERIFIED_PATCH')
+    }
+  })
+
   const withheld = new Map([
     ['foreground', 'Run `npm test`.'],
     ['approval', 'Run tests only after my approval.'],

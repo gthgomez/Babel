@@ -10,7 +10,9 @@ import { requireProjectRoot } from './chatExecutionScope.js'
 import { captureAndRecordVerifierReceipt, resolveVerifierCacheIdentity } from './chatEngineVerifierAdapter.js'
 import { mutationPathsFromSessionEvents } from '../evidence/chatRevisionBinding.js'
 import { formatVerifierReceiptSummary, applyWorkingStateEvent } from './codingLoop/index.js'
+import { reproductionEdited } from './codingLoop/workingState.js'
 import { ingestVerifierResult } from './codingLoop/chatBindings.js'
+import { observeTestFirstReproduction } from './codingLoop/testFirstRecovery.js'
 import { invalidateVerifierLedger } from './chatEngineSupport.js'
 import { isFatalWindowsProcessExit } from './verifierFailFast.js'
 import { makeFailureCapsule } from './taskContract.js'
@@ -196,13 +198,20 @@ export async function settleChatVerifierResult(input: {
   }
   if (receipt) {
     host.lastVerifierReceipt = receipt;
-    const previousFailureSignature =
-      host.workingState.failureSurface?.errorSignature;
+    // Reproducing a new failing check did not spend the implementation
+    // budget. Charge the first actual failed repair even if its error repeats.
+    const previousFailureSignature = reproductionEdited(host.workingState)
+      ? undefined : host.workingState.failureSurface?.errorSignature
     const recoveryBinding =
       lastResult.exit_code !== 0
         ? host.currentRecoveryBinding()
         : null;
+    const reproduction = recoveryBinding && dispatch?.candidate && lastResult.process_termination === 'exited' &&
+      host.workingState.settledFailedVerifier?.toolCallId === toolCallId
+      ? observeTestFirstReproduction(host, projectRoot, receipt, recoveryBinding, lastResult.stdout + '\n' + lastResult.stderr)
+      : undefined
     const ingested = ingestVerifierResult({
+      ...(reproduction ? { reproduction } : {}),
       state: host.workingState,
       tool: action.type,
       target,
@@ -238,6 +247,7 @@ export async function settleChatVerifierResult(input: {
       surfaceKind === "RUNTIME_FAILURE";
     if (
       implementationRepairSurface &&
+      !host.workingState.recoveryGate?.reproduction &&
       host.workingState.lastMutation &&
       host.workingState.failureSurface &&
       host.workingState.failureSurface.causality !==

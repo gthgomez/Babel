@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { evaluateCriterionCompletionV1, isForegroundOnlyAcceptance } from '../authority/criterionCompletion.js';
+import { verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import type {
   ToolCallRequest,
   ToolContext,
@@ -16,9 +17,9 @@ import {
 } from "../agent/chatEngineServices.js";
 import {
   evaluateExecuteCompletionHonesty,
+  selectCompletionProof,
+  type CompletionProofSelection,
   type CompletionGateRejectReason,
-  type GateToolLogEntry,
-  type VerifierReceipt,
 } from "../agent/completionGatePolicy.js";
 import type { TerminalOutcome } from "../schemas/agentContracts.js";
 import {
@@ -163,28 +164,32 @@ function isCurrentRedReceipt(receipt: ExecutorVerifierReceipt | null | undefined
     Number.isInteger(receipt.exitCode) && receipt.exitCode !== 0
 }
 
-function commandMatches(required: string, actual: string): boolean {
-  const normalize = (value: string): string => value.trim().replace(/\s+/g, ' ')
-  return normalize(required) === normalize(actual)
-}
-
 /**
  * A required check that is currently red vetoes every success class, including
  * a no-change conclusion. The model's own choice to run an unrelated optional
  * command does not veto when a required-command set is declared.
  */
-function knownRedRequiredVerifier(input: ExecutorCompletionInput): ExecutorVerifierReceipt | undefined {
-  const required = input.requiredVerifierCommands ?? []
+function knownRedRequiredVerifier(
+  input: ExecutorCompletionInput, selection?: CompletionProofSelection,
+): ExecutorVerifierReceipt | undefined {
+  // The display receipt is not an ordering authority. Use the same owned,
+  // current attempts as the gate when the host supplies a verifier plan.
+  if (selection) {
+    return selection.unresolvedRelevantFailures
+      .filter((receipt): receipt is ExecutorVerifierReceipt => !('exit_code' in receipt))
+      .filter(isCurrentRedReceipt).at(-1)
+  }
+  const required = new Set(input.requiredVerifierCommands?.map(verifierExecutionFingerprint))
   // Without a declared required set there is no basis to say an arbitrary red
   // exploratory command invalidates the no-change conclusion.
-  if (required.length === 0) return undefined
-  const normalize = (value: string): string => value.trim().replace(/\s+/g, ' ')
+  if (required.size === 0) return undefined
   const latest = new Map<string, ExecutorVerifierReceipt>()
-  for (const receipt of input.executedVerifierLedger ?? []) latest.set(normalize(receipt.command), receipt)
-  if (input.lastVerifierReceipt) latest.set(normalize(input.lastVerifierReceipt.command), input.lastVerifierReceipt)
-  const matchesRequired = (receipt: ExecutorVerifierReceipt): boolean =>
-    required.some(command => commandMatches(command, receipt.command))
-  return [...latest.values()].find(receipt => isCurrentRedReceipt(receipt) && matchesRequired(receipt))
+  for (const receipt of input.executedVerifierLedger ?? []) latest.set(verifierExecutionFingerprint(receipt.command), receipt)
+  if (input.lastVerifierReceipt) latest.set(verifierExecutionFingerprint(input.lastVerifierReceipt.command), input.lastVerifierReceipt)
+  for (const [key, receipt] of latest) {
+    if (required.has(key) && isCurrentRedReceipt(receipt)) return receipt
+  }
+  return undefined
 }
 
 function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
@@ -218,13 +223,30 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     };
   }
 
+  const noChangeRequested = input.requestedOutcome === 'NO_CHANGE_REQUIRED'
+  const requireNoChangeAcceptance = noChangeRequested &&
+    (input.requireNoChangeAcceptance ?? input.acceptance !== undefined)
+  const requiresAcceptance = input.requestedOutcome === 'VERIFIED_COMPLETE' || requireNoChangeAcceptance
+  // A missing pass can demote a check to unverified before it reaches the
+  // kernel. A current, ordered failure still explains what actually happened.
+  const unverifiedCheck = input.mode === 'chat' && !input.hasWrite && input.requestedOutcome === 'UNVERIFIED_PATCH'
+  const noChangeSelection = (requireNoChangeAcceptance || unverifiedCheck) && input.verifierOwner && input.requiredVerifiers?.length
+    ? selectCompletionProof({
+        owner: input.verifierOwner,
+        requiredVerifiers: input.requiredVerifiers,
+        currentRevisionHash: input.currentWorkspaceRevisionHash ?? '',
+        ...(input.currentReceiptRevisionHashes !== undefined ? { currentReceiptRevisionHashes: input.currentReceiptRevisionHashes } : {}),
+        receipts: input.executedVerifierLedger ?? (input.lastVerifierReceipt ? [input.lastVerifierReceipt] : []),
+      })
+    : undefined
   const gate = evaluateExecuteCompletionHonesty({
+    ...(noChangeSelection ? { proofSelection: noChangeSelection } : {}),
     hasWrite: input.hasWrite,
     // A checked no-change conclusion is valid evidence only when it is not
     // claiming a patch; inspectable completion never certifies a mutation.
     ...(input.requestedOutcome !== 'VERIFIED_COMPLETE' ? { allowInspectedNoChange: true } : {}),
-    policy: input.requestedOutcome === 'VERIFIED_COMPLETE' ? 'strict' : input.verificationPolicy,
-    ...(input.requestedOutcome === 'VERIFIED_COMPLETE' || input.requiredVerifiers !== undefined
+    policy: requiresAcceptance ? 'strict' : input.verificationPolicy,
+    ...(requiresAcceptance || input.requiredVerifiers !== undefined
       ? { requiredVerifiers: input.requiredVerifiers ?? [] } : {}),
     ...(input.verifierOwner ? { verifierOwner: input.verifierOwner } : {}),
     currentWorkspaceRevisionHash: input.currentWorkspaceRevisionHash ?? null,
@@ -235,28 +257,33 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     executedVerifierLedger: input.executedVerifierLedger ?? null,
     verifierEvidenceErrors: input.verifierEvidenceErrors ?? null,
   });
-  const acceptance = input.requestedOutcome === 'VERIFIED_COMPLETE'
+  const acceptance = requiresAcceptance
     ? evaluateCriterionCompletionV1(input.acceptance) : undefined;
   const finalRevisionStale = finalRevision?.status === 'stale';
   const effectUnproven = finalRevision?.reason?.startsWith('effect_unproven') === true;
-  const noChangeRequested = input.requestedOutcome === 'NO_CHANGE_REQUIRED';
-  const noChangeProofRequired = noChangeRequested && input.finalRevisionRequired !== false;
+  const noChangeProofRequired = noChangeRequested && (requireNoChangeAcceptance || input.finalRevisionRequired !== false)
   const noChangeUnproven = noChangeProofRequired && finalRevision?.status !== 'verified';
   // A current required red check vetoes no-change too: the task's own
   // acceptance is not satisfied even though no bytes were edited.
-  const redRequiredVerifier = noChangeRequested ? knownRedRequiredVerifier(input) : undefined
+  const currentCheck = unverifiedCheck && noChangeSelection && !input.verifierEvidenceErrors?.length &&
+    !noChangeSelection.evidenceErrors.length && !noChangeSelection.integrityFindings.length
+  const redRequiredVerifier = noChangeRequested || currentCheck ? knownRedRequiredVerifier(input, noChangeSelection) : undefined
   const noChangeRedVeto = redRequiredVerifier !== undefined
   const requiredVerifierFailure = !input.hasWrite && redRequiredVerifier?.authority === true &&
     redRequiredVerifier.stale === false
     ? { command: redRequiredVerifier.command, exitCode: redRequiredVerifier.exitCode }
     : undefined
-  const noChangeRejected = noChangeUnproven || noChangeRedVeto;
+  // Inspecting stable bytes proves currency. A repair already satisfied by those
+  // bytes also needs the same current verifier and criterion evidence as a patch.
+  const noChangeAcceptanceFailure = requireNoChangeAcceptance && (input.hasWrite || !gate.allow || !acceptance?.verified)
+  const noChangeRejected = noChangeUnproven || noChangeRedVeto || noChangeAcceptanceFailure
   const directForegroundProof = acceptance?.verified === true && isForegroundOnlyAcceptance(input.acceptance?.contract) &&
     (input.requiredVerifierCommands?.length ?? 0) === 0 && (input.requiredVerifiers?.length ?? 0) === 0 &&
     (input.verifierEvidenceErrors?.length ?? 0) === 0 && !input.lastVerifierReceipt &&
     (input.executedVerifierLedger?.length ?? 0) === 0 &&
     (gate.reason === 'no_writes' || gate.reason === 'verifier_missing' || gate.reason === 'verifier_receipt_invalid');
-  const verified = input.proof?.compliant === true && (gate.allow || directForegroundProof) && acceptance?.verified === true &&
+  const verified = input.requestedOutcome === 'VERIFIED_COMPLETE' &&
+    input.proof?.compliant === true && (gate.allow || directForegroundProof) && acceptance?.verified === true &&
     !finalRevisionStale && !effectUnproven && !noChangeRejected;
   const finalOutcome: TerminalOutcome =
     input.requestedOutcome === "VERIFIED_COMPLETE" && verified
@@ -286,6 +313,8 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
         ? "no_change_rejected:required_check_red"
       : noChangeUnproven || finalRevisionStale
         ? finalRevisionReason
+      : noChangeAcceptanceFailure
+        ? `no_change_rejected:${input.hasWrite ? 'mutation' : !gate.allow ? rejectionReason(gate.reason) : `acceptance_${acceptance?.status.toLowerCase() ?? 'unknown'}`}`
         : input.requestedOutcome === "VERIFIED_COMPLETE"
         ? `completion_downgraded:${input.proof && !input.proof.compliant ? "evidence_incomplete" : !gate.allow ? rejectionReason(gate.reason) : `acceptance_${acceptance?.status.toLowerCase() ?? 'unknown'}`}`
         : "non_verified_terminal_preserved",

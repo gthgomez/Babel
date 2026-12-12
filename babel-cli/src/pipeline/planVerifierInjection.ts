@@ -98,6 +98,11 @@ function isAcceptanceSectionBoundCommand(command: string): boolean {
   return false;
 }
 
+/** Test scripts may be explicitly required without making every npm script a project verifier. */
+export function isDeclaredVerifierCommand(command: string): boolean {
+  return isVerifierCommand(command) || /^npm\s+run\s+test:[\w:./-]+(?:\s+[^;|&\n]+)?$/.test(command.trim())
+}
+
 /** Extract mandatory verification obligations without rewriting their argv. */
 export function extractRequiredVerifierCommandsFromTask(task: string): string[] {
   task = mandatoryVerifierProse(task);
@@ -116,7 +121,9 @@ export function extractRequiredVerifierCommandsFromTask(task: string): string[] 
       continue;
     }
     let line = rawLine;
-    const heading = rawLine.match(/^\s*(?:#{1,6}\s*)?([A-Za-z][\w -]*?)\s*:\s*(.*)$/);
+    // A colon inside an argv token (e.g. test:unit) is never a section delimiter.
+    const heading = rawLine.match(/^\s*(?:#{1,6}\s+)?([A-Za-z][\w -]*?)\s*:(?:\s+|$)(.*)$/)
+      ?? rawLine.match(/^\s*#{1,6}\s+(.+)$/)
     if (heading) {
       inAcceptanceSection = /^(?:requirements?|acceptance(?: criteria)?)$/i.test(heading[1]!.trim());
       line = heading[2] ?? '';
@@ -149,7 +156,7 @@ export function extractRequiredVerifierCommandsFromTask(task: string): string[] 
   }
   return uniqueVerifierCommands([
     ...acceptanceCommands.filter((command) => isAcceptanceSectionBoundCommand(command)),
-    ...proseCommands.filter((command) => isVerifierCommand(command)),
+    ...proseCommands.filter(isDeclaredVerifierCommand),
   ]);
 }
 
