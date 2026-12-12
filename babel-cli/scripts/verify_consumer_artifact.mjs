@@ -6,7 +6,7 @@ import { consumerEnvironment } from './consumer_environment.mjs'
 import { verifyInstalledSetupPty } from './verify_consumer_setup_pty.mjs'
 import { verifyInstalledOpenCodeGoRead } from './verify_consumer_opencode_go_read.mjs'
 import { verifyInstalledOpenRouterCutoff } from './verify_consumer_openrouter_cutoff.mjs'
-import { verifyInstalledExplanationScope, verifyInstalledResumeCustody } from './verify_consumer_admission.mjs'
+import { verifyInstalledCodingLoop, verifyInstalledExplanationScope, verifyInstalledResumeCustody } from './verify_consumer_admission.mjs'
 import { verifyInstalledGuidedSetupPty } from './verify_consumer_guided_setup_pty.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -560,6 +560,9 @@ async function verifyConsumer() {
     evidence: JSON.parse(installedCoding.stdout.trim()) })
   records.push({ check: 'installed explanation scope and explicit repair', status: 'pass',
     evidence: verifyInstalledExplanationScope(bin, join(scratch, 'admission scope')) })
+
+  if (process.platform === 'linux') records.push({ check: 'installed checkout pricing repair and negative control', status: 'pass',
+    evidence: verifyInstalledCodingLoop(bin, join(scratch, 'coding loop')) })
 
   records.push({ check: 'mocked OpenCode Go task grants through installed CLI', status: 'pass',
     evidence: verifyInstalledOpenCodeGoRead(bin, join(scratch, 'OpenCode Go read controls')) })
