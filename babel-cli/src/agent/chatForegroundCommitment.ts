@@ -32,6 +32,24 @@ const explicitCommandLimit = /^(?:please\s+)?(?:(?:only\s+(?:run|execute)|(?:run
 const otherCommandBan = /^(?:please\s+)?(?:do not|don['’]t|must not|never)\s+(?:run|execute)\s+(?:any\s+)?(?:other|additional)\s+(?:shell\s+)?commands?$/i
 const adoptedQuote = /^(?:"((?:[^"\\]|\\.)*)"|“([^”]*)”|'([^']*)'|‘([^’]*)’|`([^`]+)`)\s*[.!]?$/u
 
+// Normalize owner-authored directives once for both the tool offer and dispatch.
+// Only a complete directive can narrow the tools available to a provider.
+function declaredProcessBans(clause: string, approvalRequired: boolean): string[] {
+  const directive = clause.replace(/^(?:please\s+)?(?:you\s+)?(?:then\s+)?/i, '')
+  if (/\b(?:except|other than)\b/i.test(directive)) return []
+  if (/^(?:do not|don['’]t|never|must not)\s+test\b/i.test(directive)) return ['Do not run tests.']
+  const withheld = /^(?:(?:do not|don['’]t|never|must not|avoid)\s+(?:run(?:ning)?|execut(?:e|ing)|use|using)|skip|defer|no|hold off (?:on|before)|pause before)\s+(.+)$/i.exec(directive)?.[1]
+  const conditional = /^(?:(?:ask|check with|wait for|obtain|get|request)\b.{0,60}\bbefore\s+(?:running|executing)|(?:only\s+)?(?:run|execute))\s+(.+)$/i.exec(directive)?.[1]
+  const pending = conditional && (approvalRequired || /\b(?:ask|permission|confirm(?:ation)?|approval|approve|authorize|consent|check with)\b/i.test(directive))
+  const target = (withheld ?? (pending ? conditional : undefined))?.replace(/^(?:running|executing)\s+/i, '')
+  if (!target) return []
+  if (pending && /^`?(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|node\s+--test|pytest)\b/i.test(target)) return ['Do not run tests.']
+  if (/^(?:(?:any|the|all|project|local|unit|automated|full|these|existing)\s+)*(?:tests?|checks?|suites?|testing|verification)\b/i.test(target)) return ['Do not run tests.']
+  if (/^(?:(?:any|the|all|project|local|shell|child)\s+)*(?:scripts?|commands?|anything|(?:sub)?process(?:es)?)\b/i.test(target)) return ['Do not run commands.']
+  if (/^(?:(?:the|any|all)\s+)?`?npm(?:`?$|\s+(?:scripts?|(?:run\s+)?test)\b)/i.test(target)) return ['Do not run npm test.', 'Do not run npm run test.']
+  return []
+}
+
 /** Owner text may import restrictions from an explicitly adopted quote. It never imports grants. */
 export function foregroundRestrictionProse(request: string): string[] {
   const direct = inferFreshTaskAcceptance(request).activeProse
@@ -44,11 +62,12 @@ export function foregroundRestrictionProse(request: string): string[] {
   }))
   const prose = [...direct, ...adopted]
   const explicitDenials = prose.flatMap(line => splitProse(line, commandQualifier).slice(1))
-  const declaredBans = [...prose, ...explicitDenials].flatMap(line =>
-    splitProse(line, /[.!?;](?=\s|$)/).flatMap(clause => {
-      const match = /^no\s+((?:shell\s+)?commands?|tests?)\s+(?:are|is)\s+(?:allowed|permitted)$/i.exec(clause)
-      return match ? [`Do not run ${match[1]}.`] : []
-    }))
+  const clauses = [...prose, ...explicitDenials].flatMap(line =>
+    foregroundTaskClauses([line], true, 'keep-prefix').flatMap(clause =>
+      splitProse(clause, /,\s+(?=(?:please\s+)?(?:skip|defer|no|hold off)\b)/)))
+  const approvalRequired = clauses.some(clause =>
+    /^(?:please\s+)?(?:(?:ask|check with) me first|(?:only )?after (?:my )?(?:approval|confirmation|consent)|wait for my (?:approval|go[- ]ahead))$/i.test(clause))
+  const declaredBans = clauses.flatMap(clause => declaredProcessBans(clause, approvalRequired))
   return [...prose, ...explicitDenials, ...declaredBans]
 }
 

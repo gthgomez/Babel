@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs'
 import { sha256Canonical } from '../acceptance/canonical.js'
+import { matchingOutputLine } from '../agent/requested-output-line.js'
 import { currentForegroundEffects } from '../agent/foregroundEffectReceipt.js'
 import { hasKnownNonPassingTests } from '../agent/nativeTestResultCounts.js'
 import { REQUESTED_LOCAL_EXECUTION_KIND } from '../agent/requestedLocalExecution.js'
@@ -211,19 +212,23 @@ function publishForegroundObservations(input: {
     }),
   })
   for (const receipt of receipts) {
-    const requirement = input.contract.acceptance.find(item => item.id === receipt.criterion_id)
-    if (!requirement) continue
-    input.graph.addNode({
-      id: `criterion:${requirement.id}`, type: 'runtime_observation', parents: [],
-      data: { status: 'observed', passed: true, exit_code: 0, verifier_id: requirement.verification.verifier_id,
-        verifier_spec_hash: sha256Canonical(requirement.verification), working_directory: receipt.cwd,
-        argv: receipt.argv, command_digest: receipt.command_digest, effect: receipt },
-      binding: { run_id: input.runId, task_id: input.contract.task_id, contract_hash: input.contract.contract_hash,
-        repository, base_sha: input.contract.base_sha, candidate_sha: candidate, requirement_id: requirement.id },
-      producer_role: 'observer',
-      producer_identity: { kind: 'agent_endpoint', endpoint_id: FOREGROUND_OBSERVER_ID,
-        role: 'observer', execution_domain: executionDomain },
-    })
+    const job = input.contract.acceptance.find(item => item.id === receipt.criterion_id)
+    if (!job) continue
+    const line = matchingOutputLine(input.contract, job, receipt)
+    for (const requirement of line ? [job, line] : [job]) {
+      input.graph.addNode({
+        id: `criterion:${requirement.id}`, type: 'runtime_observation', parents: [],
+        data: { status: 'observed', passed: true, exit_code: 0, verifier_id: requirement.verification.verifier_id,
+          verifier_spec_hash: sha256Canonical(requirement.verification), working_directory: receipt.cwd,
+          ...(requirement === line ? { target: line.verification.target } : {}),
+          argv: receipt.argv, command_digest: receipt.command_digest, effect: receipt },
+        binding: { run_id: input.runId, task_id: input.contract.task_id, contract_hash: input.contract.contract_hash,
+          repository, base_sha: input.contract.base_sha, candidate_sha: candidate, requirement_id: requirement.id },
+        producer_role: 'observer',
+        producer_identity: { kind: 'agent_endpoint', endpoint_id: FOREGROUND_OBSERVER_ID,
+          role: 'observer', execution_domain: executionDomain },
+      })
+    }
   }
   return candidate
 }

@@ -28,7 +28,12 @@ export const RecoveryPlanProposalSchema = z.object({
 
 export type RecoveryPlanProposalV2 = z.infer<typeof RecoveryPlanProposalSchema>
 
-export interface AdmittedRecoveryPlanV2 extends RecoveryPlanProposalV2 {
+const ObservedEditSchema = RecoveryPlanProposalSchema.extend({ hypothesisClass: z.literal('unspecified') })
+type CheckedPlan = RecoveryPlanProposalV2 | z.infer<typeof ObservedEditSchema>
+
+export interface AdmittedRecoveryPlanV2 extends Omit<RecoveryPlanProposalV2, 'hypothesisClass'> {
+  /** A host-bound edit supplies no model hypothesis. */
+  hypothesisClass: CheckedPlan['hypothesisClass']
   binding: RecoveryCandidateBinding
   /** Host facts retained for audit; never copied from the model proposal. */
   failureSignature: string
@@ -101,13 +106,51 @@ export function admitRecoveryPlan(
   actual: ActualRecoveryEdit,
   current: RecoveryCandidateBinding | null,
 ): { admitted: boolean; state: WorkingState; reason?: string } {
-  const gate = state.recoveryGate
   const parsed = RecoveryPlanProposalSchema.safeParse(proposed)
+  return validateEdit(state, parsed.data, actual, current)
+}
+
+/** Bind an omitted plan to delivered reads. Never repair invalid explicit fields. */
+export function admitObservedEdit(
+  state: WorkingState,
+  actual: ActualRecoveryEdit,
+  current: RecoveryCandidateBinding | null,
+) {
+  const gate = state.recoveryGate
+  const targets = actual.existingTargetIdentities ?? actual.targetIdentities
+  const records = (gate?.readRecords ?? []).slice().reverse()
+  // A creation without a read target needs an explicit link to the failure.
+  if (!targets.length) return { admitted: false, state, reason: 'unbound_or_missing_plan' }
+  const ids: string[] = []
+  for (const target of targets) {
+    const read = records.find(record => record.target === target)
+    if (!read) return { admitted: false, state, reason: 'missing_target_read' }
+    ids.push(read.id)
+  }
+  const parsed = ObservedEditSchema.safeParse({
+    schemaVersion: 2,
+    recoveryGateRef: gate?.recoveryGateRef,
+    workspaceRevision: current?.workspaceRevision,
+    criterionId: state.lastVerifier?.identity,
+    hypothesisClass: 'unspecified',
+    actionFamily: actual.actionFamily,
+    targetIdentities: actual.targetIdentities,
+    supportingObservationIds: ids,
+  })
+  return validateEdit(state, parsed.data, actual, current)
+}
+
+function validateEdit(
+  state: WorkingState,
+  plan: CheckedPlan | undefined,
+  actual: ActualRecoveryEdit,
+  current: RecoveryCandidateBinding | null,
+): { admitted: boolean; state: WorkingState; reason?: string } {
+  const gate = state.recoveryGate
   if (!gate?.satisfied || gate.permitConsumed || gate.planAdmitted || !gate.binding || !current ||
-      !sameRecoveryBinding(gate.binding, current) || !parsed.success) {
+      !sameRecoveryBinding(gate.binding, current) || !plan) {
     return { admitted: false, state, reason: 'unbound_or_missing_plan' }
   }
-  const plan = parsed.data
   if (plan.recoveryGateRef !== gate.recoveryGateRef) return { admitted: false, state, reason: 'recovery_gate_ref_mismatch' }
   if (plan.criterionId !== state.lastVerifier?.identity) {
     return { admitted: false, state, reason: 'criterion_identity_mismatch' }
@@ -169,7 +212,7 @@ export function formatRecoveryPlanRejection(state: WorkingState, reason?: string
   if (reason === 'recovery_gate_ref_mismatch') return 'recovery_gate_ref_mismatch: copy the current recovery_gate_ref into repair_plan.recoveryGateRef. This is a correlation reference only; current reads and normal edit authority are still required.'
   if (reason === 'workspace_revision_mismatch') return 'workspace_revision_mismatch: copy recovery_revision exactly into repair_plan.workspaceRevision.'
   if (reason === 'action_family_mismatch') return `action_family_mismatch: repair_plan.actionFamily must equal the actual edit tool ${actual?.actionFamily ?? '(write_file, str_replace or apply_patch)'}.`
-  if (reason === 'missing_target_read') return 'missing_target_read: inspect each existing concrete edit target through a current authorized read_file/read_range, then reference its exact delivered-window handle. A read does not grant write permission.'
+  if (reason === 'missing_target_read') return 'missing_target_read: inspect each existing concrete edit target with read_file or read_range after the failure. Submit the changed edit directly. The controller checks the delivered reads and write permission.'
   if (reason === 'ambiguous_observation') return 'ambiguous_observation: this short handle names multiple records; it cannot authorize either reference.'
   if (reason === 'target_outside_failure_scope') return 'target_outside_failure_scope: repair only a target corroborated by the current failing assertion and fresh source read. Rerun the verifier before investigating another failure.'
   if (reason === 'unsupported_observation') {

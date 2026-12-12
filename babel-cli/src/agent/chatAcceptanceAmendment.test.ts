@@ -14,7 +14,7 @@ import {recordVerifierAttempt,recordWorkingStateSnapshot} from './sessionEvents.
 import {sha256Canonical} from '../acceptance/canonical.js'
 import {parityOnUserTurn,checkpointParityEventLogStrictSync} from './chatEngineParityBridge.js'
 import {bindChatVerifierReceipt} from '../evidence/chatRevisionBinding.js'
-import {projectTaskAcceptanceRevision,validateTaskAcceptanceRevision} from './taskAcceptanceRevision.js'
+import {createTaskAcceptanceRevision,projectTaskAcceptanceRevision,validateTaskAcceptanceRevision} from './taskAcceptanceRevision.js'
 import {ACCEPTANCE_MEANING_REF_V7,acceptanceMeaningRefForVersion,isAcceptanceMeaningDerivedRef} from './taskAcceptanceMeaning.js'
 import {validateTaskModeCompanion} from './taskModeRevision.js'
 import {createWorkingState,type WorkingState} from './codingLoop/workingState.js'
@@ -204,6 +204,35 @@ test('an amended point binds the unchanged predecessor verifier and replays from
     writeFileSync(join(root, 'math.test.mjs'), 'changed after admission\n')
     assert.deepEqual(loadLiveSessionAuthorityStrict(runDir).taskContract.acceptance, current.acceptance)
   }, 'chat', false, initialPointAmendmentTask, ['npm test'], preparePointInputs))
+
+test('an equivalent arithmetic assertion binds only from its own frozen case bytes', async () => {
+  const equivalent = frozenPointTests.replace('assert.equal(add(2, 3), 5)',
+    '{ const actual = add(2, 3); assert.equal(actual, 2 + 3) }')
+  for (const edited of [false, true]) {
+    await fixture((engine, runDir, root) => {
+      const previous = engine.getTaskContract()!
+      const noRefs = freezeTaskContract(buildTaskContractV1({
+        ...previous, source: previous.provenance.source,
+        provenance: previous.provenance.records.filter(record => !record.ref.startsWith('babel:point-verifier-inputs:')),
+      }))
+      const legacy = createTaskAcceptanceRevision(noRefs, {
+        userInput: addFrozenPoint, inputDigest: sha256Canonical(addFrozenPoint), attemptId: randomUUID(),
+      }, 'add', root)
+      assert.match(legacy!.contract.acceptance.at(-1)!.verification.verifier_id, /^meaning:/)
+      if (edited) writeFileSync(join(root, 'math.test.mjs'), equivalent)
+      engine.admitUserSubmission({ userInput: addFrozenPoint }, route)
+      const current = engine.getTaskContract()!
+      const verification = current.acceptance.at(-1)!.verification
+      if (edited) assert.match(verification.verifier_id, /^meaning:/)
+      else assert.match(verification.target ?? '', /^node-test-point:v2:/)
+      writeFileSync(join(root, 'math.test.mjs'), frozenPointTests)
+      assert.deepEqual(loadLiveSessionAuthorityStrict(runDir).taskContract.acceptance, current.acceptance)
+    }, 'chat', false, initialPointAmendmentTask, ['npm test'], root => {
+      preparePointInputs(root)
+      if (!edited) writeFileSync(join(root, 'math.test.mjs'), equivalent)
+    })
+  }
+})
 
 test('an edited predecessor verifier cannot bind an amended point', () =>
   fixture((engine, _runDir, root) => {
@@ -778,3 +807,17 @@ test(`V${version} mode history rejects ${corruption} meaning provenance`,()=>
     if(history.schema_version===2)history.edges.at(-1)!.to_contract_id=forged.contract_id
     assert.ok(validateTaskModeCompanion(forged,history).some(error=>error.endsWith('.provenance')))
   }))
+
+test('a new compound point amendment cannot inherit historical aggregate-only authority', () =>
+  fixture((engine, runDir, root) => {
+    const previous = engine.getTaskContract()!
+    for (const extra of [' and add(1, 2) returns 3', ' for every input', ' without logging']) {
+      const userInput = addFrozenPoint.replace('returns 5', 'returns 5' + extra)
+      const historical = projectTaskAcceptanceRevision(previous, userInput, 'add', 4)
+      assert.equal(historical.added[0]?.verification.verifier_id, 'verifier:npm')
+      assert.throws(() => createTaskAcceptanceRevision(previous, {
+        userInput, inputDigest: sha256Canonical(userInput), attemptId: randomUUID(),
+      }, 'add', root), /TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED/)
+    }
+    assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, previous.contract_hash)
+  }, 'chat', false, initialPointAmendmentTask, ['npm test'], preparePointInputs))

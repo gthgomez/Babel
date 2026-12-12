@@ -740,7 +740,7 @@ export function parseChatTurn(rawText: string): ChatTurn {
 
 const RECOVERY_PLAN_PARAMETER = {
   ...z.toJSONSchema(RecoveryPlanProposalSchema, { target: 'draft-7' }),
-  description: 'Supply this plan for a concrete edit when working_state.recovery_plan is required. Use the current gate reference, revision, verifier criterion, target files, and observation IDs from delivered reads. The controller validates the plan against the actual edit.',
+  description: 'Optional for repairs to existing files. After a failed check, reread each target and submit a changed edit directly. The controller binds the delivered reads. For a new file alone, include an explicit plan referencing relevant reads.',
 } as const;
 
 /**

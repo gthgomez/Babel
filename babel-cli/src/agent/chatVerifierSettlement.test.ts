@@ -9,7 +9,9 @@ import { resolveGovernedCriterionCandidateRevisionSha } from '../evidence/chatRe
 import { withExecutionPolicyChoice } from '../config/executionPolicySelection.js'
 import { chatReceiptMatchesRequirement } from '../authority/criterionVerifierDispatch.js'
 import { createCriterionCompletionServiceV1, evaluateCriterionCompletionV1 } from '../authority/criterionCompletion.js'
-import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
+import { loadLiveSessionAuthorityStrict, persistLiveSessionAuthority, resolveLiveSessionAuthority, type LiveSessionAuthority } from './liveSessionBridge.js'
+import { buildTaskContractV1, freezeTaskContract } from './taskContract.js'
+import { bindRelevanceWitness } from './taskAcceptanceExecutableBinding.js'
 import { createSessionEventLog, recordToolProposed, recordToolStarted } from './sessionEvents.js'
 import { settleChatVerifierResult } from './chatVerifierSettlement.js'
 import { createWorkingState } from './codingLoop/workingState.js'
@@ -30,18 +32,23 @@ async function captureAssertionTargetReceipt(projectRoot: string, testContent?: 
   // path must revalidate the current verifier input bytes, not trust admission-time state.
   if (testContent !== undefined) writeFileSync(join(projectRoot, 'test/name.test.mjs'), testContent)
 
+  return { requirement, receipt: await captureReceipt(projectRoot, authority), contract: authority.taskContract }
+}
+
+async function captureReceipt(projectRoot: string, authority: LiveSessionAuthority, expectedExit = 0, command = 'npm test') {
+  const task = authority.taskContract.user_request
   const sessionEvents = createSessionEventLog('assertion-witness-session')
   const turnId = 'turn-1'
   const toolCallId = 'tool-call-1'
-  recordToolProposed(sessionEvents, { turn_id: turnId, tool_call_id: toolCallId, tool_name: 'test_run', target_summary: 'npm test' })
-  recordToolStarted(sessionEvents, { turn_id: turnId, tool_call_id: toolCallId, tool_name: 'test_run', target_summary: 'npm test' })
+  recordToolProposed(sessionEvents, { turn_id: turnId, tool_call_id: toolCallId, tool_name: 'test_run', target_summary: command })
+  recordToolStarted(sessionEvents, { turn_id: turnId, tool_call_id: toolCallId, tool_name: 'test_run', target_summary: command })
   const result = await withExecutionPolicyChoice(
     { profile: 'host_native', source: 'persisted', expectedBoundary: 'host' },
-    () => new SafeExecutor(projectRoot).shellExecAsync('npm test', '.', 20_000, 'test_run'),
+    () => new SafeExecutor(projectRoot).shellExecAsync(command, '.', 20_000, 'test_run'),
   )
   assert.equal(result.process_started, true, result.stderr)
   assert.equal(result.process_termination, 'exited')
-  assert.equal(result.exit_code, 0, result.stderr)
+  assert.equal(result.exit_code, expectedExit, result.stderr)
   assert.equal(getTrustedShellExecutionBackend(result), 'host-process')
 
   const owner = {
@@ -71,9 +78,9 @@ async function captureAssertionTargetReceipt(projectRoot: string, testContent?: 
   }
   await settleChatVerifierResult({
     host: host as never,
-    action: { type: 'test_run', command: 'npm test' },
+    action: { type: 'test_run', command },
     result,
-    target: 'npm test',
+    target: command,
     tool: 'test_run',
     meta: { index: 0, idempotencyKey: toolCallId },
     ownerGeneration: 1,
@@ -82,7 +89,7 @@ async function captureAssertionTargetReceipt(projectRoot: string, testContent?: 
     verifierOwner: owner,
     foregroundDispatch: { owner, candidate: null, identity: { cwd: projectRoot, envKey: 'test-env' } },
   })
-  return { requirement, receipt: host.lastVerifierReceipt, contract: authority.taskContract }
+  return host.lastVerifierReceipt
 }
 
 const ASSERTION_TEST = [
@@ -100,13 +107,64 @@ function createAssertionFixtureRoot(prefix: string): string {
   return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
 }
 
-function initializeAssertionFixtureGit(projectRoot: string): void {
+function initializeAssertionFixtureGit(projectRoot: string, files = ['src/name.js', 'test/name.test.mjs']): void {
   execFileSync('git', ['init', '-q'], { cwd: projectRoot })
   execFileSync('git', ['config', 'user.name', 'Babel test fixture'], { cwd: projectRoot })
   execFileSync('git', ['config', 'user.email', 'babel-fixture@example.invalid'], { cwd: projectRoot })
-  execFileSync('git', ['add', 'package.json', 'src/name.js', 'test/name.test.mjs'], { cwd: projectRoot })
+  execFileSync('git', ['add', 'package.json', ...files], { cwd: projectRoot })
   execFileSync('git', ['commit', '-qm', 'freeze verifier fixture'], { cwd: projectRoot })
 }
+
+test('a restored direct point survives an arithmetic duplicate only with its originally frozen target', async t => {
+  const root = createAssertionFixtureRoot('babel-point-settlement-replay-')
+  const run = createAssertionFixtureRoot('babel-point-run-replay-')
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(run, { recursive: true, force: true })
+  })
+  const task = 'Fix math.mjs so increment(5) returns 6.'
+  const source = [
+    'import test from "node:test"',
+    'import assert from "node:assert/strict"',
+    'import { increment } from "./math.mjs"',
+    'test("direct", () => assert.equal(increment(5), 6))',
+    'test("equivalent", () => assert.equal(increment(5), 3 + 3))',
+  ].join('\n')
+  writeFileSync(join(root, 'math.mjs'), 'export const increment = n => n\n')
+  writeFileSync(join(root, 'math.test.mjs'), source)
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test math.test.mjs' } }))
+  initializeAssertionFixtureGit(root, ['math.mjs', 'math.test.mjs'])
+  const fresh = resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'] })
+  const criterion = fresh.taskContract.acceptance[0]!
+  assert.match(criterion.verification.verifier_id, /^meaning:/)
+  assert.equal(criterion.verification.target, undefined)
+
+  // Recorded with the literal-only resolver at 67e5617, over both test cases.
+  const target = 'node-test-point:v2:3cd31b1de5df9c247c790123cea3ac9e30faf5db30c10487d2bad3a8fb6d963f'
+  const protectedPaths = ['math.test.mjs', 'package.json']
+  const historical = freezeTaskContract(buildTaskContractV1({
+    mode: 'chat', user_request: task, protected_paths: protectedPaths, verifier_requirements: ['npm test'],
+    acceptance: [bindRelevanceWitness(criterion, 'npm test', '.', protectedPaths, target)],
+  }))
+  persistLiveSessionAuthority(run, { ...fresh, taskContract: historical })
+  const restored = loadLiveSessionAuthorityStrict(run)
+  const red = await captureReceipt(root, restored, 1)
+  assert.ok(red)
+  assert.equal(red.exit_code, 1)
+  assert.equal(red.target, undefined)
+  writeFileSync(join(root, 'math.mjs'), 'export const increment = n => n + 1\n')
+  const green = await captureReceipt(root, restored)
+  assert.ok(green)
+  assert.equal(green.target, target)
+  assert.equal(green.tests_total, 2)
+  const ambiguous = await captureReceipt(root, fresh)
+  assert.ok(ambiguous)
+  assert.equal(ambiguous.target, undefined)
+  writeFileSync(join(root, 'math.test.mjs'), source + '\n')
+  const edited = await captureReceipt(root, restored)
+  assert.ok(edited)
+  assert.equal(edited.target, undefined)
+})
 
 test('aggregate runner success proves the test command but not a particular semantic assertion', async t => {
   const projectRoot = createAssertionFixtureRoot('babel-assertion-settlement-positive-')
@@ -309,4 +367,42 @@ test('a non-executing version probe cannot open the failed-verifier recovery gat
     assert.equal(host.lastVerifierFailed, false)
     assert.equal(persisted, 0)
   } finally { rmSync(projectRoot, { recursive: true, force: true }) }
+})
+
+test('an explicitly requested runner alone can settle a frozen const assertion after reload', async t => {
+  const root = createAssertionFixtureRoot('babel-point-runner-')
+  const run = createAssertionFixtureRoot('babel-point-session-')
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(run, { recursive: true, force: true })
+  })
+  const direct = 'node --test math.test.mjs'
+  writeFileSync(join(root, 'math.mjs'), 'export const increment = n => n + 1\n')
+  writeFileSync(join(root, 'math.test.mjs'), [
+    'import test from "node:test"',
+    'import assert from "node:assert/strict"',
+    'import { increment } from "./math.mjs"',
+    'test("point", () => { const x = increment(5); assert.equal(x, 3 + 3) })',
+  ].join('\n'))
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: direct } }))
+  initializeAssertionFixtureGit(root, ['math.mjs', 'math.test.mjs'])
+  for (const command of [direct, 'npm run test']) {
+    const task = 'Fix math.mjs so increment(5) returns 6.\nRequirements:\n- `' + command + '` must pass.'
+    const fresh = resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'] })
+    persistLiveSessionAuthority(run, fresh)
+    const restored = loadLiveSessionAuthorityStrict(run)
+    const [point, success] = restored.taskContract.acceptance
+    assert.ok(point?.verification.target)
+    assert.ok(success)
+    const wrong = await captureReceipt(root, restored)
+    assert.ok(wrong)
+    assert.equal(wrong.target, undefined)
+    assert.equal(chatReceiptMatchesRequirement(wrong, point), false)
+    assert.equal(chatReceiptMatchesRequirement(wrong, success), false)
+    const exact = await captureReceipt(root, restored, 0, command)
+    assert.ok(exact)
+    assert.equal(exact.target, point.verification.target)
+    assert.equal(chatReceiptMatchesRequirement(exact, point), true)
+    assert.equal(chatReceiptMatchesRequirement(exact, success), true)
+  }
 })

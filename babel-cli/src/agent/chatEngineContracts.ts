@@ -842,6 +842,11 @@ export interface ChatEngineStreamingLoopHost {
   ) => void
   turnsWithoutWrite: number
   readonly updateTodoSystemMessage: () => void
+  readonly hardPlanMode: boolean
+  readonly getForegroundRestrictionProse: () => readonly string[]
+  readonly discoveredTestCommands: readonly import('./projectTestDiscovery.js').DiscoveredTestCommand[]
+  readonly verifierInputsUnfrozen: boolean
+  readonly verifierDependencyHashes: ReadonlyMap<string, string>
   readonly verifierTampered: boolean
   workingState: WorkingState
 }

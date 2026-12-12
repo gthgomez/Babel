@@ -31,7 +31,7 @@ const acceptedTask = 'Fix math.js so add(2, 3) returns 5.\nRequirements: npm tes
 // Chat returns 1 for a policy block and 6 for an unverified patch.
 const recordedChatOutcomes = [0, 1, 6]
 
-function fixture(bin, root, { useDefaults = false } = {}) {
+function fixture(bin, root, { useDefaults = false, files, sequence } = {}) {
   const project = join(root, 'project')
   const runs = join(root, 'runs')
   const trace = join(root, 'wire.jsonl')
@@ -60,11 +60,13 @@ function fixture(bin, root, { useDefaults = false } = {}) {
   writeFileSync(join(project, 'package.json'), JSON.stringify({
     type: 'module', scripts: { test: 'node --test visible.test.mjs' },
   }))
+  for (const [path, body] of Object.entries(files ?? {})) writeFileSync(join(project, path), body)
   writeFileSync(preload, `
     import ${JSON.stringify(new URL('./block_consumer_network.mjs', import.meta.url).href)}
     import { appendFileSync } from 'node:fs'
     const mode = process.env.BABEL_ADMISSION_FIXTURE_MODE
     const steps = ${JSON.stringify({
+      feature: sequence,
       explain: [read, edit, check, answer],
       fresh: [read, edit, check, answer],
       explicit: [read, readLabel, edit, editLabel, check, answer],
@@ -259,4 +261,69 @@ export function verifyInstalledResumeCustody(bin, root) {
   assert.equal(readFileSync(join(replacement.project, 'format.js'), 'utf8'), upperLabel)
   assert.equal(replacement.events().filter(event => event.kind === 'verifier_attempt').length, 2)
   return { blocked: results, diagnosticContinued: true, replacementExecutedVerifier: true }
+}
+
+// The request names no files, example values, verifier or implementation strategy.
+// The first patch deliberately misses the inclusive boundary in the project spec.
+const pricing = {
+  'checkout.js': "import { shipping } from './shipping.js'\nexport function total(cents) { return cents }\n",
+  'shipping.js': "export function shipping(cents) { return 500 }\n",
+  'visible.test.mjs': [
+    "import test from 'node:test'",
+    "import assert from 'node:assert/strict'",
+    "import { total } from './checkout.js'",
+    "test('orders below 50 pay 5', () => assert.equal(total(4900), 5400))",
+    "test('free shipping starts at 50', () => assert.equal(total(5000), 5000))",
+    '',
+  ].join('\n'),
+  'notes.txt': 'saved\n',
+}
+const inspect = path => ({ name: 'read_file', args: { path } })
+const change = (file_path, old_str, new_str) => ({ name: 'str_replace', args: { file_path, old_str, new_str } })
+const patch = [
+  inspect('visible.test.mjs'), inspect('checkout.js'), inspect('shipping.js'),
+  change('checkout.js', 'return cents', 'return cents + shipping(cents)'),
+  change('shipping.js', 'return 500', 'return cents > 5000 ? 0 : 500'),
+]
+const fix = [inspect('visible.test.mjs'), inspect('shipping.js'), change('shipping.js', 'cents > 5000', 'cents >= 5000')]
+
+export function verifyInstalledCodingLoop(bin, root) {
+  const runs = []
+  for (const repair of [false, true]) {
+    // The provider stops without proposing either test. The host must drive both checks.
+    const sequence = [...patch, answer, ...(repair ? [...fix, answer] : [])]
+    const f = fixture(bin, join(root, repair ? 'repair' : 'wrong'), { useDefaults: true, files: pricing, sequence })
+    const notes = join(f.project, 'notes.txt')
+    writeFileSync(notes, 'uncommitted text\n')
+    const report = f.run('feature', 'Let customers see the full price with shipping at checkout.')
+    const events = f.events()
+    const exits = events.filter(e => (e.kind === 'tool_completed' || e.kind === 'tool_failed') && e.tool_name === 'test_run').map(e => e.exit_code)
+    const starts = events.filter(e => e.kind === 'tool_started' && e.tool_name === 'test_run')
+    assert.equal(starts.length, repair ? 2 : 1)
+    assert.ok(starts.every(start => events.some(e => e.kind === 'policy_intervened' &&
+      e.action === 'host_check_snapshot' && e.detail === start.tool_call_id)))
+    assert.equal(report.verification.status, repair ? 'passed' : 'failed')
+    if (repair) {
+      assert.equal(report.verification.execution_source, 'host_input_snapshot')
+      assert.match(report.next.join(' '), /full price with shipping/)
+      assert.ok(events.some(e => e.kind === 'verifier_attempt' && e.tool_call_id === starts[1].tool_call_id &&
+        e.receipt?.host_check?.kind === 'private-node-snapshot' && e.receipt.tests_passed === 2))
+    } else {
+      assert.match(report.next.join(' '), /free shipping starts at 50/)
+    }
+    assert.equal(readFileSync(notes, 'utf8'), 'uncommitted text\n')
+    assert.equal(readFileSync(join(f.project, 'visible.test.mjs'), 'utf8'), pricing['visible.test.mjs'])
+    // Run the independent oracle outside the agent session and exclude it from completion.
+    const probe = spawnSync(process.execPath, ['--input-type=module', '-e',
+      "import { total } from './checkout.js'; console.log(JSON.stringify([1, 4999, 5000, 5001, 8900].map(total)))"],
+      { cwd: f.project, env: consumerEnvironment(process.env, join(root, 'oracle')), encoding: 'utf8', timeout: 10000, windowsHide: true })
+    assert.ifError(probe.error)
+    assert.equal(probe.status, 0, probe.stderr)
+    assert.deepEqual(JSON.parse(probe.stdout), [501, 5499, repair ? 5000 : 5500, 5001, 8900])
+    assert.deepEqual(exits, repair ? [1, 0] : [1])
+    assert.notEqual(report.terminal_outcome, 'VERIFIED_COMPLETE')
+    if (repair) assert.equal(report.terminal_outcome, 'UNVERIFIED_PATCH')
+    runs.push({ repair, exits, outcome: report.terminal_outcome })
+  }
+  return runs
 }

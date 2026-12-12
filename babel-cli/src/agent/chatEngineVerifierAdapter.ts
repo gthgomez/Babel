@@ -2,6 +2,7 @@
  * Verifier preparation and required-command resolution helper for ChatEngine.
  */
 import { hasKnownNonPassingTests, nativeNodeResultCounts } from './nativeTestResultCounts.js';
+import { activeHostCheck } from '../sandboxHostCheck.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -487,6 +488,18 @@ export async function captureAndRecordVerifierReceipt(input: {
   });
   if (!receipt) return null;
   if (input.canPublish && !input.canPublish()) return null;
+  const check = activeHostCheck();
+  if (check) {
+    const closure = receipt.inputClosure;
+    if (check.id !== input.toolCallId || input.executionBackend !== 'host-process' ||
+        check.command !== input.command || check.root !== identity.cwd || !check.current() ||
+        closure?.mode !== 'bound' || [...check.files].some(([name, content]) =>
+          closure.digests[name] !== createHash('sha256').update(content).digest('hex'))) return null;
+    receipt.host_check = {
+      kind: 'private-node-snapshot', environment_policy: 'private-node-offline-v1', tool_call_id: check.id,
+      inputs_digest: sha256Canonical(Object.fromEntries(check.files)),
+    };
+  }
   if (pointTarget && cases.length > (receipt.tests_total ?? 0)) delete receipt.target;
   const caveats = verifierEvidenceCaveats(receipt);
   if (caveats.length > 0 && !receipt.summary.includes(caveats[0]!)) {
@@ -510,7 +523,9 @@ export async function captureAndRecordVerifierReceipt(input: {
   // live receipt; restore reconstructs this same projection from the wrapper.
   const orderedReceipt = { ...receipt, order: { sessionId: event.session_id, seq: event.seq } };
   upsertVerifierReceipt(input.ledger, orderedReceipt);
-  input.cache.set(identity.key, {
+  // An ordinary run must never claim an identical environment to a private copy.
+  if (check) input.cache.delete(identity.key);
+  else input.cache.set(identity.key, {
     receipt: orderedReceipt,
     writeCountAtCache: input.writeCount,
     cwd: identity.cwd,

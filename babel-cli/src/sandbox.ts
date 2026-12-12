@@ -42,6 +42,7 @@ import {
   awaitPendingProcessTerminations,
   registerPendingProcessTermination,
 } from './sandboxProcessTermination.js';
+import { activeHostCheck, stageHostCheck } from './sandboxHostCheck.js';
 import { spawnCommandAsync, type AsyncSpawnResult } from './sandboxSpawnCommandAsync.js';
 import {
   mkdirSync,
@@ -1654,6 +1655,15 @@ export class SafeExecutor {
     if (signal?.aborted) return cancelledBeforeSpawnShellResult();
     const prepared = this.prepareShellExecution(command, cwd, toolName, readonlyRuntimeQuery, capture !== undefined);
     if ('exit_code' in prepared) return prepared;
+    const check = activeHostCheck();
+    if (check) {
+      const staged = !capture && !this.shadowRoot && toolName === 'test_run'
+        ? stageHostCheck(check, prepared, processContext?.toolCallId) : undefined;
+      if (!staged) return policyDeniedResult('host_check_unavailable', '[sandbox] Host check inputs or execution authority changed.', toolName, []);
+      try {
+        return await this.executePreparedShellAsync(staged.invocation, toolName, timeoutMs, signal, processContext, undefined, undefined);
+      } finally { staged.remove(); }
+    }
     let stage: ReturnType<typeof stageForegroundFile> | undefined;
     if (capture) {
       // Report the first failed precondition without disclosing host paths or

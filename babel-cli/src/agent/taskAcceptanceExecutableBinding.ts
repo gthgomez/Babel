@@ -8,9 +8,9 @@ import {
   parseStructuredVerifierCommand,
 } from './completionGatePolicy.js'
 import type { AcceptanceRequirementV1, AcceptanceRequirementType, VerificationSpecV1 } from './taskContract.js'
-import { isQuantifiedArithmeticBehavior, labeledBehavioralGoalText, type AcceptanceMeaningSource, type TaskAcceptanceMeaning } from './taskAcceptanceMeaning.js'
-import { taskBehaviorPoint, taskBehaviorPointForVerification } from './taskBehaviorPoint.js'
-import { isExplicitMultiFilePointEntry, pointVerifierWitness } from './pointVerifierWitness.js'
+import { MAX_CRITERIA, MAX_CRITERION_CHARS, isQuantifiedArithmeticBehavior, labeledBehavioralGoalText, type AcceptanceMeaningSource, type TaskAcceptanceMeaning } from './taskAcceptanceMeaning.js'
+import { finiteCallConjunction, inlinePointCheck, taskBehaviorPoint, taskBehaviorPointForVerification } from './taskBehaviorPoint.js'
+import { pointVerifierWitness } from './pointVerifierWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
 import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
@@ -275,6 +275,41 @@ export function explicitCriterionVerifierLink(
   return { behavior, command }
 }
 
+/**
+ * Fresh executable projection only. Each child retains its parent source span.
+ * Stored contracts and amendment descriptors keep their original row shape.
+ */
+export function projectFreshPointRequirements(meaning: TaskAcceptanceMeaning, request: string): TaskAcceptanceMeaning {
+  if (meaning.unresolved) return meaning
+  const sources: AcceptanceMeaningSource[] = []
+  const provenance = [...meaning.provenance]
+  const criteria = meaning.criteria.flatMap(row => {
+    const check = row.description === request.trim() ? inlinePointCheck(row.description) : undefined
+    const link = explicitCriterionVerifierLink(row)
+    const suffix = link ? row.description.slice(link.behavior.length) : ''
+    const descriptions = check
+      ? [...(finiteCallConjunction(check.goal) ?? [check.goal]), `\`${check.command}\` must pass.`]
+      : finiteCallConjunction(link?.behavior ?? row.description)?.map(text => text + suffix)
+    const source = meaning.sources.find(item => item.criterion_id === row.id)
+    if (!descriptions || !source || !row.required || descriptions.some(text => text.length > MAX_CRITERION_CHARS)) {
+      if (source) sources.push(source)
+      return [row]
+    }
+    return descriptions.map((description, index) => {
+      const id = `${row.id}:point:${index + 1}`
+      const status = check && index === descriptions.length - 1 ? 'explicit' : source.status
+      sources.push({ ...source, status, criterion_id: id })
+      provenance.push({ kind: 'derived_acceptance', ref: `babel:point-projection:v1:${id}:${sha256Canonical(description)}` })
+      return {
+        ...row, id, description,
+        verification: { kind: row.verification.kind, verifier_id: `meaning:${id}:${source.input_digest.slice(0, 16)}` },
+      }
+    })
+  })
+  return criteria.length > MAX_CRITERIA || criteria.length === meaning.criteria.length
+    ? meaning : { ...meaning, criteria, sources, provenance }
+}
+
 /** Exact commands explicitly designated inside task-authored criteria. */
 export function explicitCriterionVerifierCommands(meaning: TaskAcceptanceMeaning): string[] {
   return meaning.criteria.flatMap(criterion => {
@@ -528,6 +563,14 @@ function isNumericCallRelevance(spec: RelevanceSpec | null): boolean {
   return Boolean(spec?.callPattern && /^-?\d+(?:\.\d+)?$/.test(spec.fragment ?? ''))
 }
 
+/** An aggregate success cannot settle a compound or quantified numeric claim. */
+export function requiresPointEvidence(behavior: string): boolean {
+  return /[A-Za-z_$][\w$]*\s*\(\s*[+-]?(?:\d|\.\d)/.test(behavior) ||
+    /\b(?:returns?|yields?|produces?|equals?|outputs?|gives?)\s+(?:exactly\s+)?[`'"]?[+-]?(?:\d|\.\d)/i.test(behavior) ||
+    /\b(?:any|every|each|all)\s+(?:signed\s+)?(?:inputs?|numbers?|integers?|values?)\b/i.test(behavior) ||
+    isQuantifiedArithmeticBehavior(behavior)
+}
+
 /** References inside a verifier input that resolve to an existing project file. */
 function referencedExistingPaths(
   projectRoot: string,
@@ -683,7 +726,7 @@ export function assertionWitnessTarget(input: {
 function relevantTrustedCommands(input: {
   criterion: AcceptanceRequirementV1
   trusted: readonly string[]
-  preferredNodeVerifiers: readonly string[]
+  preferredPointVerifiers: readonly string[]
   projectRoot: string
   fs: VerifierCommandInputOverrides
   meaningVersion: TaskAcceptanceMeaning['interpretation_version']
@@ -691,21 +734,16 @@ function relevantTrustedCommands(input: {
   if (isUnresolvedCriterion(input.criterion)) return []
   if (!input.criterion.verification.verifier_id.startsWith('meaning:')) return []
   const point = input.meaningVersion >= 6 ? acceptanceCriterionPoint(input.criterion) : undefined
-  const designated = point ? explicitCriterionVerifierLink(input.criterion)?.command : undefined
+  // Explicit point links already went through the per-behavior conflict
+  // check. Retrying them one at a time would bypass that decision.
+  if (input.meaningVersion >= 6 && explicitCriterionVerifierLink(input.criterion)) return []
   if (point) {
-    const matches = input.trusted.flatMap(command => {
-      if (designated && !commandsMatchForExecutableBinding(designated, command)) return []
+    const requested = input.preferredPointVerifiers
+    return input.trusted.flatMap(command => {
+      if (!requested.every(preferred => commandsMatchForExecutableBinding(preferred, command))) return []
       const witness = pointVerifierWitness(input.projectRoot, command, point, input.fs)
-      return witness ? [{ command, target: witness.target, multiFile: isExplicitMultiFilePointEntry(witness.entry) }] : []
+      return witness ? [{ command, target: witness.target }] : []
     })
-    // A discovered multi-file script cannot stand in for an exact direct
-    // invocation. Keep the point unbound if the named runner cannot prove it.
-    if (!designated && input.preferredNodeVerifiers.length &&
-        (matches.some(match => match.multiFile) || input.preferredNodeVerifiers.some(isExplicitMultiFilePointEntry))) {
-      return matches.filter(({ command }) => input.preferredNodeVerifiers.every(preferred =>
-        commandsMatchForExecutableBinding(preferred, command)))
-    }
-    return matches
   }
   const spec = relevanceSpec(input.criterion.description)
   // A lexical call match does not establish which implementation was tested.
@@ -842,8 +880,8 @@ export function relevanceBoundVerifierInputFiles(
 export function bindExecutableVerifiersToTaskAcceptance(input: {
   meaning: TaskAcceptanceMeaning
   trustedVerifierCommands: readonly string[]
-  /** Exact direct Node invocations already recognized in fresh user-authored task text. */
-  preferredNodeVerifiers?: readonly string[]
+  /** Exact point runner invocations already recognized in fresh user-authored task text. */
+  preferredPointVerifiers?: readonly string[]
   defaultWorkingDirectory?: string
   /** Existing test input paths frozen at session admission; new tests cannot self-certify. */
   existingVerifierInputFiles?: readonly string[]
@@ -937,7 +975,8 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
           ? pointVerifierWitness(input.projectRoot, command, point, input.relevanceFs ?? {})
           : undefined
         if (!pointWitness && !input.replayBinding && currentBinding &&
-            (point || isNumericCallRelevance(relevanceSpec(behavior)))) continue
+            (point || isNumericCallRelevance(relevanceSpec(behavior)) ||
+              (input.projectRoot && requiresPointEvidence(behavior)))) continue
         const explicitObservation = !pointWitness ? explicitVerifierObservesStatedResult({
           criterion,
           command,
@@ -1049,7 +1088,7 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
         /\b(?:for example|e\.g\.|such as)(?=[\s,:])/i.test(criterion.description)
       )) return criterion
       const matches = relevantTrustedCommands({
-        criterion, trusted, projectRoot, fs, preferredNodeVerifiers: input.preferredNodeVerifiers ?? [],
+        criterion, trusted, projectRoot, fs, preferredPointVerifiers: input.preferredPointVerifiers ?? [],
         meaningVersion: input.meaning.interpretation_version,
       })
       if (matches.length !== 1) return criterion

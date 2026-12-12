@@ -22,7 +22,7 @@ export function buildVerifierBlockedReport(host: VerifierBlockedReportHost, reas
     return { schema_version: 1, status: "BLOCKED", reason, reason_code: "verification_failed", cause_class: "verification",
       missing: recoveryBindingUnavailableReason() ?? (gate.failureSignature === "unbound-red-verifier" || !gate.binding
         ? "Re-observe the exact failed verifier through its governed execution context to bind the current failure."
-        : records.length ? "A concrete repair plan referencing current delivered reads for every existing edit target, followed by verification."
+        : records.length ? "Reread any remaining edit targets and submit a changed edit. Babel binds those reads automatically. Rerun the failed check after the repair."
           : "Fresh delivered reads of the failure and relevant implementation; diagnostic candidates are inspection hints."),
       checked: records.length ? records.slice(-4).map(record => ({ action: record.tool, target: record.target,
         finding: `Retained read ${record.id}: lines ${record.window.startLine}-${record.window.endLine} of ${record.window.totalLines}; full file=${record.window.completeFile}.` }))

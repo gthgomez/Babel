@@ -4,6 +4,8 @@ import { getActiveExecutionPolicyChoice, getScopedExecutionProfile, resolveExecu
 import { constrainNewSessionPolicy, recordNewSessionPolicy } from '../../config/sessionExecutionPolicy.js';
 import { resolveEffectiveExecutionBoundary } from '../../config/effectiveExecutionBoundary.js';
 import { acquireSessionPolicyLease, type SessionPolicyLease } from '../../config/sessionPolicyLease.js';
+import { checkFollowUp, focusedCheckAction } from '../../agent/check-follow-up.js'
+import { missingVerifierDiagnostic } from '../projection/missingVerifier.js'
 import { isHistoricalVerifierCheck, isRecordedWorkspaceChange, projectRecordedVerifierChecks } from '../projection/verifierCheckProjection.js';
 import { chatInspectionCoverage } from '../../agent/chatInspectionCoverage.js';
 import { FOCUSED_VERIFICATION_ACTION, terminalReasonGuidance, type LengthStopEffects } from '../../agent/chatTerminalReason.js';
@@ -1346,12 +1348,17 @@ export function buildChatRunPayload(
   if (result.reason_detail !== undefined) {
     payload['reason_detail'] = result.reason_detail;
   }
+  const review = checkFollowUp(turnEvents)
   const cutoffActions = chatLengthStopActions(result, journal?.kind === 'valid' ? journal.log : undefined);
   if (cutoffActions) payload['next'] = cutoffActions;
   else if (isExecute && result.outcome === 'UNVERIFIED_PATCH' && result.focusedVerificationNeeded &&
       !result.reason_code && !result.verifierTampered && displayedCheck?.exit_code === 0 &&
       !displayedCheck.historical && Array.isArray(payload['next']) && payload['next'].length === 0) {
-    payload['next'] = [FOCUSED_VERIFICATION_ACTION]
+    payload['next'] = [focusedCheckAction(turnEvents) ?? FOCUSED_VERIFICATION_ACTION]
+  } else if (isExecute && !result.verifierTampered && review.failure && displayedCheck &&
+      !displayedCheck.historical && displayedCheck.exit_code !== 0 && result.reason_code === 'verification_failed' &&
+      Array.isArray(payload['next']) && payload['next'].length === 0) {
+    payload['next'] = [review.failure]
   }
   if (result.cause_class !== undefined) {
     payload['cause_class'] = result.cause_class;
@@ -1360,6 +1367,7 @@ export function buildChatRunPayload(
     status: displayedCheck.exit_code === 0 ? 'passed' : 'failed',
     commands: [displayedCheck.command],
     exit_code: displayedCheck.exit_code,
+    ...(review.snapshot ? { execution_source: 'host_input_snapshot' } : {}),
   };
   payload['verification'] = historicalCheck
     ? {
@@ -1474,13 +1482,26 @@ export function buildChatRunPayload(
   } else if (gatePolicy === 'required' || gatePolicy === 'strict') {
     status = 'not_run';
     required = true;
-    reason = `Verification policy is "${gatePolicy}" but no verifier was executed.`;
+    reason = 'No completion verifier receipt was recorded.'
     verification = null;
   } else {
     status = 'not_required';
     required = false;
     reason = 'Completion verification is not required for chat engine runs.';
     verification = null;
+  }
+
+  if (!lengthStop && required && status === 'not_run') {
+    const diagnostic = missingVerifierDiagnostic(result, context.task, displayedCheck, turnEvents)
+    if (diagnostic) {
+      reason = review.unavailable && !displayedCheck && !result.verifierTampered &&
+        (!result.reason_code || result.reason_code === 'recovery_exhausted' || result.reason_code === 'verification_failed')
+        ? `${diagnostic.reason} ${review.unavailable}` : diagnostic.reason
+      if (isExecute && Array.isArray(payload['next']) &&
+          (!payload['next'].length || result.focusedVerificationNeeded)) {
+        payload['next'] = [diagnostic.next, ...payload['next']]
+      }
+    }
   }
 
   payload['completion_verification'] = {

@@ -27,13 +27,28 @@ test('Babel CI is the sole uniquely named, always evaluated result', () => {
     assert.equal(job['continue-on-error'], undefined)
     for (const step of job.steps) {
       const windowsPython = id === 'harness' && step.uses?.startsWith('actions/setup-python@')
+      const privateNode = id === 'harness' && step.name === 'Install private Linux test toolchain'
       const linuxPtyEvidence = id === 'harness' && step.name === 'Retain Linux PTY setup evidence'
       const expectedCondition = windowsPython ? "runner.os == 'Windows'"
+        : privateNode ? "runner.os == 'Linux'"
         : linuxPtyEvidence ? "${{ always() && runner.os == 'Linux' }}" : undefined
       assert.equal(step.if, expectedCondition)
       assert.equal(step['continue-on-error'], undefined)
     }
   }
+})
+
+test('Linux checks use the same pinned Node version with verified, privately staged npm', () => {
+  const steps = workflow.jobs.harness.steps
+  const setup = steps.find(step => step.uses?.startsWith('actions/setup-node@'))
+  const privateNode = steps.find(step => step.name === 'Install private Linux test toolchain')
+  assert.ok(steps.indexOf(privateNode) > steps.indexOf(setup))
+  assert.ok(steps.indexOf(privateNode) < steps.findIndex(step => step.run === 'npm ci --ignore-scripts'))
+  const version = setup.with['node-version']
+  assert.ok(privateNode.run.includes('https://nodejs.org/dist/v' + version + '/node-v' + version + '-linux-x64.tar.xz'))
+  assert.match(privateNode.run, /umask 077/)
+  assert.match(privateNode.run, /[0-9a-f]{64}  node\.tar\.xz' \| sha256sum --check -\s+tar -xJf node\.tar\.xz/)
+  assert.ok(privateNode.run.includes('echo "$prefix/bin" >> "$GITHUB_PATH"'))
 })
 
 test('mandatory job commands cover product, artifact and security contracts', () => {

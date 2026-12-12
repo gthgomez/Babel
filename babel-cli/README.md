@@ -492,6 +492,32 @@ node dist/index.js create vite-react ./scratch/hello-web
 
 `onboard-project` writes a report under `runs/onboarding/` and recommends an execution profile plus likely install/build/test commands. It writes `PROJECT_CONTEXT.md` only when `--write-project-context` is explicitly provided.
 
+## Checking a coding change
+
+After an edit, Chat can run a missing project check when the model tries to finish.
+The automatic path supports a single permitted, self-contained Node test command on
+Linux and macOS with the native host profile. Babel checks the original manifest,
+tests and imports, then runs a private copy of the current inputs. The run record
+identifies that copy. A new attempt after a failing check requires a change to its
+inputs. A blocked command, timeout or uncertain process outcome cannot trigger a retry.
+The Node and npm installation must be outside the project. If a shared, writable
+tool cache prevents Babel from verifying npm, use a private installation and
+restart Babel with its bin directory first on PATH. Other runners can still
+be proposed through the usual tool policy.
+
+When a check fails, inspect the failing assertion and reread each existing source
+file you intend to change. Submit the correction directly. Babel connects these
+reads to the current failure, checks the workspace revision and allows one
+repair before another check. If you supply a repair plan, it must match the edit.
+
+In headless JSON, `verification` describes the observed check. The
+`terminal_outcome` describes the whole task. A passing suite can leave a
+behavior unproven. In that case, look at `next` and the requirement report for
+the missing behavior. Separate, directly asserted numeric examples can be checked
+individually. For a requested local script with an explicit output file, a statement
+such as `summary.txt must contain exactly the line "Total: 10".` requires matching
+bytes from that process. The line may end with one LF, one CRLF or no newline.
+
 ## Recovery surfaces
 
 Chat/Plan transitions in the shared ChatEngine retain one task identity and the accepted objective, verifier requirements, budgets and original effect ceiling. Each mode change creates a linked frozen contract revision; its manifest, head contract and versioned `task-mode-history.json` commit through the existing checkpoint journal. A failed publication retains the prior generation. Missing, malformed or newer lineage cannot authorize a derived head. Legacy archives remain readable, but execution admission and mode changes require retained canonical history; missing sources are never replaced with empty logs. A Plan-only objective cannot gain implementation authority from a mode selection. Deep requires its real controller and is not a ChatEngine mode alias.

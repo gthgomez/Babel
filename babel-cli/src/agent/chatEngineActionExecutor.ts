@@ -46,6 +46,7 @@ import {
 import {
   actualRecoveryEdit,
   admitRecoveryPlan,
+  admitObservedEdit,
   formatRecoveryPlanRejection,
 } from "./codingLoop/recoveryPlan.js";
 import {
@@ -428,12 +429,9 @@ export class ChatEngineActionExecutor {
         currentBinding &&
         !driftedCandidate
       ) {
-        const admission = admitRecoveryPlan(
-          this.host.workingState,
-          "repair_plan" in action ? action.repair_plan : undefined,
-          proposedEdit,
-          currentBinding,
-        );
+        const admission = "repair_plan" in action
+          ? admitRecoveryPlan(this.host.workingState, action.repair_plan, proposedEdit, currentBinding)
+          : admitObservedEdit(this.host.workingState, proposedEdit, currentBinding);
         recoveryPlanRejection = admission.reason;
         if (admission.admitted) {
           this.host.workingState = admission.state;
@@ -1348,7 +1346,7 @@ export class ChatEngineActionExecutor {
         });
         const cachedVerifier = this.host.verifierReceiptCache.get(cacheIdentity.key);
         if (
-          cachedVerifier && !(failedReplay && (recoveryGate?.failureSignature === 'unbound-red-verifier' || driftedCandidate || !recoveryGate?.binding)) &&
+          cachedVerifier && !cachedVerifier.receipt.host_check && !(failedReplay && (recoveryGate?.failureSignature === 'unbound-red-verifier' || driftedCandidate || !recoveryGate?.binding)) &&
           cachedVerifier.cwd === cacheIdentity.cwd &&
           cachedVerifier.envKey === cacheIdentity.envKey &&
           cachedVerifier.writeCountAtCache === this.host.writeCount &&
@@ -1806,6 +1804,9 @@ export class ChatEngineActionExecutor {
         target: projectedTarget,
         ...(frozenVerifierDispatch ? { working_directory: frozenVerifierDispatch.identity.cwd } : {}),
         ...((action.type === 'run_command' || action.type === 'test_run') ? {
+          ...(lastResult?.process_started && lastResult.launch_failure && !lastResult.simulated &&
+              !result.policyBlocked && !result.notStarted ? { processUnsettled: true as const } : {}),
+          ...(lastResult?.process_termination ? { processTermination: lastResult.process_termination } : {}),
           processExecuted: observedToolExecution && lastResult?.process_started === true && lastResult.launch_failure === undefined,
           processCompleted: observedToolExecution && lastResult?.process_started === true &&
             lastResult.exit_code !== undefined && lastResult.launch_failure === undefined && lastResult.process_termination === 'exited',

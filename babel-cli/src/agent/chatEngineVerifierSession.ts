@@ -1,3 +1,4 @@
+import { inlinePointCheck } from './taskBehaviorPoint.js'
 import { mandatoryVerifierProse } from '../config/verifierIntent.js';
 /**
  * Verifier command extraction + R9 tamper guard helpers (from ChatEngine).
@@ -12,6 +13,8 @@ import type { StallState } from './stallDetector.js';
 /** R3b: Extract a verifier command pattern from the task string. */
 export function extractVerifierCommand(task: string | undefined): string | null {
   if (!task) return null;
+  const pointCheck = inlinePointCheck(task.trim())
+  if (pointCheck) return pointCheck.command
   task = mandatoryVerifierProse(task);
 
   const patterns = [

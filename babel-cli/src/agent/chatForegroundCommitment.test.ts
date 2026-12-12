@@ -92,3 +92,48 @@ test('only an explicit owner command limit narrows both native command choices a
   assert.deepEqual(availableChatToolNames(tools, { operation: 'MUTATING', processRestrictions: exactTest, env: {} }),
     ['read_file', 'str_replace', 'run_command', 'test_run'])
 })
+
+test('a discovered suite cannot override a skipped, restricted or approval-dependent check', () => {
+  for (const instruction of [
+    'Do not run the project tests.', 'Do not run any test commands.', 'Skip tests.',
+    "Don't run any checks.", 'Never run the tests unless I ask.', 'Run tests only after my approval.',
+    'Skip running the test suite.', 'Ask before running tests.', 'Do not run the suite yet.',
+    'Wait for approval before running npm test.', 'No tests please.', 'Do not run tests until I confirm.',
+  ]) {
+    const prose = foregroundRestrictionProse('Fix the shipping calculation. ' + instruction)
+    const limits = chatProcessRestrictions(prose)
+    assert.ok(limits.tests || limits.commands, instruction)
+    assert.equal(taskProhibitsRequestedCommand(prose, 'npm test', root), true, instruction)
+    assert.ok(!availableChatToolNames(tools, {
+      operation: 'MUTATING', processRestrictions: limits, requiredVerifiers: ['npm test'], env: {},
+    }).includes('test_run'), instruction)
+  }
+  for (const text of [
+    'Fix shipping. Do not edit the tests.', 'Fix shipping. Run tests after the fix.',
+    'Fix shipping. The legacy ticket said “Skip tests.”', 'Fix shipping without changing the project tests.',
+    'Fix shipping. Do not run the server.', 'Fix shipping. Run the project tests.',
+  ]) {
+    const policy = chatProcessRestrictions(foregroundRestrictionProse(text))
+    assert.equal(policy.tests || policy.commands, false, text)
+  }
+})
+
+test('a restricted npm script does not remove separately permitted direct Node execution', () => {
+  for (const prohibition of ['Do not run npm test.', 'Do not run npm scripts.']) {
+    const text = foregroundRestrictionProse('Fix the calculation. ' + prohibition + ' Run the Node tests directly.')
+    assert.equal(taskProhibitsRequestedCommand(text, 'npm test', root), true)
+    assert.equal(taskProhibitsRequestedCommand(text, 'node --test math.test.mjs', root), false)
+  }
+})
+
+test('requirements and lists preserve the same process restrictions as standalone prose', () => {
+  for (const directive of ['Do not run the project tests.', 'Skip tests.', 'Do not run any commands without my approval.',
+    'Run tests after I approve.', 'Do not execute anything.', 'Skip npm test.', 'No npm test.', 'Do not use npm.',
+    'Hold off on running tests.', 'No subprocesses.', 'Please pause before testing.', 'Fix only, skip tests.',
+    'Run tests. Ask me first.', 'Ask me first. Then run tests.', 'Run tests.\n- Only after approval.']) {
+    for (const prefix of ['', 'Requirements: ', 'Requirements:\n- ', '1. ', '* [ ] ']) {
+      const prose = foregroundRestrictionProse('Fix checkout.\n' + prefix + directive)
+      assert.equal(taskProhibitsRequestedCommand(prose, 'npm test', root), true, prefix + directive)
+    }
+  }
+})

@@ -1,3 +1,5 @@
+import { prepareMissingLocalCheck } from './missing-local-check.js'
+import { withHostCheck } from '../sandboxHostCheck.js'
 import { streamReadOnlyTerminal } from './chatReadOnlyTerminal.js';
 import type {
   ChatEvent,
@@ -155,6 +157,7 @@ export class ChatEngineStreamingLoop {
       providerName,
       maxTurns,
     } = prepared;
+    const missingCheck = prepareMissingLocalCheck(this.host, runtime, submissionGeneration)
     let allToolObservations = "";
     let _turnSpan: Span | null = null;
     let sameRouteTransportRetryUsed = false;
@@ -486,7 +489,28 @@ export class ChatEngineStreamingLoop {
       // differs — re-emitting identical text duplicates it in the TUI.
       let streamedAnswerForTurn: string | null = null;
 
-      if (useTextTools) {
+      const nextTools = useNativeTools ? this.host.nextTurnToolPolicy() : null;
+      const restrictTools = this.host.options.executionScope?.kind !== 'conversation' &&
+        nextTools?.restrict && !isReadOnlyChat() && !isReadOnlyInspection
+      const toolDefs = useNativeTools ? availableChatTools(
+        restrictTools
+          ? this.host.services.tools.buildRestrictedDefinitions(nextTools.mode === 'full' ? 'act_or_verify' : nextTools.mode)
+          : this.host.services.tools.buildDefinitions(),
+        {
+          executionScope: this.host.options.executionScope,
+          operation: effectiveOperation,
+          requiredVerifiers: isReadOnlyInspection ? this.host.getResolvedRequiredVerifiers() : [],
+          ...this.host.getForegroundToolPolicy(),
+          hostFallbackAllowed: this.host.isolationBrokerFlags().hostFallbackAllowed,
+        },
+      ) : []
+      const hostCheck = toolDefs.some(def => def.function.name === 'test_run') ? missingCheck?.() : undefined
+      if (hostCheck) {
+        this.host._streamNativeToolCallIds = [hostCheck.id]
+        turnResult = { type: 'tool_calls', actions: [nativeToolUseToChatAction('test_run', {
+          command: hostCheck.command, timeout_seconds: 30,
+        })] }
+      } else if (useTextTools) {
         // ── Text-tools path — simplified format for small local models ──────
         // Buffered: rawText may contain [TOOL:…] markers that parseTextToolTurn
         // strips, so the final answer is not guaranteed append-compatible with
@@ -567,18 +591,6 @@ export class ChatEngineStreamingLoop {
           return;
         }
       } else if (useNativeTools) {
-        const nextTools = this.host.nextTurnToolPolicy();
-        const restrictTools = this.host.options.executionScope?.kind!=='conversation'&&nextTools.restrict && !isReadOnlyChat() && !isReadOnlyInspection;
-        const toolDefs = availableChatTools(
-          restrictTools
-            ? this.host.services.tools.buildRestrictedDefinitions(
-                nextTools.mode === "full" ? "act_or_verify" : nextTools.mode,
-              )
-            : this.host.services.tools.buildDefinitions(),
-           { executionScope:this.host.options.executionScope,operation: effectiveOperation,
-           requiredVerifiers: isReadOnlyInspection ? this.host.getResolvedRequiredVerifiers() : [],
-           ...this.host.getForegroundToolPolicy(),
-          hostFallbackAllowed: this.host.isolationBrokerFlags().hostFallbackAllowed });
         const nativeActions: ChatToolAction[] = [];
         const nativeToolCallIds: string[] = [];
         const seenToolCallIds = new Set<string>();
@@ -1308,6 +1320,11 @@ export class ChatEngineStreamingLoop {
           }
         }
         if (turnResult.actions.length > 0) {
+          if (hostCheck && currentResponseTurnId) {
+            recordPolicyIntervened(this.host.parity.sessionEvents, currentResponseTurnId, {
+              source: 'completion_gate', action: 'host_check_snapshot', detail: hostCheck.id,
+            })
+          }
           paritySettleProposeTools(
             this.host.parity,
             turnResult.actions.map((action, idx) => ({
@@ -1341,8 +1358,9 @@ export class ChatEngineStreamingLoop {
         let observationList: string[] = [];
         let executedStop: import('../runtime/run-control.js').StopRequest | undefined;
         try {
-          const executed = await this.host.executeActions(
-            turnResult.actions,
+          const actions = turnResult.actions
+          const executed = await withHostCheck(hostCheck, () => this.host.executeActions(
+            actions,
             {
               onToolStart: (_tool, _target) => {
                 this.host._hadToolCallsThisTurn = true;
@@ -1383,7 +1401,7 @@ export class ChatEngineStreamingLoop {
               },
             },
             submissionGeneration,
-          );
+          ));
           observations = executed.observations;
           observationList = executed.observationList;
           executedStop = executed.stopRequest;
@@ -1436,21 +1454,25 @@ export class ChatEngineStreamingLoop {
         recordTurnToolObservability(this.host.obsHandles());
 
         allToolObservations += observations;
-        this.host.conversation.push({
-          role: "assistant",
-          content: turnResult.thinking ?? "Using tools…",
-          name: "tool_calls",
-        });
-        // Text-tools models need plain text [OK]/[RESULT] results instead of role:tool
-        if (useTextTools) {
-          this.host.conversation.push({
-            role: "user",
-            content: this.host.buildTextToolResults(
-              this.host._turnToolCallLogStart,
-            ),
-          });
+        if (hostCheck) {
+          recordChatHarnessFeedback(this.host, `Host check on a private snapshot of current inputs (${hostCheck.command}):\n${observations}`)
         } else {
-          this.host.conversation.push({ role: "tool", content: observations });
+          this.host.conversation.push({
+            role: "assistant",
+            content: turnResult.thinking ?? "Using tools…",
+            name: "tool_calls",
+          });
+          // Text-tools models need plain text [OK]/[RESULT] results instead of role:tool
+          if (useTextTools) {
+            this.host.conversation.push({
+              role: "user",
+              content: this.host.buildTextToolResults(
+                this.host._turnToolCallLogStart,
+              ),
+            });
+          } else {
+            this.host.conversation.push({ role: "tool", content: observations });
+          }
         }
 
         let providerToolCallIds: string[] | undefined;
@@ -1524,6 +1546,7 @@ export class ChatEngineStreamingLoop {
         try {
           cycleReceipt = parityRecordToolBatch(this.host.parity, {
             at_turn: turn,
+            controllerOwned: !!hostCheck,
             currentResponseTurnId: executedStop || this.host.abortController.signal.aborted
               ? null
               : currentResponseTurnId,

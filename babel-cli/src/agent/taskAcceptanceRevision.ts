@@ -20,6 +20,7 @@ import {
   bindRelevanceWitness,
   commandsMatchForExecutableBinding,
   explicitCriterionVerifierLink,
+  requiresPointEvidence,
 } from './taskAcceptanceExecutableBinding.js'
 import { isRequestedOperationAmendmentRef, requestedLocalExecutionAcceptance, REQUESTED_LOCAL_EXECUTION_KIND } from './requestedLocalExecution.js'
 import { isAmendmentPrompt, isStatusPrompt } from './turnRuntime.js'
@@ -215,6 +216,12 @@ export function createTaskAcceptanceRevision(
   const version = points.length ? 6 : initialVersion
   const { added, meaningSources, operationRefs, unresolved } = points.length
     ? projectTaskAcceptanceRevision(current, source.userInput, kind, version, points) : projected
+  // Existing descriptors must replay exactly. Do not mint a new descriptor
+  // under an older projection that equates aggregate exit with point evidence.
+  if (kind === 'add' && added.some(item => {
+    const link = explicitCriterionVerifierLink(item)
+    return link && item.verification.executable_id && !item.verification.target && requiresPointEvidence(link.behavior)
+  })) throw new Error('TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED: State each numeric point as a separate requirement')
   if (unresolved)
     throw new Error('TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED: State the additional observable requirement explicitly')
   if (!added.length) return null
