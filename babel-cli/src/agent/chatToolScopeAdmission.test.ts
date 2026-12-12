@@ -84,6 +84,21 @@ if(!isSyntheticProviderFixtureReady()){
       assert.equal(requests,2)
     }
   })
+  test('an output conflict requires an affirmative execution and output directive',()=>{
+    const check=(taskText:string)=>readOnlyExecutionConflictReport({taskText,operation:'READ_ONLY',executionProfile:'chat'})
+    assert.ok(check('Do not edit any files. Run the exporter and save `result.txt`.'))
+    for(const task of [
+      'How do I run the exporter and create result.txt?',
+      'Should we run the exporter and create result.txt?',
+      'Run `npm test`.',
+      'Run the exporter without creating result.txt.',
+      'Run the exporter and do not create result.txt.',
+      'Run the tests and explain how to create result.txt.',
+      'Run the tests and write a summary here.',
+      'Run the exporter. Explain how to create result.txt.',
+      'Run the exporter with the label "and create result.txt".',
+    ])assert.equal(check(task+' Do not edit any files.'),null,task)
+  })
   test('Plan and status presentations retain their read-only semantics',()=>{
     const input={taskText:cases[0]!.task,operation:'READ_ONLY' as const,executionProfile:'chat'}
     assert.ok(readOnlyExecutionConflictReport(input))
