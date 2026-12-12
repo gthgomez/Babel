@@ -1353,8 +1353,18 @@ function isStaleVerifierEvidence(entry: VerifierEvidence | GateToolLogEntry): bo
   return 'stale' in entry && entry.stale === true;
 }
 
+export const TEST_COUNT_OBSERVATION = 'A required test command exited with code 0, but the report did not establish that any tests ran and passed.'
+export const TEST_COUNT_ACTION = 'Inspect the project runner and its existing report for executed test counts and skipped cases. Preserve the original tests and state what remains unverified.'
+
+/** Explain an already-rejected receipt. Never use this diagnostic to authorize completion. */
+function lacksExecutedTestEvidence(receipt: VerifierEvidence): boolean {
+  return !isStaleVerifierEvidence(receipt) && verifierExitCode(receipt) === 0 &&
+    (receipt.tests_failed ?? 0) === 0 && strictCountPolicy(receipt.command) === 'requires_executed_count' &&
+    !receiptProvesExecutedTests(receipt)
+}
+
 export function buildGreenVerifierRejectionMessage(
-  reason: CompletionGateRejectReason,
+  reason: CompletionGateRejectReason | 'verifier_test_count_unproven',
   receipt: VerifierReceipt | null | undefined,
   projectTestCommands?: string[],
   strikeCount?: number,
@@ -1399,6 +1409,22 @@ export function buildGreenVerifierRejectionMessage(
           : `No project test command was identified. A command denied before dispatch did not run and is not test evidence. Do not repeat denied probes or invent a version probe or one-off script. State the artifact and observed result accurately, and say when authoritative testing was unavailable; this does not certify completion.`,
       strikeEscalation,
     ].filter(Boolean).join(' ');
+  }
+
+  if (reason === 'verifier_test_count_unproven') {
+    return [
+      'COMPLETION_GATE_REJECTED: verifier_test_count_unproven',
+      TEST_COUNT_OBSERVATION, TEST_COUNT_ACTION,
+      'Do not edit the implementation solely for this reason, invent a test report, or repeat an unchanged command for the same evidence.',
+    ].join(' ')
+  }
+  if (reason === 'verifier_red' && (!receipt || receipt.exit_code === 0 || receipt.stale)) {
+    // A different, earlier requirement may be red. The last command cannot
+    // supply the name, exit code or failure reason for that earlier check.
+    const report = receipt?.exit_code === 0 && !receipt.stale && (receipt.tests_failed ?? 0) > 0
+      ? 'The last check reported failures despite a successful process exit.'
+      : 'A required check remains unresolved. Inspect the recorded attempts for the affected requirement.'
+    return 'COMPLETION_GATE_REJECTED: verifier_red. ' + report
   }
 
   if (reason === 'verifier_red' && receipt) {
@@ -1645,10 +1671,10 @@ export function planCompletionGateReject(opts: {
       kind: 'blocked',
       reason: [
         `Gate blocked after ${opts.gateStrikes + 1} consecutive completion rejections.`,
-        'The authoritative verifier was missing or failed each time.',
+        'The available evidence did not establish completion.',
         opts.hardGate
-          ? 'Headless/CI hard-block: will not soft-allow without a project/dataset verifier.'
-          : 'The model could not produce a passing verifier — task may require human guidance.',
+          ? 'Check the required verifier results and which parts of the task they cover.'
+          : 'Review the required verifier results and the remaining gaps.',
       ].join(' '),
     };
   }
@@ -1662,7 +1688,7 @@ export function planCompletionGateReject(opts: {
       kind: 'blocked',
       reason: [
         `Gate blocked after ${opts.gateStrikes + 1} consecutive completion rejections.`,
-        'The authoritative verifier was missing or failed each time.',
+        'The available evidence did not establish completion.',
         'Interactive required-verification policy blocks after the bounded recovery budget; rerun the required verifier to finish.',
       ].join(' '),
     };
@@ -1751,14 +1777,7 @@ export function evaluateCompletionGateForEngine(opts: {
   const requiredVerifierCommands = verification.requiredVerifierCommands;
   const noChange = hasInspectedNoChangeEvidence(log);
   const rawReceipts = opts.executedVerifierLedger ?? (opts.lastVerifierReceipt ? [opts.lastVerifierReceipt] : []);
-  const selection = selectCompletionProof({
-    requiredVerifiers: verification.requiredVerifiers,
-    ...(opts.verifierOwner ? { owner: opts.verifierOwner } : {}),
-    currentRevisionHash: opts.currentWorkspaceRevisionHash ?? '', receipts: rawReceipts,
-    ...(verification.honestyPolicy === 'required' && verification.requiredVerifiers.length === 0 && opts.unplannedAttemptEnvironmentFingerprint
-      ? {unplannedAttemptEnvironmentFingerprint:opts.unplannedAttemptEnvironmentFingerprint} : {}),
-    ...(opts.currentReceiptRevisionHashes !== undefined ? { currentReceiptRevisionHashes: opts.currentReceiptRevisionHashes } : {}),
-  });
+  const selection = selectEngineProof(opts, verification, rawReceipts)
   const honesty = evaluateExecuteCompletionHonesty({
     hasWrite,
     allowInspectedNoChange: noChange,
@@ -1883,7 +1902,36 @@ export function evaluateCompletionGateForEngine(opts: {
   return 'allow';
 }
 
-export function buildGateRejectUserMessageForEngine(opts: {
+// Feedback and the gate must select the same current, owned attempts, even
+// when the user's wording changes the default policy for a required check.
+function selectEngineProof(
+  opts: Pick<Parameters<typeof evaluateCompletionGateForEngine>[0], 'verifierOwner' | 'currentWorkspaceRevisionHash' |
+    'currentReceiptRevisionHashes' | 'unplannedAttemptEnvironmentFingerprint'>,
+  verification: ReturnType<typeof resolveCompletionVerificationContext>,
+  rawReceipts: readonly VerifierEvidence[],
+): CompletionProofSelection {
+  return selectCompletionProof({
+    requiredVerifiers: verification.requiredVerifiers,
+    ...(opts.verifierOwner ? { owner: opts.verifierOwner } : {}),
+    currentRevisionHash: opts.currentWorkspaceRevisionHash ?? '', receipts: rawReceipts,
+    ...(verification.honestyPolicy === 'required' && verification.requiredVerifiers.length === 0 && opts.unplannedAttemptEnvironmentFingerprint
+      ? {unplannedAttemptEnvironmentFingerprint:opts.unplannedAttemptEnvironmentFingerprint} : {}),
+    ...(opts.currentReceiptRevisionHashes !== undefined ? { currentReceiptRevisionHashes: opts.currentReceiptRevisionHashes } : {}),
+  });
+}
+
+/** Explain only a settled count gap. A missing, different or failing check still needs recovery. */
+export function hasOnlyTestCountGap(selection: CompletionProofSelection): boolean {
+  const unresolved = selection.unresolvedRelevantFailures
+  return !selection.evidenceErrors.length && !selection.integrityFindings.length &&
+    unresolved.length > 0 && unresolved.every(lacksExecutedTestEvidence) &&
+    selection.missingRequirements.every(requirement => unresolved.some(receipt => receiptCoversRequirement(requirement, receipt)))
+}
+
+export type GateFeedback = { message: string; testCountUnproven?: true }
+
+/** Keep the controller decision separate from the text shown to the provider. */
+export function buildGateFeedbackForEngine(opts: {
   task: string;
   taskClass: ChatTaskClass;
   toolCallLog: GateToolLogEntry[];
@@ -1903,10 +1951,10 @@ export function buildGateRejectUserMessageForEngine(opts: {
   executedVerifierLedger?: readonly VerifierReceipt[] | readonly import('../executor/contracts.js').ExecutorVerifierReceipt[] | null;
   /** Adaptation errors from chat receipt \u2192 canonical receipt conversion. */
   verifierEvidenceErrors?: readonly string[] | null;
-}): string {
+}): GateFeedback {
   const log = opts.toolCallLog;
   if (!opts.hasAnyWrites && !hasInspectedNoChangeEvidence(log)) {
-    return buildGateRejectionMessage(log);
+    return { message: buildGateRejectionMessage(log) }
   }
   const verification = resolveCompletionVerificationContext({
     taskClass: opts.taskClass,
@@ -1921,8 +1969,11 @@ export function buildGateRejectUserMessageForEngine(opts: {
     ...(opts.verifierOwner ? { verifierOwner: opts.verifierOwner } : {}),
     toolCallLog: log,
   });
+  const selection = selectEngineProof(opts, verification,
+    opts.executedVerifierLedger ?? (opts.lastVerifierReceipt ? [opts.lastVerifierReceipt] : []))
   const honesty = evaluateExecuteCompletionHonesty({
     hasWrite: opts.hasAnyWrites,
+    proofSelection: selection,
     allowInspectedNoChange: hasInspectedNoChangeEvidence(log),
     policy: verification.honestyPolicy,
     lastVerifierReceipt: opts.lastVerifierReceipt ?? null,
@@ -1936,6 +1987,12 @@ export function buildGateRejectUserMessageForEngine(opts: {
     executedVerifierLedger: opts.executedVerifierLedger ?? null,
     verifierEvidenceErrors: opts.verifierEvidenceErrors ?? null,
   });
+  const requiresGreen = verification.honestyPolicy === 'strict' ||
+    verification.requiredVerifiers.some(requirement => requirement.greenRequired)
+  if (opts.hasAnyWrites && requiresGreen && (honesty.reason === 'verifier_red' || honesty.allow) &&
+      hasOnlyTestCountGap(selection)) {
+    return { message: buildGreenVerifierRejectionMessage('verifier_test_count_unproven', null), testCountUnproven: true }
+  }
   if (
     honesty.reason === 'verifier_missing' ||
     honesty.reason === 'verifier_red' ||
@@ -1943,13 +2000,19 @@ export function buildGateRejectUserMessageForEngine(opts: {
     honesty.reason === 'verifier_scope' ||
     honesty.reason === 'verifier_receipt_invalid'
   ) {
-    return buildGreenVerifierRejectionMessage(
+    const message = buildGreenVerifierRejectionMessage(
       honesty.reason,
       opts.lastVerifierReceipt,
       opts.projectTestCommands,
       opts.gateStrikes, // strikeCount
       verification.requiredVerifierCommands,
-    );
+    )
+    return { message }
   }
-  return buildGateRejectionMessage(log);
+  return { message: buildGateRejectionMessage(log) }
+}
+
+/** Text-only adapter for callers that do not orchestrate recovery. */
+export function buildGateRejectUserMessageForEngine(opts: Parameters<typeof buildGateFeedbackForEngine>[0]): string {
+  return buildGateFeedbackForEngine(opts).message
 }

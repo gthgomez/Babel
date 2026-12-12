@@ -10,6 +10,8 @@ import type { ChatTurn } from "./chatToolDefinitions.js";
 import {
   buildCompletionEvidenceBlockedReport,
   MAX_COMPLETION_RECOVERY_RETRIES,
+  TEST_COUNT_ACTION,
+  TEST_COUNT_OBSERVATION,
   planCompletionGateReject,
   resolveCompletionVerificationContext,
   hasInspectedNoChangeEvidence,
@@ -27,6 +29,7 @@ import { requiredLocalExecutionBlock } from './requestedLocalExecution.js';
 /** Resolve completion gates and settle one completed streaming turn. */
 export async function* settleStreamingCompletion(input: {
   host: ChatEngineStreamingLoopHost;
+  recovery: { countGapTurn?: number };
   answer: string;
   turnResult: ChatTurn;
   effectiveExecutePolicy: boolean;
@@ -113,6 +116,26 @@ export async function* settleStreamingCompletion(input: {
       maxGateStrikes: MAX_COMPLETION_RECOVERY_RETRIES,
       mandatoryVerifierContract: verification.mandatoryVerifierContract,
     });
+    const feedback = (plan.kind === 'reject_continue' && plan.useGreenMessage) ||
+      (plan.kind === 'blocked' && !plan.missingInspection) ? host.buildGateFeedback() : undefined
+    if (feedback?.testCountUnproven && !host.verifierTampered) {
+      // Give the provider the actual gap once. Another final answer on the
+      // immediately following turn cannot supply a new test result. Any tool
+      // turn breaks the sequence and keeps normal recovery available.
+      if (plan.kind === 'blocked' || input.recovery.countGapTurn === turn - 1) {
+        turnSpan.setAttribute('babel.chat.gate_blocked', 'true')
+        endSpan(turnSpan, SpanStatusCode.OK)
+        if (!host.isSubmissionCurrent(submissionGeneration)) return 'done'
+        const reason = TEST_COUNT_OBSERVATION + ' The patch remains unverified.'
+        yield host.streamDone(reason + ' ' + TEST_COUNT_ACTION, { blockedReport: {
+          schema_version: 1, status: 'BLOCKED', reason_code: 'recovery_exhausted', cause_class: 'harness',
+          reason, missing: TEST_COUNT_ACTION,
+          checked: [{ action: 'completion_gate', target: 'test_results', finding: TEST_COUNT_OBSERVATION }],
+        } })
+        return 'done'
+      }
+      input.recovery.countGapTurn = turn
+    }
     if (plan.kind === "blocked") {
       turnSpan.setAttribute("babel.chat.gate_blocked", "true");
       endSpan(turnSpan, SpanStatusCode.OK);
@@ -164,9 +187,7 @@ export async function* settleStreamingCompletion(input: {
       host.conversation.push({ role: "assistant", content: answer });
       recordChatHarnessFeedback(
         host,
-        plan.useGreenMessage
-          ? host.buildGateRejectUserMessage()
-          : host.buildRejectionMessage(),
+        feedback?.message ?? host.buildRejectionMessage(),
       );
       turnSpan.setAttribute(
         "babel.chat.gate_strike",

@@ -50,9 +50,12 @@ test('charge per unit', () => assert.equal(total(4), 12))
   ])
   const cases = process.platform === 'win32' ? ['unsupported-platform']
     : ['repair', 'implicit-repair', 'correct', 'wrong', 'prior', 'baseline', 'ordinary', 'prohibited', 'tamper', 'lifecycle', 'once', ...withheld.keys()]
+  cases.push('silent', 'silent-read', 'silent-explicit')
   for (const scenario of cases) test('stop after edit: ' + scenario, async () => {
     const repair = scenario.endsWith('repair')
-    const task = withheld.has(scenario) ? 'Fix rate.js. ' + withheld.get(scenario) : repair ? 'Let customers see the full price with shipping at checkout.'
+    const task = scenario === 'silent' || scenario === 'silent-read'
+      ? 'Fix the price calculation and run the project tests.'
+      : withheld.has(scenario) ? 'Fix rate.js. ' + withheld.get(scenario) : repair ? 'Let customers see the full price with shipping at checkout.'
       : scenario === 'ordinary' ? 'Let customers see their final charge.'
         : scenario === 'prohibited' ? 'Fix rate.js. Do not run tests.'
           : scenario === 'once' ? 'Fix rate.js. Run npm test only once.' : explicit
@@ -66,6 +69,17 @@ test('charge per unit', () => assert.equal(total(4), 12))
       { type: 'tool_use', id: 'inspect', name: 'read_file', input: { path: 'rate.test.mjs' } },
       { type: 'tool_use', id: 'edit', name: 'str_replace', input: { file_path: 'rate.js', old_str: 'return n }', new_str: 'return ' + replacement + ' }' } },
     ]
+    const silent = scenario.startsWith('silent')
+    if (silent) {
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node rate.test.mjs' } }))
+      writeFileSync(join(root, 'rate.test.mjs'), [
+        "import assert from 'node:assert/strict'", "import { total } from './rate.js'", 'assert.equal(total(4), 12)', '',
+      ].join('\n'))
+      calls.push({ type: 'tool_use', id: 'provider-check', name: 'test_run', input: { command: 'npm test' } })
+      if (scenario === 'silent-read') calls.push(null, {
+        type: 'tool_use', id: 'read-report', name: 'read_file', input: { path: 'rate.test.mjs' },
+      })
+    }
     if (scenario === 'baseline' || scenario === 'prior') calls.splice(scenario === 'prior' ? 3 : 2, 0, {
       type: 'tool_use', id: 'provider-check', name: 'test_run', input: { command: 'npm test' },
     })
@@ -118,6 +132,19 @@ test('free shipping starts at 50', () => assert.equal(total(5000), 5000))
     assert.equal(starts.length, expected.length)
     const receipts = events.flatMap(e => e.kind === 'verifier_attempt' && e.authoritative ? [e] : [])
     assert.deepEqual(receipts.map(e => e.exit_code), expected)
+    if (silent) {
+      const feedback = engine.getParityEventLog().events.flatMap(e => e.kind === 'assistant_message' &&
+        e.provenance === 'controller' && e.content.includes('COMPLETION_GATE_REJECTED') ? [e.content] : [])
+      assert.equal(feedback.length, scenario === 'silent-read' ? 2 : 1)
+      for (const message of feedback) {
+        assert.match(message, /test counts/)
+        assert.doesNotMatch(message, /tests failed|verifier_red|fix the code/i)
+      }
+      assert.equal(result.outcome, 'BLOCKED_POLICY')
+      assert.match(result.blockedReport?.reason ?? '', /exited with code 0/)
+      assert.match(result.blockedReport?.missing ?? '', /test counts/)
+      assert.deepEqual(starts, ['provider-check'])
+    }
     const ids = starts.filter(id => id !== 'provider-check')
     assert.deepEqual(events.flatMap(e => e.kind === 'policy_intervened' && e.source === 'completion_gate' &&
       e.action === 'host_check_snapshot' ? [e.detail] : []), ids)

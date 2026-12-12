@@ -6,6 +6,7 @@ import {
   evaluateExecuteCompletionHonesty,
   groundedGreenRequiredVerifiersInToolLog,
   hasGreenVerifierReceipt,
+  hasOnlyTestCountGap,
   hasVerifierShellComposition,
   isAgentOwnedAdHocVerifier,
   isAuthoritativeVerifierCommand,
@@ -1148,3 +1149,52 @@ describe('planCompletionGateReject', () => {
     );
   });
 });
+
+describe('strict test evidence and recovery feedback', () => {
+  const uncounted = { command: 'npm test', authority: true, exit_code: 0, summary: 'done' }
+  test('a zero exit with no executed tests is not a test failure or sufficient evidence', () => {
+    for (const receipt of [uncounted, { ...uncounted, tests_total: 0 },
+      { ...uncounted, tests_total: 2, tests_skipped: 2 }, { ...uncounted, tests_total: 2, tests_passed: 0 }]) {
+      const gap = { selectedCoveringReceipts: [], unresolvedRelevantFailures: [receipt], currentAttempts: [receipt],
+        evidenceErrors: [], integrityFindings: [], missingRequirements: [] }
+      const result = evaluateExecuteCompletionHonesty({ policy: 'strict', toolCallLog: [], hasWrite: true,
+        requiredVerifiers: [], proofSelection: gap, lastVerifierReceipt: receipt })
+      assert.equal(result.allow, false)
+      assert.equal(hasOnlyTestCountGap(gap), true)
+      assert.equal(hasOnlyTestCountGap({ ...gap, unresolvedRelevantFailures: [receipt, { ...receipt, exit_code: 1 }] }), false)
+      assert.equal(hasOnlyTestCountGap({ ...gap, unresolvedRelevantFailures: [{ ...receipt, stale: true }] }), false)
+      for (const strike of [1, 2, 3]) {
+        const feedback = buildGreenVerifierRejectionMessage('verifier_test_count_unproven', receipt, ['npm test'], strike)
+        assert.match(feedback, /exit(ed)? (with )?code 0/i)
+        assert.match(feedback, /test count|tests ran/i)
+        assert.doesNotMatch(feedback, /tests failed|verifier_red|fix the code|last verifier failed|not valid|must run/i)
+      }
+    }
+  })
+
+  test('a different passing receipt cannot erase a failed check or turn into the failed command', () => {
+    const earlier = { ...uncounted, command: 'pytest', exit_code: 1 }
+    for (const receipt of [uncounted, { ...uncounted, tests_total: 1, tests_passed: 1 },
+      { ...uncounted, command: 'npm run typecheck' }]) {
+      const result = evaluateExecuteCompletionHonesty({ policy: 'strict', hasWrite: true, toolCallLog: [],
+        requiredVerifiers: [], lastVerifierReceipt: receipt, proofSelection: {
+          selectedCoveringReceipts: [], unresolvedRelevantFailures: [earlier], currentAttempts: [earlier, receipt],
+          evidenceErrors: [], integrityFindings: [], missingRequirements: [] } })
+      assert.equal(result.reason, 'verifier_red')
+      const feedback = buildGreenVerifierRejectionMessage(result.reason, receipt)
+      assert.match(feedback, /unresolved/i)
+      assert.doesNotMatch(feedback, /last verifier failed|tests failed|exit code 0|test count|npm/i)
+    }
+  })
+
+  test('a failing test count with exit zero remains an unresolved failure', () => {
+    const receipt = { ...uncounted, tests_failed: 1, tests_total: 1 }
+    const result = evaluateExecuteCompletionHonesty({ policy: 'strict', toolCallLog: [], hasWrite: true,
+      requiredVerifiers: [], lastVerifierReceipt: receipt, proofSelection: {
+        selectedCoveringReceipts: [], unresolvedRelevantFailures: [receipt], currentAttempts: [receipt],
+        evidenceErrors: [], integrityFindings: [], missingRequirements: [] } })
+    assert.equal(result.allow, false)
+    assert.equal(result.reason, 'verifier_red')
+    assert.match(buildGreenVerifierRejectionMessage(result.reason, receipt), /reported fail/i)
+  })
+})

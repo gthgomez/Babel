@@ -86,7 +86,7 @@ import {
   type RequestedTaskOperation,
 } from '../../config/chatTaskClass.js';
 import { confirmedMutationPaths, isConfirmedMutation } from '../../agent/mutationTools.js';
-import { isAuthoritativeVerifierCommand } from '../../agent/completionGatePolicy.js';
+import { isAuthoritativeVerifierCommand, TEST_COUNT_ACTION, TEST_COUNT_OBSERVATION } from '../../agent/completionGatePolicy.js';
 import { commandsMatchForExecutableBinding, frozenVerificationMatchesTrustedCommand } from '../../agent/taskAcceptanceExecutableBinding.js';
 import type { TaskContractV1 } from '../../agent/taskContract.js';
 import { evaluateChatVerifierReceiptCurrencySync } from '../../evidence/chatRevisionBinding.js';
@@ -1404,7 +1404,16 @@ export function buildChatRunPayload(
   /** W1: only allowlisted project/dataset commands may green completion_verification. */
   let authority: boolean | null = null;
 
-  if (interrupted) {
+  const countGap = !interrupted && !historicalCheck && !result.verifierTampered &&
+    result.outcome === 'BLOCKED_POLICY' && result.reason_code === 'recovery_exhausted' &&
+    result.blockedReport?.checked?.some(entry => entry.action === 'completion_gate' && entry.target === 'test_results')
+  if (countGap) {
+    required = true
+    status = 'incomplete'
+    reason = TEST_COUNT_OBSERVATION
+    verification = null
+    payload['next'] = [TEST_COUNT_ACTION]
+  } else if (interrupted) {
     const stop = budgetStop ? 'the task budget ran out' : 'the provider length stop';
     const contract = result.interruptionContract;
     const requiredCommands = contract?.verifier_requirements ?? [];
@@ -1596,7 +1605,7 @@ export function buildChatRunPayload(
   // Surface verifier receipt
   // The interrupted turn can describe an earlier check, but it has no
   // settled completion receipt of its own.
-  if (!interrupted && result.verifierReceipt) {
+  if (!interrupted && !countGap && result.verifierReceipt) {
     payload['verifier_receipt'] = result.verifierReceipt;
   }
 
