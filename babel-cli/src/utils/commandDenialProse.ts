@@ -10,6 +10,7 @@ const UNNAMED_SCRIPT_REPAIR = /^(?:please\s+)?(?:fix|repair|update)\s+the\s+(?:e
 const SCRIPT_PROHIBITION = /^(?:please\s+)?(?:you\s+)?(?:do not|don['’]t|must not|never)\s+(?:(?:actually|directly)\s+)?(?:run|execute)\s+(.+)$/i
 const SCRIPT_REFERENCE = /^(?:it|the (?:exporter|script))$/i
 const GENERATION_PROHIBITION = /^(?:please\s+)?(?:you\s+)?(?:do not|don['’]t|must not|never)\s+generate\s+(.+)$/i
+const OUTPUT_PROHIBITION = /^(?:please\s+)?(?:you\s+)?(?:do not|don['’]t|must not|never)\s+(?:create|produce|modify|overwrite|write(?:\s+to)?)\s+(.+)$/i
 const NAMED_OUTPUT = /^(?:(?:[a-z]:)?\/)?(?:\.\/)?[\p{L}\p{N}_-][\p{L}\p{N}_ .\/-]*\.[\p{L}\p{N}_-]+$/iu
 export const GENERAL_COMMANDS = /^(?:(?:any|all|the)\s+)?(?:shell commands?|commands?|shell|scripts?)$/i
 export const TESTS = /^(?:(?:any|all|the)\s+)?tests?(?:\s+suites?)?$/i
@@ -66,7 +67,9 @@ export function foregroundDenialTargets(activeProse: readonly string[]): {
     } else if (UNNAMED_SCRIPT_REPAIR.test(clause)) {
       unnamedRepair = true
     }
-    const generated = GENERATION_PROHIBITION.exec(clause)?.[1]
+    // Match additional output verbs only in the opening denial. An existing
+    // command list must keep its original command and script restrictions.
+    const generated = GENERATION_PROHIBITION.exec(clause)?.[1] ?? OUTPUT_PROHIBITION.exec(clause)?.[1]
     const target = generated ? `generate ${generated}` : COMMAND_PROHIBITION.exec(clause)?.[1] ?? SCRIPT_PROHIBITION.exec(clause)?.[1]
     if (!target) continue
     let generating = false

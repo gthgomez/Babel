@@ -1,4 +1,5 @@
 import { basename, relative, resolve } from 'node:path'
+import { isCredentialTargetPath } from '../authority/protectedPath.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { hasExplicitEditDenial, isReadOnlyTaskFrame } from '../config/chatTaskClass.js'
 import { isConventionallyNamedTestSource } from '../sandboxFileWrites.js'
@@ -25,6 +26,7 @@ const INPUT_FIRST_JOB = new RegExp(String.raw`^(?:please\s+)?(?:run|execute)\s+(
 const DECLARED_CLI_PARAMETERS = /^,\s+an?\s+[\w -]*\bCLI (?:taking an input [\w -]+ file and an output [\w -]+ path|with input and output (?:arguments|parameters))$/i
 const ONE_TIME_NPM_SCRIPT = /^(?:please\s+)?(?:run|execute)\s+(?:`(npm run [a-z\d][a-z\d_:-]*)`|(npm run [a-z\d][a-z\d_:-]*))\s+(?:exactly\s+once|once|one\s+time)\b(.*)$/i
 const LOCAL_ARTIFACT_PURPOSE = /^\s+to\s+(?:create|generate|produce|write)\s+[\p{L}\p{N}][\p{L}\p{N}_ /.-]*$/iu
+const EXACT_NPM_OUTPUT = /^\s+to\s+(?:create|generate|produce|write)\s+((?:[\p{L}\p{N}][\p{L}\p{N}_-]*\/)*[\p{L}\p{N}][\p{L}\p{N}_-]*(?:\.[\p{L}\p{N}_-]+)+)$/iu
 const PURPOSE_QUALIFIER = /\b(?:and|or|if|unless|when|until|before|after|then|once|only|without)\b/i
 
 type LocalRun = Extract<ChatToolAction, { type: 'run_command' | 'test_run' }>
@@ -33,12 +35,26 @@ type ExecutionScope = 'standalone' | 'mixed'
 export type MissingLocalExecutionAuthority = 'no_lease' | 'missing_capability' | 'unresolved'
 
 /** A fresh owner's exact package script and one-time limit name one local process. */
-function parseOneTimeNpmScript(clause: string, request: string): string[] | null {
+function parseOneTimeNpmScript(clause: string, request: string): { argv: string[]; observedOutputPath?: string | null } | null {
   const match = ONE_TIME_NPM_SCRIPT.exec(clause)
   if (!match || hasExplicitEditDenial(request) || isReadOnlyTaskFrame(request)) return null
   const purpose = match[3]!
   if (purpose.trim() && (!LOCAL_ARTIFACT_PURPOSE.test(purpose) || PURPOSE_QUALIFIER.test(purpose))) return null
-  return parseSingleProcessArgv((match[1] ?? match[2])!)
+  const argv = parseSingleProcessArgv((match[1] ?? match[2])!)
+  return argv && { argv, ...(purpose.trim() ? { observedOutputPath: EXACT_NPM_OUTPUT.exec(purpose)?.[1] ?? null } : {}) }
+}
+
+// A destination can be prohibited even when its quoting, hidden path or
+// content qualifiers prevent an exact receipt. Never use this for admission.
+function npmOutputRestriction(clause: string): { argv: string[]; path: string } | undefined {
+  const match = ONE_TIME_NPM_SCRIPT.exec(clause)
+  if (!match) return
+  const target = /^\s+to\s+(?:create|generate|produce|write(?:\s+to)?)\s+(`[^`]+`|"[^"]+"|'[^']+'|[^\s,;]+)/i.exec(match[3]!)?.[1]
+  if (!target) return
+  const path = target.replace(/^([`"'])(.+)\1$/, '$2')
+  if (!/\.[\p{L}\p{N}_-]+$/u.test(path) && !isCredentialTargetPath(path)) return
+  const argv = parseSingleProcessArgv((match[1] ?? match[2])!)
+  return argv ? { argv, path } : undefined
 }
 
 function operationDigest(argv: readonly string[]): string {
@@ -105,7 +121,7 @@ export function requestedLocalExecutionAcceptance(input: {
     // bind a repeated active clause by digest without inventing a span.
     if (input.amendment && !uniqueSource) continue
     const exactArgv = parseForegroundCommandClause(clause) ??
-      (input.amendment ? null : parseOneTimeNpmScript(clause, input.request))
+      (input.amendment ? null : parseOneTimeNpmScript(clause, input.request)?.argv)
     // Frozen amendment descriptors replay their original operation grammar.
     const argvAlternatives = (exactArgv ? [exactArgv] : jobArgv(clause, declaredScripts, !input.amendment))
       .filter(argv => !prohibits(input.activeProse, formatArgvAsCommand(argv)))
@@ -164,6 +180,8 @@ export interface RequestedForegroundEffect {
   argv: string[]
   inputPaths: string[]
   outputPath?: string
+  /** An in-place script output is never a staged argv destination. Null means an unbound purpose. */
+  observedOutputPath?: string | null
 }
 
 /** This native runtime query does not evaluate project code or write workspace files. */
@@ -198,8 +216,9 @@ export function frozenExactForegroundCommands(
     if (!sourceDigest || !/^[a-f0-9]{64}$/.test(sourceDigest)) continue
     const source = inputs.get(sourceDigest)
     if (!source?.clauses.includes(clause)) continue
-    const exact = parseForegroundCommandClause(clause) ??
-      (source.amendment ? null : parseOneTimeNpmScript(clause, contract.user_request))
+    const literal = parseForegroundCommandClause(clause)
+    const npm = literal || source.amendment ? null : parseOneTimeNpmScript(clause, contract.user_request)
+    const exact = literal ?? npm?.argv
     const sourceProse = [...activeProse, ...source.clauses]
     const candidates = (exact ? [exact] : jobArgv(clause, source.scripts, !source.amendment)).filter(argv => {
       const command = formatArgvAsCommand(argv)
@@ -218,11 +237,25 @@ export function frozenExactForegroundCommands(
       const outputPath = exact ? undefined : argv[3]
       if (outputPath) inputPaths.push(argv[2]!)
       if (commands.has(command)) ambiguous.add(command)
-      commands.set(command, { criterionId: criterion.id, argv, inputPaths, ...(outputPath ? { outputPath } : {}) })
+      commands.set(command, {
+        criterionId: criterion.id, argv, inputPaths, ...(outputPath ? { outputPath } : {}),
+        ...(npm?.observedOutputPath !== undefined ? { observedOutputPath: npm.observedOutputPath } : {}),
+      })
     }
   }
   for (const command of ambiguous) commands.delete(command)
   return commands
+}
+
+/** Identify a sole, owner-authored one-time script, independently of dispatch policy. */
+export function isOneTimeNpmForegroundRequest(contract: TaskContractV1, command: string): boolean {
+  if (!contract.frozen || contract.verifier_requirements.length ||
+      contract.acceptance.filter(item => item.required).length !== 1) return false
+  const clause = contract.user_request.trim().replace(/[.!]$/, '')
+  const npm = parseOneTimeNpmScript(clause, contract.user_request)
+  return !!npm && command === formatArgvAsCommand(npm.argv) &&
+    hasRequestedLocalExecution(contract.provenance.records, 'standalone') &&
+    frozenExactForegroundCommands(contract).has(command)
 }
 
 /** Resolve a frozen exact process or the initial objective's declared file effect for receipt capture. */
@@ -290,6 +323,15 @@ export function substitutesRequestedProcessOutput(
           taskProhibitsForegroundCommand(activeProse, formatArgvAsCommand(argv), projectRoot)
       })
       .map(argv => argv[3]!)
+    if (index === 0) {
+      for (const clause of clauses) {
+        const npm = npmOutputRestriction(clause)
+        if (!npm) continue
+        const digest = operationDigest(npm.argv)
+        if (admitted.has(executionRef(2, 'mixed', digest)) || admitted.has(executionRef(2, 'standalone', digest)))
+          processOutputs.push(npm.path)
+      }
+    }
     return [...outputs, ...processOutputs]
   })])
   if (requiredOutputs.size === 0) return false
@@ -358,11 +400,16 @@ export function taskProhibitsDeclaredJob(
   activeProse: readonly string[], command: string, projectRoot: string, cwd = '.',
 ): boolean {
   const { outputs } = foregroundDenialTargets(activeProse)
-  if (outputs.length === 0) return false
+  if (outputs.length === 0 && !/\bnpm\b/i.test(command)) return false
   const argv = parseSingleProcessArgv(command)
   if (!argv || argv.length < 3) return false
-  if (!argv.slice(1).some(operand => outputs.some(path => sameRequestedOutput(path, operand, projectRoot, cwd)))) return false
   const clauses = foregroundTaskClauses(activeProse)
+  if (argv[0] === 'npm' && argv[1] === 'run' && clauses.some(clause => {
+    const npm = npmOutputRestriction(clause)
+    return npm && npm.argv[2] === argv[2] && (isCredentialTargetPath(npm.path) ||
+      outputs.some(path => sameRequestedOutput(path, npm.path, projectRoot, cwd)))
+  })) return true
+  if (!argv.slice(1).some(operand => outputs.some(path => sameRequestedOutput(path, operand, projectRoot, cwd)))) return false
   const scripts = [...new Set(clauses.flatMap(clause => DECLARED_SCRIPT.exec(clause)?.[1] ?? []))]
   return clauses.flatMap(clause => jobArgv(clause, scripts)).some(job =>
     invokesProhibitedScript(argv, [job[1]!], projectRoot, cwd, explicitNodeTestFileArgs, ([, destination]) =>

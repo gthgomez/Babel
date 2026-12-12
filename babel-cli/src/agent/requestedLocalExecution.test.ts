@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
+import { foregroundFileIdentity } from '../sandboxForegroundFile.js'
+import { currentForegroundEffects, foregroundStarted, prepareForegroundEffect, type ForegroundEffectReceipt } from './foregroundEffectReceipt.js'
+import { captureWorkspaceRevisionIdentity } from './capabilityBroker.js'
+import { createSessionEventLog, parseSessionEventLog, recordToolProposed, recordToolStarted, recordToolTerminal, recordUserSubmitted, serializeSessionEventLog } from './sessionEvents.js'
+import type { EffectLedgerRecord } from '../executor/effectLedger.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { createCriterionCompletionServiceV1, evaluateCriterionCompletionV1 } from '../authority/criterionCompletion.js'
 import { resolveGovernedCriterionCandidateRevisionSha } from '../evidence/chatRevisionBinding.js'
@@ -11,6 +17,7 @@ import { loadLiveSessionAuthority, persistLiveSessionAuthority, resolveLiveSessi
 import {
   REQUESTED_LOCAL_EXECUTION_KIND,
   hasSettledLocalJobSetup,
+  isOneTimeNpmForegroundRequest,
   requestedForegroundEffect,
   requestedLocalExecutionAcceptance,
   requiredLocalExecutionBlock,
@@ -135,6 +142,140 @@ test('binds an exact one-time npm script in fresh owner prose without changing a
       request, activeProse: [request], existingCriteria: [], amendment: true,
     }).criteria.length, 0)
   }
+})
+
+test('one-time scripts keep their literal argv and distinguish requested files from a bare run', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-npm-effect-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  const command = 'npm run warehouse:count'
+  const action = { type: 'run_command' as const, command }
+  const resolveContract = (task: string, verifierRequirements: string[] = []) =>
+    resolveLiveSessionAuthority({ mode: 'chat', projectRoot, task, verifierRequirements }).taskContract
+  const run = 'Please execute `npm run warehouse:count` exactly once'
+  const bare = resolveContract(run + '.')
+  assert.equal(isOneTimeNpmForegroundRequest(bare, command), true)
+  assert.equal(requestedForegroundEffect(bare, action, projectRoot)?.observedOutputPath, undefined)
+  const task = run + ' to produce reports/By-Location.csv.'
+  const contract = resolveContract(task)
+  assert.equal(isOneTimeNpmForegroundRequest(contract, command), true)
+  assert.equal(isOneTimeNpmForegroundRequest(contract, command + ' --extra'), false)
+  assert.equal(isOneTimeNpmForegroundRequest(resolveContract(task, ['npm test']), command), false)
+  for (const extra of [' Run the project tests.', ' Keep the input unchanged.', '\nRequirements:\n- npm test must pass.']) {
+    assert.equal(isOneTimeNpmForegroundRequest(resolveContract(task + extra), command), false)
+  }
+  const effect = requestedForegroundEffect(contract, action, projectRoot)
+  assert.ok(effect)
+  assert.deepEqual(effect.argv, ['npm', 'run', 'warehouse:count'])
+  assert.deepEqual(effect.inputPaths, [])
+  assert.equal(effect.outputPath, undefined)
+  assert.equal(effect.observedOutputPath, 'reports/By-Location.csv')
+  assert.equal(prepareForegroundEffect(projectRoot, effect), undefined, 'unproved parent')
+  mkdirSync(join(projectRoot, 'reports'))
+  assert.equal(prepareForegroundEffect(projectRoot, effect)?.output?.digest, null)
+  writeFileSync(join(projectRoot, 'reports/By-Location.csv'), 'already here')
+  assert.equal(prepareForegroundEffect(projectRoot, effect), undefined)
+  const write = { type: 'write_file' as const, path: './reports/By-Location.csv', content: 'substitute' }
+  assert.equal(substitutesRequestedProcessOutput(contract.provenance.records, [task], write, projectRoot), true)
+  assert.equal(substitutesRequestedProcessOutput(contract.provenance.records, [task], { ...write, path: 'other.csv' }, projectRoot), false)
+  const denial = [task, 'Do not generate reports/By-Location.csv.']
+  assert.equal(taskProhibitsDeclaredJob(denial, command, projectRoot), true)
+  assert.equal(taskProhibitsDeclaredJob(denial, 'npm run unrelated', projectRoot), false)
+  assert.equal(admit(denial).criteria.length, 0)
+  for (const purpose of ['a report', 'report.csv with three rows', 'out/../report.csv', 'out//report.csv']) {
+    const ambiguous = resolveContract(run + ' to generate ' + purpose + '.')
+    const unbound = requestedForegroundEffect(ambiguous, action, projectRoot)
+    assert.ok(unbound, purpose)
+    assert.equal(unbound.observedOutputPath, null)
+    assert.equal(prepareForegroundEffect(projectRoot, unbound), undefined, purpose)
+  }
+  for (const path of ['credentials.json', 'secrets/key.txt', 'credentials.json with three rows',
+    '.env', '`.env`', '"secrets/key.txt" with three rows']) {
+    const protectedTask = [run + ' to write ' + path + '.']
+    assert.equal(taskProhibitsDeclaredJob(protectedTask, command, projectRoot), true, path)
+    assert.equal(admit(protectedTask).criteria.length, 0, path)
+  }
+})
+
+test('a denied npm destination prevents both foreground execution and direct substitution', () => {
+  const command = 'npm run invoices'
+  const output = 'amounts.csv'
+  const write = { type: 'write_file' as const, path: output, content: 'substitute' }
+  for (const denial of [
+    'Do not create amounts.csv.', 'Don’t create amounts.csv.', 'Do not write amounts.csv.',
+    'Do not modify amounts.csv.', 'Do not overwrite amounts.csv.', 'Don’t write amounts.csv.',
+    'Never write to `amounts.csv`.', 'Do not produce "./amounts.csv".', 'Do not generate amounts.csv.',
+  ]) {
+    for (const suffix of ['', ' with all invoices']) {
+      const task = 'Run npm run invoices once to create amounts.csv' + suffix + '. ' + denial
+      const admitted = admit([task])
+      assert.deepEqual(admitted.criteria, [], task)
+      assert.equal(taskProhibitsDeclaredJob([task], command, root), true, task)
+      assert.equal(taskProhibitsDeclaredJob([task], 'npm run other', root), false, task)
+      assert.equal(substitutesRequestedProcessOutput(admitted.provenance, [task], write, root), true, task)
+      assert.equal(substitutesRequestedProcessOutput([], [task], { ...write, path: 'other.csv' }, root), false, task)
+    }
+  }
+  const vague = ['Run npm run invoices once to create a report.']
+  assert.equal(substitutesRequestedProcessOutput(admit(vague).provenance, vague, { ...write, path: 'a' }, root), false)
+  for (const note of ['Do not create other.csv.', 'The note says “Do not write amounts.csv.”']) {
+    assert.equal(taskProhibitsDeclaredJob(['Run npm run invoices once to create amounts.csv.', note], command, root), false, note)
+  }
+})
+
+test('a replayed npm file observation cannot turn into a bare pass or a child publication', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-npm-replay-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  const task = 'Run npm run daily once to create totals.csv.'
+  const { taskContract: contract } = resolveLiveSessionAuthority({ mode: 'chat', projectRoot, task })
+  const effect = requestedForegroundEffect(contract, { type: 'run_command', command: 'npm run daily' }, projectRoot)
+  assert.ok(effect)
+  const path = 'totals.csv'
+  const outputFile = join(projectRoot, path)
+  const pre = captureWorkspaceRevisionIdentity(projectRoot).compositeTreeHash
+  writeFileSync(outputFile, '123')
+  const post = captureWorkspaceRevisionIdentity(projectRoot).compositeTreeHash
+  const stat = statSync(outputFile, { bigint: true })
+  const output = { path, before: null, after: createHash('sha256').update('123').digest('hex'),
+    identity: foregroundFileIdentity(stat.dev, stat.ino) }
+  const command_digest = sha256Canonical(effect.argv)
+  const tool = { turn_id: 'turn', tool_call_id: 'call', tool_name: 'run_command', command_digest, foreground_criterion_id: effect.criterionId }
+  const log = createSessionEventLog('fixture')
+  recordUserSubmitted(log, { task, turn_id: tool.turn_id, attempt_id: 'attempt',
+    task_id: contract.task_id, contract_id: contract.contract_id, contract_hash: contract.contract_hash })
+  recordToolProposed(log, tool)
+  recordToolStarted(log, tool)
+  const intent: EffectLedgerRecord = {
+    schemaVersion: 1, operationId: 'operation', sessionId: log.session_id, turnId: tool.turn_id,
+    toolCallId: tool.tool_call_id, mutationBatchId: 'batch', effectClass: 'non_idempotent_local_effect',
+    toolName: tool.tool_name, targetPaths: [], preImageHashes: { workspace: pre }, status: 'intent',
+    createdAt: 'fixture', updatedAt: 'fixture',
+  }
+  const ledger: EffectLedgerRecord[] = [intent, { ...intent, status: 'completed', postImageHashes: { workspace: post } }]
+  function restore(observed?: ForegroundEffectReceipt['output']) {
+    const journal = parseSessionEventLog(serializeSessionEventLog(log), log.session_id)
+    recordToolTerminal(journal, { ...tool, exit_code: 0, foreground_effect: {
+      contract_hash: contract.contract_hash, task_id: contract.task_id, criterion_id: effect!.criterionId,
+      command_digest, argv: effect!.argv, cwd: '.', operation_id: intent.mutationBatchId, policy_decision_id: 'allow',
+      input_hashes: {}, pre_revision: pre, post_revision: post, stdout_digest: createHash('sha256').digest('hex'),
+      ...(observed ? { output: observed } : {}),
+    } })
+    return parseSessionEventLog(serializeSessionEventLog(journal), journal.session_id)
+  }
+  const restored = restore(output)
+  assert.equal(foregroundStarted(restored, contract.task_id, effect.criterionId), true)
+  assert.deepEqual(currentForegroundEffects(projectRoot, contract, restored, ledger).map(row => row.output), [output])
+  for (const wrong of [
+    undefined, { ...output, before: 'f'.repeat(64) }, { ...output, path: 'other.csv' },
+    { ...output, identity: 'b'.repeat(64) }, { ...output, source: 'child_file' as const },
+  ]) assert.deepEqual(currentForegroundEffects(projectRoot, contract, restore(wrong), ledger), [])
+  const duplicate = restore(output)
+  const attempt = { ...tool, tool_call_id: 'second' }
+  recordToolProposed(duplicate, attempt)
+  recordToolStarted(duplicate, attempt)
+  assert.deepEqual(currentForegroundEffects(projectRoot, contract, duplicate, ledger), [])
+  writeFileSync(join(projectRoot, 'copy.csv'), '123')
+  renameSync(join(projectRoot, 'copy.csv'), outputFile)
+  assert.deepEqual(currentForegroundEffects(projectRoot, contract, restored, ledger), [])
 })
 
 test('joined, conditional and passive one-time requests do not grant a command', () => {
