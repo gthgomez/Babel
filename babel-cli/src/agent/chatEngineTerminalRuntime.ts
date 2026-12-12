@@ -2,7 +2,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatArgvAsCommand } from '../utils/commandArgv.js'
-import { verifierExecutionFingerprint } from '../services/verifierIdentity.js'
+import { satisfiesVerifierRequirement, verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import {
   TerminalReasonCodeSchema,
   type BlockedReport,
@@ -103,7 +103,8 @@ import {
   stripTaskRequestPrefix,
 } from '../config/chatTaskClass.js'
 import { isSessionEventPersistenceFailure } from './sessionEventDiagnostics.js'
-import { hasInspectedNoChangeEvidence } from './completionGatePolicy.js'
+import { mandatoryVerifierProse, requestsProjectTests } from '../config/verifierIntent.js'
+import { hasInspectedNoChangeEvidence, isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import { refreshChatVerifierReceiptStalenessSync } from '../evidence/chatRevisionBinding.js'
 import {
   collectConfirmedMutationArtifactPaths,
@@ -411,6 +412,17 @@ function formatTerminalAnswerForOutcome(
         )
       : input.answer
   }
+  if (unverifiedTerminal && !input.hasMutation && requestedReadOnlyCheck(input.task) &&
+      !input.answer.startsWith(UNVERIFIED_COMPLETION_MARKER)) {
+    return [
+      UNVERIFIED_COMPLETION_MARKER,
+      'Requested verification remains unconfirmed. Run the requested check on the current workspace and review its result.',
+      '',
+      'Unverified model response:',
+      '---',
+      input.answer,
+    ].join('\n')
+  }
   if ((!unverifiedTerminal && !blockedRecovery) || !input.hasMutation) return input.answer
 
   const focusedVerificationNeeded = guidance?.focusedVerificationNeeded ?? false
@@ -636,6 +648,21 @@ function taskRequiresRepositoryInspection(task: string): boolean {
   return /\b(repo(?:sitory)?|codebase|project|source|files?|modules?|packages?|readme|architecture|implementation|functions?|classes?|tests?|workspace)\b/i.test(task)
 }
 
+/**
+ * A request to perform a check is different from a question about that check.
+ * This projection can only withhold success. It never authorizes execution.
+ */
+function requestedReadOnlyCheck(task: string): { command?: string } | undefined {
+  const prose = mandatoryVerifierProse(task, 'intent')
+  for (const clause of prose.split(/\n|[;.!?](?=\s|$)|,\s+then\s+/i)) {
+    const directive = stripTaskRequestPrefix(clause.trim())
+    const command = /^(?:run|execute|verify(?:\s+.{1,120}?)?\s+(?:by running|with|via|using|that))\s+(.+)$/i.exec(directive)?.[1]
+      ?.split(/,\s|\s+(?:and|then|before|after|to verify|pass(?:es)?)\b\s*/i)[0]?.trim()
+    if (command && isAuthoritativeVerifierCommand(command)) return { command }
+  }
+  return requestsProjectTests(prose) ? {} : undefined
+}
+
 /** Inspection can prove no change is needed; zero writes alone cannot. */
 export function normalizeInspectedNoChange(
   snapshot: ChatTerminalSnapshot,
@@ -644,11 +671,21 @@ export function normalizeInspectedNoChange(
   const implementation = snapshot.context.acceptedOperation !== undefined
     ? snapshot.context.acceptedOperation !== 'READ_ONLY'
     : classifyChatTaskIntent(snapshot.context.options.task) === 'execute'
-  if (outcome === 'NO_CHANGE_REQUIRED' && implementation && snapshot.context.options.projectRoot)
-    refreshChatVerifierReceiptStalenessSync(snapshot.context.options.projectRoot, snapshot.outcome.lastVerifierReceipt)
+  if (outcome !== 'NO_CHANGE_REQUIRED') return outcome
+  const { projectRoot, task } = snapshot.context.options
+  const requestedCheck = !implementation && projectRoot && snapshot.context.executionProfile !== 'plan'
+    ? requestedReadOnlyCheck(task) : undefined
+  if (projectRoot && (implementation || requestedCheck))
+    refreshChatVerifierReceiptStalenessSync(projectRoot, snapshot.outcome.lastVerifierReceipt)
   const verifier = snapshot.outcome.lastVerifierReceipt
   const greenCurrentVerifier = verifier?.authority === true && verifier.exit_code === 0 && verifier.stale === false
-  if (outcome !== 'NO_CHANGE_REQUIRED') return outcome
+  if (requestedCheck) {
+    if (!greenCurrentVerifier || !verifier.boundRevision || verifier.tests_total === 0 ||
+        verifier.tests_passed === 0 || (verifier.tests_total !== undefined && verifier.tests_total === verifier.tests_skipped) ||
+        (requestedCheck.command && !satisfiesVerifierRequirement(requestedCheck.command, verifier.command))) {
+      return 'UNVERIFIED_PATCH'
+    }
+  }
   if (implementation) {
     return !hasInspectedNoChangeEvidence(snapshot.evidence.observability.toolCallLog) && !greenCurrentVerifier
       ? 'AGENT_FAILURE' : outcome
