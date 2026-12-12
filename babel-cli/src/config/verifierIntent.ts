@@ -19,7 +19,7 @@ export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'inte
       ? protect(token.text) : ' '
     // Keep headings and list boundaries for the intent scan without altering
     // exact command extraction, including quoted argv.
-    if (purpose === 'intent' && token.type === 'heading') return `\n${'#'.repeat(token.depth)} ${prose(token.tokens)}\n`
+    if (purpose === 'intent' && token.type === 'heading') return `\n${'#'.repeat(token.depth)} ${prose(token.tokens ?? [])}\n`
     if (token.type === 'list') {
       const items = token.items.map((item: Tokens.ListItem) => prose(item.tokens)).join('\n')
       return purpose === 'intent' ? '\n' + items : items
