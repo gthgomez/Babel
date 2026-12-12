@@ -4,6 +4,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -357,6 +358,50 @@ describe('verification-only terminal evidence', () => {
     writeFileSync(source, 'export const double = n => n + 2;');
     assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), 'UNVERIFIED_PATCH');
     assert.equal(receipt.stale, true);
+  });
+
+  test('a targeted check cannot stand in for a full suite or a missing second command', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'babel-check-scope-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, 'one.test.js'), 'export {}');
+    for (const [task, command, expected] of [
+      ['Run the test suite.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run the test suite.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
+      ['Run npm test. Run pytest.', 'npm test', 'UNVERIFIED_PATCH'],
+      ['Run npm test and pytest.', 'npm test', 'UNVERIFIED_PATCH'],
+      ['Run npm test and then run pytest.', 'pytest', 'UNVERIFIED_PATCH'],
+      ['Run node --test one.test.js.', 'node --test one.test.js', 'NO_CHANGE_REQUIRED'],
+    ] as const) {
+      const snapshot = snapshotFor({ task, projectRoot: root, toolCallLog: [] });
+      snapshot.outcome.lastVerifierReceipt = await captureChatVerifierReceipt({
+        projectRoot: root, command, exitCode: 0, summary: 'fixture pass',
+        mutationPaths: [], allowRepositoryScopeForGreenNoChange: true,
+        stdout: '# tests 2\n# pass 2\n# fail 0\n# skipped 0\n',
+      });
+      assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), expected, task + ' / ' + command);
+    }
+  });
+
+  test('two requested checks need both current receipts', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'babel-two-checks-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const source = join(root, 'math.js');
+    writeFileSync(source, 'export {}');
+    const snapshot = snapshotFor({ task: 'Run npm test. Run pytest.', projectRoot: root, toolCallLog: [] });
+    const capture = (command: string) => captureChatVerifierReceipt({
+      projectRoot: root, command, exitCode: 0, summary: 'pass', mutationPaths: ['math.js'],
+    });
+    const first = await capture('npm test');
+    const second = await capture('pytest');
+    assert.ok(first && second);
+    snapshot.outcome.lastVerifierReceipt = second;
+    snapshot.outcome.currentCheckReceipts = () => [second];
+    assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), 'UNVERIFIED_PATCH');
+    snapshot.outcome.currentCheckReceipts = () => [first, second];
+    assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), 'NO_CHANGE_REQUIRED');
+    first.stale = true;
+    assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), 'UNVERIFIED_PATCH');
   });
 
   test('discussion, optional checks, examples, explicit prohibitions and plans remain separate', () => {

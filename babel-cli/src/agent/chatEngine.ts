@@ -2797,7 +2797,7 @@ export class ChatEngine {
         .map(receipt => attestChatPointReceipt(this.parity.sessionEvents, receipt)),
     );
     const verifierEvidenceErrors = custodyWarning ? [...(canonical.verifierEvidenceErrors ?? []), custodyWarning] : canonical.verifierEvidenceErrors;
-    return { ...canonical, verifierEvidenceErrors, requiredVerifierCommands, requiredVerifiers, verifierOwner, currentWorkspaceRevisionHash, currentReceiptRevisionHashes, unplannedAttemptEnvironmentFingerprint, proofSelection, selectedChatReceipts, criterionChatReceipts };
+    return { ...canonical, verifierEvidenceErrors, requiredVerifierCommands, requiredVerifiers, verifierOwner, currentWorkspaceRevisionHash, currentReceiptRevisionHashes, unplannedAttemptEnvironmentFingerprint, proofSelection, selectedChatReceipts, criterionChatReceipts, currentGreens };
   }
 
   private isAcceptedReadOnlyTerminal(): boolean {
@@ -4964,6 +4964,11 @@ export class ChatEngine {
           budgetExceeded: this.budgetExceeded,
           terminatingLimiter: this.terminatingLimiter,
           terminalLimiterReason: this.terminalLimiterReason,
+          currentCheckReceipts: () => {
+            const input = this.buildVerifierInput();
+            if (input.proofSelection.evidenceErrors.length || input.verifierEvidenceErrors?.length) return [];
+            return selectLedgerReceiptsById(this.executedVerifierLedger, input.currentGreens);
+          },
           lastVerifierReceipt: this.lastVerifierReceipt,
           gatePolicy: this.gatePolicy,
           lastCriticReceipt: this.lastCriticReceipt,
