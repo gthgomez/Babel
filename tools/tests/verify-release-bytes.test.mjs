@@ -17,8 +17,8 @@ function releaseFixture(overrides = {}) {
   const appImage = `Babel-Desktop-${version}-linux-x64.AppImage`, tgz = `babel-harness-${version}.tgz`
   write(zip, 'zip-bytes'); write(setup, 'setup-bytes'); write(tgz, 'cli-bytes'); write(appImage, 'appimage-bytes')
   write(`${setup}.sha256`, sha('setup-bytes') + '\n')
-  write(`${setup}.build.json`, JSON.stringify({ installerSourceSha: source, payloadSourceSha: source, payloadVersion: version, payloadSha256: sha('zip-bytes'), signed: false }))
-  write(`${appImage}.build.json`, JSON.stringify({ sourceSha: source, version, signed: false, updateChannel: null, cliArchiveSha256: sha('cli-bytes') }))
+  write(`Babel-Desktop-Setup-${version}-win-x64.build.json`, JSON.stringify({ installerSourceSha: source, payloadSourceSha: source, payloadVersion: version, payloadSha256: sha('zip-bytes'), signed: false }))
+  write(`Babel-Desktop-${version}-linux-x64.build.json`, JSON.stringify({ sourceSha: source, version, signed: false, updateChannel: null, cliArchiveSha256: sha('cli-bytes') }))
   write('manifest.json', JSON.stringify([{ path: 'Babel Desktop.exe', bytes: 1, sha256: '0'.repeat(64) }]))
   write('manifest-linux-x64.json', JSON.stringify([{ path: 'babel-desktop', bytes: 1, sha256: '0'.repeat(64) }]))
   write('SHA256SUMS', `${sha('zip-bytes')}  ${zip}\n${sha('cli-bytes')}  ${tgz}\n${sha('appimage-bytes')}  ${appImage}\n`)
@@ -39,6 +39,19 @@ test('exact staged release set passes with checksum and provenance binding', () 
     const result = verifyReleaseDist({ distDir: dir, version, sourceSha: source, appImageEvidence: evidence(dir, digest), requireAppImageLaunch: true })
     assert.equal(result.status, 'PASS', JSON.stringify(result.problems))
     assert.equal(result.artifacts.cli.sha256, createHash('sha256').update('cli-bytes').digest('hex'))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('binary-suffixed metadata cannot shadow the builder sidecars', () => {
+  const dir = releaseFixture({
+    [`Babel-Desktop-Setup-${version}-win-x64.exe.build.json`]: '{}',
+    [`Babel-Desktop-${version}-linux-x64.AppImage.build.json`]: '{}',
+  })
+  try {
+    const result = verifyReleaseDist({ distDir: dir, version, sourceSha: source })
+    assert.equal(result.status, 'FAIL')
+    assert.ok(result.problems.some(problem => problem.startsWith('unexpected staged release files:') &&
+      problem.includes('.exe.build.json') && problem.includes('.AppImage.build.json')))
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
@@ -64,7 +77,7 @@ test('AppImage launch evidence must belong to the distributed bytes', () => {
 
 test('Build metadata must name the frozen source, version and unsigned status', () => {
   const dir = releaseFixture({
-    [`Babel-Desktop-Setup-${version}-win-x64.exe.build.json`]: JSON.stringify({ installerSourceSha: 'b'.repeat(40), payloadSourceSha: 'b'.repeat(40), payloadVersion: '0.0.0', payloadSha256: '0'.repeat(64), signed: true }),
+    [`Babel-Desktop-Setup-${version}-win-x64.build.json`]: JSON.stringify({ installerSourceSha: 'b'.repeat(40), payloadSourceSha: 'b'.repeat(40), payloadVersion: '0.0.0', payloadSha256: '0'.repeat(64), signed: true }),
   })
   try {
     const result = verifyReleaseDist({ distDir: dir, version, sourceSha: source, platforms: ['win32-x64'] })
@@ -106,7 +119,7 @@ function linuxOnlyFixture() {
   const appImage = `Babel-Desktop-${version}-linux-x64.AppImage`, tgz = `babel-harness-${version}.tgz`
   writeFileSync(join(dir, appImage), 'appimage-bytes')
   writeFileSync(join(dir, tgz), 'cli-bytes')
-  writeFileSync(join(dir, `${appImage}.build.json`), JSON.stringify({ sourceSha: source, version, signed: false, updateChannel: null, cliArchiveSha256: sha('cli-bytes') }))
+  writeFileSync(join(dir, `Babel-Desktop-${version}-linux-x64.build.json`), JSON.stringify({ sourceSha: source, version, signed: false, updateChannel: null, cliArchiveSha256: sha('cli-bytes') }))
   writeFileSync(join(dir, 'manifest-linux-x64.json'), JSON.stringify([{ path: 'babel-desktop', bytes: 1, sha256: '0'.repeat(64) }]))
   writeFileSync(join(dir, 'SHA256SUMS'), `${sha('cli-bytes')}  ${tgz}\n${sha('appimage-bytes')}  ${appImage}\n`)
   return { dir, appImage, sha: sha('appimage-bytes') }
@@ -129,7 +142,7 @@ test('a Windows-only release binds Setup through its sidecar and records the des
   try {
     writeFileSync(join(dir, zip), 'zip-bytes'); writeFileSync(join(dir, setup), 'setup-bytes'); writeFileSync(join(dir, tgz), 'cli-bytes')
     writeFileSync(join(dir, `${setup}.sha256`), sha('setup-bytes') + '\n')
-    writeFileSync(join(dir, `${setup}.build.json`), JSON.stringify({ installerSourceSha: source, payloadSourceSha: source, payloadVersion: version, payloadSha256: sha('zip-bytes'), signed: false }))
+    writeFileSync(join(dir, `Babel-Desktop-Setup-${version}-win-x64.build.json`), JSON.stringify({ installerSourceSha: source, payloadSourceSha: source, payloadVersion: version, payloadSha256: sha('zip-bytes'), signed: false }))
     writeFileSync(join(dir, 'manifest.json'), JSON.stringify([{ path: 'Babel Desktop.exe', bytes: 1, sha256: '0'.repeat(64) }]))
     writeFileSync(join(dir, 'SHA256SUMS'), `${sha('zip-bytes')}  ${zip}\n${sha('cli-bytes')}  ${tgz}\n`)
     const result = verifyReleaseDist({ distDir: dir, version, sourceSha: source, platforms: ['win32-x64'] })

@@ -56,8 +56,9 @@ export function verifyReleaseDist({ distDir, version, sourceSha, platforms = ['w
 
   if (platforms.includes('win32-x64')) {
     const zip = `Babel-Desktop-${version}-win-x64.zip`
-    const setup = `Babel-Desktop-Setup-${version}-win-x64.exe`
-    const setupBuild = `${setup}.build.json`
+    const setupName = `Babel-Desktop-Setup-${version}-win-x64`
+    const setup = `${setupName}.exe`
+    const setupBuild = `${setupName}.build.json`
     if (requireFile(zip)) artifacts.zip = { name: zip, sha256: digestOf(join(distDir, zip)), checksumBinding: 'sha256sums' }
     if (requireFile(setup)) artifacts.setup = { name: setup, sha256: digestOf(join(distDir, setup)), checksumBinding: 'sidecar' }
     if (requireFile(`${setup}.sha256`)) {
@@ -78,8 +79,9 @@ export function verifyReleaseDist({ distDir, version, sourceSha, platforms = ['w
   if (requireFile(tgz)) artifacts.cli = { name: tgz, sha256: digestOf(join(distDir, tgz)), checksumBinding: 'sha256sums' }
 
   if (platforms.includes('linux-x64')) {
-    const appImage = `Babel-Desktop-${version}-linux-x64.AppImage`
-    const appBuild = `${appImage}.build.json`
+    const bundleName = `Babel-Desktop-${version}-linux-x64`
+    const appImage = `${bundleName}.AppImage`
+    const appBuild = `${bundleName}.build.json`
     if (requireFile(appImage)) artifacts.appImage = { name: appImage, sha256: digestOf(join(distDir, appImage)), checksumBinding: 'sha256sums' }
     if (requireFile(appBuild)) {
       const build = JSON.parse(readFileSync(join(distDir, appBuild), 'utf8'))
