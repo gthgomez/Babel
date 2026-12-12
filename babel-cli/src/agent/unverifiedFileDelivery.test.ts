@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { resolveCompletionVerificationContext, type GateToolLogEntry } from './completionGatePolicy.js'
 import { describeUnverifiedVerifierStatus, unverifiedFileDeliveryPaths } from './unverifiedFileDelivery.js'
 import { formatPreservedUnverifiedTerminalAnswer } from './preservedUnverifiedTerminal.js'
@@ -18,6 +21,35 @@ test('unverified retention requires confirmed file changes and later successful 
   for (const log of [[], [read], [read, write], [write], [write, { ...read, exit_code: 1 }], [write, { ...read, target: 'other.md' }], [write, read, write], [{ ...write, effect_status: 'confirmed_no_change' as const }, read], [write, read, { tool: 'sub_agent', target: 'child', effect_status: 'indeterminate' as const }]]) {
     assert.equal(unverifiedFileDeliveryPaths({ ...base(), toolCallLog: log }), null)
   }
+})
+
+test('early delivery requires current complete reads of every changed file and no attempted command', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-readback-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  const paths = ['map.md', 'index.md']
+  const mutation = { ...write, mutation_paths: paths }
+  const reads = paths.map(target => {
+    const stdout = target + '\n'
+    writeFileSync(join(projectRoot, target), stdout)
+    return { ...read, target, stdout, read_revision_hash: createHash('sha256').update(stdout).digest('hex') }
+  })
+  const retryPostImages = new Map(reads.map(row => [join(projectRoot, row.target), row.read_revision_hash]))
+  const input = { ...base(), projectRoot, shellUnavailable: false, retryPostImages, toolCallLog: [mutation, ...reads] }
+  assert.deepEqual(unverifiedFileDeliveryPaths(input), [...paths].sort())
+  assert.equal(unverifiedFileDeliveryPaths({ ...input, retryPostImages: new Map() }), null)
+  for (const extra of [
+    { tool: 'test_run', target: 'npm test', preDispatchNoEffect: true as const },
+    { tool: 'run_command', target: 'npm test', processExecuted: true, processCompleted: false },
+    { tool: 'await_command', target: 'check', exit_code: 0 },
+    { tool: 'sub_agent', target: 'child', exit_code: 0 },
+    { ...read, simulated: true },
+  ]) assert.equal(unverifiedFileDeliveryPaths({ ...input, toolCallLog: [...input.toolCallLog, extra] }), null)
+  for (const last of [read, { ...reads[1]!, tool: 'read_range' }, { ...reads[1]!, stdout: 'index' }]) {
+    assert.equal(unverifiedFileDeliveryPaths({ ...input, toolCallLog: [mutation, reads[0]!, last] }), null)
+  }
+  // The critic may suspend between initial eligibility and actual delivery.
+  writeFileSync(join(projectRoot, paths[1]!), 'updated\n')
+  assert.equal(unverifiedFileDeliveryPaths(input), null)
 })
 
 test('explicit verification contracts and unavailable or failed evidence retain their enforcement', () => {

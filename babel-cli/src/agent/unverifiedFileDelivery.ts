@@ -1,7 +1,15 @@
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { createHash } from 'node:crypto'
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { GateToolLogEntry, CompletionVerificationContext } from './completionGatePolicy.js'
 import type { ChatTaskClass } from '../config/chatTaskClass.js'
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
+import type { ChatEngineStreamingLoopHost } from './chatEngineContracts.js'
+import { discoverProjectTestCommands } from './projectTestDiscovery.js'
+import { mandatoryVerifierProse } from '../config/verifierIntent.js'
+import type { TurnRuntimeSnapshot } from './turnRuntime.js'
+import { selectReadWindow } from './codingLoop/readWindow.js'
+import { hashFinalRevisionFile } from '../authority/finalRevision.js'
+import { hasRequestedLocalExecution, REQUESTED_LOCAL_EXECUTION_KIND } from './requestedLocalExecution.js'
 import { splitChains, tokenize } from '../authority/commandDecoder.js'
 
 function isVersionProbe(command: string): boolean {
@@ -9,6 +17,73 @@ function isVersionProbe(command: string): boolean {
   if (commands.length !== 1) return false
   const args = tokenize(commands[0]!)
   return args.some(arg => arg === '--version' || arg === '-V')
+}
+
+// Conservative recovery eligibility only. Neither a file suffix nor wording
+// can create a verification requirement, authorize a process or certify work.
+const artifactTypes = new Set(['.txt', '.md', '.markdown', '.rst', '.adoc', '.csv', '.tsv', '.jsonl', '.ndjson'])
+const checkRequest = /\b(?:tests?|testing|checks?|verif(?:y|ication)|validat(?:e|ion)|build|compile|lint|type[- ]?check|execute)\b/i
+const inspections = new Set(['read_file', 'read_range', 'grep', 'glob', 'list_dir', 'search'])
+const edits = new Set(['write_file', 'str_replace', 'apply_patch'])
+
+/** One chance to check the work independently within the original task. */
+export const FILE_CHECK_FEEDBACK = [
+  'COMPLETION_GATE_REJECTED: verifier_missing. No authoritative verifier execution is recorded and no project test command was identified.',
+  'Read back any changed files you have not inspected since the last edit. Compare the output independently with the inputs and requirements.',
+  'Do not invent a test or change files solely to satisfy the gate. Report what you checked and what remains unverified.',
+].join(' ')
+
+function onlyFileActions(log: readonly GateToolLogEntry[]): boolean {
+  return log.some(row => edits.has(row.tool)) && log.every(row =>
+    !row.error && row.exit_code === 0 && !row.simulated && !row.preDispatchNoEffect &&
+    !row.processExecuted && !row.verifierExecuted &&
+    (edits.has(row.tool) ? row.effect_status === 'confirmed_change' && row.mutation_paths?.length &&
+      row.mutation_paths.every(path => artifactTypes.has(extname(path).toLowerCase())) :
+      inspections.has(row.tool) && (!row.effect_status || row.effect_status === 'not_applicable')))
+}
+
+/** Limit early delivery to fresh, file-only tasks. Check the durable
+ * attempts too, including proposals denied or interrupted before a tool result. */
+export function fileRecoveryPostImages(
+  host: ChatEngineStreamingLoopHost, runtime: TurnRuntimeSnapshot,
+): ReadonlyMap<string, string> | null {
+  const root = host.options.projectRoot
+  const contract = host.parity.liveAuthority?.taskContract
+  const { turnId, sessionEvents } = host.parity
+  if (!root || !turnId || !contract?.frozen || contract.user_request !== runtime.taskText ||
+      runtime.effectiveOperation !== 'MUTATING' || runtime.presentationOnly || runtime.continuedTask ||
+      runtime.objectiveContinuation || runtime.amendments?.length || host.options.resumeExisting || host.options.retainedHistory) return null
+  if (host.gatePolicy !== 'required' || !['default', 'general_swe'].includes(host.taskClass) ||
+      host.discoveredTestCommands.length || host.options.requiredVerifierCommands?.length || contract.verifier_requirements.length ||
+      hasRequestedLocalExecution(contract.provenance.records) || checkRequest.test(mandatoryVerifierProse(runtime.taskText, 'intent')) ||
+      contract.acceptance.some(item => item.required && item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND)) return null
+  if (host.verifierTampered || host.verifierInputsUnfrozen || host.workingState.failedVerifierHistory?.length ||
+      host.workingState.failedVerifierHistoryOverflow || host.parity.sessionPersistenceBoundaryFailed ||
+      host._cancelled || host.abortController.signal.aborted || host.runControl?.stop()) return null
+
+  if (!onlyFileActions(host.toolCallLog) || discoverProjectTestCommands(root, { includeUnittestHints: true }).length) return null
+
+  const writes = host.toolCallLog.filter(row => edits.has(row.tool))
+  const images = new Map<string, string>()
+  let index = 0
+  for (const event of sessionEvents.events) {
+    if (event.turn_id !== turnId) continue
+    if (event.kind === 'verifier_attempt' || event.kind === 'tool_failed' ||
+        ('tool_name' in event && !edits.has(event.tool_name) && !inspections.has(event.tool_name))) return null
+    // Cached reads have a cancelled dispatch but no new readback bytes.
+    if (event.kind === 'tool_cancelled' && !(event.tool_name === 'read_file' &&
+        host.toolCallLog.some(row => row.toolCallId === event.tool_call_id && row.tool === 'read_file' &&
+          row.read_revision_hash && row.stdout === undefined))) return null
+    if (event.kind !== 'mutation_batch') continue
+    const paths = writes[index++]?.mutation_paths
+    if (event.status !== 'committed' || !paths || paths.length !== event.paths.length) return null
+    for (const path of paths) {
+      const hash = event.post_image_hashes?.[path]
+      if (!event.paths.includes(path) || !hash) return null
+      images.set(resolve(root, path), hash)
+    }
+  }
+  return index === writes.length ? images : null
 }
 
 /** Retained file delivery only: these observations never certify task fulfillment. */
@@ -19,14 +94,18 @@ export function unverifiedFileDeliveryPaths(input: {
   shellUnavailable: boolean
   /** True only after the required-verifier recovery policy has exhausted its retries. */
   allowAfterExhaustion?: boolean
+  /** Host-committed post-images for a second answer after a file-only gap. */
+  retryPostImages?: ReadonlyMap<string, string> | null
   verifierEvidencePresent: boolean
   verifierTampered: boolean
-  toolCallLog: readonly GateToolLogEntry[]
+  toolCallLog: readonly (GateToolLogEntry & { stdout?: string })[]
 }): string[] | null {
   if (!['default', 'general_swe'].includes(input.taskClass) ||
-      (!input.shellUnavailable && input.allowAfterExhaustion !== true) || input.verifierTampered ||
+      (!input.shellUnavailable && !input.retryPostImages && input.allowAfterExhaustion !== true) || input.verifierTampered ||
       (input.verifierEvidencePresent && input.allowAfterExhaustion !== true) || input.verification.resolvedPolicy !== 'required' ||
       input.verification.mandatoryVerifierContract) return null
+  if (input.retryPostImages && (input.verifierEvidencePresent || input.verification.requiredVerifierCommands.length ||
+      input.verification.requiredVerifiers.length || !onlyFileActions(input.toolCallLog))) return null
   const normalize = (path: string): string | null => {
     if (!path.trim()) return null
     const rel = relative(resolve(input.projectRoot), resolve(input.projectRoot, path))
@@ -36,7 +115,7 @@ export function unverifiedFileDeliveryPaths(input: {
   for (const [index, entry] of input.toolCallLog.entries()) {
     if (entry.effect_status === 'indeterminate') return null
     if (entry.effect_status !== 'confirmed_change') continue
-    if (!['write_file', 'str_replace', 'apply_patch'].includes(entry.tool) || entry.error || entry.exit_code !== 0 ||
+    if (!edits.has(entry.tool) || entry.error || entry.exit_code !== 0 ||
         !entry.mutation_paths?.length) return null
     for (const path of entry.mutation_paths) {
       const normalized = normalize(path)
@@ -46,8 +125,17 @@ export function unverifiedFileDeliveryPaths(input: {
   }
   if (!mutations.size) return null
   for (const [path, index] of mutations) {
-    if (!input.toolCallLog.slice(index + 1).some(entry => ['read_file', 'read_range'].includes(entry.tool) &&
-      !entry.error && entry.exit_code === 0 && normalize(entry.target) === path)) return null
+    const read = input.toolCallLog.slice(index + 1).find(entry =>
+      (input.retryPostImages ? entry.tool === 'read_file' && entry.stdout !== undefined :
+        entry.tool === 'read_file' || entry.tool === 'read_range') &&
+      !entry.error && entry.exit_code === 0 && normalize(entry.target) === path)
+    if (!read) return null
+    // The source hash alone can accompany a cached read or a clipped window.
+    if (input.retryPostImages && (!read.read_revision_hash || read.stdout === undefined ||
+        input.retryPostImages.get(resolve(input.projectRoot, path)) !== read.read_revision_hash ||
+        selectReadWindow(read.stdout, { kind: 'full' }).truncated ||
+        createHash('sha256').update(read.stdout).digest('hex') !== read.read_revision_hash ||
+        read.read_revision_hash !== hashFinalRevisionFile(input.projectRoot, path))) return null
   }
   return [...mutations.keys()].sort()
 }

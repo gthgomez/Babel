@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync, writeFileSync } from 'node:fs'
+import type { ToolStreamEvent } from '../runners/base.js'
+import { readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -24,6 +25,93 @@ if (!isSyntheticProviderFixtureReady()) {
   process.env['BABEL_LIVE'] = 'true'
   process.env['BABEL_DIFF_CRITIC'] = '0'
   const root = process.cwd()
+  function scriptedRunner(next: () => ToolStreamEvent | null | undefined, answer = 'Updated the calculation.') {
+    return {
+      async *executeWithToolsStream() {
+        const call = next()
+        yield call ?? { type: 'text_delta', text: answer }
+        yield { type: 'done', finishReason: call ? 'tool_calls' : 'stop' }
+      },
+      async execute() { return { type: 'completion', answer } },
+      async executeRaw() { return answer },
+      getLastInvocationMetadata() { return null },
+      buildNativeToolsWireBody(messages: unknown, tools: unknown) {
+        return JSON.stringify({ model: 'fixture', max_tokens: 4096, messages, tools, stream: true })
+      },
+      getNativeRequestReservedCompletionTokens() { return 4096 },
+    }
+  }
+
+  const expectedAnswers = {
+    readback: 2, 'intervening-read': 3, 'cached-read': 3,
+    'missing-read': 4, 'stale-read': 4, 'partial-read': 4, 'required-check': 4,
+    'changed-before-read': 4, 'code-edit': 4, 'unit-tests': 4, 'new-runner': 4, 'python-hint': 4,
+  }
+  for (const [scenario, expected] of Object.entries(expectedAnswers)) {
+    test('stop after edit: ' + scenario, async t => {
+      const output = scenario === 'code-edit' ? 'summary.ts' : 'summary.txt'
+      const task = `Create ${output} containing the title from source.txt.` +
+        (scenario === 'required-check' ? ' Run tests before completing.' : scenario === 'unit-tests' ? ' Run unit tests.' : '')
+      const title = 'Quarterly report\n'.repeat(scenario === 'partial-read' ? 201 : 1)
+      t.after(() => {
+        rmSync(join(root, output), { force: true })
+        if (scenario === 'new-runner') rmSync(join(root, 'package.json'))
+        if (scenario === 'python-hint') rmSync(join(root, 'test_title.py'))
+        rmSync(join(root, 'source.txt'), { force: true })
+      })
+      writeFileSync(join(root, 'source.txt'), title)
+      if (scenario === 'python-hint') writeFileSync(join(root, 'test_title.py'), 'def test_title(): pass\n')
+      const read = (id: string, path: string): ToolStreamEvent => ({ type: 'tool_use', id, name: 'read_file', input: { path } })
+      const calls: Array<ToolStreamEvent | null> = [
+        { type: 'tool_use', id: 'list', name: 'list_dir', input: { path: '.' } },
+        read('source', 'source.txt'),
+        { type: 'tool_use', id: 'write', name: 'write_file', input: { path: output, content: title } },
+      ]
+      if (scenario === 'intervening-read') calls.push(null)
+      if (scenario !== 'missing-read') calls.push(read('summary', output))
+      if (scenario === 'cached-read') calls.push(null, read('again', 'source.txt'))
+      let answers = 0
+      const runner = scriptedRunner(() => {
+        const call = calls.shift()
+        if (call?.type === 'tool_use' && call.id === 'summary') {
+          if (scenario === 'changed-before-read') writeFileSync(join(root, output), 'changed\n')
+          if (scenario === 'new-runner') writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }))
+        }
+        if (!call) {
+          answers++
+          if (answers === 2 && scenario === 'stale-read') writeFileSync(join(root, output), 'changed\n')
+        }
+        return call
+      }, `Created ${output} from source.txt.`)
+      const engine = new ChatEngine({
+        task, projectRoot: root, model: 'mimo-v2.5', maxTurns: 12,
+        executionPolicy: { profile: 'host_native', source: 'default', expectedBoundary: 'host' },
+        providerRunner: runner as never, providerPolicy: babelReviewModelPolicy('mimo-v2.5', root),
+      })
+      const result = await engine.submitMessage(task, {})
+      const feedback = engine.getParityEventLog().events.flatMap(e => e.kind === 'assistant_message' &&
+        e.provenance === 'controller' && e.content.includes('COMPLETION_GATE_REJECTED') ? [e.content] : [])
+      assert.equal(engine.getParityRuntime().sessionEvents.events.some(e => e.kind === 'verifier_attempt'), false)
+      assert.equal(readFileSync(join(root, 'source.txt'), 'utf8'), title)
+      const changed = scenario === 'stale-read' || scenario === 'changed-before-read'
+      assert.equal(readFileSync(join(root, output), 'utf8'), changed ? 'changed\n' : title)
+      assert.equal(answers, expected)
+      if (scenario === 'required-check' || scenario === 'missing-read') {
+        assert.equal(result.outcome, 'BLOCKED_POLICY')
+      } else {
+        assert.equal(result.outcome, 'UNVERIFIED_PATCH')
+        assert.match(result.answer, /No authoritative verifier execution is recorded/)
+      }
+      assert.equal(feedback.length, answers - 1)
+      if (!['required-check', 'unit-tests', 'code-edit', 'new-runner', 'python-hint'].includes(scenario)) {
+        for (const message of feedback) {
+          assert.match(message, /No authoritative verifier/)
+          assert.match(message, /read back/i)
+          assert.doesNotMatch(message, /receipt_invalid|metadata|tests failed/i)
+        }
+      }
+    })
+  }
   const explicit = 'Fix rate.js so total(4) returns 12.\nRequirements:\n- `npm test` must pass.'
   const source = 'export function total(n) { return n }\n'
   const check = `import test from 'node:test'
@@ -65,7 +153,7 @@ test('charge per unit', () => assert.equal(total(4), 12))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts }))
     writeFileSync(join(root, 'rate.js'), source)
     writeFileSync(join(root, 'rate.test.mjs'), check)
-    const calls: Array<import('../runners/base.js').ToolStreamEvent | null> = [
+    const calls: Array<ToolStreamEvent | null> = [
       { type: 'tool_use', id: 'read', name: 'read_file', input: { path: 'rate.js' } },
       { type: 'tool_use', id: 'inspect', name: 'read_file', input: { path: 'rate.test.mjs' } },
       { type: 'tool_use', id: 'edit', name: 'str_replace', input: { file_path: 'rate.js', old_str: 'return n }', new_str: 'return ' + replacement + ' }' } },
@@ -106,21 +194,11 @@ test('free shipping starts at 50', () => assert.equal(total(5000), 5000))
         read('recheck', 'rate.test.mjs'), read('fresh-read', 'shipping.js'),
         edit('threshold', 'shipping.js', 'cents > 5000', 'cents >= 5000'))
     }
-    const runner = {
-      async *executeWithToolsStream() {
-        const call = calls.shift()
-        if (!call && scenario === 'tamper') writeFileSync(join(root, 'rate.test.mjs'), check + '\n')
-        yield call ?? { type: 'text_delta', text: 'Updated the calculation.' }
-        yield { type: 'done', finishReason: call ? 'tool_calls' : 'stop' }
-      },
-      async execute() { return { type: 'completion', answer: 'Updated the calculation.' } },
-      async executeRaw() { return 'Updated the calculation.' },
-      getLastInvocationMetadata() { return null },
-      buildNativeToolsWireBody(messages: unknown, tools: unknown) {
-        return JSON.stringify({ model: 'fixture', max_tokens: 4096, messages, tools, stream: true })
-      },
-      getNativeRequestReservedCompletionTokens() { return 4096 },
-    }
+    const runner = scriptedRunner(() => {
+      const call = calls.shift()
+      if (!call && scenario === 'tamper') writeFileSync(join(root, 'rate.test.mjs'), check + '\n')
+      return call
+    })
     const engine = new ChatEngine({
       task, projectRoot: root, model: 'mimo-v2.5', maxTurns: 16,
       executionPolicy: { profile: 'host_native', source: 'default', expectedBoundary: 'host' },
