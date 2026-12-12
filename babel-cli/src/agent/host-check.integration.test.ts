@@ -48,8 +48,6 @@ if (!isSyntheticProviderFixtureReady()) {
     ['linter', 'Run the project linter.'],
     ['implementation', 'Also implement the discount in checkout.ts.'],
     ['source-path', 'Also update checkout.ts.'],
-    ['wrong-target', ''],
-    ['compound-target', ''],
     ['extra-script', 'Also create a Python script.'],
     ['extra-function', 'Also patch the checkout function.'],
     ['extra-ui', 'Add a back button to the UI.'],
@@ -60,7 +58,14 @@ if (!isSyntheticProviderFixtureReady()) {
     ['mixed-no-tests', 'Also update checkout.ts. Do not run tests.'],
     ['mixed-no-shell', 'Do not run shell commands. Also implement the checkout logic.'],
   ])
+  const otherTargets = new Map([
+    ['wrong-target', 'missing.txt'], ['compound-target', 'summary.txt.bak'],
+    ['quoted-space', '"summary.txt backup"'], ['suffix', 'summary.txt~'],
+    ['unclosed', "'summary.txt"], ['quoted-suffix', '`summary.txt~`'],
+  ])
   const expectedAnswers = {
+    ...Object.fromEntries([...otherTargets.keys()].map(scenario => [scenario, 4])),
+    'quoted-target': 2,
     ...Object.fromEntries([...otherWork.keys()].map(scenario => [scenario, 4])),
     readback: 2, 'intervening-read': 3, 'cached-read': 3,
     'missing-read': 4, 'stale-read': 4, 'partial-read': 4, 'required-check': 4,
@@ -69,7 +74,7 @@ if (!isSyntheticProviderFixtureReady()) {
   for (const [scenario, expected] of Object.entries(expectedAnswers)) {
     test('stop after edit: ' + scenario, async t => {
       const output = scenario === 'code-edit' ? 'summary.ts' : 'summary.txt'
-      const target = scenario === 'wrong-target' ? 'missing.txt' : scenario === 'compound-target' ? 'summary.txt.bak' : output
+      const target = otherTargets.get(scenario) ?? (scenario === 'quoted-target' ? '`summary.txt`' : output)
       const followup = otherWork.get(scenario)
       const task = `Create ${target} containing the title from source.txt${followup?.startsWith('and ') ? '' : '.'}` +
         (scenario === 'required-check' ? ' Run tests before completing.' : scenario === 'unit-tests' ? ' Run unit tests.' :
@@ -125,7 +130,7 @@ if (!isSyntheticProviderFixtureReady()) {
         assert.match(result.answer, /No authoritative verifier execution is recorded/)
       }
       assert.equal(feedback.length, answers - 1)
-      if (!otherWork.has(scenario) && !['required-check', 'unit-tests', 'code-edit', 'new-runner', 'python-hint'].includes(scenario)) {
+      if (!otherTargets.has(scenario) && !otherWork.has(scenario) && !['required-check', 'unit-tests', 'code-edit', 'new-runner', 'python-hint'].includes(scenario)) {
         for (const message of feedback) {
           assert.match(message, /No authoritative verifier/)
           assert.match(message, /read back/i)
