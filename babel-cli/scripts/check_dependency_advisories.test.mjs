@@ -37,12 +37,14 @@ test('real review passes the npm artifact scope it qualifies', () => {
   assert.ok(result.checked >= 2)
 })
 
-test('real review keeps the deferred Electron advisory out of the npm qualification', () => {
+test('real review qualifies the CLI and remediated Desktop Electron dependency', () => {
   const npm = verifyAdvisoryReview({ repoRoot: resolve(import.meta.dirname, '../..'), scope: 'npm' })
   assert.equal(npm.status, 'PASS')
   const desktop = verifyAdvisoryReview({ repoRoot: resolve(import.meta.dirname, '../..'), scope: 'desktop' })
-  assert.equal(desktop.status, 'FAIL')
-  assert.match(desktop.problems.join('\n'), /GHSA-jr5w-w6x2-84p9: deferred blocks desktop qualification/)
+  assert.equal(desktop.status, 'PASS')
+  const electron = desktop.advisories.find(entry => entry.id === 'GHSA-jr5w-w6x2-84p9')
+  assert.equal(electron.decision, 'remediated')
+  assert.ok(electron.installed.some(row => row.lock === 'babel-desktop/package-lock.json' && !row.affected))
 })
 
 test('a changed lock makes the review stale', () => {

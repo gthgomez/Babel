@@ -11,6 +11,7 @@
 
 ### Desktop
 
+- Upgrade Electron to 44.12.2 to address GHSA-jr5w-w6x2-84p9.
 - Synchronize the CLI and Desktop versions and check both lockfiles in CI before packaging. See the GitHub release for available builds and checksums.
 
 ## [0.3.0] — 2026-12-07

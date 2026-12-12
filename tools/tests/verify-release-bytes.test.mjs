@@ -139,9 +139,9 @@ test('a Windows-only release binds Setup through its sidecar and records the des
     assert.equal(result.artifacts.appImage, undefined)
     assert.equal(result.advisoryReview.scope, 'desktop')
     assert.match(result.advisoryReview.reviewedCheckoutSha, /^[a-f0-9]{40}$/)
-    assert.equal(result.advisoryReview.status, 'FAIL')
-    assert.equal(result.advisoryReview.ownerDecisionRequired, true)
-    assert.equal(result.advisoryReview.deferred[0].id, 'GHSA-jr5w-w6x2-84p9')
+    assert.equal(result.advisoryReview.status, 'PASS')
+    assert.equal(result.advisoryReview.ownerDecisionRequired, false)
+    assert.deepEqual(result.advisoryReview.deferred, [])
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

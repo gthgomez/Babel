@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
   "source": "GitHub Advisory Database via gh api /advisories/<GHSA>",
-  "reviewedAt": "2026-12-07",
-  "reviewer": "CLI production-lock advisory refresh (offline advisory snapshot)",
+  "reviewedAt": "2026-12-12",
+  "reviewer": "Release lock refresh for CLI and Desktop 0.4.0 (existing advisory snapshot)",
   "locks": [
     {
       "path": "babel-cli/package-lock.json",
-      "sha256": "4414afa2b494a45b0d75727459d5b06d935e54db0b9e7724a50b01919b915013"
+      "sha256": "e8231218763b601f14b4446622dd89dbba0edbd093cec3db20a0900742990d44"
     },
     {
       "path": "babel-desktop/package-lock.json",
-      "sha256": "044183388d525f02f7e1caa99ba67f20a2c8265e702f8817b5869405d5646de6"
+      "sha256": "df56e6fc9fb545cce4998b4ac8bc1ecc3c5bfe97ad0833a038b86ec9833d3815"
     }
   ],
   "advisories": [
@@ -59,11 +59,10 @@
         "desktop"
       ],
       "summary": "Electron: Mitigation for compromised eMudhra intermediate certificates",
-      "exposure": "The Windows ZIP/Setup and Linux AppImage embed Electron 44.5.1. Exposure depends on a compromised certificate chain presented to the packaged browser runtime; no Babel-specific exploit was demonstrated.",
-      "decision": "deferred",
-      "rationale": "Electron 44.5.1 is pinned in babel-desktop packaging scripts, both package locks and the release workflows. Moving to 44.9.1 requires a Desktop build plus Windows install/repair/upgrade qualification that this Linux-only lane cannot execute, so no Desktop artifact is qualified for promotion.",
-      "releaseImpact": "Desktop artifacts (Windows ZIP, Setup.exe, Linux AppImage) stay unqualified and require an owner decision before publication. The release workflow records this deferred advisory and installed version in release-qualification.json; it does not block building or opening the draft, and an unavailable review outcome fails the draft gate. The npm tarball is unaffected because Electron is not a CLI dependency.",
-      "verifiedAt": "2026-11-18",
+      "exposure": "Desktop bundles Electron. The CLI has no Electron runtime.",
+      "decision": "remediated",
+      "rationale": "Desktop now pins Electron 44.12.2 in its manifest, lock and packaging inputs. The upstream Windows and Linux archive digests match the release pins. This version exceeds the 44.9.1 fix.",
+      "verifiedAt": "2026-12-12",
       "references": [
         "https://github.com/advisories/GHSA-jr5w-w6x2-84p9",
         "https://github.com/electron/electron/pull/55127"
