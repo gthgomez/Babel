@@ -48,6 +48,8 @@ if (!isSyntheticProviderFixtureReady()) {
     ['linter', 'Run the project linter.'],
     ['implementation', 'Also implement the discount in checkout.ts.'],
     ['source-path', 'Also update checkout.ts.'],
+    ['mixed-no-tests', 'Also update checkout.ts. Do not run tests.'],
+    ['mixed-no-shell', 'Do not run shell commands. Also implement the checkout logic.'],
   ])
   const expectedAnswers = {
     ...Object.fromEntries([...otherWork.keys()].map(scenario => [scenario, 4])),

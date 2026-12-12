@@ -5,7 +5,6 @@ import type { ChatTaskClass } from '../config/chatTaskClass.js'
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import type { ChatEngineStreamingLoopHost } from './chatEngineContracts.js'
 import { discoverProjectTestCommands } from './projectTestDiscovery.js'
-import { mandatoryVerifierProse } from '../config/verifierIntent.js'
 import type { TurnRuntimeSnapshot } from './turnRuntime.js'
 import { selectReadWindow } from './codingLoop/readWindow.js'
 import { hashFinalRevisionFile } from '../authority/finalRevision.js'
@@ -27,8 +26,9 @@ const checkRequest = /\b(?:tests?|testing|checks?|verif(?:y|ication)|validat(?:e
 // An artifact edit can be only part of the task. A requested command or
 // another type of target keeps the ordinary recovery window. Distinguish
 // an imperative "run" from a noun in phrases such as "the run history".
-function requestsAdditionalWork(task: string): boolean {
-  const prose = mandatoryVerifierProse(task, 'intent')
+// Use the entire request as a veto. A ban on tests can remove every
+// sentence from verifier prose even when other work is still outstanding.
+function requestsAdditionalWork(prose: string): boolean {
   if (checkRequest.test(prose) || /\b(?:implement|fix|debug|repair|refactor|launch|invoke|linter|deploy|publish)\b/i.test(prose)) return true
   if (/(?:^|[.;!?:,\n]|\b(?:and|by|then|also|please|first|next|must|should|you|before|after|to))\s*\brun(?:ning)?\b/i.test(prose)) return true
   for (const match of prose.matchAll(/[\w-](\.[a-z][\w-]*)\b/gi)) {
