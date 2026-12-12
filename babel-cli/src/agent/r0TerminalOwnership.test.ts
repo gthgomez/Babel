@@ -773,6 +773,7 @@ test('a superseded Task A fallback completion cannot spend Task B budget', async
       projectRoot: root,
       runId: `r0-fb-sibling-${Math.random().toString(36).slice(2, 10)}`,
       model: MODEL,
+      fallbackModel: 'fallback-model',
       maxTokensPerRound: 100,
       providerRunner: primary as never,
     });

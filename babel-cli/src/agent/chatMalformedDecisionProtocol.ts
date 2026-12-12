@@ -23,12 +23,13 @@ export function buildScopedTextProtocolRejectMessage(
   )
 }
 
-/** Retry one malformed text decision request, then fail closed without dispatch. */
+/** Retry one malformed text proposal, then fail closed without dispatch. */
 export async function* handleMalformedDecisionProtocol(input: {
   host: ProtocolHost
   generation: number
   turnSpan: Span | null
   alreadyRetried: boolean
+  decision: boolean
   operation: TaskOperation | undefined
   isReadOnlyInspection: boolean
 }): AsyncGenerator<ChatEvent, 'retry' | 'stopped', undefined> {
@@ -37,20 +38,22 @@ export async function* handleMalformedDecisionProtocol(input: {
     endSpan(turnSpan, SpanStatusCode.ERROR)
     return 'stopped'
   }
+  const protocolAnswer = input.decision
+    ? 'Malformed decision request. No actions from that response were dispatched.'
+    : 'Invalid tool request after one correction. No actions from that response were dispatched.'
   if (alreadyRetried) {
     endSpan(turnSpan, SpanStatusCode.ERROR)
-    yield host.streamFailed('Malformed decision request; no actions from that response were dispatched.', {
-      code: 'native_tool_protocol_invalid', cause_class: 'model', detail: 'malformed_decision_request',
+    yield host.streamFailed(protocolAnswer, {
+      code: 'native_tool_protocol_invalid', cause_class: 'model', detail: input.decision ? 'malformed_decision_request' : 'invalid_text_tool_call',
     })
     return 'stopped'
   }
-  const protocolAnswer = 'Malformed decision request; no actions from that response were dispatched.'
-  host.conversation.push({ role: 'assistant', content: protocolAnswer })
+  host.conversation.push({ role: 'assistant', content: input.decision ? protocolAnswer : 'Invalid tool request. No action was dispatched.' })
   recordChatHarnessFeedback(host, buildScopedTextProtocolRejectMessage(
     host, operation, isReadOnlyInspection,
-    '`request_user_decision` needs a question, impact, and 2–6 concrete options. No action from the malformed response was dispatched. Reissue a valid decision request if the choice still blocks the task.',
+    input.decision ? '`request_user_decision` needs a question, impact, and 2–6 concrete options. No action from the malformed response was dispatched. Reissue a valid decision request if the choice still blocks the task.' : undefined,
   ))
   endSpan(turnSpan, SpanStatusCode.OK)
-  yield { type: 'thought', text: '[Text tool protocol: malformed decision request]' }
+  yield { type: 'thought', text: input.decision ? '[Text tool protocol: malformed decision request]' : '[Text tool protocol: unrecognized tool call]' }
   return host.isSubmissionCurrent(generation) ? 'retry' : 'stopped'
 }

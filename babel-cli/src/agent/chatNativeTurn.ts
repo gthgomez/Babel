@@ -7,6 +7,7 @@
  */
 
 import type { ChatToolAction, ChatTurn } from './chatToolDefinitions.js';
+import { classifyStreamFinish } from '../runners/providerNormalize.js'
 
 /** Provider stopped because the output token budget was exhausted. */
 export class ProviderOutputTruncatedError extends Error {
@@ -52,22 +53,6 @@ export class ProviderRefusedResponseError extends Error {
   }
 }
 
-const REFUSAL_FINISH_REASONS = new Set([
-  'content_filter',
-  'safety',
-  'refusal',
-  'blocked',
-  'recitation',
-  'sensitive',
-]);
-
-/** A terminal disposition the engine recognizes as a normal stop. */
-const STOP_FINISH_REASONS = new Set(['stop', 'end_turn', 'stop_sequence']);
-
-function isBlankAnswer(answerText: string): boolean {
-  return answerText.trim().length === 0;
-}
-
 /**
  * Build the native ChatTurn from a completed provider stream.
  *
@@ -81,23 +66,16 @@ export function nativeTurnFromStream(input: {
   actions: ChatToolAction[];
   finishReason?: string | undefined;
 }): ChatTurn {
-  if (input.finishReason === 'length') {
-    throw new ProviderOutputTruncatedError();
+  const disposition = classifyStreamFinish({
+    reported: input.finishReason === 'stop_sequence' ? 'stop' : input.finishReason,
+    sawDone: input.finishReason !== undefined,
+    hasToolCalls: input.actions.length > 0,
+  })
+  if (disposition.status === 'failed') {
+    if (disposition.finishReason === 'length') throw new ProviderOutputTruncatedError()
+    throw new ProviderRefusedResponseError(input.finishReason)
   }
-  if (input.finishReason !== undefined && REFUSAL_FINISH_REASONS.has(input.finishReason)) {
-    throw new ProviderRefusedResponseError(input.finishReason);
-  }
-  if (input.actions.length > 0) {
-    return { type: 'tool_calls', actions: input.actions };
-  }
-  const finishReason = input.finishReason;
-  const stopped = finishReason === undefined || STOP_FINISH_REASONS.has(finishReason);
-  if (isBlankAnswer(input.answerText)) {
-    // No actions and no usable text is never a completion proposal. A missing
-    // or unrecognized finish reason cannot certify an answer either.
-    throw stopped
-      ? new ProviderEmptyResponseError(finishReason)
-      : new ProviderRefusedResponseError(finishReason);
-  }
+  if (disposition.executeTools) return { type: 'tool_calls', actions: input.actions }
+  if (!input.answerText.trim()) throw new ProviderEmptyResponseError(input.finishReason)
   return { type: 'completion', answer: input.answerText };
 }

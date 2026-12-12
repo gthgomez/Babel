@@ -26,6 +26,8 @@ export interface ChatResponse {
     prompt_tokens?: number;
     completion_tokens?: number;
     total_tokens?: number;
+    prompt_cache_hit_tokens?: number
+    prompt_cache_miss_tokens?: number
     reasoning_tokens?: number;
     completion_tokens_details?: { reasoning_tokens?: number };
   };
@@ -170,6 +172,8 @@ export function buildInvocationMetadata(
 ): RunnerInvocationMetadata {
   const promptTokens = normalizeTokenCount(usage?.prompt_tokens);
   const completionTokens = normalizeTokenCount(usage?.completion_tokens);
+  const promptCacheHitTokens = normalizeTokenCount(usage?.prompt_cache_hit_tokens)
+  const promptCacheMissTokens = normalizeTokenCount(usage?.prompt_cache_miss_tokens)
   const totalTokens =
     normalizeTokenCount(usage?.total_tokens) ??
     (promptTokens !== null && completionTokens !== null ? promptTokens + completionTokens : null);
@@ -178,6 +182,7 @@ export function buildInvocationMetadata(
     modelId: model,
     promptTokens,
     completionTokens,
+    ...(provider === 'deepseek' ? { promptCacheHitTokens, promptCacheMissTokens } : {}),
   });
   const router = routerMetadataProvenance(routerMetadata);
   // https://openrouter.ai/docs/cookbook/administration/usage-accounting
@@ -226,6 +231,10 @@ export function buildInvocationMetadata(
     prompt_tokens: promptTokens,
     completion_tokens: completionTokens,
     total_tokens: totalTokens,
+    ...(provider === 'deepseek' ? {
+      prompt_cache_hit_tokens: promptCacheHitTokens,
+      prompt_cache_miss_tokens: promptCacheMissTokens,
+    } : {}),
     actual_reasoning_tokens: reasoningTokens,
     estimated_cost_usd: hasReportedCost ? reportedCost : estimate.estimatedCostUsd,
     cost_precision: hasReportedCost ? reportedCost === null ? 'unknown' : 'exact' : estimate.precision,

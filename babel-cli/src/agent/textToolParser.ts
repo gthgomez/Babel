@@ -14,31 +14,39 @@
  * Rules:
  * - [TOOL:name] starts a tool block, followed by key: value pairs
  * - Multi-line values are indented with 2+ spaces
- * - Plain text without [TOOL:] markers is treated as completion
+ * - Only a whole turn of unquoted, top-level blocks can propose actions
  * - Parser never throws — always degrades to completion on failure
  */
 
-import { ChatToolActionSchema, type ChatToolAction, type ChatTurn } from './chatToolDefinitions.js';
-import { RecoveryPlanProposalSchema } from './codingLoop/recoveryPlan.js';
-import { ReadArtifactActionSchema } from './codingLoop/runOutputArtifacts.js';
+import { ChatTurnSchema, type ChatTurn } from './chatToolDefinitions.js'
+
+// The parser and manual expose a subset of the shared action schema. In
+// particular, a text command cannot add background or detached options.
+const textToolFields: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  read_file: { path: '' },
+  read_artifact: {
+    artifact_id: '', query: 'optional literal search', start_line: 'optional', end_line: 'optional',
+    start_column: 'optional long-line continuation',
+  },
+  write_file: { path: '', content: 'multiline', repair_plan: 'optional single-line JSON' },
+  str_replace: { file_path: '', old_str: 'multiline', new_str: 'multiline', repair_plan: 'optional single-line JSON' },
+  grep: { pattern: '', path: 'optional' },
+  glob: { pattern: '' },
+  run_command: { command: '' },
+  request_user_decision: { question: '', options: '2–6 indented lines, each beginning with -', impact: '' },
+  finish: {},
+}
 
 /** The executable tools exposed to text-tool models. */
-export const TEXT_TOOL_NAMES = new Set([
-  'read_file', 'read_artifact', 'write_file', 'str_replace', 'grep', 'glob', 'run_command', 'request_user_decision', 'finish',
-]);
+export const TEXT_TOOL_NAMES = new Set(Object.keys(textToolFields))
 
 /** Canonical fields accepted by the text parser's action builders. */
-export const TEXT_TOOL_ARGUMENT_SHAPES: Readonly<Record<string, string>> = {
-  read_file: 'path',
-  read_artifact: 'artifact_id, query (optional literal search), start_line (optional), end_line (optional), start_column (optional long-line continuation)',
-  write_file: 'path, content (multiline), repair_plan (optional single-line JSON)',
-  str_replace: 'file_path, old_str (multiline), new_str (multiline), repair_plan (optional single-line JSON)',
-  grep: 'pattern, path (optional)',
-  glob: 'pattern',
-  run_command: 'command',
-  finish: '(no fields; compatibility only)',
-  request_user_decision: 'question, options (2–6 indented lines, each beginning with -), impact',
-};
+export const TEXT_TOOL_ARGUMENT_SHAPES: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(textToolFields).map(([name, fields]) => [
+    name,
+    Object.entries(fields).map(([key, hint]) => hint ? key + ' (' + hint + ')' : key).join(', ') || '(no fields; compatibility only)',
+  ]),
+)
 
 /** Behavioral guidance shared by native, legacy JSON, and text-tool turns. */
 export const CHAT_BEHAVIORAL_CONTRACT = [
@@ -67,7 +75,7 @@ export function buildTextToolProtocolSection(
   const sections = [
     '## How to use tools',
     '',
-    'Use a tool when investigation or a requested change needs it. Only use listed text tools. Write one tool call as:',
+    'Use a tool when investigation or a requested change needs it. Only use listed text tools. Send only tool blocks, starting at column one, with no prose, fences, or answer. Write one tool call as:',
     '',
     '[TOOL:tool_name]',
     'param1: value1',
@@ -80,11 +88,14 @@ export function buildTextToolProtocolSection(
   if (available.some((name) => multiLineNames.includes(name))) {
     sections.push(
       '',
-      'For a multi-line field, put its value on the next line and indent every value line by two spaces; keep additional indentation after those two spaces. Indent an empty line with two spaces to preserve a blank line. Other fields use `name: value` on one line.',
+      'For a multi-line field, put its value on the next line and indent every value line by two spaces; keep additional indentation after those two spaces. Indent an empty line with two spaces to preserve a blank line or a final newline. Other fields use `name: value` on one line.',
       'Values are literal text; do not JSON-escape them.',
     );
   } else {
     sections.push('', 'Values are literal text; do not JSON-escape them.');
+  }
+  if (available.includes('str_replace')) {
+    sections.push('Always supply new_str. Write new_str: with an empty value only to delete the matched text.')
   }
   if (available.includes('run_command')) {
     sections.push(
@@ -126,24 +137,19 @@ export const TEXT_TOOL_PROMPT_SECTION = [
   TEXT_TOOL_PROTOCOL_SECTION,
 ].join('\n\n');
 
-/** Matches a text-mode tool marker anywhere in a model reply. */
-export const TEXT_TOOL_MARKER_RE = /\[TOOL:[a-z_]+\]/i;
+/** A turn must start with an unindented marker. Examples inside answers are data. */
+export const TEXT_TOOL_MARKER_RE = /^(?:[ \t]*\r?\n)*\[TOOL:/i
 
-/**
- * True when a model reply attempted a text tool call (it contains a `[TOOL:]`
- * marker) but produced no executable action — an unknown or malformed tool.
- * Such a reply must not be accepted as a final answer; the streaming loop feeds
- * it back to the model instead of terminating silently.
- */
+/** Distinguish malformed attempts that need correction from quoted examples. */
 export function isUnresolvedTextToolAttempt(rawText: string): boolean {
-  return TEXT_TOOL_MARKER_RE.test(rawText) && parseTextToolTurn(rawText).type === 'completion';
+  return TEXT_TOOL_MARKER_RE.test(rawText) && parseTextToolTurn(rawText).type === 'completion'
 }
 
 /** Controller feedback shown to a small model that emitted an unrecognized text tool call. */
 export function buildTextToolProtocolRejectMessage(
   availableToolNames?: readonly string[],
   verifierCommands?: readonly string[],
-  rejection = 'It contained a `[TOOL:...]` marker but no recognized tool, so nothing was executed.',
+  rejection = 'The tool block or a required field was invalid. No action from that reply was executed.',
 ): string {
   return [
     '## Your last reply was not a valid tool call',
@@ -153,176 +159,75 @@ export function buildTextToolProtocolRejectMessage(
   ].join('\n');
 }
 
-// ─── Parser ────────────────────────────────────────────────────────────────────
+const blockHeader = /^\[TOOL:([a-z_]+)\][ \t]*$/i
+const multilineFields = new Set(['content', 'old_str', 'new_str', 'options'])
+const numericFields = new Set(['start_line', 'end_line', 'start_column'])
 
+/** Validate every proposal before returning any. Preserve the original text for protocol correction. */
 export function parseTextToolTurn(rawText: string): ChatTurn {
-  const trimmed = rawText.trim();
+  const trimmed = rawText.trim()
   if (!trimmed) {
-    return {
-      type: 'completion',
-      answer: 'I could not produce a valid response. Please try rephrasing your request.',
-    } as ChatTurn;
+    return { type: 'completion', answer: 'I could not produce a valid response. Please try rephrasing your request.' }
+  }
+  if (!TEXT_TOOL_MARKER_RE.test(rawText)) {
+    const answer = trimmed.replace(/^\[ANSWER\]\s*/i, '')
+    return { type: 'completion', answer: answer || 'I could not produce a valid response.' }
   }
 
-  const extracted = extractToolActions(trimmed);
-  if (extracted.malformedDecisionRequest) {
-    // An invalid control request cannot disappear while sibling actions remain
-    // executable. The stream gets one bounded chance to repair the protocol;
-    // the host fails closed if the malformed control repeats.
+  // Split only at column one. Keep each line ending until we know whether
+  // it separates two lines of a literal or is just part of the envelope.
+  const blocks = rawText.replace(/^(?:[ \t]*\r?\n)*/, '').split(/(?=^\[TOOL:)/im)
+  const actions = blocks.map(parseBlock)
+  const turn = ChatTurnSchema.safeParse({ type: 'tool_calls', actions })
+  if (turn.success) return turn.data
+  if (blocks.some(block => /^\[TOOL:request_user_decision\]/i.test(block))) {
     return {
       type: 'completion',
       answer: 'Malformed request_user_decision; no action from that response was dispatched.',
       status: 'blocked',
       protocolError: 'malformed_decision_request',
-    } as ChatTurn;
+    }
   }
-  if (extracted.actions.length > 0) {
-    return { type: 'tool_calls', actions: extracted.actions } as ChatTurn;
-  }
-
-  const answerMatch = trimmed.match(/\[ANSWER\]\s*\n?([\s\S]*)$/i);
-  const answer = answerMatch ? answerMatch[1]!.trim() : trimmed;
-  return {
-    type: 'completion',
-    answer: answer || 'I could not produce a valid response.',
-  } as ChatTurn;
+  return { type: 'completion', answer: trimmed }
 }
 
-// ─── Tool extraction ──────────────────────────────────────────────────────────
-
-function extractToolActions(text: string): { actions: ChatToolAction[]; malformedDecisionRequest: boolean } {
-  const actions: ChatToolAction[] = [];
-  const blocks = text.split(/\[TOOL:([a-z_]+)\]/i);
-
-  for (let i = 1; i < blocks.length; i += 2) {
-    const toolName = blocks[i]?.toLowerCase().trim();
-    const body = blocks[i + 1] ?? '';
-    if (!toolName || !TEXT_TOOL_NAMES.has(toolName)) continue;
-
-    const params = parseKeyValuePairs(body);
-    try {
-      const action = buildAction(toolName, params);
-      if (toolName === 'request_user_decision' && !action) {
-        return { actions: [], malformedDecisionRequest: true };
+function parseBlock(block: string): Record<string, unknown> | null {
+  const lines = block.split(/(?<=\n)/)
+  const name = lines[0]?.replace(/\r?\n$/, '').match(blockHeader)?.[1]?.toLowerCase()
+  if (!name || !TEXT_TOOL_NAMES.has(name)) return null
+  const fields = textToolFields[name]!
+  const action: Record<string, unknown> = { type: name }
+  for (let index = 1; index < lines.length; index++) {
+    const line = lines[index]!.replace(/\r?\n$/, '')
+    if (!line.trim()) continue
+    const field = /^([a-z_]+):[ \t]?(.*)$/i.exec(line)
+    if (!field) return null
+    const key = field[1]!.toLowerCase()
+    if (!Object.hasOwn(fields, key) || Object.hasOwn(action, key)) return null
+    let value = field[2]!
+    if (multilineFields.has(key) && !value) {
+      const literal: string[] = []
+      while (lines[index + 1]?.startsWith('  ')) literal.push(lines[++index]!.slice(2))
+      const last = literal.pop() ?? ''
+      value = literal.join('') + last.replace(/\r?\n$/, '')
+    }
+    if (key === 'options') {
+      const options = value.split(/\r?\n/)
+      if (!options.every(option => /^[-*]\s+\S/.test(option.trim()))) return null
+      action[key] = options.map(option => option.trim().slice(1).trim())
+    } else if (key === 'repair_plan') {
+      try {
+        action[key] = JSON.parse(value)
+      } catch {
+        return null
       }
-      if (action) actions.push(action);
-    } catch {
-      // A malformed decision control invalidates the whole response: otherwise
-      // a valid sibling edit could survive after the blocking signal is lost.
-      if (toolName === 'request_user_decision') {
-        return { actions: [], malformedDecisionRequest: true };
-      }
-      // Skip other malformed actions for compatibility.
+    } else if (numericFields.has(key)) {
+      if (!/^\d+$/.test(value.trim())) return null
+      action[key] = Number(value)
+    } else {
+      // Only the delimiter space or multiline prefix belongs to the protocol.
+      action[key] = multilineFields.has(key) || key === 'pattern' || key === 'query' ? value : value.trim()
     }
   }
-  return { actions, malformedDecisionRequest: false };
-}
-
-// ─── Key-value parsing ────────────────────────────────────────────────────────
-
-function parseKeyValuePairs(body: string): Record<string, string> {
-  const params: Record<string, string> = {};
-  const lines = body.split('\n');
-  let currentKey: string | null = null;
-  let currentValue: string[] = [];
-
-  for (const rawLine of lines) {
-    const line = rawLine.trimEnd();
-    if (currentKey && (rawLine.startsWith('  ') || rawLine.startsWith('\t'))) {
-      currentValue.push(rawLine.startsWith('\t') ? line.slice(1) : line.slice(2));
-      continue;
-    }
-    if (currentKey) {
-      params[currentKey] = currentValue.join('\n').trim();
-      currentKey = null;
-      currentValue = [];
-    }
-    const match = line.match(/^([a-z_]+):\s*(.*)$/i);
-    if (match) {
-      currentKey = match[1]!.toLowerCase().trim();
-      const inlineValue = match[2]!.trim();
-      if (inlineValue) currentValue.push(inlineValue);
-    }
-  }
-  if (currentKey) {
-    params[currentKey] = currentValue.join('\n').trim();
-  }
-  return params;
-}
-
-// ─── Action builders ──────────────────────────────────────────────────────────
-
-function buildAction(toolName: string, params: Record<string, string>): ChatToolAction | null {
-  const repairPlan = (() => {
-    if (!params['repair_plan']) return undefined;
-    try {
-      const parsed = RecoveryPlanProposalSchema.safeParse(JSON.parse(params['repair_plan']));
-      return parsed.success ? parsed.data : undefined;
-    } catch {
-      return undefined;
-    }
-  })();
-  if ((toolName === 'write_file' || toolName === 'str_replace') &&
-      Object.hasOwn(params, 'repair_plan') && !repairPlan) return null;
-  switch (toolName) {
-    case 'read_artifact': {
-      const parsed = ReadArtifactActionSchema.safeParse({ type: 'read_artifact', artifact_id: params['artifact_id'],
-        ...(params['query'] !== undefined ? { query: params['query'] } : {}),
-        ...(params['start_line'] !== undefined ? { start_line: Number(params['start_line']) } : {}),
-        ...(params['end_line'] !== undefined ? { end_line: Number(params['end_line']) } : {}),
-        ...(params['start_column'] !== undefined ? { start_column: Number(params['start_column']) } : {}),
-      });
-      return parsed.success ? parsed.data : null;
-    }
-    case 'read_file': {
-      const path = params['path'];
-      if (!path) return null;
-      return { type: 'read_file', path } as ChatToolAction;
-    }
-    case 'write_file': {
-      const path = params['path'];
-      const content = params['content'];
-      if (!path || content === undefined) return null;
-      return { type: 'write_file', path, content, ...(repairPlan ? { repair_plan: repairPlan } : {}) } as ChatToolAction;
-    }
-    case 'str_replace': {
-      const fp = params['file_path'];
-      const old = params['old_str'];
-      const nw = params['new_str'] ?? '';
-      if (!fp || !old) return null;
-      return { type: 'str_replace', file_path: fp, old_str: old, new_str: nw, ...(repairPlan ? { repair_plan: repairPlan } : {}) } as ChatToolAction;
-    }
-    case 'grep': {
-      const pattern = params['pattern'];
-      if (!pattern) return null;
-      const path = params['path'];
-      return (path ? { type: 'grep', pattern, path } : { type: 'grep', pattern }) as ChatToolAction;
-    }
-    case 'glob': {
-      const pattern = params['pattern'];
-      if (!pattern) return null;
-      return { type: 'glob', pattern } as ChatToolAction;
-    }
-    case 'run_command': {
-      const command = params['command'];
-      if (!command) return null;
-      return { type: 'run_command', command } as ChatToolAction;
-    }
-    case 'request_user_decision': {
-      const question = params['question']?.trim();
-      const impact = params['impact']?.trim();
-      const options = (params['options'] ?? '').split('\n')
-        .map(line => line.trim().replace(/^[-*]\s*/, ''))
-        .filter(Boolean);
-      if (!question || !impact || options.length < 2 || options.length > 6) return null;
-      const parsed = ChatToolActionSchema.safeParse({
-        type: 'request_user_decision', question, impact, options,
-      });
-      return parsed.success ? parsed.data : null;
-    }
-    case 'finish':
-      return { type: 'finish' } as ChatToolAction;
-    default:
-      return null;
-  }
+  return action
 }

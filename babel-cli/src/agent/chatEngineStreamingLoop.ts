@@ -45,7 +45,7 @@ import {
 
 import { nativeTurnFromStream } from "./chatNativeTurn.js";
 import { buildDecisionRequestDeferral, findDecisionRequest, streamDecisionRequestOutcomes } from './chatDecisionRequest.js';
-import { buildScopedTextProtocolRejectMessage, handleMalformedDecisionProtocol } from './chatMalformedDecisionProtocol.js';
+import { handleMalformedDecisionProtocol } from './chatMalformedDecisionProtocol.js';
 
 import {
   applyWorkingStateEvent,
@@ -1981,18 +1981,11 @@ export class ChatEngineStreamingLoop {
       }
 
       if (turnResult.type === "completion") {
-        if (useTextTools && turnResult.protocolError === 'malformed_decision_request') {
-          const disposition = yield* handleMalformedDecisionProtocol({
-            host: this.host, generation: submissionGeneration, turnSpan: _turnSpan,
-            alreadyRetried: textToolProtocolRepairUsed, operation: effectiveOperation, isReadOnlyInspection,
-          })
-          _turnSpan = null
-          if (disposition === 'retry') { textToolProtocolRepairUsed = true; continue }
-          return
-        }
+        const malformedText = useTextTools && (turnResult.protocolError === 'malformed_decision_request' ||
+          isUnresolvedTextToolAttempt(turnResult.answer))
         const answer = normalizeChatAnswer(turnResult.answer, userInput);
 
-        if (this.host.parity.turnId) {
+        if (!malformedText && this.host.parity.turnId) {
           this.host.services.conversation.recordAssistantMessage(
             this.host.parity.eventLog,
             this.host.parity.turnId,
@@ -2042,6 +2035,17 @@ export class ChatEngineStreamingLoop {
           return;
         }
 
+        if (malformedText) {
+          const disposition = yield* handleMalformedDecisionProtocol({
+            decision: turnResult.protocolError === 'malformed_decision_request',
+            host: this.host, generation: submissionGeneration, turnSpan: _turnSpan,
+            alreadyRetried: textToolProtocolRepairUsed, operation: effectiveOperation, isReadOnlyInspection,
+          })
+          _turnSpan = null
+          if (disposition === 'retry') { textToolProtocolRepairUsed = true; continue }
+          return
+        }
+
         const correction = inspectResponseEvidence({ host: this.host, retry: responseEvidenceRetry, answer, turn, maxTurns });
         if (correction) {
           endSpan(_turnSpan, SpanStatusCode.ERROR);
@@ -2072,31 +2076,6 @@ export class ChatEngineStreamingLoop {
           if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
           yield this.host.streamDone(answer, { blockedReport });
           return;
-        }
-
-        // Text-tool protocol: a reply that contains a [TOOL:] marker but no
-        // recognized tool is not a valid final answer. Feed it back once so the
-        // model can correct the call instead of terminating with raw marker text.
-        if (
-          useTextTools &&
-          !textToolProtocolRepairUsed &&
-          isUnresolvedTextToolAttempt(answer)
-        ) {
-          textToolProtocolRepairUsed = true;
-          this.host.conversation.push({ role: "assistant", content: answer });
-          recordChatHarnessFeedback(
-            this.host,
-            buildScopedTextProtocolRejectMessage(this.host, effectiveOperation, isReadOnlyInspection),
-          );
-          _turnSpan?.setAttribute("babel.chat.text_tool_protocol_repair", true);
-          endSpan(_turnSpan, SpanStatusCode.OK);
-          _turnSpan = null;
-          yield {
-            type: "thought",
-            text: "[Text tool protocol: unrecognized tool call]",
-          };
-          if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
-          continue;
         }
 
         // Unsupported final answers use the same bounded completion recovery

@@ -7,6 +7,7 @@ import {
 } from '../modelPolicy.js'
 import {
   resolveChatFallbackOrFail,
+  resolveChatFallbackRunner,
   resolveChatDeliberationRunner,
   resolveChatSynthesisRunner,
   synthesizeChatAnswer,
@@ -14,6 +15,20 @@ import {
   type ChatProviderRunner,
 } from './chatEngineProviderRuntime.js'
 import type { ChatUsageScope } from './chatEngineProviderAccounting.js'
+import { nativeTurnFromStream, ProviderRefusedResponseError } from './chatNativeTurn.js'
+
+test('an injected native stream requires an explicit coherent finish, including when output is substantive', () => {
+  const read = { type: 'read_file' as const, path: 'note.txt' }
+  for (const finishReason of [undefined, '', 'other', 'content_filter']) {
+    for (const actions of [[], [read]]) {
+      assert.throws(() => nativeTurnFromStream({ answerText: 'partial', actions, finishReason }), ProviderRefusedResponseError)
+    }
+  }
+  assert.throws(() => nativeTurnFromStream({ answerText: 'partial', actions: [], finishReason: 'tool_calls' }), ProviderRefusedResponseError)
+  assert.deepEqual(nativeTurnFromStream({ answerText: '', actions: [read], finishReason: 'tool_calls' }), {
+    type: 'tool_calls', actions: [read],
+  })
+})
 
 test('both real Go chat factories use a saved provider key and preserve explicit helper choice',async(t)=>{
   const {mkdtemp,writeFile,rm}=await import('node:fs/promises')
@@ -173,6 +188,31 @@ async function collectFallbackEvents(
   }
   return { events, runner }
 }
+
+test('pinning a primary runner does not opt into a second dispatch on that runner', async () => {
+  const primary = {} as ChatProviderRunner
+  const options = { providerRunner: primary, model: 'selected' }
+  const policy = { provider: 'deepseek', providerModelId: 'selected' } as ResolvedModelPolicy
+  assert.equal(resolveChatFallbackRunner(null, options, policy), null)
+  const result = await collectFallbackEvents(fallbackInput({
+    options, modelPolicy: policy,
+    err: new Error('stream closed before terminal [DONE] marker'),
+    resolveFallback: () => { throw new Error('unexpected fallback lookup') },
+  }))
+  assert.deepEqual(result.events.map(event => event.type), ['failed'])
+  assert.equal(result.runner, null)
+})
+
+test('an explicitly selected fallback retains its route and is announced once', async () => {
+  const runner = {} as ChatProviderRunner
+  const options = { model: 'selected', fallbackModel: 'alternate' }
+  const policy = { provider: 'deepseek', providerModelId: 'selected' } as ResolvedModelPolicy
+  const result = await collectFallbackEvents(fallbackInput({
+    options, modelPolicy: policy, resolveFallback: () => resolveChatFallbackRunner(runner, options, policy),
+  }))
+  assert.deepEqual(result.events.map(event => event.type), ['thought'])
+  assert.equal(result.runner, runner)
+})
 
 test('resolveChatFallbackOrFail blocks allowance stops without failover or fallback dispatch', async () => {
   const cases = [
