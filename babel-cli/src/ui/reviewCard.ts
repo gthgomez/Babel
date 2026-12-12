@@ -9,7 +9,7 @@ import type {
   TerminalReasonCauseClass,
   TerminalReasonCode,
 } from '../schemas/agentContracts.js';
-import { terminalReasonGuidance } from '../agent/chatTerminalReason.js';
+import { FOCUSED_VERIFICATION_ACTION, terminalReasonGuidance } from '../agent/chatTerminalReason.js';
 import { dim, error, muted, success, warning } from './theme.js';
 
 export type ReviewCardKind =
@@ -234,7 +234,7 @@ export function getContextualNextActions(
       return hasFiles ? ['[D] Diff'] : [];
     case 'COMPLETE_UNVERIFIED':
       if (hasFiles && input.focusedVerificationNeeded) {
-        return ['[D] Diff', 'Review the executed cases and confirm a check for the missing requirement'];
+        return ['[D] Diff', FOCUSED_VERIFICATION_ACTION];
       }
       if (hasFiles && hasVerifier) {
         return ['[D] Diff', '[R] Run verification'];

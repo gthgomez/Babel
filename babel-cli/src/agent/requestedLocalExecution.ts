@@ -1,10 +1,12 @@
+import { lstatSync } from 'node:fs'
 import { basename, relative, resolve } from 'node:path'
+import { isCredentialTargetPath } from '../authority/protectedPath.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { hasExplicitEditDenial, isReadOnlyTaskFrame } from '../config/chatTaskClass.js'
 import { isConventionallyNamedTestSource } from '../sandboxFileWrites.js'
 import type { BlockedReport } from '../schemas/agentContracts.js'
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause, parseSingleProcessArgv } from '../utils/commandArgv.js'
-import { foregroundDenialTargets, invokesProhibitedScript, LOCAL_SCRIPT_PATH as SCRIPT_PATH } from '../utils/commandDenialProse.js'
+import { foregroundDenialTargets, invokesProhibitedScript, LOCAL_SCRIPT_PATH as SCRIPT_PATH, splitProse } from '../utils/commandDenialProse.js'
 import { physicalWorkspacePath, resolveSandboxProjectPath, workspaceMountPath } from '../utils/projectPath.js'
 import { redactSecrets } from '../utils/redaction.js'
 import type { ChatToolAction } from './chatToolDefinitions.js'
@@ -25,6 +27,7 @@ const INPUT_FIRST_JOB = new RegExp(String.raw`^(?:please\s+)?(?:run|execute)\s+(
 const DECLARED_CLI_PARAMETERS = /^,\s+an?\s+[\w -]*\bCLI (?:taking an input [\w -]+ file and an output [\w -]+ path|with input and output (?:arguments|parameters))$/i
 const ONE_TIME_NPM_SCRIPT = /^(?:please\s+)?(?:run|execute)\s+(?:`(npm run [a-z\d][a-z\d_:-]*)`|(npm run [a-z\d][a-z\d_:-]*))\s+(?:exactly\s+once|once|one\s+time)\b(.*)$/i
 const LOCAL_ARTIFACT_PURPOSE = /^\s+to\s+(?:create|generate|produce|write)\s+[\p{L}\p{N}][\p{L}\p{N}_ /.-]*$/iu
+const EXACT_NPM_OUTPUT = /^\s+to\s+(?:create|generate|produce|write)\s+((?:[\p{L}\p{N}][\p{L}\p{N}_-]*\/)*[\p{L}\p{N}][\p{L}\p{N}_-]*(?:\.[\p{L}\p{N}_-]+)+)$/iu
 const PURPOSE_QUALIFIER = /\b(?:and|or|if|unless|when|until|before|after|then|once|only|without)\b/i
 
 type LocalRun = Extract<ChatToolAction, { type: 'run_command' | 'test_run' }>
@@ -33,12 +36,26 @@ type ExecutionScope = 'standalone' | 'mixed'
 export type MissingLocalExecutionAuthority = 'no_lease' | 'missing_capability' | 'unresolved'
 
 /** A fresh owner's exact package script and one-time limit name one local process. */
-function parseOneTimeNpmScript(clause: string, request: string): string[] | null {
+function parseOneTimeNpmScript(clause: string, request: string): { argv: string[]; observedOutputPath?: string | null } | null {
   const match = ONE_TIME_NPM_SCRIPT.exec(clause)
   if (!match || hasExplicitEditDenial(request) || isReadOnlyTaskFrame(request)) return null
   const purpose = match[3]!
   if (purpose.trim() && (!LOCAL_ARTIFACT_PURPOSE.test(purpose) || PURPOSE_QUALIFIER.test(purpose))) return null
-  return parseSingleProcessArgv((match[1] ?? match[2])!)
+  const argv = parseSingleProcessArgv((match[1] ?? match[2])!)
+  return argv && { argv, ...(purpose.trim() ? { observedOutputPath: EXACT_NPM_OUTPUT.exec(purpose)?.[1] ?? null } : {}) }
+}
+
+// A destination can be prohibited even when its quoting, hidden path or
+// content qualifiers prevent an exact receipt. Never use this for admission.
+function npmOutputRestriction(clause: string): { argv: string[]; path: string } | undefined {
+  const match = ONE_TIME_NPM_SCRIPT.exec(clause)
+  if (!match) return
+  const target = /^\s+to\s+(?:create|generate|produce|write(?:\s+to)?)\s+(`[^`]+`|"[^"]+"|'[^']+'|[^\s,;]+)/i.exec(match[3]!)?.[1]
+  if (!target) return
+  const path = target.replace(/^([`"'])(.+)\1$/, '$2')
+  if (!/\.[\p{L}\p{N}_-]+$/u.test(path) && !isCredentialTargetPath(path)) return
+  const argv = parseSingleProcessArgv((match[1] ?? match[2])!)
+  return argv ? { argv, path } : undefined
 }
 
 function operationDigest(argv: readonly string[]): string {
@@ -105,7 +122,7 @@ export function requestedLocalExecutionAcceptance(input: {
     // bind a repeated active clause by digest without inventing a span.
     if (input.amendment && !uniqueSource) continue
     const exactArgv = parseForegroundCommandClause(clause) ??
-      (input.amendment ? null : parseOneTimeNpmScript(clause, input.request))
+      (input.amendment ? null : parseOneTimeNpmScript(clause, input.request)?.argv)
     // Frozen amendment descriptors replay their original operation grammar.
     const argvAlternatives = (exactArgv ? [exactArgv] : jobArgv(clause, declaredScripts, !input.amendment))
       .filter(argv => !prohibits(input.activeProse, formatArgvAsCommand(argv)))
@@ -164,6 +181,8 @@ export interface RequestedForegroundEffect {
   argv: string[]
   inputPaths: string[]
   outputPath?: string
+  /** An in-place script output is never a staged argv destination. Null means an unbound purpose. */
+  observedOutputPath?: string | null
 }
 
 /** This native runtime query does not evaluate project code or write workspace files. */
@@ -198,8 +217,9 @@ export function frozenExactForegroundCommands(
     if (!sourceDigest || !/^[a-f0-9]{64}$/.test(sourceDigest)) continue
     const source = inputs.get(sourceDigest)
     if (!source?.clauses.includes(clause)) continue
-    const exact = parseForegroundCommandClause(clause) ??
-      (source.amendment ? null : parseOneTimeNpmScript(clause, contract.user_request))
+    const literal = parseForegroundCommandClause(clause)
+    const npm = literal || source.amendment ? null : parseOneTimeNpmScript(clause, contract.user_request)
+    const exact = literal ?? npm?.argv
     const sourceProse = [...activeProse, ...source.clauses]
     const candidates = (exact ? [exact] : jobArgv(clause, source.scripts, !source.amendment)).filter(argv => {
       const command = formatArgvAsCommand(argv)
@@ -218,11 +238,25 @@ export function frozenExactForegroundCommands(
       const outputPath = exact ? undefined : argv[3]
       if (outputPath) inputPaths.push(argv[2]!)
       if (commands.has(command)) ambiguous.add(command)
-      commands.set(command, { criterionId: criterion.id, argv, inputPaths, ...(outputPath ? { outputPath } : {}) })
+      commands.set(command, {
+        criterionId: criterion.id, argv, inputPaths, ...(outputPath ? { outputPath } : {}),
+        ...(npm?.observedOutputPath !== undefined ? { observedOutputPath: npm.observedOutputPath } : {}),
+      })
     }
   }
   for (const command of ambiguous) commands.delete(command)
   return commands
+}
+
+/** Identify a sole, owner-authored one-time script, independently of dispatch policy. */
+export function isOneTimeNpmForegroundRequest(contract: TaskContractV1, command: string): boolean {
+  if (!contract.frozen || contract.verifier_requirements.length ||
+      contract.acceptance.filter(item => item.required).length !== 1) return false
+  const clause = contract.user_request.trim().replace(/[.!]$/, '')
+  const npm = parseOneTimeNpmScript(clause, contract.user_request)
+  return !!npm && command === formatArgvAsCommand(npm.argv) &&
+    hasRequestedLocalExecution(contract.provenance.records, 'standalone') &&
+    frozenExactForegroundCommands(contract).has(command)
 }
 
 /** Resolve a frozen exact process or the initial objective's declared file effect for receipt capture. */
@@ -290,6 +324,15 @@ export function substitutesRequestedProcessOutput(
           taskProhibitsForegroundCommand(activeProse, formatArgvAsCommand(argv), projectRoot)
       })
       .map(argv => argv[3]!)
+    if (index === 0) {
+      for (const clause of clauses) {
+        const npm = npmOutputRestriction(clause)
+        if (!npm) continue
+        const digest = operationDigest(npm.argv)
+        if (admitted.has(executionRef(2, 'mixed', digest)) || admitted.has(executionRef(2, 'standalone', digest)))
+          processOutputs.push(npm.path)
+      }
+    }
     return [...outputs, ...processOutputs]
   })])
   if (requiredOutputs.size === 0) return false
@@ -302,6 +345,74 @@ function directEditTargets(action: DirectEdit): { path: string; createOnly: bool
   const parsed = parseUnifiedDiff(action.patch)
   if (!parsed.ok) return [] // The patch executor rejects an invalid patch before editing.
   return parsed.files.map(file => ({ path: file.newPath || file.oldPath, createOnly: file.createsFile }))
+}
+
+const COPY_FILE = String.raw`(\x60[^\x60]+\x60|"[^"]+"|'[^']+'|“[^”]+”|‘[^’]+’|[\p{L}\p{N}_./\\-]+)`
+const COPY_REQUEST = new RegExp(
+  String.raw`^(?:(?:can|could|would) you )?(?:please )?(?:(?:make|save|create|write|produce|generate) (?:an? |the )?(?:[\w-]+ ){0,3}copy of|copy) ` +
+  COPY_FILE + String.raw` (?:named|called|as|to|and (?:name|save|call) it(?: as)?) ` + COPY_FILE + String.raw`(?=$|,| (?:with|and|but)\b)`, 'iu',
+)
+const PRESERVE_ORIGINAL = /^(?:(?:leave|keep) (?:the )?(?:original|source|input)(?: file)? (?:alone|unchanged|untouched|intact|as is)|(?:do not|don['’]t|never) (?:touch|edit|modify|change|overwrite) (?:the )?(?:original|source|input)(?: file)?)$/i
+const PRESERVE_NAMED = new RegExp('^(?:leave|keep) ' + COPY_FILE + ' (?:alone|unchanged|untouched|intact|as is)$', 'iu')
+const ONLY_COPY = /^(?:(?:do not|don['’]t|never) (?:create|add|write|make|modify|change|touch|edit) (?:any )?|no )(?:other|additional|extra) files?(?: (?:or|and) (?:folders|directories))?(?: in (?:this|the) (?:project|workspace|repository))?$/i
+const COPY_PATH_LIMIT = new RegExp(String.raw`^(only (?:create|write)|(?:do not|don['’]t|never) (?:edit|change|touch|modify|overwrite)) ` + COPY_FILE + '$', 'iu')
+
+/** Narrow direct edits only for an active, named copy with an explicit preservation or file limit. */
+export function taskProhibitsCopyEdit(activeProse: readonly string[], action: DirectEdit, projectRoot: string): boolean {
+  if (!activeProse.some(line => /\bcopy\b/i.test(line))) return false
+  const sources = new Set<string>()
+  const outputs = new Set<string>()
+  const limits: { only: boolean; path: string }[] = []
+  let preserve = false
+  let exclusive = false
+  let context = false
+  const resolveFile = (token: string) => resolveSandboxProjectPath(projectRoot, token.replace(/^[\x60"'“‘]|[\x60"'”’]$/gu, ''), true)
+  const clauses = splitProse(activeProse.join('\n'),
+    /[;\n]|[.!?](?=\s|$)|(?:,\s*(?:(?:and|but)\s+)?|\b(?:and|but)\s+)(?=(?:leave|keep|do not|don['’]t|never|no (?:other|extra|additional)|only (?:create|write))\b)/)
+  for (const raw of clauses) {
+    const clause = raw.replace(/^(?:[-*+•]|\d+[.)])\s+/, '')
+    // A stand-alone heading opens a source block. An inline input or context
+    // label does not turn a following owner instruction into reference text.
+    if (/^(?:#{1,6} )?(?:context|background|input):?$|^(?:#{1,6} )?(?:references?|examples?|samples?|example request|quoted text)(?:\s*:|$)|\b(?:says|said|wrote|reads|states):/i.test(clause)) context = true
+    if (/^(?:#{1,6} )?(?:task|goal|objective|requirements?|instructions?)(?:\s*:|$)/i.test(clause)) context = false
+    if (context) continue
+    const request = clause.replace(/^(?:task|goal|objective|requirements?|instructions?):\s*/i, '').replace(/^please /i, '')
+    const copy = COPY_REQUEST.exec(request)
+    if (copy) {
+      sources.add(resolveFile(copy[1]!))
+      outputs.add(resolveFile(copy[2]!))
+    }
+    const limit = COPY_PATH_LIMIT.exec(request)
+    if (limit) limits.push({ only: /^only /i.test(limit[1]!), path: resolveFile(limit[2]!) })
+    const named = PRESERVE_NAMED.exec(request)
+    if (named) limits.push({ only: false, path: resolveFile(named[1]!) })
+    preserve ||= PRESERVE_ORIGINAL.test(request)
+    exclusive ||= ONLY_COPY.test(request)
+  }
+  exclusive ||= limits.some(limit => limit.only && outputs.has(limit.path))
+  preserve ||= limits.some(limit => !limit.only && sources.has(limit.path))
+  if (!outputs.size || !(exclusive || preserve)) return false
+  const targets = directEditTargets(action)
+  return targets.length === 0 || targets.some(({ path }) => {
+    const target = resolveSandboxProjectPath(projectRoot, path, true)
+    if ((exclusive && !outputs.has(target)) || sources.has(target)) return true
+    const physical = physicalWorkspacePath(projectRoot, target)
+    try {
+      // Different real paths can still refer to the same physical file.
+      // Check only the declared source and proposed target, without opening either.
+      const candidate = lstatSync(physical, { bigint: true, throwIfNoEntry: false })
+      return [...sources].some(source => {
+        const original = physicalWorkspacePath(projectRoot, source)
+        if (relative(original, physical) === '') return true
+        if (!candidate?.isFile() || candidate.nlink < 2n) return false
+        const input = lstatSync(original, { bigint: true, throwIfNoEntry: false })
+        return input?.dev === candidate.dev && input.ino === candidate.ino
+      })
+    } catch {
+      // An inaccessible identity cannot establish separation from the source.
+      return true
+    }
+  })
 }
 
 /** Honor explicit test preservation for conventional test paths before a direct workspace edit. */
@@ -358,11 +469,16 @@ export function taskProhibitsDeclaredJob(
   activeProse: readonly string[], command: string, projectRoot: string, cwd = '.',
 ): boolean {
   const { outputs } = foregroundDenialTargets(activeProse)
-  if (outputs.length === 0) return false
+  if (outputs.length === 0 && !/\bnpm\b/i.test(command)) return false
   const argv = parseSingleProcessArgv(command)
   if (!argv || argv.length < 3) return false
-  if (!argv.slice(1).some(operand => outputs.some(path => sameRequestedOutput(path, operand, projectRoot, cwd)))) return false
   const clauses = foregroundTaskClauses(activeProse)
+  if (argv[0] === 'npm' && argv[1] === 'run' && clauses.some(clause => {
+    const npm = npmOutputRestriction(clause)
+    return npm && npm.argv[2] === argv[2] && (isCredentialTargetPath(npm.path) ||
+      outputs.some(path => sameRequestedOutput(path, npm.path, projectRoot, cwd)))
+  })) return true
+  if (!argv.slice(1).some(operand => outputs.some(path => sameRequestedOutput(path, operand, projectRoot, cwd)))) return false
   const scripts = [...new Set(clauses.flatMap(clause => DECLARED_SCRIPT.exec(clause)?.[1] ?? []))]
   return clauses.flatMap(clause => jobArgv(clause, scripts)).some(job =>
     invokesProhibitedScript(argv, [job[1]!], projectRoot, cwd, explicitNodeTestFileArgs, ([, destination]) =>

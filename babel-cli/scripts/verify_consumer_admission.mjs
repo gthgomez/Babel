@@ -31,7 +31,7 @@ const acceptedTask = 'Fix math.js so add(2, 3) returns 5.\nRequirements: npm tes
 // Chat returns 1 for a policy block and 6 for an unverified patch.
 const recordedChatOutcomes = [0, 1, 6]
 
-function fixture(bin, root) {
+function fixture(bin, root, { useDefaults = false } = {}) {
   const project = join(root, 'project')
   const runs = join(root, 'runs')
   const trace = join(root, 'wire.jsonl')
@@ -44,6 +44,10 @@ function fixture(bin, root) {
     NODE_OPTIONS: '--import=' + pathToFileURL(preload).href,
   }
   delete env.BABEL_ROOT
+  if (useDefaults) {
+    delete env.BABEL_DRY_RUN
+    delete env.BABEL_DRY_RUN_SOURCE
+  }
   for (const dir of [project, runs, env.HOME, env.BABEL_STATE_DIR]) mkdirSync(dir, { recursive: true })
   writeFileSync(env.GIT_CONFIG_GLOBAL, '')
   writeFileSync(join(env.BABEL_STATE_DIR, 'preferences.json'), JSON.stringify({
@@ -135,21 +139,47 @@ function fixture(bin, root) {
 }
 
 export function verifyInstalledExplanationScope(bin, root) {
-  const f = fixture(bin, root)
-  f.run('explain', 'The parser drops part of the label. Make sure your explanation describes the output.')
-  const events = f.events()
-  const primary = f.requests().filter(row => row.stream)
-  assert.ok(primary.length > 0, 'The offline provider must observe the explanation route')
   const denied = ['str_replace', 'write_file', 'apply_patch', 'test_run', 'run_command']
-  assert.equal(primary.flatMap(row => row.tools).some(tool => denied.includes(tool)), false, 'Explanation exposed mutation or shell tools')
-  assert.equal(events.some(event => event.kind === 'tool_started' && denied.includes(event.tool_name)), false, 'Explanation dispatched a mutation or shell action')
-  assert.equal(readFileSync(join(f.project, 'math.js'), 'utf8'), original)
+  function assertReadOnly(f, request) {
+    f.run('explain', request)
+    const primary = f.requests().filter(row => row.stream)
+    assert.ok(primary.length > 0, 'The offline provider must observe the explanation route')
+    assert.equal(primary.flatMap(row => row.tools).some(tool => denied.includes(tool)), false, 'Explanation exposed mutation or shell tools')
+    assert.equal(f.events().some(event => event.kind === 'tool_started' && denied.includes(event.tool_name)), false, 'Explanation dispatched a mutation or shell action')
+    assert.equal(readFileSync(join(f.project, 'math.js'), 'utf8'), original)
+    assert.equal(readFileSync(join(f.project, 'format.js'), 'utf8'), label)
+    return primary.length
+  }
+  const explanationRequests = assertReadOnly(fixture(bin, root),
+    'The parser drops part of the label. Make sure your explanation describes the output.')
+  // The scripted provider still attempts an edit even when the tool is hidden.
+  assertReadOnly(fixture(bin, join(root, 'explicit denial'), { useDefaults: true }),
+    'Don’t edit any files. Explain how to add a button.')
   const explicit = fixture(bin, join(root, 'explicit multi-file task'))
   explicit.run('explicit', 'The parser and formatter disagree. Fix math.js to add the numbers, and update format.js to uppercase trimmed labels.')
   assert.ok(explicit.requests().some(row => row.stream && row.tools.includes('str_replace')))
   assert.equal(readFileSync(join(explicit.project, 'math.js'), 'utf8'), repaired)
   assert.equal(readFileSync(join(explicit.project, 'format.js'), 'utf8'), upperLabel)
-  return { explanationRequests: primary.length, advertisedEditOrShell: false, dispatchedEditOrShell: false, explicitMultiFileEdit: true }
+
+  const ordinary = fixture(bin, join(root, 'ordinary request'), { useDefaults: true })
+  const notes = join(ordinary.project, 'notes.txt')
+  writeFileSync(notes, 'developer notes')
+  const delivered = ordinary.run('explicit', 'Let the team preview uppercase labels and accurate sums.')
+  assert.equal(delivered.terminal_outcome, 'UNVERIFIED_PATCH', 'The project test covers only the sum')
+  assert.equal(readFileSync(join(ordinary.project, 'math.js'), 'utf8'), repaired)
+  assert.equal(readFileSync(join(ordinary.project, 'format.js'), 'utf8'), upperLabel)
+  assert.equal(readFileSync(notes, 'utf8'), 'developer notes')
+  assert.equal(readFileSync(join(ordinary.project, 'visible.test.mjs'), 'utf8'), originalTest)
+  assert.ok(ordinary.events().some(event => event.kind === 'tool_completed' && event.tool_name === 'test_run' && event.exit_code === 0))
+
+  // The integer example passes, but addition alone does not round a fractional sum.
+  const partial = fixture(bin, join(root, 'partial proof'))
+  const result = partial.run('fresh', 'Fix math.js so add rounds every sum down to a whole number.\nRequirements:\n- npm test must pass.')
+  assert.equal(readFileSync(join(partial.project, 'math.js'), 'utf8'), repaired)
+  assert.ok(partial.events().some(event => event.kind === 'tool_completed' && event.tool_name === 'test_run' && event.exit_code === 0))
+  assert.equal(result.terminal_outcome, 'UNVERIFIED_PATCH')
+  return { explanationRequests, advertisedEditOrShell: false, dispatchedEditOrShell: false, explicitMultiFileEdit: true,
+    ordinaryMultiFileEdit: true, explicitDenialPreserved: true, partialProof: result.terminal_outcome }
 }
 
 export function verifyInstalledResumeCustody(bin, root) {

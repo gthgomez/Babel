@@ -180,6 +180,7 @@ describe('Babel CLI command registration', () => {
         sessionOverride: null,
         effective: false,
         runtimeFlagsPath: 'config/runtime-flags.json',
+        chatEdits: { mode: 'live', summary: 'Authorized chat edits can be live.' },
         source: 'persisted',
       },
       profilePath: 'config/approval-profile.json',

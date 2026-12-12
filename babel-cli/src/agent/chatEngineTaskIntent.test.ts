@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { classifyChatTaskIntent } from './chatEngineTaskIntent.js'
+import { beginUserSubmission } from './turnRuntime.js'
 import { analyzeTaskShape, hasExplicitEditDenial, resolveTaskShape } from '../config/chatTaskClass.js'
 
 test('keeps evidence and read-only directives from granting execution authority', () => {
@@ -234,4 +235,319 @@ test('later imperative words in advice, evidence and read-only topics grant no e
     "Explain this quoted command: 'The output is unordered. Sort the results by date.'",
     'The documentation says `The output is unordered. Sort the results by date.`',
   ]) assert.equal(resolveTaskShape(task).operation, 'READ_ONLY', task)
+})
+
+function admit(userInput: string, operation?: 'CHANGE' | 'READ_ONLY') {
+  return beginUserSubmission({ userInput, projectRoot: '/repo', classifyIntent: classifyChatTaskIntent, operation })
+}
+
+test('ordinary product capabilities reach the same submission path as explicit implementation', () => {
+  for (const request of [
+    'Let the team download the orders they’re looking at.',
+    "Please let the team download the orders they're looking at. Run the project tests.",
+    'Could you please let staff filter the queue by owner?',
+    'Allow customers to bookmark products.',
+    'Let the team preview uppercase labels and accurate sums.',
+    'Could you please make it possible for staff to download their reports?',
+    'Enable CSV downloads for the current view.',
+    'I want the team to be able to download the visible rows.',
+    'We need users to be able to sort invoices.',
+    'Members should be able to share a playlist.',
+    'Make it possible for customers to bookmark products.',
+    'Implement invoice sorting.',
+  ]) {
+    const state = admit(request)
+    assert.equal(classifyChatTaskIntent(request), 'execute', request)
+    assert.equal(state.taskIntent, 'execute', request)
+    assert.equal(state.effectiveOperation, 'MUTATING', request)
+    assert.equal(state.taskText, request)
+    assert.equal(admit(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY', request)
+  }
+})
+
+test('feature topics, evidence, and conversational let phrases stay read-only', () => {
+  for (const request of [
+    'How would we let the team download the visible rows?',
+    'Research how to add downloads and recommend a design.',
+    'Suggest a way to enable CSV downloads.',
+    'Could we let users export this list?',
+    'Let me know if we can add downloads.',
+    'Let me see the code.',
+    'Let the team know how to download the orders.',
+    'Read these requirements: Add a CSV download.',
+    'Can we let users download and add comments?',
+    'Plan how to let users filter invoices.',
+    'Do not let users add notes.',
+    'Let us discuss how to enable downloads.',
+    '“Let the team download the orders they’re looking at.”',
+    '"Add an export button."',
+    'The ticket says “Add downloads and update the toolbar.”',
+    'Review this requirement: “Let users sort results and add filters.”',
+    'Review this ticket: `Add filters and remove the old button.`',
+    '> Add a download button.',
+    'Inspect src/enable.ts and docs/let.md.',
+    'Example: Let users filter reports.',
+    'Do not let users download the results.',
+  ]) {
+    const state = admit(request)
+    assert.equal(state.effectiveOperation, 'READ_ONLY', request)
+    assert.equal(state.taskIntent, 'explain', request)
+    assert.equal(classifyChatTaskIntent(request), 'explain', request)
+  }
+})
+
+test('global edit denials narrow even explicit change requests, scoped exclusions keep their target', () => {
+  for (const request of [
+    'Don’t edit any files. Explain how to add an export button.',
+    "Don't edit any files. Let users download their invoices.",
+    'Let users download their invoices. Don’t modify or write any files.',
+    'Let users export results. No edits.',
+    'Let users export results. No code changes please.',
+    'Let users export results without any edits.',
+    'Let users export results. Explain only.',
+    'Let the team download the data. Just explain how.',
+    'Let users export results. Don’t make any changes.',
+    'Dry run only. Add a filter.',
+    'Read only. Investigate then fix sorting.',
+    'Inspect then implement the feature. Do not edit files.',
+    'Don’t edit files. The ticket says “inspect then fix it”.',
+  ]) {
+    assert.equal(hasExplicitEditDenial(request), true, request)
+    assert.equal(classifyChatTaskIntent(request), 'explain', request)
+    for (const operation of [undefined, 'CHANGE'] as const) {
+      const state = admit(request, operation)
+      assert.equal(state.effectiveOperation, 'READ_ONLY', request)
+      assert.equal(state.taskIntent, 'explain', request)
+    }
+  }
+  const request = 'Let users export rows. Don’t change `src/CaseSensitive.ts` or tests.'
+  assert.equal(admit(request).effectiveOperation, 'HYBRID')
+  assert.equal(admit(request).taskText, request)
+  assert.equal(admit('Review this without changing anything, then fix the bug.').effectiveOperation, 'HYBRID')
+})
+
+test('continued and replayed operations respect explicit denials without reclassifying old goals', () => {
+  const previous = admit('Let staff download the reports.')
+  const input = { userInput: 'Don’t edit any files.', projectRoot: '/repo', classifyIntent: classifyChatTaskIntent }
+  for (const state of [
+    beginUserSubmission({ ...input, previous, continueTask: true }),
+    beginUserSubmission({ ...input, replayOperation: 'MUTATING' }),
+  ]) {
+    assert.equal(state.effectiveOperation, 'READ_ONLY')
+    assert.equal(state.taskIntent, 'explain')
+  }
+  assert.equal(beginUserSubmission({ ...input, userInput: previous.taskText, replayOperation: 'legacy' }).effectiveOperation, 'READ_ONLY')
+})
+
+test('noun prohibitions narrow a requested feature unless they protect a specific artifact', () => {
+  const goal = 'Let the team download the orders they’re looking at.'
+  for (const restriction of [
+    'No edits to files.', 'No file modifications.', 'No edits to the repo.',
+    'No writes to disk.', 'Don’t make any file modifications.', 'No code edits or file changes.',
+    'No edits to tests or files.', 'Without making any changes to the project.',
+  ]) {
+    const request = goal + ' ' + restriction
+    assert.equal(hasExplicitEditDenial(request), true, request)
+    assert.equal(admit(request).effectiveOperation, 'READ_ONLY', request)
+    assert.equal(admit(request, 'CHANGE').effectiveOperation, 'READ_ONLY', request)
+    assert.equal(classifyChatTaskIntent(request), 'explain', request)
+  }
+  for (const restriction of [
+    'No changes to dependencies.', 'No edits to `CaseSensitive.test.ts`.',
+    'Don’t make changes to package scripts or tests.',
+  ]) {
+    const request = goal + ' ' + restriction
+    assert.equal(hasExplicitEditDenial(request), false, request)
+    assert.equal(admit(request).effectiveOperation, 'HYBRID', request)
+    assert.equal(admit(restriction).effectiveOperation, 'READ_ONLY', restriction)
+  }
+})
+
+test('non-operative examples and open choices are not requested capabilities', () => {
+  for (const request of [
+    'Let users download files (example only).',
+    'Let users add rows (not required).',
+    'Enable or disable downloads?',
+    'Enable downloads or keep them off?',
+  ]) {
+    assert.equal(admit(request).effectiveOperation, 'READ_ONLY', request)
+    assert.equal(classifyChatTaskIntent(request), 'explain', request)
+  }
+  assert.equal(admit('Could you enable CSV downloads?').effectiveOperation, 'MUTATING')
+})
+
+test('opening capability labels preserve scope and do not activate examples or open choices', () => {
+  const checks = '\nRequirements:\n- `npm test` must pass.'
+  for (const label of ['', 'Goal: ', '**Goal:** ', 'Objective: ', '**Objective:** ', 'Feature request: ']) {
+    const request = label + 'Let users download their orders.' + checks
+    assert.equal(admit(request).effectiveOperation, 'MUTATING', request)
+    assert.equal(admit(request).taskText, request)
+    assert.equal(admit(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY')
+    assert.equal(admit(request + '\nDon’t edit files.', 'CHANGE').effectiveOperation, 'READ_ONLY')
+    assert.equal(resolveTaskShape(request, 'AUTO', false).operation, 'READ_ONLY')
+    for (const example of [
+      'Enable or disable downloads?',
+      'Let users download files (example only).',
+      'Let users add rows (not required).',
+      'Let users filter rows (example only; not required).',
+      'Make it possible for users to download files (example only).',
+      'Make it possible for users to export CSV (not required).',
+      'Make it possible for users to download or leave that out?',
+      'I want staff to be able to sort rows (example only).',
+      'Let me see the code.',
+    ]) {
+      for (const text of [label + example, label + example + checks]) {
+        assert.equal(admit(text).effectiveOperation, 'READ_ONLY', text)
+        assert.equal(classifyChatTaskIntent(text), 'explain', text)
+      }
+    }
+  }
+  for (const context of ['    ', '> ', 'Examples:\n', '## Context\n', 'Review this:\n']) {
+    const request = context + 'Goal: Let users download their orders.' + checks
+    assert.equal(admit(request).effectiveOperation, 'READ_ONLY', request)
+  }
+  assert.equal(admit('Goal: Make sure your explanation is clear.').effectiveOperation, 'READ_ONLY')
+  assert.equal(admit('Let users download files (example only).\nFix the parser.').effectiveOperation, 'MUTATING')
+})
+
+test('a named output request survives project context and preserves original file names', () => {
+  for (const request of [
+    'We have a monthly inventory extract. Make region-counts.csv with totals for each region.',
+    'The source is Bookings.tsv. Please make `reports/By-Week.tsv` for the reservations team.',
+    'Merge the payments with invoices and give me a balance-report.csv for each customer.',
+    'Join the stops to route IDs, then give me a routes.json with every stop.',
+    'Group completed tasks by owner and give me an owners.csv with counts.',
+  ]) {
+    assert.equal(classifyChatTaskIntent(request), 'execute', request)
+    const initial = admit(request)
+    assert.equal(initial.taskIntent, 'execute', request)
+    assert.notEqual(initial.effectiveOperation, 'READ_ONLY', request)
+    assert.equal(initial.taskText, request)
+    assert.equal(admit(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY')
+    assert.equal(admit(request + ' Don’t write any files.', 'CHANGE').effectiveOperation, 'READ_ONLY')
+    const resume = (userInput: string, previous: typeof initial) =>
+      beginUserSubmission({ userInput, previous, projectRoot: '/repo', classifyIntent: classifyChatTaskIntent })
+    const status = resume('status?', initial)
+    assert.equal(status.effectiveOperation, 'READ_ONLY')
+    assert.equal(resume('continue', status).effectiveOperation, initial.effectiveOperation)
+  }
+})
+
+test('a desired software behavior plus an explicit repair request does not require magic verbs', () => {
+  for (const request of [
+    'We now ship to Canada and the checkout CLI should accept Canadian addresses. Could you get the postal code handling right throughout checkout? Run the project tests.',
+    'The importer should support tabs. Please get tab-separated inputs working.',
+    'The API needs to handle discounts. Can you get the invoice totals right?',
+  ]) {
+    assert.equal(classifyChatTaskIntent(request), 'execute', request)
+    assert.equal(admit(request).effectiveOperation, 'MUTATING', request)
+    assert.equal(admit(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY')
+    assert.equal(admit(request + ' Do not edit files.', 'CHANGE').effectiveOperation, 'READ_ONLY')
+    assert.equal(resolveTaskShape(request, 'AUTO', false).operation, 'READ_ONLY')
+  }
+})
+
+test('context, examples, commands and questions alone do not request a project outcome', () => {
+  for (const request of [
+    'Explain how to make a regions.csv from the spreadsheet.',
+    'Can you research how to join the two tables and give me a summary.csv?',
+    'How can I make weekly.tsv from logs?',
+    'The report says “Merge the exports and give me a weekly.csv with totals.”',
+    'Review this ticket: "The inputs are separate. Make weekly.csv for the team."',
+    'Review this request:\nMake prices.csv for next week.',
+    'Research these instructions. Make prices.csv for next week.',
+    'This is an example:\nMake prices.csv for next week.',
+    'A customer said “The source is orders.tsv.\nMake next-week.csv with the totals.”',
+    'The table is local. Make prices.csv (example only; not required).',
+    'Do not make any files. Merge the records and give me a prices.csv',
+    'Merge the records and give me a prices.csv without generating any new files.',
+    'Merge the records and give me a prices.csv. Do not produce any files.',
+    'Merge the records and give me a prices.csv without making files.',
+    'The source is regions.tsv. Make the explanation concise.',
+    'The source is regions.tsv. Make sure your response mentions totals.csv.',
+    'Compare these two inputs and give me a short summary.',
+    'Examples:\nMake regions.csv with totals.',
+    'The totals are off.\n    Make rows.csv from the input.',
+    'Input:\n```text\nMake regions.csv from the input.\n```',
+    '> Join the exports and give me a summary.csv.',
+    'Only describe the conversion. Don’t write any files.',
+    'The files are local. Run make summary.csv.',
+    'Run the project tests.',
+    'The command should support tabs. Run the project tests.',
+    'The command should support tabs. How can I get that right?',
+    'The app should support tabs. Can you get the logs right now?',
+    'The CLI should handle discounts. Can you explain how to get the totals right?',
+    'The CLI should support tabs. “Please get parsing right.”',
+    'The CLI should accept tabs. Get the import working. Dry run only.',
+    'Can you get my booking right?',
+    'The app should handle Unicode. Can you get search working? Don’t modify any files.',
+  ]) {
+    const state = admit(request)
+    assert.equal(state.effectiveOperation, 'READ_ONLY', request)
+    assert.equal(state.taskIntent, 'explain', request)
+  }
+})
+
+test('reported project requests and assessment prompts do not supply an action', () => {
+  for (const goal of [
+    'I have a sales extract. Make by-branch.csv with totals.',
+    'Merge the exports and give me a balances.tsv.',
+    'The CLI should support tabs. Get tab handling working.',
+  ]) {
+    for (const introduction of [
+      'The README says:', 'The user wrote:', 'Example request:', 'Sample ticket:',
+      'Can you assess this request?', 'Is this request clear?', '## Context',
+      'Please evaluate the following task:', 'A customer asked:',
+    ]) {
+      const request = introduction + '\n' + goal
+      assert.equal(admit(request).effectiveOperation, 'READ_ONLY', request)
+      assert.equal(admit(request).taskIntent, 'explain', request)
+    }
+    for (const introduction of ['## Task', 'Requirements:', '## Context\nThe exports are local.\n## Task']) {
+      assert.equal(admit(introduction + '\n' + goal).effectiveOperation, 'MUTATING', introduction)
+    }
+  }
+})
+
+test('an attribution or input block cannot lend its sentences to project admission', () => {
+  for (const goal of [
+    'I have a sales extract. Make by-branch.csv with totals.',
+    'Merge the exports and give me a balances.tsv.',
+    'The CLI should support tabs. Get tab handling working.',
+  ]) {
+    for (const prefix of ['This ticket says: ', 'A contributor wrote: ', 'Input:\n', '## Input\n', '## Context\nInput:\nevents.tsv\n']) {
+      assert.equal(admit(prefix + goal).effectiveOperation, 'READ_ONLY', prefix + goal)
+    }
+    for (const prefix of ['Input: events.tsv\n', 'Input:\nevents.tsv\nOutput:\n', 'Input:\nevents.tsv\nTask:\n']) {
+      assert.equal(admit(prefix + goal).effectiveOperation, 'MUTATING', prefix + goal)
+    }
+  }
+  assert.equal(admit('Input:\nevents.tsv\nPlease make counts.csv with totals.').effectiveOperation, 'MUTATING')
+})
+
+for (const task of [
+  'Let users download CSV. Leave all files unchanged.',
+  'Please generate summary.csv. Leave all files unchanged.',
+  'Enable CSV export? I am only asking for advice.',
+  'Enable CSV export? I’m only asking for advice.',
+  'Fix parser.js. Keep every file unchanged.',
+  'Let users download CSV. Please leave all files unchanged.',
+  'Let users download CSV. Keep all files untouched.',
+  'Review and then fix the parser. The working tree must remain intact.',
+  'Let users download CSV. No more retries. Do not edit files.',
+]) test('explicit limits override implied capabilities and requested changes: ' + task, () => {
+  assert.equal(hasExplicitEditDenial(task), true)
+  assert.equal(resolveTaskShape(task, 'CHANGE').operation, 'READ_ONLY')
+  assert.equal(analyzeTaskShape(task).operation, 'READ_ONLY')
+})
+
+test('file-specific preservation and quoted restrictions do not deny the actual work', () => {
+  for (const task of [
+    'Fix parser.js. Leave all test files unchanged.',
+    'Fix parser.js. The sample reads “Leave all files unchanged.”',
+    'Fix parser.js. The user wrote “I am only asking for advice.”',
+  ]) {
+    assert.equal(hasExplicitEditDenial(task), false, task)
+    assert.notEqual(resolveTaskShape(task).operation, 'READ_ONLY', task)
+  }
 })

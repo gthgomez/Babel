@@ -28,6 +28,9 @@ import {
 
 export type { TerminalReasonCode };
 
+/** Shared next step when current checks have left a behavior unproven. */
+export const FOCUSED_VERIFICATION_ACTION = 'Review the executed cases and confirm a check for the missing requirement'
+
 /**
  * A structured terminal reason. `cause_class` is intentionally a separate axis
  * from `code` (e.g. a recovery exhaustion can be model- or harness-caused) and

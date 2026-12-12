@@ -1,6 +1,6 @@
 /** Task-text intent policy, separate from submission and completion authority. */
 import type { TaskIntent } from './chatEngineContracts.js'
-import { hasExplicitEditDenial, analyzeTaskShape, isReadOnlyTaskFrame, stripFencedCodeBodies } from '../config/chatTaskClass.js'
+import { hasExplicitEditDenial, analyzeTaskShape, isReadOnlyTaskFrame, stripFencedCodeBodies, stripQuotedTaskEvidence, stripTaskRequestPrefix } from '../config/chatTaskClass.js'
 
 const PUNCTUATION_ONLY_TURN_RE = /^[\s\p{P}\p{S}\p{C}]*$/u
 
@@ -34,14 +34,15 @@ export function classifyChatTaskIntent(task: string): TaskIntent {
   // never mutation authority, and "fix this without editing files" routes to
   // explain rather than execute.
   if (hasExplicitEditDenial(task)) return 'explain'
-  // Classify user prose only. Code/diffs and prohibited clauses are evidence,
-  // never positive authority (including a standalone scoped prohibition).
-  task = stripFencedCodeBodies(task)
-    .replace(/\b(?:do\s+not|don't|never)\s+(?:edit|modify|change|write|delete|remove)[\s\S]*?(?:\.(?=\s|$)|[;!?\r\n]|$)/gi, ' ')
-  if (!task.trim()) return 'explain'
+  // Use the same unmodified input as submission. Stripping a prefix here can
+  // accidentally promote an example to an opening product request.
   if (analyzeTaskShape(task).operation !== 'READ_ONLY') return 'execute'
   if (isReadOnlyTaskFrame(task)) return 'explain'
-  if (/\b(?:without\s+(?:editing|modifying|changing|writing)|do\s+not|don't|never)\b/i.test(task)) return 'explain'
+  task = stripFencedCodeBodies(task)
+  if (!task.trim() || stripQuotedTaskEvidence(task) !== task) return 'explain'
+  // The shape classifier already admitted the actionable capability forms.
+  if (/^(?:let|allow|enable)\b/i.test(stripTaskRequestPrefix(task))) return 'explain'
+  if (/\b(?:without\s+(?:editing|modifying|changing|writing)|do\s+not|don['’]t|never)\b/i.test(task)) return 'explain'
   if (/^\s*(?:explain|describe|summarize|review|audit)\b/i.test(task)) return 'explain'
 
   // Explicit markdown fenced code blocks or diff/patch snippets → execute

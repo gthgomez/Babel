@@ -52,18 +52,19 @@ export function describePermissionProfile(status: ApprovalProfileStatus): {
   cost: string;
   approval: string;
 } {
-  if (status.profile === "suggest") {
+  const edits = status.dryRun.chatEdits
+  if (edits.mode !== 'live') {
+    const perAction = edits.mode === 'per-action'
     return {
-      action:
-        "Babel will explain and plan, but file edits and commands stay simulated.",
-      scope: [
-        "read project files",
-        "draft plans",
-        "show proposed edits without writing them",
-      ],
-      cost: "No local mutation cost. Remote model calls may still use configured provider credits.",
-      approval: "You approve before any real edit or command run.",
-    };
+      action: edits.summary,
+      scope: perAction
+        ? ['read project files', 'edit in-scope project files', 'run permitted checks']
+        : ['read project files', 'draft plans', 'review proposed changes'],
+      cost: 'Configured provider calls may use credits.',
+      approval: perAction
+        ? 'Each action remains subject to the selected execution profile and project permissions.'
+        : 'Check the active mode and execution profile before applying changes.',
+    }
   }
   if (status.profile === "full-auto") {
     return {
@@ -72,7 +73,7 @@ export function describePermissionProfile(status: ApprovalProfileStatus): {
       scope: [
         "edit in-scope project files",
         "run local verifiers such as npm test",
-        "keep sandbox and provider boundaries active",
+        'respect the selected execution profile and provider boundaries',
       ],
       cost: "Configured provider calls may use credits; expensive model tiers still require explicit opt-in.",
       approval:

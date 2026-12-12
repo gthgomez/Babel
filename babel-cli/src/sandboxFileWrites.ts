@@ -7,6 +7,20 @@ import {
   openSync,
   writeFileSync,
 } from 'node:fs';
+import { physicalWorkspacePath, resolveSandboxProjectPath } from './utils/projectPath.js'
+
+/** Workbook formats for which the text tools cannot deliver or preserve cells. */
+export function workbookExtension(path: string): string | undefined {
+  return /\.(?:xlsx|xlsm|xlsb|xls|ods)(?=[. /\\]*$)/i.exec(path.trimEnd())?.[0]?.toLowerCase()
+}
+
+/** Reject text mutations before decoding, staging, or creating a destination. */
+export function workbookTextWriteError(path: string, root?: string): string | undefined {
+  const format = workbookExtension(path) ?? (root && workbookExtension(
+    physicalWorkspacePath(root, resolveSandboxProjectPath(root, path, true)),
+  ))
+  if (format) return `Text edits cannot create or modify a ${format} workbook. Use a workbook-aware tool if permitted.`
+}
 
 export interface TrustedFileCreationEvidence {
   path: string;
@@ -101,6 +115,8 @@ export function writeUtf8FileSafely(
   options?: { createOnly?: true; sandboxReadableTest?: true; onCreated?: (evidence: TrustedFileCreationEvidence) => void },
 ): void {
   assertSafeTarget(inputPath, targetPath, enforceProjectRoot);
+  const error = workbookTextWriteError(targetPath)
+  if (error) throw new Error(error)
 
   const noFollowFlag = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
   const createFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL;

@@ -170,6 +170,7 @@ import {
   evaluateCompletionGateForEngine,
   hasInspectedNoChangeEvidence,
   isAuthoritativeVerifierCommand,
+  taskAsksForVerifier,
 } from "./completionGatePolicy.js";
 import {
   formatTestCommandsForGate,
@@ -442,7 +443,10 @@ import {restoreTurnRuntime} from './restoreTurnRuntime.js';
 import {admitObjectiveSubmission,prepareObjectiveSubmission,type PreparedObjectiveSubmission,type ObjectiveAdmissionHost,type ObjectiveAdmissionResult} from './chatEngineObjectiveAdmission.js';
 import { evaluateCriterionCompletionV1, isForegroundOnlyAcceptance, type CriterionCompletionServiceV1 } from '../authority/criterionCompletion.js';
 import { retainCurrentPointReceipts } from './pointVerifierWitness.js';
-import { isReadOnlyForegroundQuery, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
+import { isOneTimeNpmForegroundRequest, isReadOnlyForegroundQuery, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
+import { isVerifierCommand } from '../services/terminalStatus.js'
+import { currentForegroundEffects, foregroundStarted } from './foregroundEffectReceipt.js'
+import { loadEffectLedgerWithDiagnostics } from '../executor/effectLedger.js'
 import { captureForegroundCommitments, chatProcessRestrictions, foregroundRestrictionProse } from './chatForegroundCommitment.js';
 import { decisionHasExecutionLimits, matchesDecisionChoice } from './chatDecisionRequest.js';
 import { frozenForegroundAmendmentSources } from './taskAcceptanceSource.js';
@@ -1159,7 +1163,7 @@ export class ChatEngine {
         .map((entry) => entry.command)
         .filter((command) => command.trim().length > 0);
       const verifierInput = this.buildVerifierInput();
-      if (turnResult.type === 'completion' && this.verifiedForegroundOnly(verifierInput)) return 'allow';
+      if (turnResult.type === 'completion' && this.foregroundDelivery(verifierInput)) return 'allow'
       return evaluateCompletionGateForEngine({
         turnType: turnResult.type,
         taskIntent,
@@ -1198,6 +1202,13 @@ export class ChatEngine {
   private buildGateRejectUserMessage(): string {
     const custodyWarning = this.getVerifierCustodyWarning();
     if (custodyWarning) return custodyWarning;
+    const command = this.implicitForegroundCommand()
+    const contract = this.parity.liveAuthority?.taskContract
+    const criterion = command && contract?.acceptance.find(item => item.required)
+    if (contract && criterion && foregroundStarted(this.parity.sessionEvents, contract.task_id, criterion.id)) {
+      return 'COMPLETION_GATE_REJECTED: The one-time command started, but current evidence does not establish the requested outcome. ' +
+        'Do not rerun the command. Inspect the existing result and report any missing evidence.'
+    }
     const testCommands = formatTestCommandsForGate(this.discoveredTestCommands);
     const verifierInput = this.buildVerifierInput();
     return buildGateRejectUserMessageForEngine({
@@ -2651,6 +2662,20 @@ export class ChatEngine {
       : 0;
   }
 
+  // A script mentioned in the request is not necessarily a verifier. Only a
+  // standalone, frozen, one-time process can displace the legacy npm fallback.
+  private implicitForegroundCommand(): string | null {
+    const contract = this.parity.liveAuthority?.taskContract
+    const task = this.options.task
+    if (!contract || task !== contract.user_request || this.options.requiredVerifierCommands?.length ||
+        this.executionProfile === 'plan' || !isForegroundOnlyAcceptance(contract)) return null
+    const command = extractVerifierCommandFn(task)
+    if (!command || !command.startsWith('npm run ') || isAuthoritativeVerifierCommand(command) ||
+        isVerifierCommand(command) || /(?:^|[ :_-])(?:tests?|check|verify|lint|typecheck|build)(?:$|[:_-])/i.test(command) ||
+        taskAsksForVerifier(task) || !isOneTimeNpmForegroundRequest(contract, command)) return null
+    return command
+  }
+
   public getResolvedRequiredVerifiers(): string[] {
     const activeProse = inferFreshTaskAcceptance(this.getTurnRuntimeSnapshot()?.taskText ?? this.options.task).activeProse;
     const commands = new Set([
@@ -2716,7 +2741,10 @@ export class ChatEngine {
 
   private buildVerifierInput() {
     const verifierOwner = this.currentVerifierOwner();
-    const requiredVerifierCommands = this.getResolvedRequiredVerifiers();
+    // Tool admission still uses the existing exact-command scope, including
+    // for read-only turns. This distinction is for completion evidence only.
+    const foregroundCommand = this.implicitForegroundCommand()
+    const requiredVerifierCommands = this.getResolvedRequiredVerifiers().filter(command => command !== foregroundCommand)
     const requiredVerifiers = chatVerifierRequirements(verifierOwner, requiredVerifierCommands, this.options.task, this.options.projectRoot ?? undefined);
     const canonical = prepareKernelVerifierInput(this.lastVerifierReceipt, this.executedVerifierLedger);
     const currentOwnerReceipts = this.executedVerifierLedger.filter(receipt => receipt.executionContext?.taskId === verifierOwner?.taskId &&
@@ -2843,19 +2871,36 @@ export class ChatEngine {
     );
   }
 
-  private verifiedForegroundOnly(verifier: ReturnType<ChatEngine['buildVerifierInput']>): boolean {
+  private foregroundDelivery(verifier: ReturnType<ChatEngine['buildVerifierInput']>): 'verified' | 'observed' | undefined {
     const service = this.criterionCompletion
     const request = service?.currentRequest()
     if (!service || !request || this.executionProfile === 'plan' || !isForegroundOnlyAcceptance(request.contract) ||
         !request.contract.allowed_effects.includes('non_idempotent_local_effect') || this.verifierTampered ||
         this.verifierInputsUnfrozen || verifier.requiredVerifierCommands.length || verifier.requiredVerifiers.length ||
         verifier.verifierEvidenceErrors?.length || verifier.proofSelection.integrityFindings.length ||
-        contractPreservationErrors(request.contract, this.options.projectRoot).length) return false;
+        contractPreservationErrors(request.contract, this.options.projectRoot).length) return
     service.refreshPrivateEvidence({
       proof: { compliant: false }, allowPartialEvidence: true, receipts: verifier.criterionChatReceipts,
       candidate_sha: this.criterionCandidateRevisionSha(), has_mutation: this.hasAnyWrites(),
     });
-    return evaluateCriterionCompletionV1(request).verified;
+    if (evaluateCriterionCompletionV1(request).verified) return 'verified'
+    // A new in-place file can be delivered as unverified. The receipt must
+    // still match the active workspace and the one authorized process.
+    const root = this.options.projectRoot
+    const command = this.implicitForegroundCommand()
+    if (!root || !command || !this.hasAnyWrites() || this.gatePolicy === 'strict' ||
+        this.parity.sessionEvents.session_id !== this.engineRunId) return
+    try {
+      const ledger = loadEffectLedgerWithDiagnostics(this.engineRunDir)
+      if (ledger.malformedLines) return
+      const effects = currentForegroundEffects(root, request.contract, this.parity.sessionEvents, ledger.records)
+      const effect = effects[0]
+      if (effects.length === 1 && effect?.output && effect.output.before === null &&
+          effect.output.source === undefined && formatArgvAsCommand(effect.argv) === command) return 'observed'
+    } catch {
+      // A missing or unsafe ledger cannot establish an observed delivery.
+      return
+    }
   }
 
   private decideCompletion(
@@ -2867,7 +2912,7 @@ export class ChatEngine {
     const verifierInput = this.buildVerifierInput();
     const finalRevision = publicationRevision ?? chatFinalRevisionWitness(this.options.projectRoot, toGateToolLog(this.toolCallLog), verifierInput.requiredVerifierCommands);
     const foregroundVerified = (requestedOutcome === 'UNVERIFIED_PATCH' || requestedOutcome === 'VERIFIED_COMPLETE') &&
-      this.verifiedForegroundOnly(verifierInput);
+      this.foregroundDelivery(verifierInput) === 'verified'
     if (foregroundVerified) requestedOutcome = 'VERIFIED_COMPLETE';
     const evidenceProof = foregroundVerified ? { compliant: true }
       : requestedOutcome === "VERIFIED_COMPLETE" || hasMutation ? this.buildCompletionProof(hasMutation)
@@ -4649,7 +4694,7 @@ export class ChatEngine {
       systemContent += "\n\n" + this.options.appendSystemPrompt;
     }
     const verifierCmd = extractVerifierCommandFn(this.options.task);
-    if (verifierCmd) systemContent += `\n\nTask verifier command: \`${verifierCmd}\`.`;
+    if (verifierCmd && verifierCmd !== this.implicitForegroundCommand()) systemContent += `\n\nTask verifier command: \`${verifierCmd}\`.`;
     if (!textTools) {
       if (this.options.preflightContext) {
         systemContent += "\n\n" + this.options.preflightContext;

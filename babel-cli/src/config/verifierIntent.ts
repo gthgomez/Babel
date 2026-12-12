@@ -9,7 +9,7 @@ const commandStart = /^(?:npm|npx|pnpm|yarn|node|pytest|python\d*|go|cargo|make|
  * examples, negations and explicitly availability-dependent requests are not
  * mandatory contracts. Explicit host-bound commands bypass this projection.
  */
-export function mandatoryVerifierProse(task: string): string {
+export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'intent' = 'commands'): string {
   const literals: string[] = []
   const protect = (text: string): string => `\uE000${literals.push(text) - 1}\uE001`
   const prose = (tokens: Token[]): string => tokens.map(token => {
@@ -17,14 +17,23 @@ export function mandatoryVerifierProse(task: string): string {
     // Keep command atoms (`npm run test`) intact, not imperative examples.
     if (token.type === 'codespan') return commandStart.test(token.text) || !instruction.test(token.text)
       ? protect(token.text) : ' '
-    if (token.type === 'list') return token.items.map((item: Tokens.ListItem) => prose(item.tokens)).join('\n')
+    // Keep headings and list boundaries for the intent scan without altering
+    // exact command extraction, including quoted argv.
+    if (purpose === 'intent' && token.type === 'heading') return `\n${'#'.repeat(token.depth)} ${prose(token.tokens ?? [])}\n`
+    if (token.type === 'list') {
+      const items = token.items.map((item: Tokens.ListItem) => prose(item.tokens)).join('\n')
+      return purpose === 'intent' ? '\n' + items : items
+    }
     if ('tokens' in token && token.tokens) return prose(token.tokens)
     return token.raw
   }).join('')
-  const text = prose(markdown.lexer(task.replace(/\r\n?/g, '\n')))
+  const projected = prose(markdown.lexer(task.replace(/\r\n?/g, '\n')))
+  const text = purpose === 'intent'
+    ? activeVerifierLines(projected).replace(/‘(?:[^‘’\n]|’(?=\w))*’/g, ' ')
+    : projected
   let quoteContext = ''
   let quoteEnd = 0
-  return text
+  const masked = text
     .replace(/(["“])([^"”\n]+)["”]|(?:^|\s)'([^'\n]+)'/g, (whole, _quote, double, single, offset: number) => {
       const content = double ?? single ?? ''
       // Prior quoted arguments are opaque: their punctuation cannot end a command.
@@ -39,13 +48,74 @@ export function mandatoryVerifierProse(task: string): string {
       const commandArgument = /\b(?:verifier\s+commands?\s*:|verifier\s+(?:is|:)|(?:run|execute)\s+(?:npm|npx|pnpm|yarn|node|pytest|python\d*|go|cargo|make)\b)/i.test(prefix)
       return commandArgument || commandStart.test(content) || !instruction.test(content) ? protect(whole) : ' '
     })
-    .split(/(\n|;|[.!?](?=\s|$)|\b(?:but|however|and)\b)/i)
+  if (purpose === 'intent' && noSuiteExecution.test(masked)) return ''
+  return masked.split(/(\n|;|[.!?](?=\s|$)|\b(?:but|however|and)\b)/i)
     .map(clause => {
       // Only an immediately qualified verifier request is optional. Availability
       // of documentation or a later action must never erase a mandatory test.
       clause = clause.replace(/\b(?:if|when)\s+(?:available|possible|feasible)\s*,?\s*(?:please\s+)?(?:run|execute|verify)\b[^,;\n.!?]*/gi, '')
-      clause = clause.replace(/\b(?:run|execute)\s+(?:(?:the|existing|targeted|relevant|unit|integration)\s+)*(?:tests?|lint|npm\s+(?:test|run\s+[\w:.-]+)|pytest|cargo\s+test|make\s+test|\uE000\d+\uE001)\s+(?:if|when)\s+(?:available|possible|feasible)\b(?:\s+before\s+completing\b)?/gi, '')
-      return clause.replace(/\b(?:do\s+not|don['’]t|never|skip|avoid)\s+(?:(?:run|running|execute|executing|verify|verifying)\b)[^,]*/i, '')
+      clause = clause.replace(/\b(?:run|execute)\s+(?:(?:the|all|full|existing|project(?:['’]s)?|repository|repo|targeted|relevant|unit|integration)\s+)*(?:tests?(?:\s+suite)?|lint|npm\s+(?:test|run\s+[\w:.-]+)|pytest|cargo\s+test|make\s+test|\uE000\d+\uE001)\s+(?:only\s+)?(?:if|when)\s+(?:available|possible|feasible)\b(?:\s+before\s+completing\b)?/gi, '')
+      return clause.replace(/\b(?:do\s+not|don['’]t|must not|never|skip|avoid)\s+(?:(?:run|running|execute|executing|verify|verifying)\b)[^,]*/i, '')
     }).join('')
-    .replace(/\uE000(\d+)\uE001/g, (_match, index: string) => literals[Number(index)] ?? '')
+    .replace(/\uE000(\d+)\uE001/g, (_match, index: string) => {
+      const literal = literals[Number(index)] ?? ''
+      // A command argument may contain imperative words. Only the exact
+      // command parser needs to see the contents of that argument.
+      return purpose === 'intent' && instruction.test(literal) ? ' ' : literal
+    })
+}
+
+// A whole-suite prohibition takes precedence over a generic request. A
+// prohibition targeting a particular runner is still handled at dispatch.
+const noSuiteExecution = /\b(?:do not|don['’]t|never|must not)\s+(?:run|execute)\s+(?:(?:any|all|the)\s+)?(?:(?:shell\s+)?commands?|(?:project\s+)?tests?(?:\s+suite)?)(?=\s*(?:[.,;!?]|$))/im
+const evidenceIntroduction = /^(?:(?:examples?|samples?)(?:\s+(?:request|ticket|task|prompt))?|logs?|non-goals?|out of scope|context|background|references?|input)(?:\s*:|$)|\b(?:says|said|wrote|reads|states|asked|requested)\s*:/i
+const assessment = /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:assess|evaluate|critique|classify)\b|^(?:is|are|does|do)\b.*\?$/i
+
+function activeVerifierLines(text: string): string {
+  let excludedDepth: number | undefined
+  let plain = false
+  let background = false
+  return text.split('\n').filter(line => {
+    const heading = /^(#{1,6})\s+/.exec(line)
+    const label = line.slice(heading?.[0].length ?? 0).trim()
+    if (excludedDepth !== undefined) {
+      // A new owner label can close plain background prose. A "Task:"
+      // inside a quoted example or a nested Markdown heading cannot.
+      const ownerLabel = /^(?:requirements?|acceptance criteria):/i.test(label) ||
+        (background && /^(?:task|goal|objective|instructions?|verification):/i.test(label))
+      if (heading ? heading[1]!.length > excludedDepth : !plain || !ownerLabel) return false
+      excludedDepth = undefined
+    }
+    if (evidenceIntroduction.test(label) || assessment.test(label)) {
+      excludedDepth = heading?.[1]?.length ?? 1
+      plain = !heading
+      background = /^(?:context|background|input)(?:\s*:|$)/i.test(label)
+      return false
+    }
+    return !heading
+  }).join('\n')
+}
+
+// Match a directive and a complete suite noun, never take a command from its
+// suffix. Runner choice remains with explicit commands and host discovery.
+const suiteRequest = new RegExp(
+  String.raw`(?:^|[,:—–]\s+|\b(?:and|then|also|but)\s+|^(?:task|goal|objective|instructions?|requirements?|acceptance criteria|verification):\s*)` +
+  String.raw`(?:(?:(?:make|be)\s+sure|remember)\s+to\s+)?` +
+  String.raw`(?:(?:(?:can|could|would)\s+you|you\s+(?:must|should))\s+)?(?:please\s+)?(?:run|execute|verify\s+(?:with|via))\s+` +
+  String.raw`(?:(?:all|the|our|full|existing|project(?:['’]s)?|repository|repo)\s+)*` +
+  String.raw`(?:tests\b|test\s+suite\b|test(?=$|[,;.!?]|\s+(?:before|after|when|to verify)\b))` +
+  String.raw`(?!-|,?\s+(?:only\s+)?(?:if\b|when\s+(?:available|possible|feasible)\b|\(\s*(?:example only|not required)\b))`, 'i',
+)
+
+/** Recognize requests for existing project tests in filtered operator prose. */
+export function requestsProjectTests(prose: string): boolean {
+  return prose.split(/\n|[.;!?](?=\s|$)|\s+but\s+/i).some(sentence => {
+    const text = sentence.trim()
+    // In an indirect question, “and run” continues the subject being
+    // discussed. A separate sentence can still require the suite.
+    const review = /^(?:(?:can|could|would) you\s+)?(?:please\s+)?review\s+(.+?),\s+then\s+(.+)$/i.exec(text)
+    if (review && !/\b(?:how|whether|why|if|to)\b/i.test(review[1]!)) return suiteRequest.test(review[2]!)
+    if (/^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:if|unless|optionally|how|why|what|should we|explain|show me|describe|research|review|do not|don['’]t|never)\b/i.test(text)) return false
+    return suiteRequest.test(text)
+  })
 }

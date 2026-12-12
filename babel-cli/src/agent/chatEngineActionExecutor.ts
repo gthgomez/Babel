@@ -69,7 +69,7 @@ import { acceptToolStop, settlePreventedChatAction } from './chatEngineRunContro
 import { actionRequestFromAction } from '../authority/actionRequest.js';
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
 import { hasSettledLocalJobSetup, isReadOnlyForegroundQuery, requestedProcessScope, requiredLocalExecutionDenialMarker,
-  requiredLocalExecutionScope, substitutesRequestedProcessOutput, taskProhibitsDirectTestEdit, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
+  requiredLocalExecutionScope, substitutesRequestedProcessOutput, taskProhibitsCopyEdit, taskProhibitsDirectTestEdit, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
 import { canPublishForegroundOutput, foregroundStarted, prepareForegroundEffect, settleForegroundEffect } from './foregroundEffectReceipt.js';
 import { recoverCurrentTaskMutationPaths } from './recoveredMutationWitness.js';
 import { commandsMatchForExecutableBinding } from './taskAcceptanceExecutableBinding.js';
@@ -243,14 +243,17 @@ export class ChatEngineActionExecutor {
     if ((action.type === 'write_file' || action.type === 'str_replace' || action.type === 'apply_patch') && turnRuntime) {
       const requests = [taskContract?.user_request ?? turnRuntime.durableObjective ?? turnRuntime.taskText,
         ...this.host.getFrozenForegroundAmendments()];
-      const testsProtected = [activeProse, ...requests.map(request => inferFreshTaskAcceptance(request).activeProse)]
-        .some(prose => taskProhibitsDirectTestEdit(prose, action, projectRoot));
-      if (testsProtected || substitutesRequestedProcessOutput(taskContract?.provenance.records ?? [], requests, action, projectRoot, activeProse)) {
-        const detail = testsProtected ? 'test-edit-prohibited' : 'requested-process-output';
+      const restrictions = [activeProse, ...requests.map(request => inferFreshTaskAcceptance(request).activeProse)]
+      const testsProtected = restrictions.some(prose => taskProhibitsDirectTestEdit(prose, action, projectRoot))
+      const copyProtected = restrictions.some(prose => taskProhibitsCopyEdit(prose, action, projectRoot))
+      if (testsProtected || copyProtected || substitutesRequestedProcessOutput(taskContract?.provenance.records ?? [], requests, action, projectRoot, activeProse)) {
+        const detail = testsProtected ? 'test-edit-prohibited' : copyProtected ? 'copy-edit-prohibited' : 'requested-process-output'
         this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true });
         callbacks.onToolComplete?.(toolId, detail, 'blocked', 1);
         const observation = testsProtected
           ? 'The task prohibits editing test files. No files were changed by this action. Continue permitted source work or report the unavailable verification.'
+          : copyProtected
+          ? 'This edit conflicts with the source or output restrictions for the requested copy. No files were changed by this action.'
           : 'The task restricts direct edits to this output file. Leave it untouched and report what could be verified within the current limits.';
         return { index: meta.index, observation };
       }

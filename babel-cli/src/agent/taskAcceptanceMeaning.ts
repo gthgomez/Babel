@@ -1,3 +1,5 @@
+import { splitProse } from '../utils/commandDenialProse.js'
+import { isNamedOutputRequest } from '../utils/named-output-request.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import type { AcceptanceRequirementV1, TaskContractProvenanceRecord, TaskContractV1 } from './taskContract.js'
 import { taskBehaviorPoint, withoutPointImplementationFraming } from './taskBehaviorPoint.js'
@@ -14,10 +16,12 @@ export const ACCEPTANCE_MEANING_REF_V4 = 'task-acceptance-meaning:v4'
 export const ACCEPTANCE_MEANING_REF_V5 = 'task-acceptance-meaning:v5'
 /** V6 keeps declarative behavior separate from subordinate check requirements. */
 export const ACCEPTANCE_MEANING_REF_V6 = 'task-acceptance-meaning:v6'
+/** V7 retains the requested outcome regardless of its result verb. */
+export const ACCEPTANCE_MEANING_REF_V7 = 'task-acceptance-meaning:v7'
 /** @deprecated Use ACCEPTANCE_MEANING_REF_V1; default export alias preserves v1 replay. */
 export const ACCEPTANCE_MEANING_REF = ACCEPTANCE_MEANING_REF_V1
 
-export type TaskAcceptanceMeaningVersion = 1 | 2 | 3 | 4 | 5 | 6
+export type TaskAcceptanceMeaningVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7
 const ACCEPTANCE_MEANING_REFS: ReadonlyMap<TaskAcceptanceMeaningVersion, string> = new Map([
   [1, ACCEPTANCE_MEANING_REF_V1],
   [2, ACCEPTANCE_MEANING_REF_V2],
@@ -25,6 +29,7 @@ const ACCEPTANCE_MEANING_REFS: ReadonlyMap<TaskAcceptanceMeaningVersion, string>
   [4, ACCEPTANCE_MEANING_REF_V4],
   [5, ACCEPTANCE_MEANING_REF_V5],
   [6, ACCEPTANCE_MEANING_REF_V6],
+  [7, ACCEPTANCE_MEANING_REF_V7],
 ])
 
 const MAX_INPUT_CHARS = 65_536
@@ -45,7 +50,8 @@ const ARITHMETIC_RESULT_DOMAIN = /\b(?:sum|difference|product|quotient|addition|
 // Additional operative goal lines in the same opening prose block. They are
 // only admitted when at least one sibling line states an observable behavioral
 // objective, so ordinary context or a lone vague instruction is unchanged.
-const OPERATIVE_GOAL_LINE = /^\s{0,3}(?:ACTION:\s*)?(?:please\s+)?(?:(?:also|additionally|and)\b[\s,:]*)?(?:fix|repair|change|update|implement|make|ensure|support|add|remove|delete|create|refactor|migrate|upgrade|replace|rename|improve|document|write|apply|extend|adjust)\b.{1,300}$/i
+const OPERATIVE_GOAL_START = /^\s{0,3}(?:ACTION:\s*)?(?:please\s+)?(?:(?:also|additionally|and)\b[\s,:]*)?(?:fix|repair|change|update|implement|make|ensure|support|add|remove|delete|create|refactor|migrate|upgrade|replace|rename|improve|document|write|apply|extend|adjust)\b/i
+const OPERATIVE_GOAL_LINE = new RegExp(`${OPERATIVE_GOAL_START.source}.{1,300}$`, 'i')
 const GOAL_LABEL = /^ {0,3}(?:(?:goal|objective):|\*\*(?:goal|objective):\*\*)[ \t]+/i
 const OPENING_TASK_HEADING = /^ {0,3}#{1,6}[ \t]+task(?:[ \t]+#+)?[ \t]*$/i
 const NON_OPERATIVE_GOAL_QUALIFIER = /\([ \t]*(?:example only|not required)(?:[ \t]*[;,][ \t]*(?:example only|not required))*[ \t]*\)[.!]?[ \t]*$/i
@@ -138,26 +144,62 @@ export function isQuantifiedArithmeticBehavior(description: string): boolean {
   return ARITHMETIC_OPERANDS.test(description) || ARITHMETIC_RESULT_DOMAIN.test(description)
 }
 
-function isCurrentBehavioralGoal(body: string): boolean {
-  return !NON_OPERATIVE_GOAL_QUALIFIER.test(body) &&
-    (taskBehaviorPoint(withoutPointImplementationFraming(body)) !== undefined || DECLARATIVE_BEHAVIOR.test(body))
+const REQUEST_PREFIX = /^(?:feature request:\s*)?(?:(?:can|could|would)\s+you\s+|i\s+(?:want|need)\s+you\s+to\s+)?(?:please\s+)?/i
+
+// The user's request frame establishes the obligation. Recognizing a result
+// verb or proving that result is a separate concern for the verifier.
+function requestsOutcome(body: string): boolean {
+  const request = body.replace(REQUEST_PREFIX, '')
+  // A deliverable may follow introductory context. Inspect clauses outside
+  // quoted evidence, but retain the complete original line and its source span.
+  if (/\b(?:make|produce|generate|give)\b/i.test(body) &&
+      splitProse(body, /[.!?;](?=\s|$)/).some(clause => isNamedOutputRequest(
+        clause.replace(REQUEST_PREFIX, '').replace(/([`"'])([\w./-]+\.[a-z][a-z0-9]{0,11})\1/gi, '$2'),
+      ))) return true
+  if (/^make\s+(?:sure\s+)?(?:the\s+)?(?:tests?|test suite|`[^`]+`|npm test)\s+(?:pass(?:es)?|succeed(?:s)?)[.!]?$/i.test(request)) return false
+  // A requested addition can name its deliverable directly, with no "so"
+  // clause. Keep it separate from checks just as we do an explicit outcome.
+  if (/^(?:add|create|implement|introduce|allow|enable)\s+\S/i.test(request) ||
+      /^(?:make|let)\s+\S+\s+\S/i.test(request)) return true
+  const directive = OPERATIVE_GOAL_START.exec(request) ?? /^(?:we|i)\s+(?:need|want)\b/i.exec(request)
+  return !!directive && /\S(?:\s+(?:so|to|that)|:)\s+\S/i.test(request.slice(directive[0].length))
 }
 
-function isOperativeBehavioralGoal(body: string, includeArithmetic: boolean, includeDeclarative = false): boolean {
-  return (isObservableGoal(body, includeArithmetic) && OPERATIVE_GOAL_LINE.test(body)) ||
-    (includeDeclarative && isCurrentBehavioralGoal(body))
+function isCurrentBehavioralGoal(body: string, includeDirect: boolean): boolean {
+  return !NON_OPERATIVE_GOAL_QUALIFIER.test(body) &&
+    (taskBehaviorPoint(withoutPointImplementationFraming(body)) !== undefined || DECLARATIVE_BEHAVIOR.test(body) ||
+      (includeDirect && requestsOutcome(body)))
+}
+
+interface GoalFeatures {
+  includeArithmetic: boolean
+  includeDeclarative: boolean
+  includeDirect: boolean
+}
+
+function goalFeatures(version: TaskAcceptanceMeaningVersion): GoalFeatures {
+  return { includeArithmetic: version >= 5, includeDeclarative: version >= 6, includeDirect: version >= 7 }
+}
+
+function isOperativeBehavioralGoal(body: string, features: GoalFeatures): boolean {
+  return (isObservableGoal(body, features.includeArithmetic) && OPERATIVE_GOAL_LINE.test(body)) ||
+    (features.includeDeclarative && isCurrentBehavioralGoal(body, features.includeDirect))
 }
 
 /** V4 comparison text: remove only a recognized behavioral goal's outer label. */
-export function labeledBehavioralGoalText(line: string, includeArithmetic = false, includeDeclarative = false): string | undefined {
+export function labeledBehavioralGoalText(line: string, version: TaskAcceptanceMeaningVersion = 4): string | undefined {
   const body = labeledGoalBody(line)
-  return body && isOperativeBehavioralGoal(body, includeArithmetic, includeDeclarative) && !NON_OPERATIVE_GOAL_QUALIFIER.test(body)
+  return body && isOperativeBehavioralGoal(body, goalFeatures(version)) && !NON_OPERATIVE_GOAL_QUALIFIER.test(body)
     ? body
     : undefined
 }
 
 /** V4 opening framing, also used by task routing. Offsets refer to the original labeled line. */
 export function findOpeningLabeledGoal(request: string, includeArithmetic = false, includeDeclarative = false): OpeningLabeledGoal | undefined {
+  return openingGoal(request, { includeArithmetic, includeDeclarative, includeDirect: false })
+}
+
+function openingGoal(request: string, features: GoalFeatures): OpeningLabeledGoal | undefined {
   if (request.length > MAX_INPUT_CHARS) return undefined
   let start = 0
   let seenTaskHeading = false
@@ -170,7 +212,7 @@ export function findOpeningLabeledGoal(request: string, includeArithmetic = fals
         const text = labeledGoalBody(line)
         if (!text) return undefined
         const operative = !NON_OPERATIVE_GOAL_QUALIFIER.test(behaviorBeforeVerifierLink(text))
-        if (operative && !isOperativeBehavioralGoal(text, includeArithmetic, includeDeclarative)) return undefined
+        if (operative && !isOperativeBehavioralGoal(text, features)) return undefined
         return { text, start, end: start + line.length, operative }
       }
     }
@@ -179,14 +221,15 @@ export function findOpeningLabeledGoal(request: string, includeArithmetic = fals
   return undefined
 }
 
-type V4GoalProjection = { opening: OpeningLabeledGoal | undefined; includeArithmetic: boolean; includeDeclarative: boolean }
+type V4GoalProjection = GoalFeatures & { opening: OpeningLabeledGoal | undefined }
 
 function projectV4Criterion(
   description: string,
   status: AcceptanceMeaningStatus,
   start: number,
-  { opening, includeArithmetic, includeDeclarative }: V4GoalProjection,
+  projection: V4GoalProjection,
 ): string | undefined {
+  const { opening } = projection
   if (status === 'inferred' && opening?.start === start)
     return opening.operative ? opening.text : undefined
   if (status !== 'explicit') return description
@@ -197,7 +240,7 @@ function projectV4Criterion(
   // can recognize an unchanged goal without rewriting any literal in its body.
   const behavior = behaviorBeforeVerifierLink(body)
   if (NON_OPERATIVE_GOAL_QUALIFIER.test(behavior)) return undefined
-  return behavior === body && isOperativeBehavioralGoal(body, includeArithmetic, includeDeclarative) ? body : description
+  return behavior === body && isOperativeBehavioralGoal(body, projection) ? body : description
 }
 
 function sortCriteriaBySourceSpan(
@@ -219,7 +262,7 @@ function preserveBehavioralGoal(
   meaning: TaskAcceptanceMeaning,
   request: string,
   meaningRef: string,
-  includeArithmetic: boolean,
+  { includeArithmetic, includeDeclarative, includeDirect }: GoalFeatures,
   opening?: OpeningLabeledGoal,
 ): TaskAcceptanceMeaning {
   // Limit this bridge to a directly stated, observable opening goal. Do not
@@ -238,7 +281,6 @@ function preserveBehavioralGoal(
   let behavioral = false
   const seenCandidate = new Set<string>()
   const candidates: { text: string; start: number; end: number; labeled: boolean }[] = []
-  const includeDeclarative = meaning.interpretation_version >= 6
   for (const raw of lines) {
     const line = raw.replace(/\r$/, '')
     // Markdown indented code may use four spaces or a tab. Keep it outside
@@ -294,7 +336,11 @@ function preserveBehavioralGoal(
     if (/^\s{0,3}(?:[-*+•]|\d+[.)])\s+/.test(line)) break
     if (line.trim() && headingDepth === undefined) {
       const labeled = opening?.start === offset && opening.operative ? opening : undefined
-      const currentGoal = includeDeclarative && isCurrentBehavioralGoal(line.trim())
+      if (includeDirect && NON_OPERATIVE_GOAL_QUALIFIER.test(line)) {
+        offset += raw.length + 1
+        continue
+      }
+      const currentGoal = includeDeclarative && isCurrentBehavioralGoal(line.trim(), includeDirect)
       if (!labeled && (currentGoal || isObservableGoal(line, includeArithmetic))) behavioral = true
       if (labeled || currentGoal || OPERATIVE_GOAL_LINE.test(line)) {
         const original = labeled?.text ?? line.trim()
@@ -518,7 +564,7 @@ function interpretTaskAcceptance(request: string, opts: InterpretOptions, v4?: V
       if (inline) { requirementRegion = true; if (opts.version === 2) activeProse.push(line.trim()); add(inline[1]!, 'explicit', start, end); continue }
       const trimmedLine = line.trim()
       if (v4?.includeDeclarative && trimmedLine.length > MAX_CRITERION_CHARS &&
-        (opening?.start === start || isCurrentBehavioralGoal(trimmedLine))) {
+        (opening?.start === start || isCurrentBehavioralGoal(trimmedLine, v4.includeDirect))) {
         incomplete = true
         continue
       }
@@ -650,12 +696,9 @@ export function inferTaskAcceptanceV2(request: string): TaskAcceptanceMeaning {
   return interpretV2Projection(request)
 }
 
-function inferTaskAcceptanceWithBehavioralGoals(request: string, version: 3 | 4 | 5 | 6): TaskAcceptanceMeaning {
-  const includeArithmetic = version >= 5
-  const includeDeclarative = version >= 6
-  const v4 = version >= 4
-    ? { opening: findOpeningLabeledGoal(request, includeArithmetic, includeDeclarative), includeArithmetic, includeDeclarative }
-    : undefined
+function inferTaskAcceptanceWithBehavioralGoals(request: string, version: 3 | 4 | 5 | 6 | 7): TaskAcceptanceMeaning {
+  const features = goalFeatures(version)
+  const v4 = version >= 4 ? { ...features, opening: openingGoal(request, features) } : undefined
   const previous = interpretV2Projection(request, v4)
   const v2Prefix = `${ACCEPTANCE_MEANING_REF_V2}:`
   const meaningRef = acceptanceMeaningRefForVersion(version)
@@ -667,9 +710,9 @@ function inferTaskAcceptanceWithBehavioralGoals(request: string, version: 3 | 4 
       ref: record.ref.startsWith(v2Prefix) ? record.ref.replace(v2Prefix, `${meaningRef}:`) : record.ref,
     })),
   }
-  return includeDeclarative && request.length > MAX_INPUT_CHARS
+  return features.includeDeclarative && request.length > MAX_INPUT_CHARS
     ? versioned
-    : preserveBehavioralGoal(versioned, request, meaningRef, includeArithmetic, v4?.opening)
+    : preserveBehavioralGoal(versioned, request, meaningRef, features, v4?.opening)
 }
 
 /** Frozen v3 replay preserves the original behavioral-goal interpretation. */
@@ -684,7 +727,7 @@ export function inferTaskAcceptanceV4(request: string): TaskAcceptanceMeaning {
 
 /** Live acceptance admission and verifier dependency selection share this policy. */
 export function inferFreshTaskAcceptance(request: string): TaskAcceptanceMeaning {
-  return inferTaskAcceptanceWithBehavioralGoals(request, 6)
+  return inferTaskAcceptanceWithBehavioralGoals(request, 7)
 }
 
 /** Default export path preserves v1 outputs for existing callers and replay tests. */
@@ -696,8 +739,7 @@ export function inferTaskAcceptanceForVersion(
   request: string,
   version: TaskAcceptanceMeaningVersion,
 ): TaskAcceptanceMeaning {
-  if (version === 6) return inferFreshTaskAcceptance(request)
-  if (version === 5) return inferTaskAcceptanceWithBehavioralGoals(request, 5)
+  if (version === 7 || version === 6 || version === 5) return inferTaskAcceptanceWithBehavioralGoals(request, version)
   if (version === 4) return inferTaskAcceptanceV4(request)
   if (version === 3) return inferTaskAcceptanceV3(request)
   return version === 2 ? inferTaskAcceptanceV2(request) : inferTaskAcceptanceV1(request)

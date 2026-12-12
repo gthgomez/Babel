@@ -383,7 +383,10 @@ test('executor → receipt → inferred semantic criterion: two green npm cases 
   assert.equal(result.satisfied_requirements.length, 0)
 })
 
-test('exact behavioral goal plus unrelated green npm test cannot certify a wrong parser patch', async t => {
+for (const objective of [
+  'Fix parser.js so parseSum(2, 3) returns 5.',
+  'Fix parser.js so parseSum adds the two values together.',
+]) test(`unrelated green npm test cannot certify a wrong patch for '${objective}'`, async t => {
   const root = mkdtempSync(join(tmpdir(), 'babel-goal-preservation-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, 'test'), { recursive: true })
@@ -399,13 +402,13 @@ test('exact behavioral goal plus unrelated green npm test cannot certify a wrong
     'test("unrelated fixture still works", () => assert.equal(2 + 2, 4));',
   ].join('\n') + '\n')
 
-  const task = 'Fix parser.js so parseSum(2, 3) returns 5.\nRequirements:\n- `npm test` must pass.'
+  const task = [objective, 'Requirements:', '- `npm test` must pass.'].join('\n')
   const authority = resolveLiveSessionAuthority({
     mode: 'chat', task, projectRoot: root,
     projectTestCommands: ['npm test'], verifierRequirements: ['npm test'],
   })
   const contract = authority.taskContract
-  const goal = contract.acceptance.find(item => item.description === 'Fix parser.js so parseSum(2, 3) returns 5.')
+  const goal = contract.acceptance.find(item => item.description === objective)
   const testCriterion = contract.acceptance.find(item => item.description === '`npm test` must pass.')
   assert.ok(goal, 'admission keeps the requested behavior as a required criterion')
   assert.ok(testCriterion, 'admission keeps the test requirement as its own criterion')

@@ -14,6 +14,7 @@ import { captureWorkspaceRevisionIdentity } from './capabilityBroker.js'
 import { checkedFileBytes } from '../utils/checkedFileRead.js'
 import { foregroundFileIdentity } from '../sandboxForegroundFile.js'
 
+const EMPTY_DIGEST = createHash('sha256').digest('hex')
 const SHA256 = /^[a-f0-9]{64}$/
 const MAX_BYTES = 16 * 1024 * 1024
 
@@ -76,8 +77,13 @@ export function prepareForegroundEffect(root: string, effect: RequestedForegroun
     if (!input?.digest) return
     inputs[input.path] = input.digest
   }
-  const output = effect.outputPath ? snapshotFile(root, effect.outputPath) : undefined
-  if (effect.outputPath && !output) return
+  // A script naming an artifact has more to do than exit successfully. It
+  // receives no extra argument, so the file can only be observed in place.
+  if (effect.observedOutputPath === null) return
+  const path = effect.observedOutputPath ?? effect.outputPath
+  const output = path ? snapshotFile(root, path) : undefined
+  if (path && !output) return
+  if (effect.observedOutputPath && output?.digest !== null) return
   return { inputs, ...(output ? { output } : {}) }
 }
 
@@ -112,7 +118,10 @@ export function settleForegroundEffect(input: {
   if (Object.entries(prepared.inputs).some(([path, hash]) => snapshotFile(root, path)?.digest !== hash)) return
   const output = prepared.output && snapshotFile(root, prepared.output.path)
   if (prepared.output && (!output?.digest || output.digest === prepared.output.digest)) return
-  const captured = invocation.capturedOutput
+  if (effect.observedOutputPath !== undefined &&
+      (!effect.observedOutputPath || prepared.output?.digest !== null || output?.path !== effect.observedOutputPath ||
+        !output.identity || output.digest === EMPTY_DIGEST || before.compositeTreeHash === after.compositeTreeHash)) return
+  const captured = effect.observedOutputPath ? undefined : invocation.capturedOutput
   const ownedOutput = captured && output && prepared.output?.digest === null &&
     captured.path === output.path && captured.digest === output.digest && captured.identity === output.identity ? captured : undefined
   return {
@@ -120,7 +129,8 @@ export function settleForegroundEffect(input: {
     command_digest: sha256Canonical(argv), argv: [...effect.argv], cwd: '.',
     operation_id: tx.transaction_id, policy_decision_id: tx.policy_decision_id, input_hashes: prepared.inputs,
     ...(prepared.output && output?.digest ? { output: { path: output.path, before: prepared.output.digest, after: output.digest,
-      ...(ownedOutput ? { source: ownedOutput.source, identity: ownedOutput.identity } : {}) } } : {}),
+      ...(ownedOutput ? { source: ownedOutput.source, identity: ownedOutput.identity } : {}),
+      ...(effect.observedOutputPath && output.identity ? { identity: output.identity } : {}) } } : {}),
     pre_revision: before.compositeTreeHash, post_revision: after.compositeTreeHash,
     stdout_digest: createHash('sha256').update(actual.stdout).digest('hex'),
   }
@@ -199,14 +209,21 @@ export function currentForegroundEffects(
           const file = snapshotFile(root, path)
           return !file?.digest || receipt.input_hashes[file.path] !== file.digest
         })) continue
-    if (effect.outputPath) {
-      const output = snapshotFile(root, effect.outputPath)
+    // Historical command-only receipts cannot satisfy a declared artifact.
+    // A snapshot is not a child publication, even when all file bytes match.
+    if (effect.observedOutputPath === null) continue
+    const path = effect.observedOutputPath ?? effect.outputPath
+    if (path) {
+      const output = snapshotFile(root, path)
       if (!output?.digest || !receipt.output || output.path !== receipt.output.path ||
           output.digest !== receipt.output.after || receipt.output.before === receipt.output.after) continue
       if (receipt.output.source !== undefined && (receipt.output.before !== null ||
           completed.postImageHashes?.[`output:${output.path}`] !== receipt.output.after)) continue
       const publishedIdentity = completed.postImageHashes?.[`output-identity:${output.path}`]
-      if ((receipt.output.source === 'child_file' || publishedIdentity !== undefined || receipt.output.identity !== undefined) &&
+      if (effect.observedOutputPath) {
+        if (receipt.output.source !== undefined || receipt.output.before !== null || output.digest === EMPTY_DIGEST ||
+            !output.identity || receipt.output.identity !== output.identity || receipt.pre_revision === receipt.post_revision) continue
+      } else if ((receipt.output.source === 'child_file' || publishedIdentity !== undefined || receipt.output.identity !== undefined) &&
           (!publishedIdentity || receipt.output.identity !== publishedIdentity || output.identity !== publishedIdentity)) continue
     } else if (receipt.output) continue
     accepted.set(receipt.criterion_id, receipt)

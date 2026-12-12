@@ -1,3 +1,5 @@
+import { resolveExecutorDryRun } from '../config/dryRun.js'
+import { readRuntimeMode } from '../config/runtimeMode.js'
 import { resolveRuntimePaths } from '../config/runtimePaths.js';
 import {
   appendFileSync,
@@ -30,6 +32,10 @@ export interface DryRunState {
   effective: boolean;
   runtimeFlagsPath: string;
   source: 'default' | 'persisted' | 'session';
+  chatEdits: {
+    mode: 'read-only' | 'shadow' | 'per-action' | 'simulated' | 'live'
+    summary: string
+  }
 }
 
 let stdoutTeeInstalled = false;
@@ -281,35 +287,27 @@ export function readPersistedDryRunValue(runtimeFlagsPath: string): boolean | nu
   }
 }
 
-export function readDryRunState(): DryRunState {
-  const runtimeFlagsPath = getRuntimeFlagsPath();
-  const persisted = readPersistedDryRunValue(runtimeFlagsPath);
-  const sessionOverrideRaw = process.env['BABEL_DRY_RUN'];
-  const sessionSource = process.env['BABEL_DRY_RUN_SOURCE']?.trim().toLowerCase();
-  const liveOverrideRaw = process.env['BABEL_LIVE']?.trim().toLowerCase();
-  const liveOverride =
-    liveOverrideRaw !== undefined && ['true', '1', 'yes', 'on'].includes(liveOverrideRaw)
-      ? false
-      : null;
-  const sessionOverride =
-    sessionSource === 'session' &&
-    sessionOverrideRaw !== undefined &&
-    sessionOverrideRaw.trim().length > 0
-      ? sessionOverrideRaw.trim().toLowerCase() !== 'false'
-      : null;
+// Describe the executor's fallback and governed chat dispatch separately.
+// These labels grant no authority. Each invocation still needs its own decision.
+function describeChatEdits(resolution: ReturnType<typeof resolveExecutorDryRun>): DryRunState['chatEdits'] {
+  if (readRuntimeMode() === 'plan') return { mode: 'read-only', summary: 'Plan mode is read-only.' }
+  if (process.env['BABEL_SHADOW_ROOT'] !== undefined) return { mode: 'shadow', summary: 'Shadow capture is configured. Check the overlay before applying changes.' }
+  if (resolution.source === 'default') return { mode: 'per-action', summary: 'Authorized chat edits can be live. Use dry on to simulate edits.' }
+  if (resolution.dryRun) return { mode: 'simulated', summary: 'Chat edits are simulated.' }
+  return { mode: 'live', summary: 'Authorized chat edits can be live.' }
+}
 
+export function readDryRunState(): DryRunState {
+  const runtimeFlagsPath = getRuntimeFlagsPath()
+  const resolution = resolveExecutorDryRun()
   return {
-    persisted,
-    sessionOverride: sessionOverride ?? liveOverride,
-    effective: sessionOverride ?? liveOverride ?? persisted ?? true,
+    persisted: readPersistedDryRunValue(runtimeFlagsPath),
+    sessionOverride: resolution.source === 'session' ? resolution.dryRun : null,
+    effective: resolution.dryRun,
     runtimeFlagsPath,
-    source:
-      sessionOverride !== null || liveOverride !== null
-        ? 'session'
-        : persisted !== null
-          ? 'persisted'
-          : 'default',
-  };
+    source: resolution.source,
+    chatEdits: describeChatEdits(resolution),
+  }
 }
 
 export function writeDryRunState(dryRun: boolean): DryRunState {

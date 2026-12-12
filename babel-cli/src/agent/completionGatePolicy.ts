@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { mandatoryVerifierProse } from '../config/verifierIntent.js';
+import { mandatoryVerifierProse, requestsProjectTests } from '../config/verifierIntent.js';
 /**
  * Completion honesty policy — when execute work is "done enough" to finish.
  * Pure helpers; no I/O.
@@ -572,10 +572,10 @@ export function hasInspectedNoChangeEvidence(log: GateToolLogEntry[]): boolean {
  * Task text explicitly asks to run tests / verify before complete.
  */
 export function taskAsksForVerifier(task: string): boolean {
-  task = mandatoryVerifierProse(task);
-  return /\b(run|execute)\s+(npm\s+test|pytest|tests?|the\s+test)\s+(before|after|when|to\s+verify)/i.test(
-    task,
-  ) || /\b(run\s+tests?|verify\s+(with|via)\s+tests?|before\s+completing)\b/i.test(task);
+  const prose = mandatoryVerifierProse(task, 'intent')
+  return requestsProjectTests(prose) ||
+    /\b(?:run|execute)\s+(?:npm\s+test|pytest)\s+(?:before|after|when|to\s+verify)\b/i.test(prose) ||
+    /\bbefore\s+completing\b/i.test(prose)
 }
 
 /** Last local verifier attempt exited 0. */

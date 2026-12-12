@@ -56,6 +56,7 @@ import { modelToolNameToExecutor } from './canonicalToolMapping.js';
 import { emitAgentEvent } from './events.js';
 import { decideAction, type PermissionDecision, type PermissionPreset } from './policy.js';
 import { commandTextForAction, isCredentialTargetPath } from './autonomyEnforcement.js';
+import { workbookTextWriteError } from '../sandboxFileWrites.js'
 // Shared patch-target parser — one extractor for path-jail validation here
 // and governance integrity checking in authority/wire.ts.
 import { extractPatchRawTargets, extractPatchTargets } from '../authority/patchTargets.js';
@@ -484,6 +485,18 @@ export function isTerminalAgentAction(action: AgentAction): action is TerminalAg
   return action.type === 'finish' || action.type === 'ask_approval';
 }
 
+// Check both the policy path and the raw patch executor. A failed write
+// must not trigger a rollback from a lossy UTF-8 transaction snapshot.
+function workbookMutationError(action: AgentAction, root?: string): string | undefined {
+  if (action.type === 'write_file') return workbookTextWriteError(action.path, root)
+  if (action.type === 'apply_patch') {
+    for (const path of extractPatchRawTargets(action.patch)) {
+      const error = workbookTextWriteError(path, root)
+      if (error) return error
+    }
+  }
+}
+
 export function createToolExecutor(
   deps: {
     executeTool?: typeof executeTool;
@@ -504,6 +517,8 @@ export function createToolExecutor(
       context: ToolContext,
       budget?: ToolExecutionBudget,
     ): Promise<ToolExecutionResult> {
+      const error = workbookMutationError(action, context.projectRoot ?? undefined)
+      if (error) return { action, terminal: false, results: [{ exit_code: 1, stdout: '', stderr: error }] }
       const mapped = mapAgentActionToToolCalls(action);
       const terminal = mapped.find(
         (entry): entry is Extract<MappedToolCall, { kind: 'terminal' }> =>
@@ -1158,6 +1173,12 @@ export async function executeActionWithPolicy(
         policyBlocked: true, preDispatchNoEffect: true,
       };
     }
+  }
+
+  const formatError = workbookMutationError(action, ownedRoot)
+  if (formatError) return {
+    action, terminal: false, results: [{ exit_code: 1, stdout: '', stderr: formatError }],
+    policyDecision, policyBlocked: false, preDispatchNoEffect: true,
   }
 
   // ── Successful execution: reset circuit-breaker ────────────────────

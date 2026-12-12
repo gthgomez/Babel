@@ -18,6 +18,7 @@ import { captureEffectParentIdentity, type EffectParentIdentity } from '../execu
 import { isAbsolute, resolve } from 'node:path';
 import { getTrustedFileCreationEvidence, creationOwnershipFromTrustedEvidence, matchesTrustedCreationPath } from '../sandbox.js';
 
+import { workbookTextWriteError } from '../sandboxFileWrites.js'
 import { FileWriteMutex, canonicalizeLockPath, type FileLockHandle } from '../services/editReliability.js';
 import { applyUniqueEdit, formatEditObservation } from './codingLoop/editApply.js';
 import { applyPatchInMemory, parseUnifiedDiff } from './codingLoop/patchApply.js';
@@ -105,6 +106,10 @@ export async function governedStrReplace(
   const preset = options.preset ?? 'workspace_write';
   const absolutePath = resolveProjectPath(options.projectRoot, input.file_path);
   const target = input.file_path;
+  const error = workbookTextWriteError(absolutePath, options.projectRoot)
+  if (error) return {
+    observation: error, exit_code: 1, error, policyBlocked: false, terminal: false, absolutePath, preDispatchNoEffect: true,
+  }
 
   return await FileWriteMutex.runExclusive(absolutePath, async (lockHandle) => {
     let content: string;
@@ -395,6 +400,11 @@ export async function governedApplyPatch(
 
   const targets = parsed.files.map((f) => f.newPath || f.oldPath || '');
   const absolutePaths = targets.map((t) => resolveProjectPath(options.projectRoot, t));
+  // Check the whole patch before reading binary targets or applying siblings.
+  const error = absolutePaths.map(path => workbookTextWriteError(path, options.projectRoot)).find(Boolean)
+  if (error) return {
+    observation: error, exit_code: 1, error, policyBlocked: false, terminal: false, absolutePaths, preDispatchNoEffect: true,
+  }
   const ownership = getExecutionContext()?.mutationOwnership;
   const priorOwnership = ownership?.snapshot(absolutePaths);
 
