@@ -58,3 +58,5 @@ npm run package:linux -- --node-archive=<official-node-v24.13.1-linux-x64.tar.xz
 ```
 
 The script checks those three SHA256 values, packs the same CLI production tree the Windows builder packs, and writes `Babel-Desktop-<version>-linux-x64.AppImage`, `manifest.json`, and `SHA256SUMS`. It does not build a `.deb`. Run it with `chmod +x`. See [Linux setup](docs/INSTALL-LINUX.md). A pull request that changes Desktop packaging files also builds this AppImage on `ubuntu-latest`; that job is not part of the Windows installer lane.
+
+If Babel cannot verify the local npm runner on Linux, check where the AppImage is mounted. A shared writable parent such as `/tmp` can prevent Babel from trusting npm. From a fresh private directory under your home folder, run the verified AppImage by its absolute path with `--appimage-extract`, then start `./squashfs-root/AppRun` and retry the check. Keep the extracted directory and its parents free of group or public write access.

@@ -2,7 +2,7 @@
 // Linux x64 AppImage builder. Mirrors package-windows.mjs: pinned official
 // Node and Electron archives, the same CLI pack, and a file inventory.
 // It does not build a .deb, sign the AppImage, or embed an update channel.
-import {chmodSync, cpSync, existsSync, lutimesSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync} from 'node:fs';
+import {chmodSync, cpSync, existsSync, lutimesSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync} from 'node:fs';
 import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
@@ -110,6 +110,9 @@ cpSync(join(nodeSource, 'LICENSE'), join(nodeBin, 'LICENSE'));
 const npmSource = join(nodeSource, 'lib', 'node_modules', 'npm');
 if (!existsSync(join(npmSource, 'bin', 'npm-cli.js'))) throw new Error('Pinned Node archive is missing npm-cli.js');
 cpSync(npmSource, join(runtime, 'npm'), {recursive: true, dereference: true});
+// Match Node's Linux tarball layout with an install-relative npm entry.
+chmodSync(join(runtime, 'npm', 'bin', 'npm-cli.js'), 0o755);
+symlinkSync('../npm/bin/npm-cli.js', join(nodeBin, 'npm'));
 cpSync(join(desktop, 'scripts', 'cli-launch.mjs'), join(runtime, 'cli-launch.mjs'));
 const cliLauncher = '#!/bin/sh\nset -eu\nROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$ROOT/resources/babel-runtime/node/node" "$ROOT/resources/babel-runtime/cli-launch.mjs" "$@"\n';
 writeFileSync(join(bundle, 'babel-harness'), cliLauncher, {mode: 0o755});

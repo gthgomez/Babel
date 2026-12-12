@@ -37,7 +37,7 @@ try {
   entryPath = bundledEntry;
 }
 
-const env=bundledEnvironment(profile);
+const env=bundledEnvironment(profile,process.env,{resourcesPath});
 let preferences={};
 try {
   const path=join(profile,'ui-connection.json');

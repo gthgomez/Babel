@@ -91,3 +91,18 @@ test('bundled environment owns writable paths without importing developer config
   assert.equal(env.BABEL_RUNS_DIR, join(tmpdir(), 'fresh profile', 'engine', 'state', 'runs'));
   assert.equal(env.OPENROUTER_API_KEY, 'presence fixture only');
 });
+
+test('Linux packaged CLI prefers its Node and npm without changing the parent or Windows PATH', () => {
+  const inherited = {PATH: '/host/node:/usr/bin'};
+  const resourcesPath = '/opt/Babel Desktop/resources';
+  const linux = {resourcesPath, platform: 'linux'};
+  const bin = resourcesPath + '/babel-runtime/node';
+  assert.equal(runtime.bundledEnvironment('/profile', inherited, linux).PATH, bin + ':' + inherited.PATH);
+  assert.equal(runtime.bundledEnvironment('/profile', {}, linux).PATH, bin);
+  assert.equal(inherited.PATH, '/host/node:/usr/bin');
+  assert.equal(runtime.bundledEnvironment('/profile', inherited).PATH, inherited.PATH);
+  assert.equal(runtime.bundledEnvironment('/profile', inherited, {resourcesPath, platform: 'win32'}).PATH, inherited.PATH);
+  for (const unsafe of ['relative', '/opt/other:/tmp/resources']) {
+    assert.equal(runtime.bundledEnvironment('/profile', inherited, {...linux, resourcesPath: unsafe}).PATH, inherited.PATH);
+  }
+});
