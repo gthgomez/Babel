@@ -290,7 +290,8 @@ const fix = [inspect('visible.test.mjs'), inspect('shipping.js'), change('shippi
 export function verifyInstalledCodingLoop(bin, root) {
   const runs = []
   for (const repair of [false, true]) {
-    const sequence = [...patch, check, ...(repair ? fix : []), answer]
+    // The provider stops without proposing either test. The host must drive both checks.
+    const sequence = [...patch, answer, ...(repair ? [...fix, answer] : [])]
     const f = fixture(bin, join(root, repair ? 'repair' : 'wrong'), { useDefaults: true, files: pricing, sequence })
     const notes = join(f.project, 'notes.txt')
     writeFileSync(notes, 'uncommitted text\n')
@@ -299,6 +300,8 @@ export function verifyInstalledCodingLoop(bin, root) {
     const exits = events.filter(e => (e.kind === 'tool_completed' || e.kind === 'tool_failed') && e.tool_name === 'test_run').map(e => e.exit_code)
     const starts = events.filter(e => e.kind === 'tool_started' && e.tool_name === 'test_run')
     assert.equal(starts.length, repair ? 2 : 1)
+    assert.ok(starts.every(start => events.some(e => e.kind === 'policy_intervened' &&
+      e.action === 'host_check_snapshot' && e.detail === start.tool_call_id)))
     assert.equal(report.verification.status, repair ? 'passed' : 'failed')
     if (repair) {
       assert.equal(report.verification.execution_source, 'host_input_snapshot')

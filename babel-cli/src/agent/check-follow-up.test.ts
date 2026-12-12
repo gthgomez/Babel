@@ -13,7 +13,7 @@ test('show the failing test only for its settled command, call and current works
   const receipt = { command: 'npm test', exit_code: 1, summary: 'red', authority: true }
   const state = createWorkingState('Fix checkout')
   state.failureSurface = {
-    kind: 'TEST_FAILURE', causality: 'unknown', verifierId: 'npm test', exitCode: 1, errorSignature: 'failure',
+    kind: 'TEST_FAILURE', causality: 'unknown', changedSincePrevious: false, verifierId: 'npm test', exitCode: 1, errorSignature: 'failure',
     failingTests: ['free shipping at 50'], failingFiles: ['checkout.test.js'], evidenceRefs: [],
   }
   recordPolicyIntervened(log, 'turn', { source: 'completion_gate', action: 'host_check_snapshot', detail: 'check' })

@@ -346,8 +346,9 @@ for (const supplied of [false, true]) test(`R1 rejects stale and repeated edits 
     );
     assert.doesNotMatch(changed.observation, /RECOVERY_PLAN_REQUIRED|RECOVERY_EVIDENCE_REQUIRED/);
     assert.match(readFileSync(file, 'utf8'), /value = 3/);
-    assert.equal((engine as any).workingState.recoveryGate.permitConsumed, true);
-    assert.equal((engine as any).workingState.lastAdmittedPlan.hypothesisClass, supplied ? 'logic' : 'unspecified');
+    const repairedState = (engine as any).workingState;
+    assert.equal(repairedState.recoveryGate.permitConsumed, true);
+    assert.equal(repairedState.lastAdmittedPlan.hypothesisClass, supplied ? 'logic' : 'unspecified');
     const replay = await (engine as any).executeOneAction(
       { type: 'str_replace', file_path: 'src/parser.ts', old_str: 'value = 3', new_str: 'value = 4', ...(supplied && { repair_plan: repairPlan }) },
       context, {}, { index: 4, ownerGeneration: 0 },
