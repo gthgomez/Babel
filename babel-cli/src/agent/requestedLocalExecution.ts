@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs'
 import { basename, relative, resolve } from 'node:path'
 import { isCredentialTargetPath } from '../authority/protectedPath.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
@@ -5,7 +6,7 @@ import { hasExplicitEditDenial, isReadOnlyTaskFrame } from '../config/chatTaskCl
 import { isConventionallyNamedTestSource } from '../sandboxFileWrites.js'
 import type { BlockedReport } from '../schemas/agentContracts.js'
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause, parseSingleProcessArgv } from '../utils/commandArgv.js'
-import { foregroundDenialTargets, invokesProhibitedScript, LOCAL_SCRIPT_PATH as SCRIPT_PATH } from '../utils/commandDenialProse.js'
+import { foregroundDenialTargets, invokesProhibitedScript, LOCAL_SCRIPT_PATH as SCRIPT_PATH, splitProse } from '../utils/commandDenialProse.js'
 import { physicalWorkspacePath, resolveSandboxProjectPath, workspaceMountPath } from '../utils/projectPath.js'
 import { redactSecrets } from '../utils/redaction.js'
 import type { ChatToolAction } from './chatToolDefinitions.js'
@@ -344,6 +345,71 @@ function directEditTargets(action: DirectEdit): { path: string; createOnly: bool
   const parsed = parseUnifiedDiff(action.patch)
   if (!parsed.ok) return [] // The patch executor rejects an invalid patch before editing.
   return parsed.files.map(file => ({ path: file.newPath || file.oldPath, createOnly: file.createsFile }))
+}
+
+const COPY_FILE = String.raw`(\x60[^\x60]+\x60|"[^"]+"|'[^']+'|“[^”]+”|‘[^’]+’|[\p{L}\p{N}_./\\-]+)`
+const COPY_REQUEST = new RegExp(
+  String.raw`^(?:(?:can|could|would) you )?(?:please )?(?:(?:make|save|create|write|produce|generate) (?:an? |the )?(?:[\w-]+ ){0,3}copy of|copy) ` +
+  COPY_FILE + String.raw` (?:named|called|as|to|and (?:name|save|call) it(?: as)?) ` + COPY_FILE + String.raw`(?=$|,| (?:with|and|but)\b)`, 'iu',
+)
+const PRESERVE_ORIGINAL = /^(?:(?:leave|keep) (?:the )?(?:original|source|input)(?: file)? (?:alone|unchanged|untouched|intact|as is)|(?:do not|don['’]t|never) (?:touch|edit|modify|change|overwrite) (?:the )?(?:original|source|input)(?: file)?)$/i
+const ONLY_COPY = /^(?:(?:do not|don['’]t|never) (?:create|add|write|make|modify|change|touch|edit) (?:any )?|no )(?:other|additional|extra) files?(?: (?:or|and) (?:folders|directories))?(?: in (?:this|the) (?:project|workspace|repository))?$/i
+const COPY_PATH_LIMIT = new RegExp(String.raw`^(only (?:create|write)|(?:do not|don['’]t|never) (?:edit|change|touch|modify|overwrite)) ` + COPY_FILE + '$', 'iu')
+
+/** Narrow direct edits only for an active, named copy with an explicit preservation or file limit. */
+export function taskProhibitsCopyEdit(activeProse: readonly string[], action: DirectEdit, projectRoot: string): boolean {
+  if (!activeProse.some(line => /\bcopy\b/i.test(line))) return false
+  const sources = new Set<string>()
+  const outputs = new Set<string>()
+  const limits: { only: boolean; path: string }[] = []
+  let preserve = false
+  let exclusive = false
+  let context = false
+  const resolveFile = (token: string) => resolveSandboxProjectPath(projectRoot, token.replace(/^[\x60"'“‘]|[\x60"'”’]$/gu, ''), true)
+  const clauses = splitProse(activeProse.join('\n'),
+    /[;\n]|[.!?](?=\s|$)|(?:,\s*|\b(?:and|but)\s+)(?=(?:leave|keep|do not|don['’]t|never|no other)\b)/)
+  for (const raw of clauses) {
+    const clause = raw.replace(/^(?:[-*+•]|\d+[.)])\s+/, '')
+    // A stand-alone heading opens a source block. An inline input or context
+    // label does not turn a following owner instruction into reference text.
+    if (/^(?:#{1,6} )?(?:context|background|input):?$|^(?:#{1,6} )?(?:references?|examples?|samples?|example request|quoted text)(?:\s*:|$)|\b(?:says|said|wrote|reads|states):/i.test(clause)) context = true
+    if (/^(?:#{1,6} )?(?:task|goal|objective|requirements?|instructions?)(?:\s*:|$)/i.test(clause)) context = false
+    if (context) continue
+    const request = clause.replace(/^(?:task|goal|objective|requirements?|instructions?):\s*/i, '').replace(/^please /i, '')
+    const copy = COPY_REQUEST.exec(request)
+    if (copy) {
+      sources.add(resolveFile(copy[1]!))
+      outputs.add(resolveFile(copy[2]!))
+    }
+    const limit = COPY_PATH_LIMIT.exec(request)
+    if (limit) limits.push({ only: /^only /i.test(limit[1]!), path: resolveFile(limit[2]!) })
+    preserve ||= PRESERVE_ORIGINAL.test(request)
+    exclusive ||= ONLY_COPY.test(request)
+  }
+  exclusive ||= limits.some(limit => limit.only && outputs.has(limit.path))
+  preserve ||= limits.some(limit => !limit.only && sources.has(limit.path))
+  if (!outputs.size || !(exclusive || preserve)) return false
+  const targets = directEditTargets(action)
+  return targets.length === 0 || targets.some(({ path }) => {
+    const target = resolveSandboxProjectPath(projectRoot, path, true)
+    if ((exclusive && !outputs.has(target)) || sources.has(target)) return true
+    const physical = physicalWorkspacePath(projectRoot, target)
+    try {
+      // Different real paths can still refer to the same physical file.
+      // Check only the declared source and proposed target, without opening either.
+      const candidate = lstatSync(physical, { bigint: true, throwIfNoEntry: false })
+      return [...sources].some(source => {
+        const original = physicalWorkspacePath(projectRoot, source)
+        if (relative(original, physical) === '') return true
+        if (!candidate?.isFile() || candidate.nlink < 2n) return false
+        const input = lstatSync(original, { bigint: true, throwIfNoEntry: false })
+        return input?.dev === candidate.dev && input.ino === candidate.ino
+      })
+    } catch {
+      // An inaccessible identity cannot establish separation from the source.
+      return true
+    }
+  })
 }
 
 /** Honor explicit test preservation for conventional test paths before a direct workspace edit. */
