@@ -14,6 +14,7 @@ import { autonomyClassFromEnv, autonomyTaskClassFor } from './autonomyPolicy.js'
 import { Marked, type Token, type Tokens } from 'marked';
 import { findOpeningLabeledGoal, inferFreshTaskAcceptance } from '../agent/taskAcceptanceMeaning.js';
 import { isDeclarativeBehaviorPoint } from '../agent/taskBehaviorPoint.js';
+import { isNamedOutputRequest } from '../utils/named-output-request.js';
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
 import { GENERAL_COMMANDS, TESTS, prohibitedArgv, prohibitedCommandTargets } from '../utils/commandDenialProse.js';
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js';
@@ -499,9 +500,9 @@ const GUARDED_MUTATION_VERBS =
 const MUTATION_VERB_SOURCE =
   `implement|create|write|refactor|apply|modify|edit|add|replace|rename|improve|${FILE_ARTIFACT_VERB_SOURCE}|${GUARDED_MUTATION_VERBS}`;
 const DESTRUCTIVE_VERB_SOURCE = 'delete|remove|rm|drop|erase|unlink';
-const READ_ONLY_VERB_SOURCE = `(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE}|save|turn|change|touch|alter|clean)`;
+const READ_ONLY_VERB_SOURCE = `(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE}|save|turn|(?:make|produce|generate)(?=\\s+(?:${ARTIFACT_OBJECT_SOURCE}))|change|touch|alter|clean)`;
 const READ_ONLY_VERB_GERUND_SOURCE =
-  '(?:saving|turning|editing|modifying|changing|writing|deleting|removing|fixing|patching|repairing|refactoring|touching|altering|creating|updating|adding|replacing|renaming|improving|implementing|applying|dropping|erasing|unlinking|cleaning)';
+  String.raw`(?:(?:making|producing|generating)(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|saving|turning|editing|modifying|changing|writing|deleting|removing|fixing|patching|repairing|refactoring|touching|altering|creating|updating|adding|replacing|renaming|improving|implementing|applying|dropping|erasing|unlinking|cleaning)`
 // Coordinates verb lists including the Oxford comma form (", or" / ", and"):
 // a serial-comma list must be consumed in full or its trailing verb survives
 // stripping and is misread as positive mutation authority.
@@ -544,6 +545,45 @@ function isCapabilityRequest(opening: string | undefined): boolean {
   const request = stripTaskRequestPrefix(opening.replace(CAPABILITY_LABEL, '')).replace(/[ \t]+/g, ' ')
   const capability = CAPABILITY_REQUEST.test(request) || /^(?:make it possible for|enable (?!is\b|was\b)[a-z][\w-]*)(?=\s|[.!?]?$)/i.test(request)
   return capability && !isReadOnlyTaskFrame(request)
+}
+
+function requestsProjectOutcome(taskText: string): boolean {
+  if (!/\b(?:make|produce|generate|give\s+me|get)\b/i.test(taskText)) return false
+  // The acceptance projection handles example and exclusion sections. Omit
+  // indented code before it trims lines, and retain only path-shaped literals
+  // when stripping quotes. The submitted task and command argv stay intact.
+  const prose = inferFreshTaskAcceptance(taskText.replace(/^(?: {4}| {0,3}\t).*$/gm, '')).activeProse
+  // Mask quotations across lines before the clause splitter can expose
+  // a second sentence as an independent command.
+  const unquoted = stripQuotedTaskEvidence(
+    prose.join(' ; ').replace(/([\x60"'])([\w./-]+\.[a-z][a-z0-9]{0,11})\1/gi, '$2'),
+  )
+  const clauses = foregroundTaskClauses([unquoted])
+  let requestedBehavior = false
+  let context: 'input' | 'background' | undefined
+  for (const clause of clauses) {
+    const request = stripTaskRequestPrefix(clause)
+    // Reported prose can span multiple sentences. A standalone input path
+    // supplies data, while a following task or output section can request work.
+    if (/^#{1,6}\s+(?:context|background|references?)\b/i.test(request)) context = 'background'
+    if (!context && /^(?:input:|#{1,6}\s+input:?)$/i.test(request)) context = 'input'
+    if (/^#{1,6}\s+(?:task|goal|objective|requirements?)\b/i.test(request) ||
+        (context === 'input' && /^(?:#{1,6}\s+)?(?:task|goal|objective|instructions?|requirements?|output):?$/i.test(request))) context = undefined
+    if (context) {
+      requestedBehavior = false
+      if (context === 'input' && /^[\w./-]+\.[a-z][a-z0-9]{0,11}$/i.test(clause)) context = undefined
+      continue
+    }
+    if (isReadOnlyTaskFrame(request) ||
+        /\b(?:says|said|wrote|reads|states|asked|requested|quoted text|(?:examples?|samples?)(?:\s+(?:request|ticket|task|prompt))?)\s*:|\(\s*(?:example only|not required)\b/i.test(request) ||
+        /^(?:assess|evaluate|critique|classify)\b|^(?:is|are|does|do)\b.*\?$/i.test(request)) return false
+    if (isNamedOutputRequest(request)) return true
+    // A description of expected software behavior alone is not an edit. A
+    // separate request to get it working supplies the missing action.
+    if (requestedBehavior && /^get\s+[^.!?;\r\n]{1,160}\s+(?:working|right(?!\s+now\b))\b/i.test(request)) return true
+    requestedBehavior = /\b(?:cli|command|api|app|tool|parser|importer|exporter|service)\s+(?:should|must|needs? to)\s+(?:accept|handle|support|recognize|process|parse|allow)\b/i.test(request)
+  }
+  return false
 }
 
 const SEQUENCED_MUTATION_SOURCE =
@@ -715,6 +755,7 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
   const hasMutationTokens =
     declarativePoint ||
     (allowDeclarativePoint && (isDeclarativeProjectSpec(taskText) || isCapabilityRequest(firstProseLine))) ||
+    (allowDeclarativePoint && requestsProjectOutcome(taskText)) ||
     foreground ||
     transposedRepair ||
     /^(?:(?:can|could|would)\s+you\s+|please\s+)?(?:make|order|sort)\b/i.test(positiveMutationScope.trim()) ||

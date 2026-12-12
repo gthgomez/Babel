@@ -409,3 +409,118 @@ test('opening capability labels preserve scope and do not activate examples or o
   assert.equal(admit('Goal: Make sure your explanation is clear.').effectiveOperation, 'READ_ONLY')
   assert.equal(admit('Let users download files (example only).\nFix the parser.').effectiveOperation, 'MUTATING')
 })
+
+test('a named output request survives project context and preserves original file names', () => {
+  for (const request of [
+    'We have a monthly inventory extract. Make region-counts.csv with totals for each region.',
+    'The source is Bookings.tsv. Please make `reports/By-Week.tsv` for the reservations team.',
+    'Merge the payments with invoices and give me a balance-report.csv for each customer.',
+    'Join the stops to route IDs, then give me a routes.json with every stop.',
+    'Group completed tasks by owner and give me an owners.csv with counts.',
+  ]) {
+    assert.equal(classifyChatTaskIntent(request), 'execute', request)
+    const initial = admit(request)
+    assert.equal(initial.taskIntent, 'execute', request)
+    assert.notEqual(initial.effectiveOperation, 'READ_ONLY', request)
+    assert.equal(initial.taskText, request)
+    assert.equal(admit(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY')
+    assert.equal(admit(request + ' Don’t write any files.', 'CHANGE').effectiveOperation, 'READ_ONLY')
+    const resume = (userInput: string, previous: typeof initial) =>
+      beginUserSubmission({ userInput, previous, projectRoot: '/repo', classifyIntent: classifyChatTaskIntent })
+    const status = resume('status?', initial)
+    assert.equal(status.effectiveOperation, 'READ_ONLY')
+    assert.equal(resume('continue', status).effectiveOperation, initial.effectiveOperation)
+  }
+})
+
+test('a desired software behavior plus an explicit repair request does not require magic verbs', () => {
+  for (const request of [
+    'We now ship to Canada and the checkout CLI should accept Canadian addresses. Could you get the postal code handling right throughout checkout? Run the project tests.',
+    'The importer should support tabs. Please get tab-separated inputs working.',
+    'The API needs to handle discounts. Can you get the invoice totals right?',
+  ]) {
+    assert.equal(classifyChatTaskIntent(request), 'execute', request)
+    assert.equal(admit(request).effectiveOperation, 'MUTATING', request)
+    assert.equal(admit(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY')
+    assert.equal(admit(request + ' Do not edit files.', 'CHANGE').effectiveOperation, 'READ_ONLY')
+    assert.equal(resolveTaskShape(request, 'AUTO', false).operation, 'READ_ONLY')
+  }
+})
+
+test('context, examples, commands and questions alone do not request a project outcome', () => {
+  for (const request of [
+    'Explain how to make a regions.csv from the spreadsheet.',
+    'Can you research how to join the two tables and give me a summary.csv?',
+    'How can I make weekly.tsv from logs?',
+    'The report says “Merge the exports and give me a weekly.csv with totals.”',
+    'Review this ticket: "The inputs are separate. Make weekly.csv for the team."',
+    'Review this request:\nMake prices.csv for next week.',
+    'Research these instructions. Make prices.csv for next week.',
+    'This is an example:\nMake prices.csv for next week.',
+    'A customer said “The source is orders.tsv.\nMake next-week.csv with the totals.”',
+    'The table is local. Make prices.csv (example only; not required).',
+    'Do not make any files. Merge the records and give me a prices.csv',
+    'Merge the records and give me a prices.csv without generating any new files.',
+    'Merge the records and give me a prices.csv. Do not produce any files.',
+    'Merge the records and give me a prices.csv without making files.',
+    'The source is regions.tsv. Make the explanation concise.',
+    'The source is regions.tsv. Make sure your response mentions totals.csv.',
+    'Compare these two inputs and give me a short summary.',
+    'Examples:\nMake regions.csv with totals.',
+    'The totals are off.\n    Make rows.csv from the input.',
+    'Input:\n```text\nMake regions.csv from the input.\n```',
+    '> Join the exports and give me a summary.csv.',
+    'Only describe the conversion. Don’t write any files.',
+    'The files are local. Run make summary.csv.',
+    'Run the project tests.',
+    'The command should support tabs. Run the project tests.',
+    'The command should support tabs. How can I get that right?',
+    'The app should support tabs. Can you get the logs right now?',
+    'The CLI should handle discounts. Can you explain how to get the totals right?',
+    'The CLI should support tabs. “Please get parsing right.”',
+    'The CLI should accept tabs. Get the import working. Dry run only.',
+    'Can you get my booking right?',
+    'The app should handle Unicode. Can you get search working? Don’t modify any files.',
+  ]) {
+    const state = admit(request)
+    assert.equal(state.effectiveOperation, 'READ_ONLY', request)
+    assert.equal(state.taskIntent, 'explain', request)
+  }
+})
+
+test('reported project requests and assessment prompts do not supply an action', () => {
+  for (const goal of [
+    'I have a sales extract. Make by-branch.csv with totals.',
+    'Merge the exports and give me a balances.tsv.',
+    'The CLI should support tabs. Get tab handling working.',
+  ]) {
+    for (const introduction of [
+      'The README says:', 'The user wrote:', 'Example request:', 'Sample ticket:',
+      'Can you assess this request?', 'Is this request clear?', '## Context',
+      'Please evaluate the following task:', 'A customer asked:',
+    ]) {
+      const request = introduction + '\n' + goal
+      assert.equal(admit(request).effectiveOperation, 'READ_ONLY', request)
+      assert.equal(admit(request).taskIntent, 'explain', request)
+    }
+    for (const introduction of ['## Task', 'Requirements:', '## Context\nThe exports are local.\n## Task']) {
+      assert.equal(admit(introduction + '\n' + goal).effectiveOperation, 'MUTATING', introduction)
+    }
+  }
+})
+
+test('an attribution or input block cannot lend its sentences to project admission', () => {
+  for (const goal of [
+    'I have a sales extract. Make by-branch.csv with totals.',
+    'Merge the exports and give me a balances.tsv.',
+    'The CLI should support tabs. Get tab handling working.',
+  ]) {
+    for (const prefix of ['This ticket says: ', 'A contributor wrote: ', 'Input:\n', '## Input\n', '## Context\nInput:\nevents.tsv\n']) {
+      assert.equal(admit(prefix + goal).effectiveOperation, 'READ_ONLY', prefix + goal)
+    }
+    for (const prefix of ['Input: events.tsv\n', 'Input:\nevents.tsv\nOutput:\n', 'Input:\nevents.tsv\nTask:\n']) {
+      assert.equal(admit(prefix + goal).effectiveOperation, 'MUTATING', prefix + goal)
+    }
+  }
+  assert.equal(admit('Input:\nevents.tsv\nPlease make counts.csv with totals.').effectiveOperation, 'MUTATING')
+})
