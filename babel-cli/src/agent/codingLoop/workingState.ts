@@ -574,6 +574,7 @@ export function formatWorkingStateBlock(state: WorkingState, contract?: TaskCont
       `  recovery_read_records: ${JSON.stringify(records.slice(-8).map(record => ({ id: record.id, target: record.target, window: record.window })))}`,
       '  recovery_read_guidance: References name delivered windows, not permission or full-file verification. Older records can be re-published by rereading their concrete target/window.',
       `  recovery_plan: ${state.recoveryGate.planAdmitted ? 'admitted' : 'required'}`,
+      '  recovery_edit: After inspecting each existing target since the failure, submit one concrete changed edit. Omit repair_plan for automatic binding to these reads. Rerun the failed check after repair.',
     )
     if (observationIds.length === 0) lines.push('  recovery_guidance: No admissible observation IDs exist yet; reread the failing assertion and relevant source after the failed verifier. Never invent observation IDs.')
   }

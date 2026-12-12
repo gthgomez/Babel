@@ -46,6 +46,7 @@ import {
 import {
   actualRecoveryEdit,
   admitRecoveryPlan,
+  admitObservedEdit,
   formatRecoveryPlanRejection,
 } from "./codingLoop/recoveryPlan.js";
 import {
@@ -428,12 +429,9 @@ export class ChatEngineActionExecutor {
         currentBinding &&
         !driftedCandidate
       ) {
-        const admission = admitRecoveryPlan(
-          this.host.workingState,
-          "repair_plan" in action ? action.repair_plan : undefined,
-          proposedEdit,
-          currentBinding,
-        );
+        const admission = "repair_plan" in action
+          ? admitRecoveryPlan(this.host.workingState, action.repair_plan, proposedEdit, currentBinding)
+          : admitObservedEdit(this.host.workingState, proposedEdit, currentBinding);
         recoveryPlanRejection = admission.reason;
         if (admission.admitted) {
           this.host.workingState = admission.state;

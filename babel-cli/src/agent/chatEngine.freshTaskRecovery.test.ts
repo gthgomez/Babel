@@ -292,7 +292,7 @@ test('R1 recovery permit is invalidated by external workspace drift before mutat
   }
 });
 
-test('R1 repair plan rejects a repeated edit and admits one changed scoped edit', async () => {
+for (const supplied of [false, true]) test(`R1 rejects stale and repeated edits then admits one changed edit with a ${supplied ? 'model' : 'host'} plan`, async () => {
   const root = mkdtempSync(join(tmpdir(), 'babel-r1-plan-'));
   try {
     execFileSync('git', ['init', '-q'], { cwd: root, windowsHide: true });
@@ -327,28 +327,29 @@ test('R1 repair plan rejects a repeated edit and admits one changed scoped edit'
       actionFamily: 'str_replace', criterionId: 'npm test',
       supportingObservationIds: gate.observedKeys.map(recoveryObservationId),
     };
-    const noPlan = await (engine as any).executeOneAction(
-      { type: 'str_replace', file_path: 'src/parser.ts', old_str: 'value = 2', new_str: 'value = 3' },
+    const stalePlan = await (engine as any).executeOneAction(
+      { type: 'str_replace', file_path: 'src/parser.ts', old_str: 'value = 2', new_str: 'value = 3', repair_plan: { ...repairPlan, workspaceRevision: 'stale' } },
       context, {}, { index: 1, ownerGeneration: 0 },
     );
-    assert.match(noPlan.observation, /RECOVERY_PLAN_REQUIRED/);
+    assert.match(stalePlan.observation, /workspace_revision_mismatch/);
     assert.match(readFileSync(file, 'utf8'), /value = 2/);
 
     const repeated = await (engine as any).executeOneAction(
-      { ...failedAction, repair_plan: repairPlan }, context, {}, { index: 2, ownerGeneration: 0 },
+      { ...failedAction, ...(supplied && { repair_plan: repairPlan }) }, context, {}, { index: 2, ownerGeneration: 0 },
     );
     assert.match(repeated.observation, /RECOVERY_STRATEGY_CHANGE_REQUIRED|RECOVERY_PLAN_REQUIRED/);
     assert.match(readFileSync(file, 'utf8'), /value = 2/);
 
     const changed = await (engine as any).executeOneAction(
-      { type: 'str_replace', file_path: 'src/parser.ts', old_str: 'value = 2', new_str: 'value = 3', repair_plan: repairPlan },
+      { type: 'str_replace', file_path: 'src/parser.ts', old_str: 'value = 2', new_str: 'value = 3', ...(supplied && { repair_plan: repairPlan }) },
       context, {}, { index: 3, ownerGeneration: 0 },
     );
     assert.doesNotMatch(changed.observation, /RECOVERY_PLAN_REQUIRED|RECOVERY_EVIDENCE_REQUIRED/);
     assert.match(readFileSync(file, 'utf8'), /value = 3/);
     assert.equal((engine as any).workingState.recoveryGate.permitConsumed, true);
+    assert.equal((engine as any).workingState.lastAdmittedPlan.hypothesisClass, supplied ? 'logic' : 'unspecified');
     const replay = await (engine as any).executeOneAction(
-      { type: 'str_replace', file_path: 'src/parser.ts', old_str: 'value = 3', new_str: 'value = 4', repair_plan: repairPlan },
+      { type: 'str_replace', file_path: 'src/parser.ts', old_str: 'value = 3', new_str: 'value = 4', ...(supplied && { repair_plan: repairPlan }) },
       context, {}, { index: 4, ownerGeneration: 0 },
     );
     assert.match(replay.observation, /RECOVERY_EVIDENCE_REQUIRED|RECOVERY_CANDIDATE_DRIFT/);

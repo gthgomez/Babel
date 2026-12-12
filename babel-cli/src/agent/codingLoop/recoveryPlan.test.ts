@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyWorkingStateEvent, createWorkingState, formatWorkingStateBlock, recordControllerRecoveryStrategy, restoreWorkingStateSnapshot } from './workingState.js'
-import { actualRecoveryEdit, admitRecoveryPlan, formatRecoveryPlanRejection, recoveryObservationId } from './recoveryPlan.js'
+import { actualRecoveryEdit, admitObservedEdit, admitRecoveryPlan, formatRecoveryPlanRejection, recoveryObservationId } from './recoveryPlan.js'
 import { createSessionEventLog, parseSessionEventLog, recordWorkingStateSnapshot, serializeSessionEventLog } from '../sessionEvents.js'
 import { ChatToolActionSchema, buildChatToolDefinitions } from '../chatToolDefinitions.js'
 import { parseTextToolTurn } from '../textToolParser.js'
@@ -427,4 +427,29 @@ test('versioned session snapshot preserves the consumed ledger and downgrades le
   assert.equal(downgraded?.recoveryGate?.planAdmitted, false)
   assert.equal(downgraded?.recoveryGate?.readRecords?.length, 0)
   assert.match(downgraded?.recoveryGate?.recoveryGateRef ?? '', /^[0-9a-f]{32}$/)
+})
+
+test('an explicitly malformed plan cannot become an omitted plan via a text edit', () => {
+  for (const raw of ['', 'null', '{', '{}', 'invalid']) {
+    const turn = parseTextToolTurn(`[TOOL:str_replace]\nfile_path: src/parser.ts\nold_str: value = 1\nnew_str: value = 2\nrepair_plan: ${raw}`)
+    assert.notEqual(turn.type, 'tool_calls')
+  }
+})
+
+test('host binding requires every existing target and cannot refresh a stale or spent permit', () => {
+  const state = readyState()
+  const read = state.recoveryGate!.readRecords![0]!
+  const multi = { ...changedEdit, targetIdentities: ['src/parser.ts', 'src/b.ts'] }
+  assert.equal(admitObservedEdit(state, multi, binding).reason, 'missing_target_read')
+  assert.equal(admitObservedEdit(state, { ...changedEdit, existingTargetIdentities: [] }, binding).admitted, false)
+  assert.equal(admitObservedEdit(state, changedEdit, { ...binding, contractHash: 'changed' }).admitted, false)
+  const tampered = structuredClone(state)
+  tampered.recoveryGate!.readRecords![0]!.id = 'a'.repeat(16)
+  assert.equal(admitObservedEdit(tampered, changedEdit, binding).reason, 'unsupported_observation')
+  const next = admitObservedEdit(state, changedEdit, binding)
+  assert.equal(next.admitted, true)
+  assert.deepEqual(next.state.recoveryGate?.admittedPlan?.supportingObservationIds, [read.id])
+  assert.equal(admitObservedEdit(next.state, changedEdit, binding).admitted, false)
+  const spent = applyWorkingStateEvent(next.state, { type: 'recovery_plan_consumed' })
+  assert.equal(admitObservedEdit(spent, changedEdit, binding).admitted, false)
 })

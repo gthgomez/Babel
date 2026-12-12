@@ -262,6 +262,8 @@ function buildAction(toolName: string, params: Record<string, string>): ChatTool
       return undefined;
     }
   })();
+  if ((toolName === 'write_file' || toolName === 'str_replace') &&
+      Object.hasOwn(params, 'repair_plan') && !repairPlan) return null;
   switch (toolName) {
     case 'read_artifact': {
       const parsed = ReadArtifactActionSchema.safeParse({ type: 'read_artifact', artifact_id: params['artifact_id'],
