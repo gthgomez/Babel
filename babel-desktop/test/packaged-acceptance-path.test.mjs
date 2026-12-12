@@ -20,7 +20,11 @@ test('Windows packaged acceptance entrypoints exist for CI installer-lifecycle',
   assert.equal(existsSync(packagedRunner), true);
   const lifecycleScript = readFileSync(lifecycle, 'utf8');
   assert.match(lifecycleScript, /packaged-electron-acceptance\/run-packaged-gui\.ps1/);
-  const workflow = readFileSync(join(desktopRoot, '..', '.github/workflows/typecheck.yml'), 'utf8');
+  const workflow = readFileSync(join(desktopRoot, '..', '.github/workflows/desktop-install.yml'), 'utf8');
+  assert.ok(workflow.includes('babel-desktop/test/installer-lifecycle/run-lifecycle.ps1'));
+  assert.ok(workflow.includes('babel-desktop/test/installer-bootstrap-control/run-bootstrap-control.ps1'));
+  const electron = JSON.parse(readFileSync(join(desktopRoot, 'package.json'), 'utf8')).devDependencies.electron;
+  assert.ok(workflow.includes("$version = '" + electron + "'"));
   assert.match(workflow, /installer-lifecycle/, 'hosted CI must retain installer-lifecycle job');
 });
 
