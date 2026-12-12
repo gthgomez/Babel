@@ -422,6 +422,10 @@ export function createExecutorKernel(
           },
         );
         const last = result.results[result.results.length - 1];
+        // Aggregating a single Deep command discards supervisor outcomes and
+        // the sandbox's private record of the argv and cwd actually started.
+        if (mode === 'deep' && (request.tool === 'shell_exec' || request.tool === 'test_run') &&
+            result.results.length === 1 && last) return last
         return {
           exit_code: last?.exit_code ?? 1,
           stdout: result.results.map((entry) => entry.stdout).join("\n"),

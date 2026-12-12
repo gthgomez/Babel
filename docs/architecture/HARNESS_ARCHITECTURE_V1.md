@@ -350,8 +350,8 @@ Language: **MUST** / **MUST NOT** / **SHOULD** / **MAY** / **OWNS** / **SUPERSED
 | H4 | Mode-specific controllers MAY retain different orchestration policies. | **IMPLEMENTED** |
 | H5 | No model response may independently authorize `VERIFIED_COMPLETE`. | **IMPLEMENTED** (gate + kernel) |
 | H6 | Completion MUST be decided by controller-owned deterministic logic. | **IMPLEMENTED** |
-| H7 | Verification evidence SHOULD be bound to the workspace revision it evaluated. | **IMPLEMENTED** (Chat) — bind at verifier capture via `boundRevision`; residual when mutation paths empty |
-| H8 | Stale verification evidence MUST NOT authorize current verified completion once revision binding is enforced. | **IMPLEMENTED** (Chat) — mutation flag + hash recheck at finalize; honesty + proof + evidence graph |
+| H7 | Verification evidence SHOULD be bound to the workspace revision it evaluated. | **IMPLEMENTED FOR SUPPORTED CHECKS** — Chat binds at verifier capture. Deep records physical workspace measurements before and after each host check. |
+| H8 | Stale verification evidence MUST NOT authorize current verified completion once revision binding is enforced. | **IMPLEMENTED FOR SUPPORTED CHECKS** — Chat rechecks evidence at finalization. Deep remeasures the physical workspace after post-run hooks and rejects stale or unavailable proof. |
 | H9 | Prompt instructions MUST NOT override tool, mutation, isolation, or completion policy. | **IMPLEMENTED** (enforcement outside prompts) |
 | H10 | Tool effects MUST be classified before execution or conservatively treated as high risk. | **IMPLEMENTED** (`classifyToolEffect` default external) |
 | H11 | Interrupted non-idempotent effects MUST NOT be retried blindly. | **IMPLEMENTED** (effect ledger) |
@@ -425,7 +425,27 @@ Do not claim cross-surface support beyond the Chat path until the H3 parity exit
 
 1. **Chat completion honesty gate** — mid-loop refuse/continue/block (`completionGatePolicy.ts`).
 2. **Shared kernel decision** — accept/downgrade `VERIFIED_COMPLETE` (`kernel.ts` `decideCompletion`). Coarse honesty and proof alone cannot certify completion: the kernel also requires the current frozen acceptance contract and a private criterion context tied to the live engine run and physical project. Missing or unsupported evidence downgrades to `UNVERIFIED_PATCH`.
-3. **Pipeline required-verifier demotion** — post-run plan vs tool log (`requiredVerifierContract.ts`).
+3. **Pipeline required-verifier demotion** — `requiredVerifierContract.ts` reconciles the required plan against the execution log.
+
+### Deep required checks
+
+Deep evaluates the latest attempt for each exact argument vector against the live
+executor log. The host must observe that command running from the physical project
+root and settling normally. A later successful discovery run cannot clear an
+unresolved failure for a named file. The verifier summary and completion decision
+use the same physical measurement, including dirty and untracked inputs. Deep
+checks again after hooks, trace settlement and memory extraction. A missing,
+incomplete or changed measurement prevents verified completion and leaves the
+worktree intact.
+
+Required tests need a supported runner report with a positive executed count.
+Node file-only passes, empty runs, skipped-only runs and syntax checks under
+`npm test` are insufficient. An explicitly requested typecheck can succeed
+without test counts. Package scripts must resolve to a supported runner for a
+test report to count. These checks establish runner evidence for a measured
+workspace. They cannot prove the quality of test assertions or detect transient
+edits restored between measurements. Runners without trusted invocation data
+and workspaces outside the physical reader's limits remain unverified.
 
 ### Also present
 

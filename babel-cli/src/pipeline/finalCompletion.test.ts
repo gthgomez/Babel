@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { runDeepCheck } from '../testinfra/deep-verifier.js'
 import { decidePipelineFinalCompletion } from './finalCompletion.js'
 import type { ToolCallLog } from '../schemas/agentContracts.js'
 
@@ -13,6 +14,8 @@ const hash = (text: string): string => createHash('sha256').update(text, 'utf8')
 function fixture(): { root: string; cleanup: () => void } {
   const root = mkdtempSync(join(tmpdir(), 'babel-final-completion-'))
   writeFileSync(join(root, 'app.ts'), 'v1\n')
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test check.test.cjs' } }))
+  writeFileSync(join(root, 'check.test.cjs'), "require('node:test')('control', () => {})")
   return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -40,7 +43,7 @@ test('Deep late write after a green verifier fails verification', () => {
   }
 })
 
-test('matching no-late-write Deep control preserves verified completion', () => {
+test('matching no-late-write Deep control preserves verified completion', async () => {
   const { root, cleanup } = fixture()
   try {
     const result = decidePipelineFinalCompletion({
@@ -50,7 +53,7 @@ test('matching no-late-write Deep control preserves verified completion', () => 
       requiredVerifierCommands: ['npm test'],
       toolCallLog: <ToolCallLog[]>[
         { step: 1, tool: 'file_write', target: 'app.ts', exit_code: 0, stdout: '', stderr: '', verified: true },
-        { step: 2, tool: 'test_run', target: 'npm test', exit_code: 0, stdout: 'ok', stderr: '', verified: true },
+        await runDeepCheck(root, 'npm test', 2),
       ],
     })
     assert.equal(result.status, 'COMPLETE')
@@ -82,7 +85,7 @@ test('Deep read-only no-change is revoked by an external save', () => {
   }
 })
 
-test('unrelated inspection does not disturb a verified Deep completion', () => {
+test('unrelated inspection does not disturb a verified Deep completion', async () => {
   const { root, cleanup } = fixture()
   try {
     const result = decidePipelineFinalCompletion({
@@ -92,7 +95,7 @@ test('unrelated inspection does not disturb a verified Deep completion', () => {
       requiredVerifierCommands: ['npm test'],
       toolCallLog: <ToolCallLog[]>[
         { step: 1, tool: 'file_write', target: 'app.ts', exit_code: 0, stdout: '', stderr: '', verified: true },
-        { step: 2, tool: 'test_run', target: 'npm test', exit_code: 0, stdout: 'ok', stderr: '', verified: true },
+        await runDeepCheck(root, 'npm test', 2),
         { step: 3, tool: 'read_file', target: 'app.ts', exit_code: 0, stdout: '', stderr: '', verified: true, read_revision_hash: hash('v1\n') },
       ],
     })
@@ -180,7 +183,7 @@ test('READ_ONLY_NO_MODIFICATION cannot preserve a stale witness', () => {
   }
 })
 
-test('bound session verifier (gradle test) agrees with a satisfied plan summary', () => {
+test('a Gradle build banner without an executed-test receipt cannot prove a test obligation', () => {
   const { root, cleanup } = fixture()
   try {
     const result = decidePipelineFinalCompletion({
@@ -193,9 +196,9 @@ test('bound session verifier (gradle test) agrees with a satisfied plan summary'
         { step: 2, tool: 'shell_exec' as const, target: 'gradle test', exit_code: 0, stdout: 'BUILD SUCCESSFUL', stderr: '', verified: true, processExecuted: true, processCompleted: true },
       ],
     })
-    assert.equal(result.status, 'COMPLETE')
-    assert.equal(result.finalRevision.status, 'verified')
-    assert.equal(result.decision?.finalOutcome, 'VERIFIED_COMPLETE')
+    assert.equal(result.status, 'REQUIRED_VERIFIER_MISSING')
+    assert.equal(result.finalRevision.status, 'unverified')
+    assert.equal(result.decision?.finalOutcome, 'UNVERIFIED_PATCH')
   } finally {
     cleanup()
   }
@@ -286,12 +289,12 @@ test('read-only pipeline statuses with a current byte witness still succeed', ()
   }
 })
 
-test('range-diff cannot harden: flag-bearing and plain forms are both soft', () => {
+test('range-diff cannot harden: flag-bearing and plain forms are both soft', async () => {
   const { root, cleanup } = fixture()
   try {
     const base = [
       { step: 1, tool: 'file_write' as const, target: 'app.ts', exit_code: 0, stdout: '', stderr: '', verified: true },
-      { step: 2, tool: 'test_run' as const, target: 'npm test', exit_code: 0, stdout: 'ok', stderr: '', verified: true },
+      await runDeepCheck(root, 'npm test', 2),
     ]
     const hardened = decidePipelineFinalCompletion({
       mode: 'deep', status: 'COMPLETE', projectRoot: root, requiredVerifierCommands: ['npm test'],

@@ -153,6 +153,53 @@ if (!isSyntheticProviderFixtureReady()) {
         system_directive: 'Controlled Deep stage-order fixture',
       },
     });
+  for (const scenario of ['stable', 'direct', 'edited', 'cancelled']) test(`Deep runs the exact named command through trace settlement (${scenario})`, async t => {
+    const lateEdit = scenario === 'edited'
+    const controller = new AbortController()
+    const profile = process.env['BABEL_EXECUTION_PROFILE']!
+    process.env['BABEL_EXECUTION_PROFILE'] = 'host_native'
+    t.after(() => {
+      process.env['BABEL_EXECUTION_PROFILE'] = profile
+      rmSync('special-check.mjs', { force: true })
+      rmSync('dependency.mjs', { force: true })
+    })
+    const command = 'node --test special-check.mjs'
+    const task = `Run ${command}${scenario === 'direct' ? '' : ' before completing'}. Do not modify any files.`
+    writeFileSync('dependency.mjs', 'export default 5')
+    writeFileSync('special-check.mjs', `import test from 'node:test'
+import assert from 'node:assert/strict'
+import value from './dependency.mjs'
+test('owner case', () => assert.equal(value, 5))
+`)
+    const active = manifest()
+    active.analysis.task_summary = task
+    active.handoff_payload.user_request = task
+    const evidence = new EvidenceBundle(task, process.env['BABEL_RUNS_DIR']!)
+    const writeTrace = evidence.writeTraceContext.bind(evidence)
+    t.mock.method(evidence, 'writeTraceContext', (...args: Parameters<typeof writeTrace>) => {
+      writeTrace(...args)
+      if (lateEdit) writeFileSync('dependency.mjs', 'export default 0')
+      if (scenario === 'cancelled') controller.abort(new Error('operator cancelled'))
+    })
+    const result = await withPipelineModelRoute('glm-5.3-flash', () => _runBabelPipelineInternal(
+      task, { mode: 'deep', modelOverride: 'glm-5.3-flash', disableMemoryExtraction: true,
+        writeLatestPointers: false, abortSignal: controller.signal }, evidence, active))
+    const artifact = (name: string) => JSON.parse(readFileSync(join(evidence.runDir, name), 'utf8'))
+    const entry = artifact('04_execution_report.json').tool_call_log[0]
+    assert.equal(entry.target, command)
+    assert.equal(entry.processCompleted, true, entry.stderr)
+    assert.ok(entry.verifier_revision?.before)
+    assert.equal(entry.verifier_revision.before, entry.verifier_revision.after)
+    const verified = scenario === 'stable' || scenario === 'direct'
+    assert.equal(result.status, verified ? 'COMPLETE_NO_MODIFICATION' : 'EXECUTOR_HALTED')
+    if (scenario === 'cancelled') assert.equal(result.terminalOutcome, 'CANCELLED')
+    assert.equal(result.finalRevision?.status, lateEdit ? 'stale' : 'verified')
+    assert.equal(result.completionDecision?.finalOutcome === 'VERIFIED_COMPLETE', verified)
+    assert.equal(result.verifierContractSummary?.verifierCompletionSatisfied, !lateEdit)
+    assert.deepEqual(artifact('final_revision.json'), result.finalRevision)
+    assert.deepEqual(artifact('verifier_execution_summary.json'), result.verifierContractSummary)
+    assert.equal(artifact('terminal_status_summary.json').status, result.status)
+  })
   for (const kind of [
     'evidence',
     'handoff-privacy',

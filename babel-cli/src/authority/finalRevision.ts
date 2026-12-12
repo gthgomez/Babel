@@ -5,7 +5,9 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { isCredentialTargetPath } from '../agent/autonomyEnforcement.js'
 import { isAuthoritativeVerifierCommand } from '../agent/completionGatePolicy.js'
 import { decodeCommand, splitChains, tokenize } from './commandDecoder.js'
-import { satisfiesVerifierRequirement } from '../services/verifierIdentity.js'
+import { sameVerifierArgv, satisfiesVerifierRequirement } from '../services/verifierIdentity.js'
+import { capturePhysicalWorkspace } from '../evidence/revisionBoundReceipt.js'
+import { deepVerifierRejection, type DeepVerifierRevision } from './deepVerifier.js'
 
 /**
  * Shared final-revision verification contract (`final-revision-v1`).
@@ -17,6 +19,8 @@ import { satisfiesVerifierRequirement } from '../services/verifierIdentity.js'
  *   commands that are not provably read-only.
  * - A read-only no-change conclusion is still current only when every inspected
  *   path was re-hashed from its raw bytes at publication.
+ * - Each Deep verifier's exact invocation and result must bind to the same
+ *   physical project at dispatch, settlement and publication.
  * - A host-supplied `verifierBoundRevision` still matches the current bytes of
  *   its own file scope.
  *
@@ -83,6 +87,10 @@ export interface FinalRevisionToolEntry {
   processExecuted?: boolean | undefined
   processCompleted?: boolean | undefined
   simulated?: boolean | undefined
+  denial?: unknown
+  stdout?: string | undefined
+  stderr?: string | undefined
+  verifier_revision?: DeepVerifierRevision | undefined
 }
 
 const MUTATION_TOOLS = new Set([
@@ -233,12 +241,14 @@ export function captureFinalRevisionCandidate(
   const safe = uniqueSafePaths(projectRoot, paths)
   if (!safe) return null
   if (safe.length === 0) {
+    const workspace = capturePhysicalWorkspace(projectRoot)
+    if (!workspace) return null
     return {
       schema_version: 1,
       contract: FINAL_REVISION_CONTRACT_VERSION,
       scope: { kind: 'repository' },
       git_commit_hash: readGitHead(projectRoot),
-      composite_tree_hash: finalRevisionCompositeHash([]),
+      composite_tree_hash: workspace.digest,
       captured_at: Date.now(),
     }
   }
@@ -877,11 +887,12 @@ function isVerifierEntry(entry: FinalRevisionToolEntry, requirements?: readonly 
 
 function isGreenVerifierEntry(entry: FinalRevisionToolEntry, requirements?: readonly string[]): boolean {
   return isVerifierEntry(entry, requirements) && entry.exit_code === 0 &&
-    !entry.error && entry.preDispatchNoEffect !== true && entry.stale !== true &&
+    !entry.error && !entry.denial && entry.preDispatchNoEffect !== true && entry.stale !== true &&
     entry.simulated !== true && entry.processExecuted !== false && entry.processCompleted !== false
 }
 
-function isMutationEntry(entry: FinalRevisionToolEntry, requirements?: readonly string[]): boolean {
+/** Shared log-order predicate for the Deep summary and final witness. */
+export function isFinalRevisionMutation(entry: FinalRevisionToolEntry, requirements?: readonly string[]): boolean {
   // Policy/approval denials never dispatched: they cannot have changed bytes.
   if (entry.preDispatchNoEffect === true || entry.error === 'blocked') return false
   const paths = entry.mutation_paths ?? []
@@ -924,7 +935,7 @@ export function untestedPathsAfterLastGreenVerifier(
   if (lastGreen < 0) return []
   const paths = new Set<string>()
   for (const entry of toolCallLog.slice(lastGreen + 1)) {
-    if (!isMutationEntry(entry, boundCommands)) continue
+    if (!isFinalRevisionMutation(entry, boundCommands)) continue
     for (const path of mutationPaths(entry)) paths.add(path)
   }
   return [...paths].sort()
@@ -1021,25 +1032,25 @@ export function evaluateFinalRevisionWitness(input: {
   projectRoot: string
   toolCallLog: readonly FinalRevisionToolEntry[]
   requiredVerifierCommands?: readonly string[]
-  /**
-   * Host-supplied revision the verifier ran against. This is an optional
-   * integration hook; the current pipeline has no production caller, and the
-   * required-verifier path proves only logged-effect ordering. Consumers that
-   * bind a verifier revision can pass it here to reject changed bytes.
-   */
+  /** Deep requires exact attempts with physical, settled input evidence. */
+  deep?: boolean
+  /** Additional constraint only. A matching revision cannot excuse a failed or missing check. */
   verifierBoundRevision?: FinalRevisionCandidateV1 | null
 }): FinalRevisionWitnessV1 {
   const required = identityCommands(input.requiredVerifierCommands ?? [])
   const log = input.toolCallLog
-  const mutations = log.filter(entry => isMutationEntry(entry, required))
+  const mutations = log.filter(entry => isFinalRevisionMutation(entry, required))
   const mutatedPaths = [...new Set(mutations.flatMap(mutationPaths))]
   const changedForWitness = mutatedPaths.length > 0 ? mutatedPaths : inspectionReads(log).map(read => read.path)
 
+  const deep = input.deep === true && required.length > 0
+  const candidate = deep || changedForWitness.length > 0
+    ? captureFinalRevisionCandidate(input.projectRoot, deep ? [] : changedForWitness) : null
   const base = (status: FinalRevisionStatus, reason: string | null, verifiedAgainst: FinalRevisionWitnessV1['verified_against'], stalePaths: string[] = [], unverifiedPaths: string[] = []): FinalRevisionWitnessV1 => ({
     schema_version: 1,
     contract: FINAL_REVISION_CONTRACT_VERSION,
     status,
-    candidate: captureFinalRevisionCandidate(input.projectRoot, changedForWitness),
+    candidate,
     verified_against: verifiedAgainst,
     stale_paths: stalePaths,
     unverified_paths: unverifiedPaths,
@@ -1048,21 +1059,11 @@ export function evaluateFinalRevisionWitness(input: {
 
   if (input.verifierBoundRevision) {
     const expected = input.verifierBoundRevision
-    if (expected.scope.kind === 'files') {
-      const current = captureFinalRevisionCandidate(input.projectRoot, expected.scope.paths)
-      if (!current) return base('unavailable', 'final_revision_capture_unavailable', null)
-      if (current.composite_tree_hash === expected.composite_tree_hash) {
-        return base('verified', null, 'verifier_bound_revision')
-      }
-      return base('stale', 'final_revision_changed_after_verifier', null, expected.scope.paths)
-    }
-    const head = readGitHead(input.projectRoot)
-    if (expected.git_commit_hash === null || head === null) {
-      return base('unavailable', 'repository_revision_unavailable', null)
-    }
-    return head === expected.git_commit_hash
-      ? base('verified', null, 'verifier_bound_revision')
-      : base('stale', 'git_head_changed_after_verifier', null)
+    const paths = expected.scope.kind === 'files' ? expected.scope.paths : []
+    const current = captureFinalRevisionCandidate(input.projectRoot, paths)
+    if (!current) return base('unavailable', 'final_revision_capture_unavailable', null)
+    if (current.composite_tree_hash !== expected.composite_tree_hash)
+      return base('stale', 'final_revision_changed_after_verifier', null, paths)
   }
 
   if (required.length === 0) {
@@ -1105,30 +1106,41 @@ export function evaluateFinalRevisionWitness(input: {
     let last = -1
     let lastAttempt = -1
     for (const [index, entry] of log.entries()) {
-      if (!isVerifierEntry(entry, required) || entry.simulated === true) continue
-      if (!satisfiesVerifierRequirement(requirement, entry.target)) continue
+      if (!isVerifierEntry(entry, required) || (!deep && entry.simulated === true)) continue
+      const matches = deep ? sameVerifierArgv : satisfiesVerifierRequirement
+      if (!matches(requirement, entry.target)) continue
       lastAttempt = index
       if (isGreenVerifierEntry(entry, required)) last = index
     }
     if (last < 0) {
       const attempt = lastAttempt >= 0 ? log[lastAttempt] : undefined
       const settledRed = attempt !== undefined && attempt.exit_code !== undefined && attempt.exit_code !== 0 &&
-        attempt.error !== 'blocked' && attempt.preDispatchNoEffect !== true
+        !attempt.denial && !attempt.simulated && attempt.error !== 'blocked' && attempt.preDispatchNoEffect !== true
       return base('unverified', settledRed ? 'required_verifier_red' : 'required_verifier_missing', null, [], mutatedPaths)
     }
     if (lastAttempt > last) {
       const attempt = log[lastAttempt]
-      const settledRed = attempt !== undefined && attempt.exit_code !== undefined && attempt.exit_code !== 0
+      const settledRed = attempt !== undefined && !attempt.denial && !attempt.simulated && attempt.exit_code !== undefined && attempt.exit_code !== 0
       return base('unverified', settledRed ? 'required_verifier_red_after_green' : 'required_verifier_unsettled',
         null, [], mutatedPaths)
     }
     lastGreenByRequirement.push(last)
   }
   const verifiedIndex = Math.min(...lastGreenByRequirement)
-  const after = log.slice(verifiedIndex + 1).filter(entry => isMutationEntry(entry, required))
+  const after = log.slice(verifiedIndex + 1).filter(entry => isFinalRevisionMutation(entry, required))
   if (after.length > 0) {
     const stale = [...new Set(after.flatMap(mutationPaths))].sort()
     return base('stale', 'mutation_after_required_verifier', null, stale, stale)
+  }
+  if (deep) {
+    for (const index of lastGreenByRequirement) {
+      const attempt = log[index]!
+      const rejection = deepVerifierRejection(attempt, {
+        projectRoot: input.projectRoot, revision: candidate?.composite_tree_hash ?? null,
+      })
+      if (rejection) return base(rejection.startsWith('inputs_changed_') ? 'stale' : 'unverified',
+        `${rejection}: ${attempt.target}`, null, [], mutatedPaths)
+    }
   }
   if (hasEffectUnprovenGit(log.slice(verifiedIndex + 1))) {
     return base('unverified', 'effect_unproven:config_capable_git', null)

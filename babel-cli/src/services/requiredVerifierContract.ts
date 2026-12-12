@@ -1,4 +1,6 @@
 import { join } from 'node:path';
+import { deepVerifierRejection, type DeepVerifierContext } from '../authority/deepVerifier.js'
+import { isFinalRevisionMutation } from '../authority/finalRevision.js'
 import { decodeCommand } from '../authority/commandDecoder.js';
 
 import { extractRequiredVerifierCommandsFromTask, isDeclaredVerifierCommand } from '../pipeline/planVerifierInjection.js'
@@ -28,7 +30,7 @@ export interface VerifierExecutionRecord {
   command: string;
   state: Exclude<
     VerifierState,
-    'planned' | 'running' | 'skipped_optional' | 'skipped_due_to_prior_required_failure' | 'missing'
+    'planned' | 'running' | 'skipped_optional' | 'skipped_due_to_prior_required_failure'
   >;
   exitCode: number;
   stdoutSummary: string | null;
@@ -153,17 +155,32 @@ export function buildVerifierPlan(
 export function reconcileVerifierPlan(
   plan: readonly VerifierContractEntry[],
   toolCallLog: readonly ToolCallLog[],
+  deepRevision?: DeepVerifierContext,
 ): VerifierContractEntry[] {
-  const commandEntries = toolCallLog.filter(
-    (entry) =>
-      (entry.tool === 'shell_exec' || entry.tool === 'test_run') && isVerifierCommand(entry.target),
-  );
+  const required = plan.filter(item => item.required).map(item => item.command)
+  let lastMutation = -1
+  if (deepRevision !== undefined) {
+    for (let i = toolCallLog.length - 1; i >= 0; i--) {
+      if (isFinalRevisionMutation(toolCallLog[i]!, required)) { lastMutation = i; break }
+    }
+  }
+  const commandEntries = toolCallLog.filter(entry => entry.tool === 'shell_exec' || entry.tool === 'test_run')
+  const rejection = (entry: ToolCallLog): string | null => {
+    if (entry.simulated || entry.processExecuted === false || entry.processCompleted === false)
+      return 'required_verifier_execution_unproven'
+    if (deepRevision === undefined) return null
+    if (lastMutation > toolCallLog.indexOf(entry)) return 'mutation_after_required_verifier'
+    return deepVerifierRejection(entry, deepRevision)
+  }
+  const stateOf = (entry: ToolCallLog): VerifierExecutionRecord['state'] => entry.denial ? 'skipped_forbidden'
+    : entry.exit_code !== 0 ? 'failed' : rejection(entry) ? 'missing' : 'passed'
   let priorRequiredFailed = false;
   return plan.map((entry) => {
-    // Directional identity: full suite may satisfy targeted required; reverse must not.
-    const matches = commandEntries.filter((item) =>
-      satisfiesVerifierRequirement(entry.command, item.target),
-    );
+    // Explicit Deep commands need exact argv. A default discovery run gives
+    // no evidence that the named file or filtered case was exercised.
+    const matches = commandEntries.filter(item =>
+      sameVerifierArgv(entry.command, item.target) || (deepRevision === undefined &&
+        isVerifierCommand(item.target) && satisfiesVerifierRequirement(entry.command, item.target)))
     const finalMatch = matches.at(-1);
     if (!finalMatch) {
       if (!entry.required) {
@@ -189,9 +206,7 @@ export function reconcileVerifierPlan(
       };
     }
 
-    const forbidden = finalMatch.exit_code === 126 && Boolean(finalMatch.denial);
-    const failed = finalMatch.exit_code !== 0;
-    const state: VerifierState = forbidden ? 'skipped_forbidden' : failed ? 'failed' : 'passed';
+    const state = stateOf(finalMatch)
     if (entry.required && state !== 'passed') {
       priorRequiredFailed = true;
     }
@@ -204,22 +219,16 @@ export function reconcileVerifierPlan(
       stderrSummary: summarizeVerifierStream(finalMatch.stderr),
       startedAt: null,
       endedAt: null,
-      skipReason: forbidden
+      skipReason: state === 'skipped_forbidden'
         ? (finalMatch.denial?.message ?? 'Required verifier was forbidden by tool policy.')
-        : null,
+        : state === 'missing' ? rejection(finalMatch) : null,
       blocksComplete: entry.required && state !== 'passed',
       executionHistory: matches.map((match) => {
-        const matchForbidden = match.exit_code === 126 && Boolean(match.denial);
-        const matchState: VerifierExecutionRecord['state'] = matchForbidden
-          ? 'skipped_forbidden'
-          : match.exit_code === 0
-            ? 'passed'
-            : 'failed';
         return {
           step: match.step,
           tool: match.tool as 'shell_exec' | 'test_run',
           command: match.target,
-          state: matchState,
+          state: stateOf(match),
           exitCode: match.exit_code,
           stdoutSummary: summarizeVerifierStream(match.stdout),
           stderrSummary: summarizeVerifierStream(match.stderr),

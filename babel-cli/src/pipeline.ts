@@ -60,7 +60,7 @@ import { collectHarnessMetadata } from './telemetry/metadata.js';
 import { PipelineTrace, endSpan } from './telemetry/tracing.js';
 import { promptUserJit, DRY_RUN } from './localTools.js';
 import type { ToolContext } from './localTools.js';
-import { executeExecutorTool } from './pipeline/executorToolDispatch.js';
+import { buildExecutorToolCallEntry, executeExecutorTool } from './pipeline/executorToolDispatch.js';
 import {
   buildGroundingQaReject,
   buildTaskGrounding,
@@ -96,7 +96,6 @@ import {
   type TerminalStatusSummary,
 } from './services/terminalStatus.js';
 import {
-  buildVerifierContractArtifacts,
   type VerifierContractSummary,
 } from './services/requiredVerifierContract.js';
 import {
@@ -171,7 +170,7 @@ import { buildOrchestratorTask } from './pipeline/orchestratorTask.js';
 import { writeLatestRunPointers } from './pipeline/runPointers.js';
 import { buildSweTask } from './pipeline/sweTask.js';
 import { buildPipelineFinalTerminalState } from './pipeline/finalization.js';
-import { decidePipelineFinalCompletion } from './pipeline/finalCompletion.js';
+import { assessPipelineVerification } from './pipeline/finalCompletion.js';
 import {
   finalizeV9LiveSessionForPipeline,
   maybeInitializeV9LiveSession,
@@ -977,9 +976,10 @@ async function runBabelPipelineInternal(
   }
 
   let resolvedModelPolicy: ResolvedModelPolicy | undefined;
-  // Every mode (Chat and Deep) must reconcile verifier evidence against the
-  // final tree. A passing check followed by a later write is not current proof.
-  let requirePostMutationVerification = true;
+  // The current executor owns authoritative Deep attempts. A report on disk
+  // can be inspected or exported, but cannot mint or replace a live result.
+  let lastToolCallLog: ToolCallLog[] = []
+  let directVerifier: string | null = null
   const traceOptions = {
     runDir: evidence.runDir,
     orchestratorVersion,
@@ -1015,50 +1015,31 @@ async function runBabelPipelineInternal(
     if (getRunAbortSignal()?.aborted) result = { ...result, status: 'EXECUTOR_HALTED', terminalOutcome: 'CANCELLED',
       errors: ['Run cancelled by the operator.'], finalAnswer: 'Run cancelled; inspect any changes made before cancellation.' };
     const terminalContext = collectTerminalContext(evidence.runDir);
-    const verifierContract = buildVerifierContractArtifacts({
-      task,
-      toolCallLog: terminalContext.toolCallLog,
-      runDir: evidence.runDir,
-      requirePostMutationVerification,
-    });
-    evidence.writeDebugFile(
-      'verifier_plan.json',
-      `${JSON.stringify(verifierContract.plan, null, 2)}\n`,
-    );
-    evidence.writeDebugFile(
-      'verifier_execution_summary.json',
-      `${JSON.stringify(verifierContract.summary, null, 2)}\n`,
-    );
-    const requiredVerifierCommands = verifierContract.plan.verifiers
-      .filter(verifier => verifier.required)
-      .map(verifier => verifier.command);
-    const finalCompletion = decidePipelineFinalCompletion({
-      mode: finalizedMode,
-      status: result.status,
-      projectRoot: inferProjectRoot(result.manifest) ?? runtimeProjectRoot,
-      toolCallLog: terminalContext.toolCallLog,
-      requiredVerifierCommands,
-    });
-    evidence.writeDebugFile(
-      'final_revision.json',
-      `${JSON.stringify(finalCompletion.finalRevision, null, 2)}\n`,
-    );
-    const terminalState = buildPipelineFinalTerminalState({
-      resultStatus: finalCompletion.status,
-      terminalContext,
-      verifierContractSummary: verifierContract.summary,
-      finalRevision: finalCompletion.finalRevision,
-      ...(finalCompletion.condition !== null ? { condition: finalCompletion.condition } : {}),
-    });
-    let finalizedResult: PipelineResult = {
-      ...result,
-      status: terminalState.status,
-      terminalSummary: terminalState.terminalSummary,
-      attemptSafetySummary: terminalContext.attemptSafetySummary,
-      verifierContractSummary: verifierContract.summary,
-      finalRevision: finalCompletion.finalRevision,
-      ...(finalCompletion.decision ? { completionDecision: finalCompletion.decision } : {}),
-    };
+    if (finalizedMode === 'deep') terminalContext.toolCallLog = lastToolCallLog
+    const assess = () => {
+      const { verifierContract, finalCompletion } = assessPipelineVerification({
+        task, runDir: evidence.runDir, mode: finalizedMode, status: result.status,
+        projectRoot: inferProjectRoot(result.manifest) ?? runtimeProjectRoot,
+        toolCallLog: terminalContext.toolCallLog, directVerifier,
+      })
+      const terminalState = buildPipelineFinalTerminalState({
+        resultStatus: finalCompletion.status,
+        terminalContext,
+        verifierContractSummary: verifierContract.summary,
+        finalRevision: finalCompletion.finalRevision,
+        ...(finalCompletion.condition !== null ? { condition: finalCompletion.condition } : {}),
+      })
+      return { verifierContract, finalizedResult: {
+        ...result,
+        status: terminalState.status,
+        terminalSummary: terminalState.terminalSummary,
+        attemptSafetySummary: terminalContext.attemptSafetySummary,
+        verifierContractSummary: verifierContract.summary,
+        finalRevision: finalCompletion.finalRevision,
+        ...(finalCompletion.decision ? { completionDecision: finalCompletion.decision } : {}),
+      } }
+    }
+    let { verifierContract, finalizedResult } = assess()
     if (!getRunAbortSignal()?.aborted) await runPluginHooks('PostRun', {
       runId: evidence.runId,
       runDir: evidence.runDir,
@@ -1079,13 +1060,24 @@ async function runBabelPipelineInternal(
         evidence,
       );
     }
+    // Post-run hooks, trace settlement and memory extraction can all suspend.
+    // Refresh live proof after them and never upgrade an already rejected run.
+    if (finalizedMode === 'deep' && finalizedResult.finalRevision.status === 'verified') {
+      ({ verifierContract, finalizedResult } = assess())
+    }
+    evidence.writeDebugFile('verifier_plan.json', `${JSON.stringify(verifierContract.plan, null, 2)}\n`)
+    evidence.writeDebugFile('verifier_execution_summary.json', `${JSON.stringify(verifierContract.summary, null, 2)}\n`)
+    evidence.writeDebugFile('final_revision.json', `${JSON.stringify(finalizedResult.finalRevision, null, 2)}\n`)
     // Finalization can suspend; cancellation remains effective until it settles.
-    if (getRunAbortSignal()?.aborted) finalizedResult = { ...finalizedResult,
-      status: 'EXECUTOR_HALTED', terminalOutcome: 'CANCELLED', errors: ['Run cancelled by the operator.'],
-      finalAnswer: 'Run cancelled; inspect any changes made before cancellation.',
-      terminalSummary: { ...terminalState.terminalSummary, status: 'EXECUTOR_HALTED', reason_category: 'executor_halted',
-        condition_summary: '[CANCELLED] Run cancelled by the operator.', next_recommended_operator_action: 'Inspect changes made before cancellation before starting another run.' },
-    };
+    if (getRunAbortSignal()?.aborted) {
+      delete finalizedResult.completionDecision
+      finalizedResult = { ...finalizedResult,
+        status: 'EXECUTOR_HALTED', terminalOutcome: 'CANCELLED', errors: ['Run cancelled by the operator.'],
+        finalAnswer: 'Run cancelled; inspect any changes made before cancellation.',
+        terminalSummary: { ...finalizedResult.terminalSummary, status: 'EXECUTOR_HALTED', reason_category: 'executor_halted',
+          condition_summary: '[CANCELLED] Run cancelled by the operator.', next_recommended_operator_action: 'Inspect changes made before cancellation before starting another run.' },
+      };
+    }
     evidence.writeDebugFile('terminal_status_summary.json', `${JSON.stringify({ ...finalizedResult.terminalSummary,
       ...(finalizedResult.terminalOutcome ? { terminal_outcome: finalizedResult.terminalOutcome } : {}) }, null, 2)}\n`);
     finalizeV9LiveSessionForPipeline(v9LiveSession, finalizedResult, verifierContract.summary.verifierCompletionSatisfied);
@@ -2063,7 +2055,6 @@ async function runBabelPipelineInternal(
 
     // ── Chat mode: fast capable coding agent ──────────────────────────────
     if (effectiveMode === 'chat') {
-      requirePostMutationVerification = true;
       return await runChatPipeline(
         {
           ownerTask: task,
@@ -2088,7 +2079,6 @@ async function runBabelPipelineInternal(
     let evidenceLoopCount = 0;
     let additionalEvidenceContext = '';
     const executionReportWarnings: string[] = [];
-    let lastToolCallLog: ToolCallLog[] = [];
     let lastExecutorResult: ExecutorLoopResult | null = null;
 
     const commandOnlyNoModification =
@@ -2106,32 +2096,10 @@ async function runBabelPipelineInternal(
       log(
         `Command-only no-modification task detected; running "${commandOnlyNoModification}" through shell_exec.`,
       );
-      const toolResult = await executeExecutorTool(
-        {
-          tool: 'shell_exec',
-          command: commandOnlyNoModification,
-          working_directory: '.',
-          timeout_seconds: 300,
-        },
-        {
-          agentId: 'executor',
-          runId: evidence.runId,
-          runDir: evidence.runDir,
-          babelRoot: BABEL_ROOT,
-        },
-      );
-      const entry: ToolCallLog = {
-        step: 1,
-        tool: 'shell_exec',
-        target: commandOnlyNoModification,
-        exit_code: toolResult.exit_code,
-        stdout: toolResult.stdout,
-        stderr: toolResult.stderr,
-        ...(toolResult.denial ? { denial: toolResult.denial } : {}),
-        ...(toolResult.mcp_lifecycle ? { mcp_lifecycle: toolResult.mcp_lifecycle } : {}),
-        ...(toolResult.checkpoint_ids ? { checkpoint_ids: toolResult.checkpoint_ids } : {}),
-        verified: toolResult.exit_code === 0,
-      };
+      const req = { tool: 'shell_exec' as const, command: commandOnlyNoModification, working_directory: '.', timeout_seconds: 300 }
+      if (!isOptionalVerifierRequest(task)) directVerifier = commandOnlyNoModification
+      const toolResult = await executeExecutorTool(req, evidence)
+      const entry = buildExecutorToolCallEntry({ step: 1, req, toolResult })
       lastToolCallLog = [entry];
       if (toolResult.exit_code === 0) {
         const report = buildTerminalReport(

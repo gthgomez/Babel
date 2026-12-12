@@ -3,6 +3,10 @@ import { createExecutorKernel } from '../executor/kernel.js'
 import type { ToolCallLog } from '../schemas/agentContracts.js'
 import type { TerminalStatus } from '../services/terminalStatus.js'
 import {
+  buildVerifierContractArtifacts, buildVerifierPlan, reconcileVerifierPlan, summarizeVerifierContract,
+  type VerifierContractArtifacts,
+} from '../services/requiredVerifierContract.js'
+import {
   evaluateFinalRevisionWitness,
   type FinalRevisionWitnessV1,
 } from '../authority/finalRevision.js'
@@ -52,6 +56,7 @@ export function decidePipelineFinalCompletion(
     projectRoot: input.projectRoot,
     toolCallLog: input.toolCallLog,
     requiredVerifierCommands: input.requiredVerifierCommands,
+    deep: input.mode === 'deep',
   })
   const readOnlyStatus = input.status === 'READ_ONLY_NO_MODIFICATION' ||
     input.status === 'COMPLETE_NO_MODIFICATION'
@@ -122,4 +127,26 @@ export function decidePipelineFinalCompletion(
     finalRevision,
     condition: reason,
   }
+}
+
+/** Reconcile the published verifier summary and the kernel decision against one measurement. */
+export function assessPipelineVerification(
+  input: Omit<PipelineFinalCompletionInput, 'requiredVerifierCommands'> & { task: string; runDir: string; directVerifier?: string | null },
+): { finalCompletion: PipelineFinalCompletionResult; verifierContract: Pick<VerifierContractArtifacts, 'plan' | 'summary'> } {
+  const legacy = input.mode === 'deep' ? null : buildVerifierContractArtifacts({
+    ...input, requirePostMutationVerification: true,
+  })
+  const plan: VerifierContractArtifacts['plan'] = legacy?.plan ?? {
+    schema_version: 1,
+    artifact_type: 'babel_verifier_plan',
+    verifiers: buildVerifierPlan(input.task, input.directVerifier ? [input.directVerifier] : []),
+  }
+  const requiredVerifierCommands = plan.verifiers.filter(entry => entry.required).map(entry => entry.command)
+  const finalCompletion = decidePipelineFinalCompletion({ ...input, requiredVerifierCommands })
+  const summary = legacy?.summary ?? summarizeVerifierContract(reconcileVerifierPlan(
+    plan.verifiers, input.toolCallLog, {
+      projectRoot: input.projectRoot, revision: finalCompletion.finalRevision.candidate?.composite_tree_hash ?? null,
+    },
+  ))
+  return { finalCompletion, verifierContract: { plan, summary } }
 }

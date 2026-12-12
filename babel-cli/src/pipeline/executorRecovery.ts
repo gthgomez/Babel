@@ -2,8 +2,13 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 import { isVerifierCommand } from '../services/terminalStatus.js';
+import { extractRequiredVerifierCommandsFromTask, isDeclaredVerifierCommand } from './planVerifierInjection.js';
+import { isAuthoritativeVerifierCommand } from '../agent/completionGatePolicy.js';
 import { normalizeShellCommandForComparison } from './benchmarkTasks.js';
+import { mandatoryVerifierProse } from '../config/verifierIntent.js';
+import { canonicalScopedCommand, chatProcessRestrictions, foregroundRestrictionProse } from '../agent/chatForegroundCommitment.js';
 import { parseCommandArgv } from '../utils/commandArgv.js';
+import { prohibitedArgv, prohibitedCommandTargets, splitProse } from '../utils/commandDenialProse.js';
 
 function commandBase(command: string): string {
   try {
@@ -181,20 +186,35 @@ export function getNpmWrongWorkingDirectoryHint(
 }
 
 export function inferVerifierCommandFromTask(task: string): string | null {
-  const normalized = task.toLowerCase();
-  if (/\bnpm\s+run\s+typecheck\b/.test(normalized)) {
-    return 'npm run typecheck';
-  }
-  if (/\bnpm\s+run\s+build\b/.test(normalized)) {
-    return 'npm run build';
-  }
-  if (/\bnode\s+--test\b/.test(normalized)) {
-    return 'node --test';
-  }
-  if (/\bnpm\s+test\b/.test(normalized)) {
-    return 'npm test';
-  }
-  return null;
+  return inferSingleVerifierCommand(task, false);
+}
+
+/** A shortcut must preserve a single active request and all of its arguments. */
+function inferSingleVerifierCommand(task: string, allowScript: boolean): string | null {
+  const required = extractRequiredVerifierCommandsFromTask(task);
+  // Optional commands still run when allowed and available. Only remove this
+  // suffix for shortcut selection, leaving the required plan unchanged.
+  const request = task.replace(/\s+if possible(?=\s*(?:[.!?]|$))/gi, '');
+  const active = mandatoryVerifierProse(request, 'intent');
+  if (!active.trim() || required.length > 1) return null;
+  const direct = active.split(/\r?\n/).flatMap(line => splitProse(line, /[.!?](?=\s|$)/))
+    .flatMap(clause => /^(?:please\s+)?(?:run|execute)\s+(.+?)(?:\s+before\s+completing)?$/i.exec(clause)?.[1] ?? []);
+  // The extractor also recognizes embedded phrases such as “how to run …”.
+  // Only direct instructions and owner-labelled requirements can dispatch.
+  const labelled = /^\s*(?:verifier(?:\s+commands?)?(?:\s*:|\s+is\b)|(?:requirements?|acceptance(?: criteria)?)\s*:)/im.test(active);
+  if (direct.length > 1 || (!direct.length && !labelled)) return null;
+  const command = required[0] ?? direct[0];
+  if (!command || !task.includes(command) || !active.includes(command) || (direct[0] && direct[0] !== command)) return null;
+  if (!required.length && splitProse(command, /\s+(?:then|and|or|if|unless|once|after|before|when)\s+/).length !== 1) return null;
+  const canonical = canonicalScopedCommand(command);
+  if (!canonical || !isAuthoritativeVerifierCommand(command, [command])) return null;
+  const script = allowScript && /^node\s+[A-Za-z0-9._/\\-]+\.[cm]?js$/i.test(command);
+  if (!required.length && !script && !isDeclaredVerifierCommand(command)) return null;
+  const prose = foregroundRestrictionProse(task);
+  const { commands, tests, onlyCommand } = chatProcessRestrictions(prose);
+  if (commands || tests || (onlyCommand !== undefined && canonical !== onlyCommand)) return null;
+  const argv = parseCommandArgv(command);
+  return prohibitedCommandTargets(prose).some(target => prohibitedArgv(target, argv)) ? null : command;
 }
 
 export function inferCommandOnlyNoModificationRequest(task: string): string | null {
@@ -215,12 +235,7 @@ export function inferCommandOnlyNoModificationRequest(task: string): string | nu
   ) {
     return null;
   }
-  const verifierCommand = inferVerifierCommandFromTask(task);
-  if (verifierCommand) {
-    return verifierCommand;
-  }
-  const nodeMatch = task.match(/\brun\s+(node\s+[A-Za-z0-9._/\\-]+(?:\.mjs|\.cjs|\.js)?)\b/i);
-  return nodeMatch?.[1]?.replace(/\\/g, '/') ?? null;
+  return inferSingleVerifierCommand(task, true);
 }
 
 export function isOptionalVerifierRequest(task: string): boolean {

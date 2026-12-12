@@ -1,3 +1,8 @@
+import { deepVerifierResultDigest, type DeepVerifierRevision } from '../authority/deepVerifier.js'
+import { capturePhysicalWorkspace } from '../evidence/revisionBoundReceipt.js'
+import { getTrustedHostShellInvocation } from '../sandbox.js'
+import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
+import { parseCommandArgv } from '../utils/commandArgv.js'
 import type { EvidenceBundle } from '../evidence.js';
 import type { ToolCallRequest, ToolResult, ToolContext } from '../localTools.js';
 import type { ToolCallLog } from '../schemas/agentContracts.js';
@@ -43,6 +48,9 @@ export function scopeExecutorKernel(kernel: ExecutorKernel, scope: { projectRoot
   };
 }
 
+const revisions = new WeakMap<ToolResult, DeepVerifierRevision>()
+
+/** Preserve physical input witnesses only for commands actually dispatched by Deep. */
 export async function executeExecutorTool(
   req: ToolCallRequest,
   evidenceOrContext: EvidenceBundle | ToolContext,
@@ -56,7 +64,35 @@ export async function executeExecutorTool(
         runDir: evidenceOrContext.runDir,
         babelRoot: BABEL_ROOT,
       };
-  return kernel.tools.execute(req, context);
+  if (kernel.policy.mode !== 'deep' || (req.tool !== 'shell_exec' && req.tool !== 'test_run') ||
+      (req.tool === 'shell_exec' && !isVerifierCommand(req.command) &&
+        analyzeVerifierIdentity(req.command)?.family === 'unknown')) return kernel.tools.execute(req, context)
+
+  const root = context.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? process.cwd()
+  let before: string | null | undefined
+  const result = await kernel.tools.execute(req, {
+    ...context,
+    onBeforeDispatch() {
+      context.onBeforeDispatch?.()
+      before = capturePhysicalWorkspace(root)?.digest ?? null
+    },
+  })
+  const invocation = getTrustedHostShellInvocation(result)
+  if (before === undefined || !invocation || result.denial || result.simulated || result.launch_failure ||
+      result.process_started !== true || result.process_termination !== 'exited') return result
+  // Current required commands are rooted at the project. A different cwd
+  // could exercise a completely unrelated package with the same command.
+  try {
+    if (invocation.cwd !== realpathSync.native(root) ||
+        JSON.stringify(invocation.argv) !== JSON.stringify(parseCommandArgv(req.command))) return result
+  } catch {
+    return result
+  }
+  revisions.set(result, {
+    schema_version: 1, before, after: capturePhysicalWorkspace(root)?.digest ?? null,
+    result_digest: deepVerifierResultDigest({ ...result, target: req.command }),
+  })
+  return result
 }
 
 export function buildExecutorToolCallEntry(params: {
@@ -65,6 +101,7 @@ export function buildExecutorToolCallEntry(params: {
   toolResult: ToolResult;
   target?: string;
 }): ToolCallLog {
+  const revision = revisions.get(params.toolResult)
   return {
     step: params.step,
     tool: params.req.tool,
@@ -78,6 +115,12 @@ export function buildExecutorToolCallEntry(params: {
       ? { checkpoint_ids: params.toolResult.checkpoint_ids }
       : {}),
     ...(params.toolResult.directory_page ? { directory_page: params.toolResult.directory_page } : {}),
+    ...(params.toolResult.glob_result ? { glob_result: params.toolResult.glob_result } : {}),
+    ...(params.toolResult.simulated ? { simulated: true } : {}),
+    ...(params.toolResult.process_started !== undefined ? { processExecuted: params.toolResult.process_started } : {}),
+    ...(params.toolResult.process_termination !== undefined
+      ? { processCompleted: params.toolResult.process_termination === 'exited' } : {}),
+    ...(revision ? { verifier_revision: revision } : {}),
     verified: params.toolResult.exit_code === 0,
   };
 }
