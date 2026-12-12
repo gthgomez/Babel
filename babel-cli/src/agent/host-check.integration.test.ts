@@ -48,6 +48,13 @@ if (!isSyntheticProviderFixtureReady()) {
     ['linter', 'Run the project linter.'],
     ['implementation', 'Also implement the discount in checkout.ts.'],
     ['source-path', 'Also update checkout.ts.'],
+    ['extra-script', 'Also create a Python script.'],
+    ['extra-function', 'Also patch the checkout function.'],
+    ['extra-ui', 'Add a back button to the UI.'],
+    ['extra-doc', 'Also create CHANGELOG.md.'],
+    ['second-doc', 'Write a summary to index.md.'],
+    ['extra-inline', 'and add a sign-in page.'],
+    ['extra-implicit', 'and index.md.'],
     ['mixed-no-tests', 'Also update checkout.ts. Do not run tests.'],
     ['mixed-no-shell', 'Do not run shell commands. Also implement the checkout logic.'],
   ])
@@ -60,9 +67,10 @@ if (!isSyntheticProviderFixtureReady()) {
   for (const [scenario, expected] of Object.entries(expectedAnswers)) {
     test('stop after edit: ' + scenario, async t => {
       const output = scenario === 'code-edit' ? 'summary.ts' : 'summary.txt'
-      const task = `Create ${output} containing the title from source.txt.` +
+      const followup = otherWork.get(scenario)
+      const task = `Create ${output} containing the title from source.txt${followup?.startsWith('and ') ? '' : '.'}` +
         (scenario === 'required-check' ? ' Run tests before completing.' : scenario === 'unit-tests' ? ' Run unit tests.' :
-          otherWork.has(scenario) ? ' ' + otherWork.get(scenario) : '')
+          followup ? ' ' + followup : '')
       const title = 'Quarterly report\n'.repeat(scenario === 'partial-read' ? 201 : 1)
       t.after(() => {
         rmSync(join(root, output), { force: true })

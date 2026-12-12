@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { GateToolLogEntry, CompletionVerificationContext } from './completionGatePolicy.js'
-import type { ChatTaskClass } from '../config/chatTaskClass.js'
+import { analyzeTaskShape, type ChatTaskClass } from '../config/chatTaskClass.js'
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import type { ChatEngineStreamingLoopHost } from './chatEngineContracts.js'
 import { discoverProjectTestCommands } from './projectTestDiscovery.js'
@@ -23,18 +23,24 @@ function isVersionProbe(command: string): boolean {
 const artifactTypes = new Set(['.txt', '.md', '.markdown', '.rst', '.adoc', '.csv', '.tsv', '.jsonl', '.ndjson'])
 const checkRequest = /\b(?:tests?|testing|checks?|verif(?:y|ication)|validat(?:e|ion)|build|compile|lint|type[- ]?check|execute)\b/i
 
-// An artifact edit can be only part of the task. A requested command or
-// another type of target keeps the ordinary recovery window. Distinguish
-// an imperative "run" from a noun in phrases such as "the run history".
-// Use the entire request as a veto. A ban on tests can remove every
-// sentence from verifier prose even when other work is still outstanding.
-function requestsAdditionalWork(prose: string): boolean {
-  if (checkRequest.test(prose) || /\b(?:implement|fix|debug|repair|refactor|launch|invoke|linter|deploy|publish)\b/i.test(prose)) return true
-  if (/(?:^|[.;!?:,\n]|\b(?:and|by|then|also|please|first|next|must|should|you|before|after|to))\s*\brun(?:ning)?\b/i.test(prose)) return true
-  for (const match of prose.matchAll(/[\w-](\.[a-z][\w-]*)\b/gi)) {
-    if (!artifactTypes.has(match[1]!.toLowerCase())) return true
+// Require one named deliverable. Remove just that directive and use the
+// ordinary intent parser to veto further mutations. Inspect the full text,
+// since a test prohibition can hide unrelated work from verifier parsing.
+function singleFileRequest(prose: string, root: string, images: ReadonlyMap<string, string>): boolean {
+  if (images.size !== 1 || checkRequest.test(prose) || /\b(?:also|then|additionally|debug|launch|invoke|linter|deploy|publish)\b/i.test(prose)) return false
+  // Distinguish imperative "run" from a noun such as "the run history".
+  if (/(?:^|[.;!?:,\n]|\b(?:and|by|please|first|next|must|should|you|before|after|to))\s*\brun(?:ning)?\b/i.test(prose)) return false
+  const directive = /\b(?:create|write|make|update|edit|save|produce|generate|give me)\s+(?:(?:a|an|the)\s+)?[`"']?([\w/-]+\.[\w-]+)\b/i.exec(prose)
+  if (!directive?.[1] || !images.has(resolve(root, directive[1]))) return false
+  const rest = prose.replace(directive[0], ' ')
+  if (analyzeTaskShape(rest).operation !== 'READ_ONLY') return false
+  // Even a second target with no verb (e.g. "and index.md") is ambiguous.
+  // Allow an explicit input after "from" or "using".
+  for (const file of rest.matchAll(/[\w/-]+\.[a-z][\w-]*\b/gi)) {
+    if (!artifactTypes.has(extname(file[0]).toLowerCase()) ||
+        !/\b(?:from|using)\s+[`"']?$/i.test(rest.slice(0, file.index))) return false
   }
-  return false
+  return true
 }
 
 const inspections = new Set(['read_file', 'read_range', 'grep', 'glob', 'list_dir', 'search'])
@@ -69,7 +75,7 @@ export function fileRecoveryPostImages(
       runtime.objectiveContinuation || runtime.amendments?.length || host.options.resumeExisting || host.options.retainedHistory) return null
   if (host.gatePolicy !== 'required' || !['default', 'general_swe'].includes(host.taskClass) ||
       host.discoveredTestCommands.length || host.options.requiredVerifierCommands?.length || contract.verifier_requirements.length ||
-      hasRequestedLocalExecution(contract.provenance.records) || requestsAdditionalWork(runtime.taskText) ||
+      hasRequestedLocalExecution(contract.provenance.records) ||
       contract.acceptance.some(item => item.required && item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND)) return null
   if (host.verifierTampered || host.verifierInputsUnfrozen || host.workingState.failedVerifierHistory?.length ||
       host.workingState.failedVerifierHistoryOverflow || host.parity.sessionPersistenceBoundaryFailed ||
@@ -97,7 +103,7 @@ export function fileRecoveryPostImages(
       images.set(resolve(root, path), hash)
     }
   }
-  return index === writes.length ? images : null
+  return index === writes.length && singleFileRequest(runtime.taskText, root, images) ? images : null
 }
 
 /** Retained file delivery only: these observations never certify task fulfillment. */
