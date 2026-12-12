@@ -3,7 +3,7 @@
   "algorithm": "sha256",
   "purpose": "drift_detection_not_authorization",
   "normalization": "utf8_crlf_to_lf",
-  "policy_bundle_id": "eb8acc7117fed26900cf34670090b2699e9321ff0e4ffe3b24c0792d93d3ac91",
+  "policy_bundle_id": "5814b77d6ed339d6ae5e69a985eccd07d0b8978746cdaca40b1b9535897f649a",
   "files": {
     ".github/workflows/publish-npm.yml": "0281b19a549d2e88b174435cb965e18164850154546bd62e2fed9c351b3ee410",
     ".github/workflows/release.yml": "a7852fbdd531b037c69a8ed331b14bc2b9d606d276f4c57dca525e93c9334662",
@@ -19,7 +19,7 @@
     "babel-cli/src/authority/commandDecoder.ts": "1c4a459f61bf1d8b737683a2d8bdd96ee8cabaa03db21f7f150c68d9689c1fb0",
     "babel-cli/src/authority/commandResolver.test.ts": "a36ad4e577d20cb541d4c5d6ffbe20776bca75cf2b398ce9556fa6ba7d3e8b37",
     "babel-cli/src/authority/commandResolver.ts": "42a97f043042891b2dd5a79e1e7269e0d7ee3d55592abb3194f48ce9d569b238",
-    "babel-cli/src/authority/commandSpec.test.ts": "5a46ff7daad9ffce1a9060f1491fd3c90a892d5d965e5770c2b489206913cfd0",
+    "babel-cli/src/authority/commandSpec.test.ts": "dc58e93fa090e9681a85c66b3f1ca62a74809a092659c064038d531117ac982f",
     "babel-cli/src/authority/commandSpec.ts": "ab7723fff856f1b0faa7b6edefdfb72b2ab52000b698284571882146e3616d38",
     "babel-cli/src/authority/convergence-integrity.regression-gate.test.ts": "7c80ed633d94f05c006d18fe3195fe21caf863d97c0b6fef33eeeb6e1e4c06d4",
     "babel-cli/src/authority/convergence-parser.regression-gate.test.ts": "a8d9bceb53c55e23386c49f3a01d82951375119bec5a44793b6f4ff0e3f1fffd",

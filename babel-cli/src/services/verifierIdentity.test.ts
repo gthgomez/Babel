@@ -4,9 +4,23 @@ import test from 'node:test';
 import {
   analyzeVerifierIdentity,
   classifyVerifierScope,
+  sameVerifierArgv,
   sameVerifierIdentity,
   satisfiesVerifierRequirement,
 } from './verifierIdentity.js';
+
+test('exact command evidence preserves paths, case, order, empty arguments and parse failures', () => {
+  assert.equal(sameVerifierArgv('node --test "file  name"', "node  --test 'file  name'"), true)
+  for (const [left, right] of [
+    ['node --test "file  name"', 'node --test "file name"'],
+    ['npm test', 'npm run test'],
+    ['npm test', './npm test'],
+    ['npm test', 'NPM test'],
+    ['npm test', 'npm test ""'],
+    ['node --test a b', 'node --test b a'],
+    ['node --test "bad', 'node --test "bad'],
+  ] as const) assert.equal(sameVerifierArgv(left, right), false, left)
+})
 
 test('classifies full-suite npm test', () => {
   assert.equal(classifyVerifierScope('npm test'), 'full');

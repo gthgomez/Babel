@@ -6,9 +6,11 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { withExecutionPolicyChoice } from '../config/executionPolicySelection.js'
 import { SafeExecutor } from '../sandbox.js'
+import { projectLiveSession } from './liveSession.js'
 import { settleChatVerifierResult } from './chatVerifierSettlement.js'
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
-import { createSessionEventLog, recordToolProposed, recordToolStarted } from './sessionEvents.js'
+import { createSessionEventLog, parseSessionEventLog, recordToolProposed, recordToolStarted, recordToolTerminal, serializeSessionEventLog } from './sessionEvents.js'
+import { restoreFailedVerifierHistory } from './codingLoop/failedVerifierExecution.js'
 import { ingestVerifierResult } from './codingLoop/chatBindings.js'
 import { applyWorkingStateEvent, createWorkingState, type RecoveryCandidateBinding, type WorkingState } from './codingLoop/workingState.js'
 
@@ -103,6 +105,7 @@ test('settlement forwards native no-pass counts and does not charge the initial 
   const sessionEvents = createSessionEventLog('baseline-settlement')
   const owner = { workspaceRoot: projectRoot, taskId: authority.taskContract.task_id,
     contractHash: authority.taskContract.contract_hash, sessionId: sessionEvents.session_id }
+  const candidate = { ...BINDING, taskId: owner.taskId, contractHash: owner.contractHash, sessionId: owner.sessionId }
   let repairCharges = 0
   const host = {
     options: { projectRoot }, _streamNativeToolCallIds: [], _turnIndex: 0,
@@ -112,10 +115,10 @@ test('settlement forwards native no-pass counts and does not charge the initial 
     writeCount: 0, platformUnusableVerifiers: new Set<string>(),
     lastVerifierReceipt: null as Awaited<ReturnType<typeof import('./chatEngineVerifierAdapter.js').captureAndRecordVerifierReceipt>>,
     lastVerifierFailed: false, consumeFailureBudget: () => { repairCharges += 1 },
-    currentRecoveryBinding: () => BINDING, settleStaleActionResult: () => { throw new Error('unexpected stale settlement') },
+    currentRecoveryBinding: () => candidate, settleStaleActionResult: () => { throw new Error('unexpected stale settlement') },
   }
   let index = 0
-  const run = async () => {
+  const run = async (canBind = true) => {
     const toolCallId = `verify-${index++}`
     recordToolProposed(sessionEvents, { turn_id: 'turn', tool_call_id: toolCallId, tool_name: 'test_run', target_summary: 'npm test' })
     recordToolStarted(sessionEvents, { turn_id: 'turn', tool_call_id: toolCallId, tool_name: 'test_run', target_summary: 'npm test' })
@@ -123,11 +126,26 @@ test('settlement forwards native no-pass counts and does not charge the initial 
       () => new SafeExecutor(projectRoot).shellExecAsync('npm test', '.', 20_000, 'test_run'))
     assert.equal(result.process_started, true)
     assert.equal(result.process_termination, 'exited')
+    if (!canBind) writeFileSync(join(projectRoot, 'oversized.bin'), Buffer.alloc(1_000_001))
     await settleChatVerifierResult({ host: host as never, action: { type: 'test_run', command: 'npm test' }, result,
       target: 'npm test', tool: 'test_run', meta: { index, idempotencyKey: toolCallId }, ownerGeneration: 0,
       confirmedShellMutation: false, obsParts: [], verifierOwner: owner,
-      foregroundDispatch: { owner, candidate: BINDING, identity: { cwd: projectRoot, envKey: 'fixture-env' } } })
-    assert.ok(host.lastVerifierReceipt)
+      foregroundDispatch: { owner, candidate, identity: { cwd: projectRoot, envKey: 'fixture-env' } } })
+    const attempt = sessionEvents.events.at(-1)
+    assert.ok(attempt?.kind === 'verifier_attempt')
+    assert.equal(attempt.authoritative, canBind)
+    assert.equal(Boolean(attempt.receipt), canBind)
+    recordToolTerminal(sessionEvents, { turn_id: 'turn', tool_call_id: toolCallId, tool_name: 'test_run',
+      exit_code: result.exit_code, failed: result.exit_code !== 0 })
+    if (result.exit_code !== 0) {
+      assert.ok(attempt.failed_execution)
+      assert.equal(attempt.failed_execution.order.seq, attempt.seq)
+      assert.equal(host.workingState.settledFailedVerifier?.toolCallId, toolCallId)
+      const restored = parseSessionEventLog(serializeSessionEventLog(sessionEvents))
+      assert.deepEqual(restoreFailedVerifierHistory(restored, owner).history, [attempt.failed_execution])
+    }
+    assert.equal(projectLiveSession({ sessionLog: sessionEvents }).verifier.attempts, index,
+      'one physical verifier invocation yields one attempt even when it also supplies failure history')
   }
   await run()
   assert.equal(host.lastVerifierReceipt?.exit_code, 1)
@@ -143,4 +161,7 @@ test('settlement forwards native no-pass counts and does not charge the initial 
     assert.equal(host.lastVerifierFailed, true, spec)
     assert.ok(host.workingState.recoveryGate, spec)
   }
+  writeFileSync(join(projectRoot, 'fixture.test.mjs'), "import test from 'node:test'; test('red', () => { throw new Error('red') });\n")
+  await run(false)
+  assert.equal(host.workingState.recoveryGate?.failureSignature, 'unbound-red-verifier')
 })

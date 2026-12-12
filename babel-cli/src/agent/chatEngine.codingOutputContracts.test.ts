@@ -619,12 +619,18 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { f.close(); }
   });
 
-  for (const changed of ['candidate', 'owner', 'generation', 'session', 'environment', 'cancelled'] as const) {
+  for (const changed of ['candidate', 'dependency', 'owner', 'generation', 'session', 'environment', 'cancelled'] as const) {
     test(`background result cannot certify after ${changed} changes`, { skip: windowsBackgroundSkip }, async () => {
       const f = verifierFixture('1', 100);
       const priorNodeEnv = process.env['NODE_ENV'];
       try {
+        const dependency = join(f.projectRoot, 'node_modules', 'input.js')
+        if (changed === 'dependency') {
+          mkdirSync(join(f.projectRoot, 'node_modules'), { recursive: true })
+          writeFileSync(dependency, 'before')
+        }
         const taskId = await f.start();
+        if (changed === 'dependency') writeFileSync(dependency, 'after')
         if (changed === 'candidate') writeFileSync(join(f.projectRoot, 'added.txt'), 'new candidate');
         if (changed === 'owner') f.controls.taskAllowance = allowance('new-owner', 'new-task');
         if (changed === 'generation') f.controls.ownerGeneration = 2;

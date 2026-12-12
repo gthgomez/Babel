@@ -150,6 +150,66 @@ function readGitHead(projectRoot: string): string | null {
   }
 }
 
+function gitTopLevel(projectRoot: string): string {
+  return fs.realpathSync.native(execFileSync('git', ['rev-parse', '--show-toplevel'], {
+    cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: 10_000, windowsHide: true,
+  }).replace(/\r?\n$/, ''))
+}
+
+function gitIndex(gitRoot: string, root: string): string | null {
+  const prefix = path.relative(gitRoot, root);
+  if (path.isAbsolute(prefix) || prefix === ".." || prefix.startsWith(`..${path.sep}`)) return null;
+  const scopePath = prefix ? `:(top,literal)${prefix.split(path.sep).join("/")}` : ".";
+  // -v records skip-worktree / assume-unchanged as metadata; -z preserves
+  // literal names, including newlines. Neither status nor flags select bytes.
+  const index = execFileSync("git", ["ls-files", "-s", "-v", "-z", "--", scopePath], {
+    cwd: gitRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    timeout: 10_000, maxBuffer: INPUT_CLOSURE_MAX_BYTES, windowsHide: true,
+  });
+  if (index && !index.endsWith('\0')) return null
+  return index
+}
+
+/** Account for every index entry before opening any physical file. */
+function trackedInputs(root: string, gitRoot: string, index: string): {
+  requiredPaths: string[]
+  missing: string[]
+} | null {
+  const requiredPaths: string[] = [];
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  for (const record of index.split("\0").filter(Boolean)) {
+    const match = /^([A-Za-z?]) ([0-7]{6}) ([0-9a-f]{40}) 0\t([\s\S]+)$/.exec(record);
+    if (!match) return null;
+    const absolute = path.resolve(gitRoot, match[4]!);
+    const relative = assertProjectRelativePath(root, path.relative(root, absolute));
+    if (seen.has(relative) || isCredentialTargetPath(relative) ||
+      relative.split("/").some(part => INPUT_CLOSURE_SKIP_DIRS.has(part))) return null;
+    seen.add(relative);
+    // Admit tracked ancestors before the independent reader accesses bytes.
+    let candidate = root;
+    let absent = false;
+    const parts = relative.split("/");
+    for (let i = 0; i < parts.length; i += 1) {
+      candidate = path.join(candidate, parts[i]!);
+      let stats: fs.Stats;
+      try { stats = fs.lstatSync(candidate); }
+      catch (error) {
+        if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+          absent = true;
+          break;
+        }
+        return null;
+      }
+      if (i < parts.length - 1 && !stats.isDirectory()) return null;
+    }
+    if (absent) missing.push(relative);
+    else requiredPaths.push(relative);
+  }
+  return { requiredPaths, missing }
+}
+
 /**
  * Bind Git's index observation together with independently enumerated physical
  * inputs. Index flags never decide which tracked bytes are measured. Excluded
@@ -158,52 +218,13 @@ function readGitHead(projectRoot: string): string | null {
  */
 function readGitTree(projectRoot: string, onCaptureFailure?: (reason: string) => void): string | null {
   try {
-    const gitRoot = fs.realpathSync.native(execFileSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd: projectRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-      timeout: 10_000, windowsHide: true,
-    }).trim());
-    const root = fs.realpathSync.native(projectRoot);
-    const prefix = path.relative(gitRoot, root);
-    if (path.isAbsolute(prefix) || prefix === ".." || prefix.startsWith(`..${path.sep}`)) return null;
-    const scopePath = prefix ? `:(top,literal)${prefix.split(path.sep).join("/")}` : ".";
-    // -v records skip-worktree / assume-unchanged as metadata; -z preserves
-    // literal names, including newlines. Neither status nor flags select bytes.
-    const index = execFileSync("git", ["ls-files", "-s", "-v", "-z", "--", scopePath], {
-      cwd: gitRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-      timeout: 10_000, maxBuffer: INPUT_CLOSURE_MAX_BYTES, windowsHide: true,
-    });
-    if (index && !index.endsWith("\0")) return null;
-    const requiredPaths: string[] = [];
-    const missing: string[] = [];
-    const seen = new Set<string>();
-    for (const record of index.split("\0").filter(Boolean)) {
-      const match = /^([A-Za-z?]) ([0-7]{6}) ([0-9a-f]{40}) 0\t([\s\S]+)$/.exec(record);
-      if (!match) return null;
-      const absolute = path.resolve(gitRoot, match[4]!);
-      const relative = assertProjectRelativePath(root, path.relative(root, absolute));
-      if (seen.has(relative) || isCredentialTargetPath(relative) ||
-        relative.split("/").some(part => INPUT_CLOSURE_SKIP_DIRS.has(part))) return null;
-      seen.add(relative);
-      // Admit tracked ancestors before the independent reader accesses bytes.
-      let candidate = root;
-      let absent = false;
-      const parts = relative.split("/");
-      for (let i = 0; i < parts.length; i += 1) {
-        candidate = path.join(candidate, parts[i]!);
-        let stats: fs.Stats;
-        try { stats = fs.lstatSync(candidate); }
-        catch (error) {
-          if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-            absent = true;
-            break;
-          }
-          return null;
-        }
-        if (i < parts.length - 1 && !stats.isDirectory()) return null;
-      }
-      if (absent) missing.push(relative);
-      else requiredPaths.push(relative);
-    }
+    const root = fs.realpathSync.native(projectRoot)
+    const gitRoot = gitTopLevel(root)
+    const index = gitIndex(gitRoot, root)
+    if (index === null) return null
+    const tracked = trackedInputs(root, gitRoot, index)
+    if (!tracked) return null
+    const { requiredPaths, missing } = tracked
     const physical = captureVerifierInputClosure(root, true, requiredPaths);
     if (physical.mode !== "bound") { onCaptureFailure?.(physical.reason); return null; }
     return hashFileContent(canonicalJsonForHash({
@@ -213,6 +234,77 @@ function readGitTree(projectRoot: string, onCaptureFailure?: (reason: string) =>
     }));
   } catch {
     return null;
+  }
+}
+
+/**
+ * A Git command failure is not evidence that the folder is plain. Require
+ * absence of repository markers up to the physical root, including worktree
+ * pointer files, before allowing a content-only plain project.
+ */
+function gitMarkerRoot(root: string): string | null {
+  for (let dir = root; ; dir = path.dirname(dir)) {
+    const marker = fs.lstatSync(path.join(dir, '.git'), { throwIfNoEntry: false })
+    if (marker) {
+      if (!marker.isFile() && !marker.isDirectory()) throw new Error('Unsupported Git metadata')
+      return dir
+    }
+    if (path.dirname(dir) === dir) break
+  }
+  if (process.env['GIT_DIR'] || process.env['GIT_WORK_TREE']) throw new Error('Unresolved Git workspace')
+  return null
+}
+
+function workspaceHead(root: string): string | null {
+  const git = (args: string[]): string => execFileSync('git', args, {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, windowsHide: true,
+  }).trim()
+  try {
+    const head = git(['rev-parse', '--verify', 'HEAD^{commit}'])
+    return gitSha.safeParse(head).success ? head : null
+  } catch {
+    // Only a newly initialized symbolic branch with no refs can lack a commit.
+    const ref = git(['symbolic-ref', '--quiet', 'HEAD'])
+    return ref.startsWith('refs/heads/') && !git(['for-each-ref', '--format=%(refname)'])
+      ? `unborn:${ref}` : null
+  }
+}
+
+/**
+ * Bounded physical identity for repair and content-only verifier receipts.
+ * Separately checked edit targets may omit only their own regular file facts.
+ * Git identity, the index and admission of the entire tree remain mandatory.
+ */
+export function capturePhysicalWorkspace(
+  projectRoot: string,
+  omitTargets: readonly string[] = [],
+): { kind: 'plain' | 'unborn' | 'committed'; digest: string } | null {
+  try {
+    const root = fs.realpathSync.native(projectRoot)
+    const gitRoot = gitMarkerRoot(root)
+    if (gitRoot && gitTopLevel(root) !== gitRoot) return null
+    const head = gitRoot ? workspaceHead(root) : null
+    if (gitRoot && !head) return null
+    const index = gitRoot ? gitIndex(gitRoot, root) : ''
+    if (index === null) return null
+    const tracked = gitRoot ? trackedInputs(root, gitRoot, index) : { requiredPaths: [], missing: [] }
+    if (!tracked) return null
+    const omit = new Set(canonicalFiles(root, omitTargets))
+    if ([...omit].some(file => file.split('/').includes('.git') || isCredentialTargetPath(file))) return null
+    const physical = captureVerifierInputClosure(root, true, tracked.requiredPaths, omit)
+    if (physical.mode !== 'bound' || gitMarkerRoot(root) !== gitRoot) return null
+    if (gitRoot && (workspaceHead(root) !== head || gitIndex(gitRoot, root) !== index)) return null
+    const kind = !gitRoot ? 'plain' : head?.startsWith('unborn:') ? 'unborn' : 'committed'
+    return {
+      kind,
+      digest: hashFileContent(canonicalJsonForHash({
+        method: 'physical-workspace-v1', kind, root, gitRoot, head, index,
+        omitted: [...omit].sort(), digests: physical.digests,
+        missing: tracked.missing.filter(file => !omit.has(file)).sort(),
+      })),
+    }
+  } catch {
+    return null
   }
 }
 
@@ -255,6 +347,7 @@ export function discoverVerifierInputClosure(projectRoot: string, freshProof = f
 // must not pass requiredPaths; that would widen fresh proof.
 export function captureVerifierInputClosure(
   projectRoot: string, freshProof: boolean, requiredPaths?: readonly string[],
+  separatelyChecked?: ReadonlySet<string>,
 ): VerifierInputClosure {
   const unsupported = (reason: string): { mode: "unsupported"; reason: string } => ({ mode: "unsupported", reason });
   let root: string;
@@ -266,7 +359,15 @@ export function captureVerifierInputClosure(
   const digests: Record<string, string> = Object.create(null);
   const files: Array<{ absolute: string; relativePath: string; size: number; kind: "file" | "symlink"; admittedStats: fs.Stats }> = [];
   const admitted = new Set<string>();
-  const stack = [root];
+  const stack = [root]
+  const workspace = separatelyChecked !== undefined
+  const directories = new Map<string, fs.Stats>()
+  if (workspace) {
+    const stats = fs.lstatSync(root)
+    if (!stats.isDirectory()) return unsupported('Input root is not a directory')
+    directories.set(root, stats)
+    digests['.'] = hashFileContent(canonicalJsonForHash({ dev: stats.dev, ino: stats.ino, mode: stats.mode }))
+  }
   const repositoryCapture = requiredPaths !== undefined;
   const maxBudgetBytes = repositoryCapture
     ? INPUT_CLOSURE_REPOSITORY_BYTE_BUDGET
@@ -277,14 +378,21 @@ export function captureVerifierInputClosure(
     if (Date.now() - started >= 10_000) return unsupported("Input closure proof deadline exceeded");
     const dir = stack.pop()!;
     let directory: fs.Dir;
-    try { directory = fs.opendirSync(dir); }
+    try {
+      if (workspace && !samePhysicalFile(directories.get(dir)!, fs.lstatSync(dir)))
+        return unsupported('Input directory changed after admission')
+      directory = fs.opendirSync(dir)
+    }
     catch { return unsupported("Input directory is not listable"); }
     try {
       let entry: fs.Dirent | null;
       while ((entry = directory.readSync()) !== null) {
         if (Date.now() - started >= 10_000) return unsupported("Input closure proof deadline exceeded");
         // Git's metadata may be a directory or a linked-worktree pointer file.
-        if (entry.name === ".git") continue;
+        if (entry.name === '.git') {
+          if (workspace && dir !== root) return unsupported('Nested Git metadata has a separate owner')
+          continue
+        }
         const absolute = path.join(dir, entry.name);
         const relativePath = path.relative(root, absolute).split(path.sep).join("/");
         if (closurePathIsCredential(relativePath)) {
@@ -295,7 +403,9 @@ export function captureVerifierInputClosure(
         try {
           stats = fs.lstatSync(absolute);
         } catch { return unsupported("Input path is not readable"); }
-        if (stats.isDirectory() && INPUT_CLOSURE_SKIP_DIRS.has(entry.name)) continue;
+        if (!workspace && stats.isDirectory() && INPUT_CLOSURE_SKIP_DIRS.has(entry.name)) continue
+        if (separatelyChecked?.has(relativePath) && !stats.isFile())
+          return unsupported('Separately checked edit is not a regular file')
         if (stats.isSymbolicLink() && !requiredPaths) return unsupported("Input closure cannot bind a symlink");
         if (!stats.isSymbolicLink()) {
           try { fs.accessSync(absolute, fs.constants.R_OK); }
@@ -305,7 +415,8 @@ export function captureVerifierInputClosure(
         budgetBytes += Buffer.byteLength(relativePath, "utf8") + 1;
         if (stats.isDirectory()) {
           stack.push(absolute);
-          if (requiredPaths) digests[relativePath] = hashFileContent("directory");
+          if (workspace) directories.set(absolute, stats)
+          if (requiredPaths) digests[relativePath] = hashFileContent(canonicalJsonForHash({ kind: 'directory', mode: stats.mode }))
         } else if (stats.isFile() || stats.isSymbolicLink()) {
           if (stats.size > INPUT_CLOSURE_MAX_BYTES) return unsupported("Input file exceeds the closure size cap");
           budgetBytes += stats.size;
@@ -337,8 +448,12 @@ export function captureVerifierInputClosure(
         if (!leaf.isSymbolicLink() || leaf.size !== file.size) return unsupported("Input changed after admission");
         const target = fs.readlinkSync(file.absolute);
         if (Buffer.byteLength(target, "utf8") !== file.size) return unsupported("Input changed after admission");
-        paths.push(file.relativePath);
-        digests[file.relativePath] = hashFileContent(canonicalJsonForHash({ kind: "symlink", target }));
+        if (workspace) {
+          const resolved = path.relative(root, fs.realpathSync.native(file.absolute)).split(path.sep).join('/')
+          if (!admitted.has(resolved)) return unsupported('Input link target is outside the measured workspace')
+        }
+        paths.push(file.relativePath)
+        digests[file.relativePath] = hashFileContent(canonicalJsonForHash({ kind: 'symlink', target, mode: leaf.mode }))
         continue;
       }
       if (!leaf.isFile()) return unsupported("Input changed after admission");
@@ -355,13 +470,28 @@ export function captureVerifierInputClosure(
       }
       if (length !== file.size || Date.now() - started >= 10_000) return unsupported("Input changed after admission");
       if (!samePhysicalFile(stats, fs.fstatSync(descriptor))) return unsupported("Input changed during capture");
+      if (separatelyChecked?.has(file.relativePath)) continue
       const content = buffer.subarray(0, length);
       paths.push(file.relativePath);
       digests[file.relativePath] = requiredPaths
-        ? hashFileContent(canonicalJsonForHash({ kind: "file", digest: hashFileContent(content) }))
+        ? hashFileContent(canonicalJsonForHash({ kind: 'file', mode: leaf.mode, digest: hashFileContent(content) }))
         : hashFileContent(content);
     } catch { return unsupported("Input file is not readable"); }
     finally { if (descriptor !== undefined) fs.closeSync(descriptor); }
+  }
+  if (workspace) {
+    // A later file read must not hide replacement of an earlier input or
+    // newly created entries after their parent was enumerated.
+    try {
+      for (const file of files) {
+        if (Date.now() - started >= 10_000 || !samePhysicalFile(file.admittedStats, fs.lstatSync(file.absolute)))
+          return unsupported('Input changed during capture')
+      }
+      for (const [dir, stats] of directories) {
+        if (Date.now() - started >= 10_000 || !samePhysicalFile(stats, fs.lstatSync(dir)))
+          return unsupported('Input directory changed during capture')
+      }
+    } catch { return unsupported('Input is unavailable after capture') }
   }
   paths.sort();
   return { mode: "bound", paths, digests, ...(freshProof ? { reuseEligible: false as const } : {}) };

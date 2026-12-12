@@ -5,7 +5,7 @@ import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import { resolveVerifierCacheIdentity } from './chatEngineVerifierAdapter.js'
 import { settleChatVerifierResult } from './chatVerifierSettlement.js'
 import { invalidateChatPathReads, invalidateVerifierLedger } from './chatEngineSupport.js'
-import { discoverVerifierInputClosure, RevisionManager, compareRevisions, type WorkspaceRevision } from '../evidence/revisionBoundReceipt.js'
+import { freezeChatVerifierCandidate, chatVerifierCandidateCurrent } from './chatVerifierContext.js'
 import type { PolicyGatedExecutionResult } from './toolExecutor.js'
 
 interface BackgroundDispatch {
@@ -17,7 +17,7 @@ interface BackgroundDispatch {
   command: string
   toolCallId: string
   identity: ReturnType<typeof resolveVerifierCacheIdentity>
-  candidate: WorkspaceRevision | null
+  candidate: ReturnType<typeof freezeChatVerifierCandidate>
   signal: AbortSignal | undefined
   owner: ReturnType<ChatEngineActionExecutorHost['currentVerifierOwner']>
   settled: boolean
@@ -43,19 +43,6 @@ export function isChatBackgroundOwnerCurrent(host: ChatEngineActionExecutorHost,
       dispatch.acceptedTaskId === host.taskAllowance?.acceptedTaskId))
 }
 
-function candidateRevision(projectRoot: string): WorkspaceRevision | null {
-  try {
-    let closure = discoverVerifierInputClosure(projectRoot)
-    // Match foreground receipt capture: larger input sets require a fresh,
-    // non-reusable closure rather than silently losing all verifier evidence.
-    if (closure.mode === 'unsupported' && closure.reason === 'Input closure exceeds the file cap') {
-      closure = discoverVerifierInputClosure(projectRoot, true)
-    }
-    if (closure.mode !== 'bound' || closure.paths.length === 0) return null
-    return RevisionManager.computeRevisionSync(projectRoot, closure.paths)
-  } catch { return null }
-}
-
 /** Capture execution provenance immediately before spawning, never when awaiting. */
 export function prepareChatBackgroundDispatch(
   host: ChatEngineActionExecutorHost,
@@ -76,7 +63,7 @@ export function prepareChatBackgroundDispatch(
     command,
     toolCallId,
     identity: resolveVerifierCacheIdentity({ projectRoot, command, ...(cwd !== undefined ? { cwd } : {}) }),
-    candidate: isAuthoritativeVerifierCommand(command) ? candidateRevision(projectRoot) : null,
+    candidate: isAuthoritativeVerifierCommand(command) ? freezeChatVerifierCandidate(projectRoot) : null,
     signal,
     settled: false,
   }
@@ -120,8 +107,7 @@ export async function settleChatBackgroundVerifier(input: {
     if (!ownsDispatch() || !dispatch.candidate || dispatch.writeCount !== host.writeCount) return false
     const identity = resolveVerifierCacheIdentity({ projectRoot, command: dispatch.command, cwd: job.cwd })
     if (identity.key !== dispatch.identity.key) return false
-    const current = candidateRevision(projectRoot)
-    return current !== null && !compareRevisions(dispatch.candidate, current).stale
+    return chatVerifierCandidateCurrent(projectRoot, dispatch.candidate)
   }
   const executionBackend = getTrustedBackgroundExecutionBackend(job)
   await settleChatVerifierResult({

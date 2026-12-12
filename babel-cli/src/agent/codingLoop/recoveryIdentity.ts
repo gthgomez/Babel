@@ -1,8 +1,6 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { canonicalizeContained } from '../../bridge/workspaceBound.js'
-import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { RevisionManager } from '../../evidence/revisionBoundReceipt.js'
+import { capturePhysicalWorkspace } from '../../evidence/revisionBoundReceipt.js'
 import { fileURLToPath } from 'node:url'
 
 export const SHADOW_RECOVERY_UNSUPPORTED_MESSAGE =
@@ -33,34 +31,16 @@ export function recoveryTargetIdentity(projectRoot: string, target: string): str
   }
 }
 
-/** Bind the indexed tree plus the live content of every dirty and untracked path. */
-export function recoveryWorkspaceRevision(projectRoot: string): string | null {
-  try {
-    const gitPaths = (args: string[]): string[] => execFileSync('git', args, {
-      cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
-    }).split('\0').filter(Boolean)
-    const capture = RevisionManager.computeRevisionSync(projectRoot, [], {
-      scope_kind: 'repository', git_binding: 'optional',
-      require_physical_capture: true,
-    })
-    // A null HEAD is valid in a newly initialized repository only after the
-    // revision manager has proven a stable physical tree. Never accept its
-    // random unverified fallback as candidate identity.
-    if (!Object.hasOwn(capture.fileHashes, '<repository>')) return null
-    const indexed = capture.compositeTreeHash
-    const paths = [...new Set([
-      ...gitPaths(['diff', '--name-only', '--no-ext-diff', '-z']),
-      ...gitPaths(['ls-files', '-o', '--exclude-standard', '-z']),
-    ])].sort()
-    if (paths.some((path) => recoveryTargetIdentity(projectRoot, path) === null)) return null
-    const live = paths.length > 0
-      ? RevisionManager.computeRevisionSync(projectRoot, paths).compositeTreeHash
-      : ''
-    // Preserve commit binding when it exists; content-only Git identity is
-    // limited to repositories whose unborn tree was physically captured.
-    return createHash('sha256').update(JSON.stringify([capture.gitCommitHash, indexed, live])).digest('hex')
-  } catch {
-    return null
+/**
+ * Bind the whole physical project. During an edit, the caller may separately
+ * prove exact postimages for the named files while comparing all other inputs.
+ */
+export function recoveryWorkspaceRevision(projectRoot: string, omitTargets: readonly string[] = []): string | null {
+  const paths: string[] = []
+  for (const target of omitTargets) {
+    const identity = recoveryTargetIdentity(projectRoot, target)
+    if (!identity || identity !== target.split(sep).join('/')) return null
+    paths.push(identity)
   }
+  return capturePhysicalWorkspace(projectRoot, paths)?.digest ?? null
 }
