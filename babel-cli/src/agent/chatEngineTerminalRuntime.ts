@@ -2,7 +2,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatArgvAsCommand } from '../utils/commandArgv.js'
-import { verifierExecutionFingerprint } from '../services/verifierIdentity.js'
+import { classifyVerifierScope, verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import {
   TerminalReasonCodeSchema,
   type BlockedReport,
@@ -103,7 +103,8 @@ import {
   stripTaskRequestPrefix,
 } from '../config/chatTaskClass.js'
 import { isSessionEventPersistenceFailure } from './sessionEventDiagnostics.js'
-import { hasInspectedNoChangeEvidence } from './completionGatePolicy.js'
+import { mandatoryVerifierProse, requestsProjectTests } from '../config/verifierIntent.js'
+import { areAllRequiredVerifiersSatisfied, hasInspectedNoChangeEvidence, isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import { refreshChatVerifierReceiptStalenessSync } from '../evidence/chatRevisionBinding.js'
 import {
   collectConfirmedMutationArtifactPaths,
@@ -411,6 +412,17 @@ function formatTerminalAnswerForOutcome(
         )
       : input.answer
   }
+  if (unverifiedTerminal && !input.hasMutation && requestedReadOnlyCheck(input.task) &&
+      !input.answer.startsWith(UNVERIFIED_COMPLETION_MARKER)) {
+    return [
+      UNVERIFIED_COMPLETION_MARKER,
+      'Requested verification remains unconfirmed. Run the requested check on the current workspace and review its result.',
+      '',
+      'Unverified model response:',
+      '---',
+      input.answer,
+    ].join('\n')
+  }
   if ((!unverifiedTerminal && !blockedRecovery) || !input.hasMutation) return input.answer
 
   const focusedVerificationNeeded = guidance?.focusedVerificationNeeded ?? false
@@ -515,6 +527,7 @@ export interface ChatTerminalSnapshot {
     budgetExceeded: boolean
     terminatingLimiter: ChatRunLimiter | null
     terminalLimiterReason: string | null
+    currentCheckReceipts?: () => readonly BoundChatVerifierReceipt[]
     lastVerifierReceipt: BoundChatVerifierReceipt | null
     gatePolicy: VerificationPolicy | null
     lastCriticReceipt: import('./diffCritic.js').DiffCriticVerdict | null
@@ -636,6 +649,26 @@ function taskRequiresRepositoryInspection(task: string): boolean {
   return /\b(repo(?:sitory)?|codebase|project|source|files?|modules?|packages?|readme|architecture|implementation|functions?|classes?|tests?|workspace)\b/i.test(task)
 }
 
+/**
+ * A request to perform a check is different from a question about that check.
+ * This projection can only withhold success. It never authorizes execution.
+ */
+function requestedReadOnlyCheck(task: string): { commands: string[], fullSuite: boolean } | undefined {
+  const prose = mandatoryVerifierProse(task, 'intent')
+  const commands: string[] = []
+  for (const clause of prose.split(/\n|[;.!?](?=\s|$)|,\s+then\s+/i)) {
+    const directive = stripTaskRequestPrefix(clause.trim())
+    const list = /^(?:run|execute|verify(?:\s+.{1,120}?)?\s+(?:by running|with|via|using|that))\s+(.+)$/i.exec(directive)?.[1]
+    if (!list) continue
+    for (const part of list.split(/,\s+|\s+(?:and(?:\s+then)?|then|&&)\s+/i)) {
+      const command = part.replace(/^(?:run|execute)\s+/i, '').split(/\s+(?:before|after|to verify|pass(?:es)?)\b/i)[0]?.trim()
+      if (command && isAuthoritativeVerifierCommand(command)) commands.push(command)
+    }
+  }
+  const fullSuite = requestsProjectTests(prose)
+  return commands.length || fullSuite ? { commands, fullSuite } : undefined
+}
+
 /** Inspection can prove no change is needed; zero writes alone cannot. */
 export function normalizeInspectedNoChange(
   snapshot: ChatTerminalSnapshot,
@@ -644,11 +677,29 @@ export function normalizeInspectedNoChange(
   const implementation = snapshot.context.acceptedOperation !== undefined
     ? snapshot.context.acceptedOperation !== 'READ_ONLY'
     : classifyChatTaskIntent(snapshot.context.options.task) === 'execute'
-  if (outcome === 'NO_CHANGE_REQUIRED' && implementation && snapshot.context.options.projectRoot)
-    refreshChatVerifierReceiptStalenessSync(snapshot.context.options.projectRoot, snapshot.outcome.lastVerifierReceipt)
+  if (outcome !== 'NO_CHANGE_REQUIRED') return outcome
+  const { projectRoot, task } = snapshot.context.options
+  const requestedCheck = !implementation && projectRoot && snapshot.context.executionProfile !== 'plan'
+    ? requestedReadOnlyCheck(task) : undefined
+  if (projectRoot && (implementation || requestedCheck))
+    refreshChatVerifierReceiptStalenessSync(projectRoot, snapshot.outcome.lastVerifierReceipt)
   const verifier = snapshot.outcome.lastVerifierReceipt
   const greenCurrentVerifier = verifier?.authority === true && verifier.exit_code === 0 && verifier.stale === false
-  if (outcome !== 'NO_CHANGE_REQUIRED') return outcome
+  if (requestedCheck && projectRoot) {
+    // For multiple checks, use the engine's current, owner-bound evidence selection.
+    // Never fill missing checks from tool logs or historical successes.
+    if (!greenCurrentVerifier) return 'UNVERIFIED_PATCH'
+    const multiple = requestedCheck.commands.length + Number(requestedCheck.fullSuite) > 1
+    const receipts = multiple ? snapshot.outcome.currentCheckReceipts?.() ?? [verifier] : [verifier]
+    const passed = receipts.filter(receipt => {
+      refreshChatVerifierReceiptStalenessSync(projectRoot, receipt)
+      return receipt.authority === true && receipt.exit_code === 0 && receipt.stale === false &&
+        receipt.boundRevision && receipt.tests_total !== 0 && receipt.tests_passed !== 0 &&
+        (receipt.tests_total === undefined || receipt.tests_total !== receipt.tests_skipped)
+    }).map(receipt => receipt.command)
+    if ((requestedCheck.fullSuite && !passed.some(command => classifyVerifierScope(command) === 'full')) ||
+        !areAllRequiredVerifiersSatisfied(requestedCheck.commands, passed)) return 'UNVERIFIED_PATCH'
+  }
   if (implementation) {
     return !hasInspectedNoChangeEvidence(snapshot.evidence.observability.toolCallLog) && !greenCurrentVerifier
       ? 'AGENT_FAILURE' : outcome

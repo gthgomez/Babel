@@ -1,7 +1,7 @@
 import type {ChatCallbacks,ChatEngineActionExecutorHost} from './chatEngineContracts.js'
 import {chatActionToolName,chatActionTarget,type ChatToolAction} from './chatToolDefinitions.js'
 import type {BlockedReport} from '../schemas/agentContracts.js'
-import {analyzeTaskShape,isReadOnlyTaskFrame,stripFencedCodeBodies,TASK_REQUEST_PREFIX_SOURCE,type TaskOperation} from '../config/chatTaskClass.js'
+import {analyzeTaskShape,hasExplicitEditDenial,isReadOnlyTaskFrame,stripFencedCodeBodies,stripQuotedTaskEvidence,TASK_REQUEST_PREFIX_SOURCE,type TaskOperation} from '../config/chatTaskClass.js'
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
 
@@ -20,7 +20,7 @@ export function readOnlyExecutionConflictReport(input:{
 }):BlockedReport|null {
   if(input.operation!=='READ_ONLY'||input.executionProfile==='plan'||input.presentationOnly)return null
   const prose=stripFencedCodeBodies(input.taskText)
-  if(isReadOnlyTaskFrame(prose)||analyzeTaskShape(prose).operation==='READ_ONLY')return null
+  if(isReadOnlyTaskFrame(prose))return null
   if(input.foregroundCommands?.length){
     const active=foregroundTaskClauses(inferFreshTaskAcceptance(input.taskText).activeProse,true)
     if(active.length>0&&active.every(clause=>{
@@ -34,6 +34,23 @@ export function readOnlyExecutionConflictReport(input:{
   const executionDirective=new RegExp(`(?:^|[.;!?\\n]\\s*|${positiveClauseBoundary})${TASK_REQUEST_PREFIX_SOURCE}(?:(?:actually|really)\\s+)?(?:execute|run)\\b`,'i')
   // Execution words within a requested guide are topics, not imperatives.
   if(!executionDirective.test(executionProse))return null
+  if(analyzeTaskShape(prose).operation==='READ_ONLY'){
+    // A global no-edit clause can itself force READ_ONLY. Check for a conflicting
+    // output in the active execution clause, without relaxing that denial.
+    if(!hasExplicitEditDenial(prose))return null
+    const clauses=foregroundTaskClauses(inferFreshTaskAcceptance(executionProse).activeProse)
+    const conflict=clauses.some(clause=>{
+      // Preserve quoted filenames as targets, never quoted instructions.
+      const named=clause.replace(/(`|")([^\s`"]+\.[a-z][\w-]*)\1/gi,'$2')
+      const action=stripQuotedTaskEvidence(named).split(/\b(?:how|whether|why|what|if)\b/i)[0]!
+      if(!executionDirective.test(action))return false
+      // An input path before "write" is not an output destination.
+      const target=/\b(?:and|then|to)\s+(?:create|write|save|generate|produce|export)\s+(.+)$/i.exec(action)?.[1]
+      if(!target||/\b(?:here|stdout|stderr|in (?:the |this )?chat|to (?:the )?chat)\s*$/i.test(target))return false
+      return /\b(?:files?|artifacts?)\b|[\w-]+\.[a-z][\w-]*\b/i.test(target)
+    })
+    if(!conflict)return null
+  }
   return {
     schema_version:1,status:'BLOCKED',reason_code:'unsupported_operation',cause_class:'harness',
     reason:'The requested execution and output creation were not performed: this submission was narrowed to read-only authority.',

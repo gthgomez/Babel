@@ -71,7 +71,7 @@ app.on('render-process-gone',(_event,_contents,details)=>recordUnexpectedExit('r
 app.on('child-process-gone',(_event,details)=>recordUnexpectedExit(details?.type,details));
 function runtimeEnvironment({credentials=false}={}) {
   const profile=join(app.getPath('userData'),'engine','config');
-  const env=app.isPackaged?bundledEnvironment(app.getPath('userData')):{...process.env,ELECTRON_RUN_AS_NODE:'1',BABEL_CONFIG_DIR:profile};
+  const env=app.isPackaged?bundledEnvironment(app.getPath('userData'),process.env,{resourcesPath:process.resourcesPath}):{...process.env,ELECTRON_RUN_AS_NODE:'1',BABEL_CONFIG_DIR:profile};
   // Project keys are never loaded merely because a repository contains .env.
   applyProjectCredentialScope(env,{projectCredentialRoot:preferences.projectCredentialRoot,projectRoot:preferences.projectRoot,configDirectory:profile});
   if(credentials)applyOwnedCliCredentialEnvironment(env,{configDirectory:profile,projectCredentialRoot:preferences.projectCredentialRoot,projectRoot:preferences.projectRoot});

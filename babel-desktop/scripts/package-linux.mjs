@@ -2,7 +2,7 @@
 // Linux x64 AppImage builder. Mirrors package-windows.mjs: pinned official
 // Node and Electron archives, the same CLI pack, and a file inventory.
 // It does not build a .deb, sign the AppImage, or embed an update channel.
-import {chmodSync, cpSync, existsSync, lutimesSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync} from 'node:fs';
+import {chmodSync, cpSync, existsSync, lutimesSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync} from 'node:fs';
 import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
@@ -21,8 +21,8 @@ const desktopPackage = JSON.parse(readFileSync(join(desktop, 'package.json'), 'u
 const version = desktopPackage.version;
 const nodeVersion = '24.13.1';
 const nodeArchiveSha = '30215f90ea3cd04dfbc06e762c021393fa173a1d392974298bbc871a8e461089';
-const electronVersion = '44.5.1';
-const electronArchiveSha = '5bcd217611d6843ececd6c9e9c1fcd1da3ab066c43d8b1a9e4b44689a1fba6f5';
+const electronVersion = '44.12.2';
+const electronArchiveSha = '4cd0f3ae7a1c95dde0320681628023804f56beed5b7d109c586964e267dc9936';
 const appimageToolVersion = '1.9.1';
 const appimageToolSha = 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0';
 const appimageRuntimeTag = '20251108';
@@ -46,7 +46,7 @@ if (process.platform !== 'linux' || process.arch !== 'x64') throw new Error('Thi
 if (process.versions.node !== nodeVersion) throw new Error(`Build with Node ${nodeVersion} for the pinned runtime`);
 if (!existsSync(archive) || sha(readFileSync(archive)) !== nodeArchiveSha) throw new Error('Provide --node-archive=<official node-v24.13.1-linux-x64.tar.xz>; checksum must match the pinned value');
 if (desktopPackage.devDependencies.electron !== electronVersion) throw new Error('Update the pinned Electron archive and checksum when changing the Electron dependency');
-if (!existsSync(electronArchive) || !statSync(electronArchive).isFile() || sha(readFileSync(electronArchive)) !== electronArchiveSha) throw new Error('Provide --electron-archive=<official electron-v44.5.1-linux-x64.zip>; checksum must match the pinned value');
+if (!existsSync(electronArchive) || !statSync(electronArchive).isFile() || sha(readFileSync(electronArchive)) !== electronArchiveSha) throw new Error('Provide --electron-archive=<official electron-v44.12.2-linux-x64.zip>; checksum must match the pinned value');
 if (!existsSync(appimageTool) || !statSync(appimageTool).isFile() || sha(readFileSync(appimageTool)) !== appimageToolSha) throw new Error(`Provide --appimage-tool=<appimagetool ${appimageToolVersion} x86_64 AppImage>; checksum must match the pinned value`);
 if (!existsSync(appimageRuntime) || !statSync(appimageRuntime).isFile() || sha(readFileSync(appimageRuntime)) !== appimageRuntimeSha) throw new Error(`Provide --runtime-archive=<type2-runtime ${appimageRuntimeTag} runtime-x86_64>; checksum must match the pinned value`);
 const npmCli = option('npm-cli') || process.env.npm_execpath;
@@ -110,6 +110,9 @@ cpSync(join(nodeSource, 'LICENSE'), join(nodeBin, 'LICENSE'));
 const npmSource = join(nodeSource, 'lib', 'node_modules', 'npm');
 if (!existsSync(join(npmSource, 'bin', 'npm-cli.js'))) throw new Error('Pinned Node archive is missing npm-cli.js');
 cpSync(npmSource, join(runtime, 'npm'), {recursive: true, dereference: true});
+// Match Node's Linux tarball layout with an install-relative npm entry.
+chmodSync(join(runtime, 'npm', 'bin', 'npm-cli.js'), 0o755);
+symlinkSync('../npm/bin/npm-cli.js', join(nodeBin, 'npm'));
 cpSync(join(desktop, 'scripts', 'cli-launch.mjs'), join(runtime, 'cli-launch.mjs'));
 const cliLauncher = '#!/bin/sh\nset -eu\nROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$ROOT/resources/babel-runtime/node/node" "$ROOT/resources/babel-runtime/cli-launch.mjs" "$@"\n';
 writeFileSync(join(bundle, 'babel-harness'), cliLauncher, {mode: 0o755});

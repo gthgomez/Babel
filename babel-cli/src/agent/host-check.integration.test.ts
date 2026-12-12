@@ -147,6 +147,7 @@ import { total } from './rate.js'
 test('charge per unit', () => assert.equal(total(4), 12))
 `
   const withheld = new Map([
+    ['foreground', 'Run `npm test`.'],
     ['approval', 'Run tests only after my approval.'],
     ['separate-approval', 'Run tests. Ask me first.'],
     ['defer-bullet', 'Requirements:\n- Hold off on running tests.'],
@@ -166,7 +167,17 @@ test('charge per unit', () => assert.equal(total(4), 12))
   const cases = process.platform === 'win32' ? ['unsupported-platform']
     : ['repair', 'implicit-repair', 'correct', 'wrong', 'prior', 'baseline', 'ordinary', 'prohibited', 'tamper', 'lifecycle', 'once', ...withheld.keys()]
   cases.push('silent', 'silent-read', 'silent-explicit', 'silent-separate')
-  for (const scenario of cases) test('stop after edit: ' + scenario, async () => {
+  const textCases = process.platform === 'win32' ? ['unsupported-platform']
+    : ['correct', 'wrong', 'ordinary', 'prohibited', 'approval', 'foreground', 'lifecycle', 'disallowed']
+  const routes = [
+    ...cases.map(scenario => ({ scenario, text: false })),
+    ...textCases.map(scenario => ({ scenario, text: true })),
+  ]
+  for (const { scenario, text } of routes) test('stop after edit: ' + (text ? 'text-' : '') + scenario, async t => {
+    if (scenario === 'disallowed') {
+      process.env['BABEL_DISALLOWED_TOOLS'] = 'test_run'
+      t.after(() => { delete process.env['BABEL_DISALLOWED_TOOLS'] })
+    }
     const repair = scenario.endsWith('repair')
     const separate = scenario === 'silent-separate'
     const task = scenario === 'silent' || scenario === 'silent-read' || separate
@@ -226,10 +237,21 @@ test('free shipping starts at 50', () => assert.equal(total(5000), 5000))
       if (!call && scenario === 'tamper') writeFileSync(join(root, 'rate.test.mjs'), check + '\n')
       return call
     })
+    const policy = babelReviewModelPolicy('mimo-v2.5', root)
+    const replies = [
+      '[TOOL:read_file]\npath: rate.js',
+      '[TOOL:read_file]\npath: rate.test.mjs',
+      '[TOOL:str_replace]\nfile_path: rate.js\nold_str: return n }\nnew_str: return ' + replacement + ' }',
+    ]
+    const textRunner = {
+      async *executeRawStream() { yield replies.shift() ?? 'Updated the calculation.' },
+      getLastInvocationMetadata() { return null },
+    }
     const engine = new ChatEngine({
       task, projectRoot: root, model: 'mimo-v2.5', maxTurns: 16,
       executionPolicy: { profile: 'host_native', source: 'default', expectedBoundary: 'host' },
-      providerRunner: runner as never, providerPolicy: babelReviewModelPolicy('mimo-v2.5', root),
+      providerRunner: (text ? textRunner : runner) as never,
+      providerPolicy: text ? { ...policy, nativeToolUse: false } : policy,
     })
     const result = await engine.submitMessage(task, {})
     const events = engine.getParityRuntime().sessionEvents.events
@@ -240,6 +262,14 @@ test('free shipping starts at 50', () => assert.equal(total(5000), 5000))
     const expected = denied ? [] : separate ? [0, 0] : repair || scenario === 'baseline' ? [1, 0] : [scenario === 'wrong' ? 1 : 0]
     assert.equal(starts.length, expected.length)
     const receipts = events.flatMap(e => e.kind === 'verifier_attempt' && e.authoritative ? [e] : [])
+    if (scenario === 'disallowed') {
+      // The executor records a denied proposal as a failed tool, never as a verifier run.
+      assert.ok(events.some(e => e.kind === 'tool_failed' && e.tool_call_id === starts[0] &&
+        e.error_preview?.includes('[TOOL_POLICY]')))
+      assert.ok(!events.some(e => e.kind === 'verifier_attempt'))
+      assert.notEqual(result.outcome, 'VERIFIED_COMPLETE')
+      return
+    }
     assert.deepEqual(receipts.map(e => e.exit_code), expected)
     if (silent) {
       const feedback = engine.getParityEventLog().events.flatMap(e => e.kind === 'assistant_message' &&

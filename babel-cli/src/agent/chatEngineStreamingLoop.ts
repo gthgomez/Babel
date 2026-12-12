@@ -490,10 +490,13 @@ export class ChatEngineStreamingLoop {
       // differs — re-emitting identical text duplicates it in the TUI.
       let streamedAnswerForTurn: string | null = null;
 
-      const nextTools = useNativeTools ? this.host.nextTurnToolPolicy() : null;
+      // A host snapshot uses the same governed test_run action on either route.
+      // Only native providers receive these schemas. Keep the text protocol unchanged.
+      const needsToolPolicy = useNativeTools || (useTextTools && missingCheck !== undefined && this.host.gateStrikes === 1)
+      const nextTools = needsToolPolicy ? this.host.nextTurnToolPolicy() : null
       const restrictTools = this.host.options.executionScope?.kind !== 'conversation' &&
         nextTools?.restrict && !isReadOnlyChat() && !isReadOnlyInspection
-      const toolDefs = useNativeTools ? availableChatTools(
+      const toolDefs = needsToolPolicy ? availableChatTools(
         restrictTools
           ? this.host.services.tools.buildRestrictedDefinitions(nextTools.mode === 'full' ? 'act_or_verify' : nextTools.mode)
           : this.host.services.tools.buildDefinitions(),

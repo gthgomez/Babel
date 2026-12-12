@@ -1,5 +1,5 @@
 import { existsSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import {resolvePackagedEngine} from './engine-manager.mjs';
 import {DESKTOP_PROFILE_DIRECTORY, LEGACY_DESKTOP_PROFILE_DIRECTORY, migrateDesktopProfile} from './profile-migration.mjs';
 
@@ -100,10 +100,17 @@ export function resolveOfficialCli(packageRoot, {isPackaged = false, resourcesPa
 }
 
 /** Desktop owns these paths; environment credentials remain opt-in user configuration. */
-export function bundledEnvironment(userData, inherited = process.env) {
+export function bundledEnvironment(userData, inherited = process.env, {resourcesPath, platform = process.platform} = {}) {
   const env = {...inherited};
   for (const name of Object.keys(env)) {
     if (/^(?:NODE_OPTIONS|NODE_PATH|NODE_COMPILE_CACHE|ELECTRON_RUN_AS_NODE|BABEL_(?:ROOT|ENV_LOADED|CONFIG_DIR|STATE_DIR|CACHE_DIR|RUNS_DIR|PROJECT_ROOT))$/i.test(name)) delete env[name];
+  }
+  // Linux resolves host checks by canonical executable identity. Keep this
+  // child on the packaged Node and npm, without changing the parent PATH.
+  // A colon in an install path would introduce an untrusted search entry.
+  if (platform === 'linux' && resourcesPath && posix.isAbsolute(resourcesPath) && !resourcesPath.includes(':')) {
+    const bin = posix.join(resourcesPath, 'babel-runtime', 'node');
+    env.PATH = env.PATH ? bin + ':' + env.PATH : bin;
   }
   return {...env,
     BABEL_CONFIG_DIR: join(userData, 'engine', 'config'),

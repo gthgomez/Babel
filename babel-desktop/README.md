@@ -1,10 +1,10 @@
 # Babel Desktop
 
-Babel Desktop is the desktop UI for the authoritative Babel CLI harness. Published releases are Windows x64. Current source also builds an unsigned Linux x64 AppImage. It starts connected to the harness and displays real responses, tools, approvals, sessions and verification outcomes. It never supplies simulated conversations, model responses or tool activity.
+Babel Desktop is the desktop UI for the authoritative Babel CLI harness. Desktop packaging supports Windows x64 and Linux x64. It starts connected to the harness and displays real responses, tools, approvals, sessions and verification outcomes. It never supplies simulated conversations, model responses or tool activity.
 
 ## Install and configure
 
-> **Version note:** this README describes **current source**. Published Desktop downloads are **Windows x64 only**. [v0.2.0](https://github.com/gthgomez/Babel/releases/tag/v0.2.0) and [v0.1.3](https://github.com/gthgomez/Babel/releases/tag/v0.1.3) both attach a Setup.exe and a portable ZIP. Linux and macOS users should use the npm CLI in the [repository README](../README.md). The release-pinned Windows setup steps are [at the v0.2.0 tag](https://github.com/gthgomez/Babel/blob/v0.2.0/babel-desktop/docs/INSTALL-WINDOWS.md). Current-source instructions are in [INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md). OS-protected credential storage described below is current-source behavior and may differ from an installer you download.
+> **Downloads** Check the [release assets](https://github.com/gthgomez/Babel/releases) for each version. Windows x64 builds include Setup and portable ZIP files. For Linux x64, follow the [AppImage instructions](docs/INSTALL-LINUX.md) when the asset is available. macOS users can use the [npm CLI](../README.md).
 
 Use the versioned Windows Setup.exe from the release/download page, or extract the complete portable ZIP. The bundle includes pinned Node, Electron, CLI, dependencies and immutable prompt resources. See [Windows setup](docs/INSTALL-WINDOWS.md).
 
@@ -38,7 +38,7 @@ The native boundary validates IPC senders, provider/model choices, project files
 
 ## Build Windows distributions
 
-Use a clean committed candidate, pinned Node 24.13.1 and Electron 44.5.1 archives:
+Use a clean committed candidate, pinned Node 24.13.1 and Electron 44.12.2 archives:
 
 ```sh
 npm run package:windows -- --node-archive=<official-node-archive> --electron-archive=<official-electron-archive>
@@ -54,7 +54,9 @@ On linux x64, with Node 24.13.1, a clean commit, and the pinned archives:
 ```sh
 npm ci --ignore-scripts
 npm --prefix ../babel-cli ci
-npm run package:linux -- --node-archive=<official-node-v24.13.1-linux-x64.tar.xz> --electron-archive=<official-electron-v44.5.1-linux-x64.zip> --appimage-tool=<appimagetool-1.9.1-x86_64.AppImage> --runtime-archive=<type2-runtime-20251108-x86_64>
+npm run package:linux -- --node-archive=<official-node-v24.13.1-linux-x64.tar.xz> --electron-archive=<official-electron-v44.12.2-linux-x64.zip> --appimage-tool=<appimagetool-1.9.1-x86_64.AppImage> --runtime-archive=<type2-runtime-20251108-x86_64>
 ```
 
-The script checks those three SHA256 values, packs the same CLI production tree the Windows builder packs, and writes `Babel-Desktop-<version>-linux-x64.AppImage`, `manifest.json`, and `SHA256SUMS`. It does not build a `.deb`. Run it with `chmod +x`. See [Linux setup](docs/INSTALL-LINUX.md). A pull request that changes Desktop packaging files also builds this AppImage on `ubuntu-latest`; that job is not part of the Windows installer lane.
+The script checks those three SHA256 values, packs the same CLI production tree the Windows builder packs, and writes `Babel-Desktop-<version>-linux-x64.AppImage`, `manifest.json`, and `SHA256SUMS`. It does not build a `.deb`. Run it with `chmod +x`. See [Linux setup](docs/INSTALL-LINUX.md). The Release workflow builds and launches the AppImage for a release tag. The separate Windows installer workflow runs on relevant pull requests.
+
+If Babel cannot verify the local npm runner on Linux, check where the AppImage is mounted. A shared writable parent such as `/tmp` can prevent Babel from trusting npm. From a fresh private directory under your home folder, run the verified AppImage by its absolute path with `--appimage-extract`, then start `./squashfs-root/AppRun` and retry the check. Keep the extracted directory and its parents free of group or public write access.

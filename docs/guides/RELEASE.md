@@ -2,7 +2,7 @@
 
 <!--
 status: ACTIVE
-last_verified: 2026-10-07
+last_verified: 2026-12-12
 -->
 
 The first public pre-1.0 tag is
@@ -76,6 +76,14 @@ frozen peeled commit with persisted credentials disabled. Package version and
 source commit must match that identity before installation, and the tag object
 and source are checked again immediately before promotion.
 
+For a combined release, use the same version in the CLI and Desktop package
+manifests, their lockfiles and the annotated tag. Refresh the reviewed lock
+digests. When updating Electron, compare the GitHub release asset digests for
+both platforms with the npm package's `checksums.json`. Update the packagers
+and the release workflow together. For v0.4.0 the pinned release is
+[Electron 44.12.2](https://github.com/electron/electron/releases/tag/v44.12.2).
+Wait for the main-branch CI run on the intended commit to pass before tagging.
+
 Automated qualification currently accepts stable `vMAJOR.MINOR.PATCH` only.
 The broader prerelease tag policy above does not select npm dist-tags or make
 a preview build a stable release. Preview channel support and source-release
@@ -104,13 +112,13 @@ when that review outcome is unavailable. A deferred Desktop advisory therefore k
 unqualified and requires an explicit owner decision before publication; it does
 not silently block building or drafting, and it never weakens the npm gate.
 
-Publication promotes the **same immutable `consumer-candidate` archive** that passed the nine-row matrix for the frozen source commit. The `publish-npm.yml` workflow downloads that qualified artifact (or fails closed when retention expired) and rechecks digest and source identity; it does not run `package:release` on the publish runner. Promotion also binds the candidate metadata to the checked-out frozen source: version, bin aliases, dependency-lock digest, advisory review, source-provenance record and the explicit unsigned publisher status. Registry verification compares the published version's immutable integrity.
+Publication promotes the **same immutable `consumer-candidate` archive** that passed the installed CLI checks for the frozen source commit. The `publish-npm.yml` workflow downloads that qualified artifact (or fails closed when retention expired) and rechecks digest and source identity; it does not run `package:release` on the publish runner. Promotion also binds the candidate metadata to the checked-out frozen source: version, bin aliases, dependency-lock digest, advisory review, source-provenance record and the explicit unsigned publisher status. Registry verification compares the published version's immutable integrity.
 
-Consumer CI transports one frozen archive to all nine OS/Node rows. Each row
+Consumer CI transports one frozen archive to Ubuntu and Windows on Node 22.19.0. Each row
 checks source and digest supplied independently of the downloaded manifest
 before installation. Fresh homes, caches and empty npm configuration isolate
 the installed consumer from ambient provider variables and Node preload state.
-The original nine build-toolchain rows remain separately required.
+Other operating systems and Node versions need separate qualification.
 
 The tag release does not repack the CLI. Both Desktop packagers accept
 `--cli-archive=<qualified candidate>` and the release workflow passes the exact
@@ -133,14 +141,16 @@ distribution. No release was performed by the CI implementation campaign.
 
 The same tag workflow also builds `Babel-Desktop-<version>-linux-x64.AppImage`
 on `ubuntu-latest` (`babel-desktop/scripts/package-linux.mjs`, pinned Node
-24.13.1 linux-x64, Electron 44.5.1 linux-x64, appimagetool 1.9.1, and
+24.13.1 linux-x64, Electron 44.12.2 linux-x64, appimagetool 1.9.1, and
 type2-runtime 20251108). The draft release is created only after the Windows
-and Linux jobs both finish. `SHA256SUMS` lists the Windows portable ZIP and
-the Linux AppImage. The Linux
+and Linux jobs both finish. `SHA256SUMS` lists the Windows portable ZIP,
+the Linux AppImage and the npm tarball. The Linux
 file inventory is attached as `manifest-linux-x64.json` so it does not replace
 the Windows `manifest.json`. The Setup.exe checksum stays in its `.exe.sha256`
 sidecar. The AppImage is unsigned and has no AppImage update channel. A `.deb`
-is not published. npm publish is unchanged and is still a separate workflow.
+is not published. Run the npm workflow in dry-run mode for the exact tag.
+Publishing the draft triggers npm publication automatically. Confirm the
+registry integrity before advertising the version to users.
 The packager sets `SOURCE_DATE_EPOCH=0` and asks mksquashfs for one
 processor so a rebuild from the same commit and the same pinned archives
 can match. The `SHA256SUMS` file attached to the draft release is still

@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.0] — 2026-12-12
+
+### Coding loop
+
+- Babel can start eligible local checks in self-contained Node projects, use failures to guide repairs and check the edited revision.
+- Text-tool sessions can schedule the same governed checks as native-tool sessions. Verification-only requests with missing evidence now flag the gap.
+- Reproduction requests can lead into the requested feature change. Explicit limits on edits and commands still apply.
+- Interrupted commands and missing test counts have separate diagnostics. A successful test process can still leave a broader request unverified.
+- Simple data and documentation edits can end with a shorter, explicitly unverified handoff after a full readback.
+
+### Desktop
+
+- Upgrade Electron to 44.12.2 to address GHSA-jr5w-w6x2-84p9.
+- Synchronize the CLI and Desktop versions and check both lockfiles in CI before packaging. See the GitHub release for available builds and checksums.
+
 ## [0.3.0] — 2026-12-07
 
 The [published npm CLI](https://www.npmjs.com/package/babel-harness/v/0.3.0) is available as `babel-harness@0.3.0`. The CLI retains the three executable aliases and the same supported Node 22 and Node 24 ranges. The prompt catalog stays at version 3.
