@@ -20,6 +20,7 @@ import {normalizeChatExecutionScope} from './chatExecutionScope.js';
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
 import { explicitNodeTestFileArgs, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
+import { bindRequestedOutputLine } from './requested-output-line.js';
 import { hasRequestedLocalExecution, requestedLocalExecutionAcceptance, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
 import {
   bindExecutableVerifiersToTaskAcceptance,
@@ -444,7 +445,8 @@ export function resolveLiveSessionAuthority(input: {
       user_request: input.task,
       task_class:
         (input.taskClass as TaskContractV1['task_class'] | undefined) ?? 'unknown',
-       acceptance: [...(replacesUnresolvedCommandMeaning ? [] : meaning.criteria), ...requestedExecution.criteria],
+       acceptance: [...(replacesUnresolvedCommandMeaning ? []
+         : bindRequestedOutputLine(input.task, meaning.criteria, requestedExecution.criteria)), ...requestedExecution.criteria],
       non_goals: ['Do not expand scope beyond the user request'],
       protected_paths: [...protectedPaths],
       verifier_requirements: requiredVerifierCommands,

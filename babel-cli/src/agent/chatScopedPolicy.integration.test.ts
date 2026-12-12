@@ -21,7 +21,7 @@ import { parseSessionEventLog, serializeSessionEventLog } from './sessionEvents.
 import { SafeExecutor, type ForegroundOutputCapture } from '../sandbox.js';
 import { __testOnlySetWriteUtf8ToFd } from '../sandboxFileWrites.js';
 
-for(const scenario of ['host','docker','file-output','captured-output','concurrent-output','concurrent-file-output','failed-file-output','missing-owner-output','partial-publication-output','invalid-staged-file-output','dry-run','retained-read-only','revision-read-failure','revision-enumeration-failure'] as const)test(`a scoped ${scenario} session enforces its boundary through a real engine tool call`, {timeout:45000},async t=>{
+for(const scenario of ['host','docker','file-output','captured-output','matching-line-output','wrong-line-output','concurrent-output','concurrent-file-output','failed-file-output','missing-owner-output','partial-publication-output','invalid-staged-file-output','dry-run','retained-read-only','revision-read-failure','revision-enumeration-failure'] as const)test(`a scoped ${scenario} session enforces its boundary through a real engine tool call`, {timeout:45000},async t=>{
   const fixtureRoot=mkdtempSync(join(tmpdir(),'babel-engine-scope-'));
   const root=join(fixtureRoot,'project');
   mkdirSync(root);
@@ -152,7 +152,8 @@ for(const scenario of ['host','docker','file-output','captured-output','concurre
     const providerPolicy:ResolvedModelPolicy={policyPath:'fixture',family:'fixture',selectedTier:'cheap',resolvedBackendKey:'fixture',provider:'opencode-go',providerModelId:'fixture-model',expensive:false,enabled:true,experimental:true,blockedWithoutExplicitOptIn:false,approximateInputTokens:0,approximateOutputTokens:0,warnings:[],waterfall:[],stagePolicies:[],contextWindow:128000,contextLimit:128000,maxOutputTokens:1024,nativeToolUse:true};
     const choice=scenario!=='docker'?{profile:'host_native',source:'persisted',expectedBoundary:'host'} as const:{profile:'safe_repo',source:'persisted',expectedBoundary:'docker'} as const;
     const initial = retainedReadOnly ? 'Inspect check.mjs and explain what it does.' : undefined;
-    const task=retainedReadOnly?'Also run `node --version`.':fileOutput?'Run check.mjs to create result.txt from input.txt.':'Run `node check.mjs`.';
+    const expectedLine = scenario === 'matching-line-output' ? 'CAFÉ' : scenario === 'wrong-line-output' ? 'OTHER' : undefined;
+    const task=expectedLine ? `Run check.mjs to create result.txt from input.txt. Make sure result.txt contains exactly the line "${expectedLine}".` : retainedReadOnly?'Also run `node --version`.':fileOutput?'Run check.mjs to create result.txt from input.txt.':'Run `node check.mjs`.';
     const initialTask = initial ?? task;
     engine=withExecutionPolicyChoice(choice,()=>new ChatEngine({task:initialTask,projectRoot:root,model:'fixture-model',providerRunner:runner as never,providerPolicy,executionPolicy:choice}));
     if (!missingOwner) attachSessionAdmissionStore(engine);
@@ -218,7 +219,17 @@ for(const scenario of ['host','docker','file-output','captured-output','concurre
       const log = engine.getParityRuntime().sessionEvents;
       const ledger = loadEffectLedger(chatSessionDir(engine.getEngineRunId()));
       const effects = currentForegroundEffects(root, engine.getTaskContract()!, log, ledger);
-      assert.equal(terminal?.outcome,'VERIFIED_COMPLETE', JSON.stringify({
+      if (expectedLine) {
+        const decision = log.events.filter(event => event.kind === 'completion_decision').at(-1);
+        assert.equal(decision?.kind, 'completion_decision');
+        if (decision?.kind === 'completion_decision') {
+          const rows = decision.acceptance_evidence ?? [];
+          assert.equal(rows.length, 2);
+          assert.equal(rows.filter(row => row.status === 'satisfied').length, expectedLine === 'CAFÉ' ? 2 : 1);
+        }
+      }
+      if (scenario === 'wrong-line-output') assert.notEqual(terminal?.outcome,'VERIFIED_COMPLETE');
+      else assert.equal(terminal?.outcome,'VERIFIED_COMPLETE', JSON.stringify({
         reason: terminal?.reason_code, terminal: summary.at(-1), matches: effects.length,
       }));
       assert.equal(effects.length,1);
