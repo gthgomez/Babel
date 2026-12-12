@@ -197,6 +197,15 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
     return {};
   }
 
+  /** Text responses may use a vendor's structured JSON format, never its native tool shape. */
+  protected getTextRequestBodyExtras(_stream: boolean, _structured: boolean): Record<string, unknown> {
+    return this.getRequestBodyExtras()
+  }
+
+  protected get structuredSystemPrompt(): string {
+    return SYSTEM_PROMPT
+  }
+
   /** Campaign OpenRouter caps must be on the object before serialize/prepare/hash. */
   protected sealCampaignWireBody(
     body: Record<string, unknown>,
@@ -260,6 +269,10 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
     return getStreamMaxRetries();
   }
 
+  protected getStreamIdleTimeoutMs(): number {
+    return getStreamIdleTimeoutMs()
+  }
+
   /** Desktop requests stay on the admitted endpoint; ordinary CLI keeps legacy defaults. */
   protected getRequestRedirect(): FetchRedirectPolicy {
     return process.env['BABEL_DESKTOP_PROVIDER'] ? 'error' : 'follow';
@@ -281,7 +294,14 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
       physicalAttemptId,
       operationId,
       ...(runControl ? { runControl } : {}),
-      fetch: () => this.dispatchFetch(url, init, control, operationId),
+      fetch: () => {
+        // Owner cancellation also aborts the linked signal. Preserve the
+        // typed pre-dispatch stop so accounting can settle an unstarted call.
+        const stopped = runControl?.stop()
+        if (stopped) throw new RunStoppedError(stopped)
+        init.signal?.throwIfAborted()
+        return this.dispatchFetch(url, init, runControl, operationId)
+      },
     });
   }
 
@@ -305,6 +325,7 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
     callbacks: RunnerCallbacks | undefined,
     systemPrompt: string,
     signal?: AbortSignal,
+    structured = false,
   ): Promise<{
     text: string;
     startedAt: number;
@@ -324,7 +345,7 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
     const requestTimeoutMs = this.getRequestTimeoutMs();
     const invocationDeadlineAt = createInvocationDeadline(requestTimeoutMs);
     const errorBodyReadOpts = {
-      idleTimeoutMs: getStreamIdleTimeoutMs(),
+      idleTimeoutMs: this.getStreamIdleTimeoutMs(),
       deadlineAt: invocationDeadlineAt,
       requestTimeoutMs,
       ...(signal ? { signal } : {}),
@@ -349,7 +370,7 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
       const bodyObject = this.sealCampaignWireBody({
         ...envelopeBody,
         stream: isStreaming,
-        ...(callbacks?.campaignMeter ? {} : this.getRequestBodyExtras()),
+        ...(callbacks?.campaignMeter ? {} : this.getTextRequestBodyExtras(isStreaming, structured)),
         messages: ('messages' in envelopeBody ? envelopeBody.messages : undefined) ?? [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: prompt },
@@ -652,7 +673,8 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
         }
         campaignSession.settleUnknownOnOpenAdmission();
         this.lastInvocationMetadata = buildInvocationMetadata(this.providerId, this.model, Date.now() - startedAt);
-        if (isCallerCancelError(err, signal)) {
+        // A request timer can also surface as "Request cancelled" from fetch.
+        if (signal?.aborted || (!controller.signal.aborted && isCallerCancelError(err))) {
           settleRetry('cancelled');
           notifyPhase('provider_error', undefined, 'cancelled');
           notifyCompleted('failed', null, '', null, null, null, this.maxTokens, {
@@ -861,7 +883,7 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
     }
 
     if (isStreaming) {
-      const streamIdleTimeoutMs = getStreamIdleTimeoutMs();
+      const streamIdleTimeoutMs = this.getStreamIdleTimeoutMs();
       for (let streamAttempt = 0; streamAttempt <= streamMaxRetries; streamAttempt += 1) {
         const vcrRecorder = createVcrRecorder();
         let progressPhaseCount = 0;
@@ -1107,7 +1129,7 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
       let rawDataText = '';
       try {
         rawDataText = await readResponseBodyText(response, {
-          idleTimeoutMs: getStreamIdleTimeoutMs(),
+          idleTimeoutMs: this.getStreamIdleTimeoutMs(),
           deadlineAt: invocationDeadlineAt,
           requestTimeoutMs,
           ...(signal ? { signal } : {}),
@@ -1221,8 +1243,9 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
     const { text, startedAt, streamState } = await this._executeRequest(
       prompt,
       callbacks,
-      systemPrompt ?? SYSTEM_PROMPT,
+      systemPrompt ?? this.structuredSystemPrompt,
       signal,
+      true,
     );
 
     if (callbacks?.onProgress) {

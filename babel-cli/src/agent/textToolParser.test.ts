@@ -307,7 +307,7 @@ test('whitespace-only text returns polite fallback', () => {
 
 // ─── Missing required params ──────────────────────────────────────────────────
 
-test('tool with missing required param is skipped gracefully', () => {
+test('a missing required field rejects the whole batch, including valid siblings', () => {
   const input = [
     '[TOOL:read_file]',
     'wrong_key: src/auth.ts',
@@ -318,10 +318,8 @@ test('tool with missing required param is skipped gracefully', () => {
 
   const result = parseTextToolTurn(input);
 
-  // read_file missing 'path' → skipped, grep has 'pattern' → included
-  assert.equal(result.type, 'tool_calls');
-  assert.equal(result.actions?.length, 1);
-  assert.equal(result.actions![0]!.type, 'grep');
+  assert.equal(result.type, 'completion')
+  assert.equal(isUnresolvedTextToolAttempt(input), true)
 });
 
 // ─── Case insensitivity ───────────────────────────────────────────────────────
@@ -344,7 +342,7 @@ test('parameter keys are case-insensitive', () => {
 
 // ─── Preamble text before first tool ──────────────────────────────────────────
 
-test('preamble text before [TOOL:] is ignored', () => {
+test('a marker embedded in a narrative is not a top-level tool request', () => {
   const input = [
     'I will read the file now.',
     '',
@@ -354,14 +352,13 @@ test('preamble text before [TOOL:] is ignored', () => {
 
   const result = parseTextToolTurn(input);
 
-  assert.equal(result.type, 'tool_calls');
-  assert.equal(result.actions?.length, 1);
-  assert.equal(result.actions![0]!.type, 'read_file');
+  assert.deepEqual(result, { type: 'completion', answer: input })
+  assert.equal(isUnresolvedTextToolAttempt(input), false)
 });
 
 // ─── Mixed tool and answer blocks ─────────────────────────────────────────────
 
-test('[ANSWER] after tool blocks does not prevent tool extraction', () => {
+test('mixed tool and answer blocks are ambiguous and cannot execute', () => {
   const input = [
     '[TOOL:read_file]',
     'path: src/auth.ts',
@@ -372,10 +369,60 @@ test('[ANSWER] after tool blocks does not prevent tool extraction', () => {
 
   const result = parseTextToolTurn(input);
 
-  // Tool blocks take priority — if there are tools, it's a tool_calls turn
-  assert.equal(result.type, 'tool_calls');
-  assert.equal(result.actions?.length, 1);
+  assert.equal(result.type, 'completion')
+  assert.equal(isUnresolvedTextToolAttempt(input), true)
 });
+
+test('quoted, fenced, indented, and explicitly answered examples stay inert', () => {
+  const call = '[TOOL:write_file]\npath: note.txt\ncontent: amber'
+  for (const text of [
+    'Example only:\n' + call,
+    'Example only:\n~~~\n' + call + '\n~~~',
+    '\x60\x60\x60text\n' + call + '\n\x60\x60\x60',
+    '> ' + call.replaceAll('\n', '\n> '),
+    '    ' + call.replaceAll('\n', '\n    '),
+    '[ANSWER]\n' + call,
+    '"' + call + '"',
+  ]) {
+    assert.equal(parseTextToolTurn(text).type, 'completion', text)
+    assert.equal(isUnresolvedTextToolAttempt(text), false, text)
+  }
+})
+
+test('an unknown, malformed, or duplicated field cannot authorize any sibling', () => {
+  const valid = '[TOOL:write_file]\npath: note.txt\ncontent: amber'
+  for (const invalid of [
+    '[TOOL:bogus]\npath: note.txt',
+    '[TOOL:read_file]\npath: first\nPATH: second',
+    '[TOOL:read_file]\npath: x\nextra: ignored',
+    '[TOOL:read_file]\npath: x\nunparsed trailing prose',
+    '[TOOL:read_file]\npath: x\n[TOOL:',
+    '[TOOL:write_file]\npath: x\ncontent:\n missing indentation',
+    '[TOOL:str_replace]\nfile_path: note.txt\nold_str: violet',
+    '[TOOL:str_replace]\nfile_path: note.txt\nold_str: violet\nnew_str:\n  ok\nbroken continuation',
+    '[TOOL:run_command]\ncommand: echo hello\n  ignored second line',
+  ]) {
+    for (const text of [invalid, valid + '\n' + invalid, invalid + '\n' + valid]) {
+      assert.equal(parseTextToolTurn(text).type, 'completion', text)
+      assert.equal(isUnresolvedTextToolAttempt(text), true, text)
+    }
+  }
+})
+
+test('literal edit values round-trip including blank lines, tabs, spaces and tool-looking code', () => {
+  for (const content of ['', '  green\n', '\n\n', 'a\r\nb\r\n', '\n  indented  \n\t\t\n  ', '[TOOL:finish]\n[ANSWER]\n']) {
+    const literal = content.split('\n').map(line => '  ' + line).join('\n')
+    assert.deepEqual(parseTextToolTurn('\n[TOOL:write_file]\npath: note.txt\ncontent:\n' + literal + '\n'), {
+      type: 'tool_calls', actions: [{ type: 'write_file', path: 'note.txt', content }],
+    })
+    assert.deepEqual(parseTextToolTurn('[TOOL:str_replace]\nfile_path: note.txt\nold_str:   green  \nnew_str:\n' + literal), {
+      type: 'tool_calls', actions: [{ type: 'str_replace', file_path: 'note.txt', old_str: '  green  ', new_str: content }],
+    })
+  }
+  assert.deepEqual(parseTextToolTurn('[TOOL:str_replace]\nfile_path: note.txt\nold_str: violet\nnew_str:'), {
+    type: 'tool_calls', actions: [{ type: 'str_replace', file_path: 'note.txt', old_str: 'violet', new_str: '' }],
+  })
+})
 
 // ─── Unresolved text-tool attempts ────────────────────────────────────────────
 

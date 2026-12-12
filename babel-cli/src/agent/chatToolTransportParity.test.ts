@@ -65,7 +65,10 @@ test('Chat never advertises native tool arrays for a text-transport provider', (
     // An explicit operator profile still wins over the registry default.
     process.env['BABEL_TOOL_PROFILE'] = 'text'
     assert.equal(shouldUseChatTextTools(() => fakeRunner('openai')), true)
-    assert.equal(shouldUseChatNativeTools(fakeRunner('openai')), true)
+    assert.equal(shouldUseChatNativeTools(fakeRunner('openai')), false)
+    process.env['BABEL_TOOL_PROFILE'] = 'legacy'
+    assert.equal(shouldUseChatTextTools(() => fakeRunner('openai')), false)
+    assert.equal(shouldUseChatNativeTools(fakeRunner('openai')), false)
   } finally {
     if (previousNative === undefined) delete process.env['BABEL_NATIVE_TOOLS']
     else process.env['BABEL_NATIVE_TOOLS'] = previousNative

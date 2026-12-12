@@ -4518,7 +4518,6 @@ export class ChatEngine {
     );
   }
   private resolveFallbackRunner(): ChatProviderRunner | null {
-    if (this.options.providerRunner) return this.options.providerRunner;
     const runner = resolveChatFallbackRunner(
       this.fallbackRunner,
       this.options,

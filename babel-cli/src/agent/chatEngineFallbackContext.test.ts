@@ -108,6 +108,7 @@ for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_
     const engine = new ChatEngine({
       task: 'Inspect GOAL_SENTINEL without changing files', projectRoot: root,
       model: 'deepseek-v4-flash', providerRunner: runner,
+      ...(route === 'legacy_fallback' || route === 'native_downgrade' ? { fallbackModel: 'deepseek-v4-flash' } : {}),
       ...(policy ? { providerPolicy: policy } : {}),
       systemContext: 'POLICY_COMPILED_SENTINEL', runtimeMode: 'direct',
       compiledChatStack: compileChatStack({ projectRoot: root, babelRoot: root }),
@@ -204,3 +205,26 @@ for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_
     assert.doesNotMatch(user, /Use tools as needed, then answer the user/)
   })
 }
+
+test('a pinned runner cannot impersonate a different fallback model after a native failure', async t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-fallback-pinned-'))
+  const prior = process.env.BABEL_NATIVE_TOOLS
+  process.env.BABEL_NATIVE_TOOLS = 'enabled'
+  t.after(() => {
+    if (prior === undefined) delete process.env.BABEL_NATIVE_TOOLS
+    else process.env.BABEL_NATIVE_TOOLS = prior
+    rmSync(projectRoot, { recursive: true, force: true })
+  })
+  const runner = new CapturingRunner()
+  const task = 'Inspect this project without editing files.'
+  const engine = new ChatEngine({
+    task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner,
+    fallbackModel: 'another-model', maxTurns: 3,
+  })
+  t.after(() => engine.closeAdmissionStore())
+  const events = []
+  for await (const event of engine.submitMessageStream(task)) events.push(event.type)
+  assert.equal(runner.nativeFailures, 1)
+  assert.equal(runner.bodies.length, 0)
+  assert.equal(events.at(-1), 'failed')
+})
