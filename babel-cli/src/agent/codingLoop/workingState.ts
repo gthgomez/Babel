@@ -634,10 +634,10 @@ export function formatWorkingStateBlock(state: WorkingState, contract?: TaskCont
       `  recovery_observation_keys: ${yamlList(observationIds.slice(-8), 8)}`,
       `  recovery_read_records: ${JSON.stringify(records.slice(-8).map(record => ({ id: record.id, target: record.target, window: record.window })))}`,
       '  recovery_read_guidance: References name delivered windows, not permission or full-file verification. Older records can be re-published by rereading their concrete target/window.',
-      `  recovery_plan: ${state.recoveryGate.planAdmitted ? 'admitted' : 'required'}`,
+      `  recovery_plan: ${state.recoveryGate.planAdmitted ? 'admitted' : 'automatic from current reads'}`,
       ...(state.recoveryGate.reproduction ? [
         `  test_first_remaining_targets: ${JSON.stringify(state.recoveryGate.reproduction.remainingTargets)}`,
-        '  recovery_edit: The added checks reproduced the defect. Use current reads for related implementation edits and rerun the failed check. The failure remains open until it passes.',
+        '  recovery_edit: The added checks reproduced the defect. Omit repair_plan. Read each target after the failure, make related implementation edits, then rerun the failed check. The failure remains open until it passes.',
       ] : ['  recovery_edit: After inspecting each existing target since the failure, submit one concrete changed edit. Omit repair_plan for automatic binding to these reads. Rerun the failed check after repair.']),
     )
     if (observationIds.length === 0 && !state.recoveryGate.reproduction) lines.push('  recovery_guidance: No admissible observation IDs exist yet; reread the failing assertion and relevant source after the failed verifier. Never invent observation IDs.')

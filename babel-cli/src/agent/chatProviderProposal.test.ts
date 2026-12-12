@@ -14,6 +14,9 @@ const stream = (delta: object, finish_reason: string | null = 'stop'): string =>
   'data: ' + JSON.stringify({ model, choices: [{ index: 0, delta, finish_reason }] }) + '\n\ndata: [DONE]\n\n'
 const read = stream({ content: '[TOOL:read_file]\npath: note.txt' })
 const malformed = stream({ content: '[TOOL:bogus]\npath: note.txt' })
+const edit = '[TOOL:str_replace]\nfile_path: note.txt\nold_str: violet\nnew_str: green'
+const invalidPlan = stream({ content: edit + '\nrepair_plan: {"gate_ref":"invented","hypothesis":"guess"}' })
+const priorChange = stream({ content: write.replace('green', 'violet') })
 const native = stream({ tool_calls: [{ index: 0, id: 'c1', type: 'function',
   function: { name: 'read_file', arguments: '{"path":"note.txt"}' } }] }, null)
 
@@ -25,6 +28,13 @@ for (const [scenario, replies, expectedTools, expectedBytes] of [
   ['malformed sibling', [read, stream({ content: write + '\n[TOOL:unknown]' })], ['read_file'], original],
   ['repeated malformed', [malformed, malformed], [], original],
   ['corrected proposal', [malformed, read, stream({ content: write })], ['read_file', 'write_file'], '  green\n'],
+  ['new malformed edit after confirmed progress', [malformed, read, priorChange, invalidPlan, stream({ content: edit })],
+    ['read_file', 'write_file', 'str_replace'], '  green\n'],
+  ['read cannot renew a correction', [malformed, read, invalidPlan, stream({ content: edit })], ['read_file'], original],
+  ['a no-op write cannot renew a correction', [malformed, read, stream({ content: '[TOOL:write_file]\npath: note.txt\ncontent:\n  label: violet\n  ' }), invalidPlan, stream({ content: edit })],
+    ['read_file', 'write_file'], original],
+  ['a repeated invalid plan still stops', [read, priorChange, invalidPlan, invalidPlan, stream({ content: edit })],
+    ['read_file', 'write_file'], '  violet\n'],
   ['literal edit', [read, stream({ content: write })], ['read_file', 'write_file'], '  green\n'],
 ] as const) {
   test('ChatEngine verifies the actual tool effects for ' + scenario, async t => {
@@ -51,7 +61,7 @@ for (const [scenario, replies, expectedTools, expectedBytes] of [
       return new Response(replies[bodies.length - 1] ?? stream({ content: 'No verification was run.' }))
     })
     const providerRunner = new DeepSeekApiRunner(model, { env: {}, explicitCredential: 'sk-fixture-only' })
-    const engine = new ChatEngine({ projectRoot: root, task, model, providerRunner, maxTurns: 4, runtimeMode: 'headless' })
+    const engine = new ChatEngine({ projectRoot: root, task, model, providerRunner, maxTurns: replies.length > 3 ? 7 : 4, runtimeMode: 'headless' })
     const events = []
     try {
       for await (const event of engine.submitMessageStream(task)) events.push(event)
@@ -65,6 +75,13 @@ for (const [scenario, replies, expectedTools, expectedBytes] of [
       assert.equal(bodies.length, 2)
       assert.equal(events.at(-1)?.type, 'failed')
       assert.ok(!events.some(event => event.type === 'done'))
+    }
+    if (scenario === 'new malformed edit after confirmed progress') {
+      assert.match(JSON.stringify(bodies[4]), /omit repair_plan/i)
+    }
+    if (scenario.endsWith('cannot renew a correction') || scenario === 'a repeated invalid plan still stops') {
+      assert.equal(bodies.length, replies.length - 1)
+      assert.equal(events.at(-1)?.type, 'failed')
     }
     if (nativeMode) {
       assert.equal(bodies.length, 1, 'injecting the primary runner does not enable fallback')
