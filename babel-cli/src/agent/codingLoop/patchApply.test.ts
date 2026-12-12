@@ -73,6 +73,12 @@ describe('parseUnifiedDiff', () => {
 })
 
 describe('applyHunk fallback ladder', () => {
+  function applyDiffHunk(content: string, hunk: string) {
+    const parsed = parseUnifiedDiff(`--- a/f\n+++ b/f\n${hunk}\n`)
+    assert.ok(parsed.ok, hunk)
+    return applyHunk(content, parsed.files[0]!.hunks[0]!)
+  }
+
   test('level 1: exact context match', () => {
     const parsed = parseUnifiedDiff(CLEAN_DIFF)
     assert.ok(parsed.ok)
@@ -178,6 +184,65 @@ describe('applyHunk fallback ladder', () => {
     const outcome = applyHunk(`prefix\n${ORIGINAL}`, parsed.files[0]!.hunks[0]!)
     assert.ok(outcome.ok)
     if (outcome.ok) assert.equal(outcome.content, 'prefix\nfunction add(a, b) {\n  return a + b\n}\n')
+  })
+
+  test('contextual insertions cannot fall back to an old coordinate or a blank line', () => {
+    for (const hunk of [
+      '@@ -1 +1,2 @@\n+head\n missing',
+      '@@ -2 +2,2 @@\n missing\n+middle',
+      '@@ -5 +5,2 @@\n missing\n+tail',
+      '@@ -1,2 +1,3 @@\n missing\n \t\n+middle',
+      '@@ -2,2 +2,3 @@\n+middle\n \n missing',
+      '@@ -2 +2,2 @@\n \t\n+middle',
+    ]) {
+      const outcome = applyDiffHunk('alpha\r\n\t\r\nbeta\r\n', hunk)
+      assert.equal(outcome.ok, false, hunk)
+      assert.equal(outcome.reason, 'not_found')
+      assert.match(outcome.message, /reread/i)
+    }
+  })
+
+  test('a blank line can be explicitly replaced but cannot anchor a stale edit', () => {
+    const result = applyDiffHunk('alpha\n\nbeta\n', '@@ -2 +2 @@\n-\n+middle')
+    assert.deepEqual(result, { ok: true, strategy: 'exact', content: 'alpha\nmiddle\nbeta\n' })
+    const stale = applyDiffHunk('alpha\n\nbeta\n', '@@ -1,2 +1,2 @@\n missing\n-\n+middle')
+    assert.equal(stale.ok, false)
+    assert.equal(stale.reason, 'not_found')
+  })
+
+  test('a unique surviving anchor can locate either side of a displaced insertion', () => {
+    for (const [hunk, expected] of [
+      ['@@ -3,2 +3,3 @@\n+head\n alpha\n missing', 'head\r\nalpha\r\nbeta\r\n'],
+      ['@@ -1,2 +1,3 @@\n missing\n+middle\n beta', 'alpha\r\nmiddle\r\nbeta\r\n'],
+      ['@@ -1,2 +1,3 @@\n missing\n beta\n+tail', 'alpha\r\nbeta\r\ntail\r\n'],
+    ] as const) {
+      const result = applyDiffHunk('\uFEFFalpha\r\nbeta\r\n', hunk)
+      assert.deepEqual(result, { ok: true, strategy: 'fuzzy_anchored', content: '\uFEFF' + expected })
+    }
+  })
+
+  test('an insertion preserves the matched lines, indentation and CRLF bytes', () => {
+    const file = '\talpha\r\n  beta\r\n'
+    const expected = '\talpha\r\n  middle\r\n  beta\r\n'
+    for (const hunk of [
+      '@@ -1,2 +1,3 @@\r\n \talpha\r\n+  middle\r\n   beta\r',
+      '@@ -1,2 +1,3 @@\n alpha\n+  middle\n beta',
+      '@@ -1,3 +1,4 @@\n missing\n alpha\n+  middle\n beta',
+    ]) {
+      const result = applyDiffHunk(file, hunk)
+      assert.ok(result.ok, hunk)
+      assert.equal(result.content, expected, hunk)
+    }
+  })
+
+  test('repeated or competing insertion anchors cannot select a location', () => {
+    const hunk = '@@ -1,2 +1,3 @@\n before\n+insert\n after'
+    for (const content of ['before\nbefore\n', 'before\nunrelated\nafter\n']) {
+      const outcome = applyDiffHunk(content, hunk)
+      assert.equal(outcome.ok, false, content)
+      assert.equal(outcome.reason, 'ambiguous')
+      assert.match(outcome.message, /reread/i)
+    }
   })
 
   test('context-free insertions preserve content at beginning, middle, and end', () => {
