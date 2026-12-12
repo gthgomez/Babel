@@ -652,7 +652,7 @@ const NO_CHANGE_CLAUSE = new RegExp(
 
 function hasExplicitNoChangeClause(taskText: string): boolean {
   if (!NO_CHANGE_CLAUSE.test(taskText)) return false;
-  return inferFreshTaskAcceptance(taskText).activeProse.some(line =>
+  return inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse.some(line =>
     NO_CHANGE_CLAUSE.test(stripQuotedTaskEvidence(line)));
 }
 
