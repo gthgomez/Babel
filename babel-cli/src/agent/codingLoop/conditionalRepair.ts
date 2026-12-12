@@ -3,7 +3,7 @@ import type { ChatEngineActionExecutorHost } from '../chatEngineContracts.js'
 import { resolveVerifierCacheIdentity } from '../chatEngineVerifierAdapter.js'
 import { attestedFailedVerifierExecution, matchesFailedVerifierReplay } from './failedVerifierExecution.js'
 import { recoveryTargetIdentity } from './recoveryIdentity.js'
-import { failedAssertionRegistrations } from './testFirstRecovery.js'
+import { failedAssertionRegistrations } from './assertionRecovery.js'
 import { sameRecoveryBinding, type RecoveryCandidateBinding } from './workingState.js'
 
 /** Live only. The original receipt stays stale after a write, even as the candidate advances. */
