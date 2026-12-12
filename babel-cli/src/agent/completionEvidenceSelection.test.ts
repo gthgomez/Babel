@@ -11,6 +11,7 @@ import {
   evaluateCompletionGateForEngine,
   evaluateExecuteCompletionHonesty,
   hasInspectedNoChangeEvidence,
+  resolveCompletionVerificationContext,
   type VerifierReceipt,
 } from './completionGatePolicy.js'
 
@@ -223,4 +224,18 @@ test('required delivery without a frozen verifier plan uses host-bound attempts 
   {...green,executionContext:{...executionContext,workingDirectory:'/outside'}},{...green,stale:true}]
  for(const bad of invalidAttempts)
   assert.equal(evaluateExecuteCompletionHonesty({...input,executedVerifierLedger:[bad]}).allow,false)
+})
+
+test('the requested project suite needs current, successful evidence for its own command', () => {
+  const task = 'Fix import and run the project tests.'
+  const { requiredVerifierCommands: commands, effectiveGatePolicy } = resolveCompletionVerificationContext({
+    task, taskClass: 'general_swe', projectTestCommands: ['node --test'],
+  })
+  assert.deepEqual(commands, ['node --test'])
+  assert.equal(effectiveGatePolicy, 'strict')
+  assert.equal(gate(commands, [], { task }), 'reject')
+  assert.equal(gate(commands, [receipt('node --test', 1, { exit_code: 1 })], { task }), 'reject')
+  assert.equal(gate(commands, [receipt('node --test', 1, { stale: true })], { task }), 'reject')
+  assert.equal(gate(commands, [receipt('node --test Value.test.js', 1)], { task }), 'reject')
+  assert.equal(gate(commands, [receipt('node --test', 1)], { task }), 'allow')
 })

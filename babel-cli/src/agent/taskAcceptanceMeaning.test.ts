@@ -179,6 +179,41 @@ test('fresh projection keeps direct outcomes independently of the result verb an
   }
 })
 
+test('a required test command cannot replace a named output in user prose', () => {
+  for (const goal of [
+    'The directory contains our clubs. Make MemberCounts.csv with each club and its membership. Keep all clubs.',
+    'Merge the deliveries with the drivers and give me an assignments.tsv with one row per stop.',
+    'The events are listed in Logs.csv. Please produce `out/EventCounts.json` by month.',
+    'Combine invoices and payments, then give me a "Debtors.csv" with every overdue account.',
+  ]) {
+    const task = `${goal}\r\nRequirements:\r\n- ${TEST_CRITERION}`
+    const { taskContract } = resolveLiveSessionAuthority({
+      mode: 'chat', task, projectRoot: null, executionScope: { kind: 'conversation' },
+      projectTestCommands: ['npm test'],
+    })
+    assert.deepEqual(taskContract.acceptance_criteria, [goal, TEST_CRITERION], task)
+    const [output, check] = taskContract.acceptance
+    assert.ok(output?.required && check?.required)
+    assert.match(output.verification.verifier_id, /^meaning:/)
+    assert.equal(check.verification.executable_id, 'npm')
+    assert.deepEqual(inferTaskAcceptanceForVersion(task, 6).criteria.map(item => item.description), [TEST_CRITERION])
+  }
+})
+
+test('quoted output requests, command invocations and examples stay outside acceptance', () => {
+  for (const prose of [
+    'The README says “Collect every event. Make Events.csv for the admin.”',
+    'The source is events.csv. Run make events.csv.',
+    'Example:\nMerge the accounts and give me an owners.tsv.',
+    'Non-goals:\nThe source is raw.csv. Make Counts.csv.',
+    'The data is archived. Make events.csv (example only).',
+    'Explain how to combine invoices and give me a report.csv.',
+  ]) {
+    const task = `${prose}\nRequirements:\n- ${TEST_CRITERION}`
+    assert.deepEqual(acceptance(task).acceptance_criteria, [TEST_CRITERION], task)
+  }
+})
+
 test('an inferred outcome never borrows a separate command or retroactively changes v6', () => {
   const goal = 'Fix counter.js so increment adds one to every input.'
   const request = `${goal}\nRequirements:\n- ${TEST_CRITERION}`

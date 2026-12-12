@@ -1,3 +1,5 @@
+import { splitProse } from '../utils/commandDenialProse.js'
+import { isNamedOutputRequest } from '../utils/named-output-request.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import type { AcceptanceRequirementV1, TaskContractProvenanceRecord, TaskContractV1 } from './taskContract.js'
 import { taskBehaviorPoint, withoutPointImplementationFraming } from './taskBehaviorPoint.js'
@@ -142,10 +144,18 @@ export function isQuantifiedArithmeticBehavior(description: string): boolean {
   return ARITHMETIC_OPERANDS.test(description) || ARITHMETIC_RESULT_DOMAIN.test(description)
 }
 
+const REQUEST_PREFIX = /^(?:feature request:\s*)?(?:(?:can|could|would)\s+you\s+|i\s+(?:want|need)\s+you\s+to\s+)?(?:please\s+)?/i
+
 // The user's request frame establishes the obligation. Recognizing a result
 // verb or proving that result is a separate concern for the verifier.
 function requestsOutcome(body: string): boolean {
-  const request = body.replace(/^(?:feature request:\s*)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?/i, '')
+  const request = body.replace(REQUEST_PREFIX, '')
+  // A deliverable may follow introductory context. Inspect clauses outside
+  // quoted evidence, but retain the complete original line and its source span.
+  if (/\b(?:make|produce|generate|give)\b/i.test(body) &&
+      splitProse(body, /[.!?;](?=\s|$)/).some(clause => isNamedOutputRequest(
+        clause.replace(REQUEST_PREFIX, '').replace(/([`"'])([\w./-]+\.[a-z][a-z0-9]{0,11})\1/gi, '$2'),
+      ))) return true
   if (/^make\s+(?:sure\s+)?(?:the\s+)?(?:tests?|test suite|`[^`]+`|npm test)\s+(?:pass(?:es)?|succeed(?:s)?)[.!]?$/i.test(request)) return false
   // A requested addition can name its deliverable directly, with no "so"
   // clause. Keep it separate from checks just as we do an explicit outcome.

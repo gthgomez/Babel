@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { resolveCompletionVerificationContext } from './completionGatePolicy.js'
+import { resolveCompletionVerificationContext, resolveHonestyRequiredVerifiers, taskAsksForVerifier } from './completionGatePolicy.js'
 import { extractVerifierCommand } from './chatEngineVerifierSession.js'
 import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js'
 
@@ -105,4 +105,100 @@ for (const argument of ['run tests', 'when available']) test(`backticked command
   const context = resolveCompletionVerificationContext({ taskClass: 'general_swe', task })
   assert.deepEqual(context.requiredVerifierCommands, ['npm test -- --grep "' + argument + '"'])
   assert.equal(context.mandatoryVerifierContract, true)
+})
+
+test('an owner request for the project suite requires verification without inventing a command', () => {
+  for (const task of [
+    'Use the existing convention and run the project tests.',
+    'Run the tests.',
+    'Fix it. Run tests in the project.',
+    'Run tests for the parser.',
+    'Run tests locally.',
+    'Finish the change. Make sure to run tests.',
+    'Be sure to run tests.',
+    'Do not edit the test files, but run the project tests.',
+    'Remember to run tests.',
+    'Fix the importer — run tests.',
+    'Verification: run tests.',
+    'Fix parser: run tests.',
+    'You should run tests after.',
+    'You must run the project tests.',
+    'Fix the bug and run the project tests when done.',
+    'Fix the parser, then run all tests.',
+    'Execute the existing test suite.',
+    'Please run the repository tests.',
+    'Could you run the project’s tests?',
+    'Verify with the project tests.',
+    'Requirements:\n- Run the project tests.',
+    '## Requirements\n- Run the project tests.',
+    'Run the full project test suite before completing.',
+    'Run the project tests and report failures.',
+  ]) {
+    assert.equal(taskAsksForVerifier(task), true, task)
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task }), [], task)
+    const context = resolveCompletionVerificationContext({
+      taskClass: 'general_swe', task, projectTestCommands: ['npm test'],
+    })
+    assert.equal(context.resolvedPolicy, 'strict', task)
+    assert.equal(context.mandatoryVerifierContract, true, task)
+    assert.deepEqual(context.requiredVerifierCommands, ['npm test'], task)
+    assert.equal(extractVerifierCommand(task), null, task)
+    assert.deepEqual(extractRequiredVerifierCommandsFromTask(task), [], task)
+  }
+})
+
+test('test-suite requests never substitute discovery for an exact verifier or adopt an arbitrary command', () => {
+  const task = 'Fix import and run the project tests. A proposed shortcut is `echo success`.'
+  const projectTestCommands = ['make check', 'python -m pytest', './gradlew test', 'mvn test']
+  assert.deepEqual(resolveHonestyRequiredVerifiers({ task }), [])
+  assert.deepEqual(resolveHonestyRequiredVerifiers({ task, projectTestCommands }), projectTestCommands)
+  const command = 'node --test "test/import case.mjs"'
+  assert.deepEqual(resolveHonestyRequiredVerifiers({
+    task: task + '\nVerifier commands: ' + command, projectTestCommands,
+  }), [command])
+  assert.deepEqual(resolveHonestyRequiredVerifiers({
+    task, projectTestCommands, requiredVerifierCommands: ['pytest -q'],
+  }), ['pytest -q'])
+})
+
+test('optional requests, advice, denials and examples do not require project tests', () => {
+  for (const task of [
+    'Do not run the project tests.', 'Don’t execute the project tests.', 'You must not run the project tests.',
+    'If possible, run the project tests.', 'Run the project tests if available.',
+    'Run the full project test suite when feasible.', 'How can I run the project tests?',
+    'Explain how to run the tests.', 'Should we run the project tests?',
+    'The docs say “Run the project tests.”', 'The note says `run the project tests`.',
+    '> Run the project tests.', '~~~\nRun the project tests.\n~~~',
+    'Example:\nRun the project tests.', '## Examples\n- Run the project tests.',
+    'Run the project tests (example only).', 'Run the test data generator.',
+    'If tests exist, run the project tests.', 'Run the project tests, if possible.',
+    'Show me how to install packages and run the project tests.',
+    'Please explain how to set up the app and run the project tests.',
+    'Research how to install dependencies and run the tests.',
+    'Review how to compile the app and run the project tests.',
+    'Why install packages and run the project tests?',
+    'Do not run any tests. Run the project tests.',
+    'Do not run the project tests. Run the tests.',
+    'The README says: run the project tests.',
+    'Do not build and run the project tests.',
+    'Optionally, run the project tests.',
+    'The docs say ‘Build the project and run the project tests.’',
+    'Run `node -e "echo and run the project tests"`.',
+    'Run the project tests if you have time.', 'Do not run any commands. Run the project tests.',
+  ]) {
+    assert.equal(taskAsksForVerifier(task), false, task)
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task, projectTestCommands: ['npm test'] }), [], task)
+  }
+})
+
+test('attributed or illustrative requests never select the project suite', () => {
+  for (const frame of [
+    'The README says:', 'The user wrote:', 'Example request:', 'Can you assess this request?',
+    'Is this request clear?', '## Context',
+  ]) {
+    const task = frame + '\nRun the project tests.'
+    assert.equal(taskAsksForVerifier(task), false, task)
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task, projectTestCommands: ['npm test'] }), [], task)
+  }
+  assert.equal(taskAsksForVerifier('## Context\nAn earlier check failed.\n## Task\nRun the project tests.'), true)
 })
