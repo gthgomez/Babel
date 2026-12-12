@@ -18,6 +18,7 @@ import {
   gitHardeningMechanisms,
   gitSubcommandAllowsFlags,
   evaluateFinalRevisionWitness,
+  captureFinalRevisionCandidate,
   hashFinalRevisionFile,
   chatFinalRevisionRequired,
   untestedPathsAfterLastGreenVerifier,
@@ -134,6 +135,20 @@ test('missing required verifier is unverified, never verified', () => {
   } finally {
     cleanup()
   }
+})
+
+test('a matching host-bound revision cannot excuse missing or superseded verifier evidence', t => {
+  const { root, cleanup } = fixture()
+  t.after(cleanup)
+  const bound = captureFinalRevisionCandidate(root, [])
+  assert.ok(bound)
+  const evaluate = (...codes: number[]) => evaluateFinalRevisionWitness({
+    projectRoot: root, verifierBoundRevision: bound, requiredVerifierCommands: ['npm test'],
+    toolCallLog: codes.map(exit_code => ({ tool: 'test_run', target: 'npm test', exit_code })),
+  })
+  assert.equal(evaluate().reason, 'required_verifier_missing')
+  assert.equal(evaluate(0).status, 'verified')
+  assert.equal(evaluate(0, 1).reason, 'required_verifier_red_after_green')
 })
 
 test('host-bound verifier revision mismatch is stale', () => {

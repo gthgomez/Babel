@@ -14,6 +14,7 @@ const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
 export function resolveDeclaredTestCommand(
   projectRoot: string,
   command: string,
+  options?: { includeNamedScripts: boolean },
 ): string | undefined {
   let argv: string[]
   try {
@@ -32,12 +33,12 @@ export function resolveDeclaredTestCommand(
     : argv[1] === 'run' && argv[2]
       ? argv[2]
       : undefined
-  if (scriptName !== 'test') return undefined
+  if (!scriptName || (scriptName !== 'test' && !options?.includeNamedScripts)) return undefined
   try {
     const parsed = JSON.parse(
       readFileSync(path.join(projectRoot, 'package.json'), 'utf8'),
     ) as { scripts?: Record<string, unknown> }
-    const script = parsed.scripts?.['test']
+    const script = parsed.scripts?.[scriptName]
     return typeof script === 'string' && script.trim().length > 0
       ? script.trim()
       : undefined

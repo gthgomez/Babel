@@ -2548,23 +2548,7 @@ export async function runExecutorLoop(
       }, kernel));
 
     const entry: ToolCallLog = {
-      step: stepNum,
-      tool: req.tool,
-      target: getTarget(req),
-      exit_code: toolResult.exit_code,
-      stdout: toolResult.stdout,
-      stderr: toolResult.stderr,
-      ...(toolResult.denial ? { denial: toolResult.denial } : {}),
-      ...(toolResult.mcp_lifecycle ? { mcp_lifecycle: toolResult.mcp_lifecycle } : {}),
-      ...(toolResult.checkpoint_ids ? { checkpoint_ids: toolResult.checkpoint_ids } : {}),
-      ...(toolResult.directory_page ? { directory_page: toolResult.directory_page } : {}),
-      ...(toolResult.glob_result ? { glob_result: toolResult.glob_result } : {}),
-      verified: toolResult.exit_code === 0,
-      ...(toolResult.simulated === true ? { simulated: true as const } : {}),
-      ...(toolResult.process_started !== undefined ? { processExecuted: toolResult.process_started } : {}),
-      ...(toolResult.process_termination !== undefined
-        ? { processCompleted: toolResult.process_termination === 'exited' }
-        : {}),
+      ...buildExecutorToolCallEntry({ step: stepNum, req, toolResult }),
       ...(req.tool === 'file_read' ? { read_revision_hash: hashProjectFileForEvidence(getExecutorProjectRoot(), String(req.path ?? '')) ?? '' } : {}),
     };
     appendExecutorToolLog(toolCallLog, entry, episodeSink);

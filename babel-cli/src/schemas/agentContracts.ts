@@ -1408,6 +1408,13 @@ export const ToolCallLogSchema = z.object({
   simulated: z.boolean().optional(),
   processExecuted: z.boolean().optional(),
   processCompleted: z.boolean().optional(),
+  /** Deep only. The host binds the started invocation to the measured workspace. */
+  verifier_revision: z.object({
+    schema_version: z.literal(1),
+    before: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+    after: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+    result_digest: z.string().regex(/^[a-f0-9]{64}$/),
+  }).strict().optional(),
 });
 export type ToolCallLog = z.infer<typeof ToolCallLogSchema>;
 

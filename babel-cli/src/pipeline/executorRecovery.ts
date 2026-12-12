@@ -2,6 +2,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 import { isVerifierCommand } from '../services/terminalStatus.js';
+import { extractRequiredVerifierCommandsFromTask } from './planVerifierInjection.js';
+import { isAuthoritativeVerifierCommand } from '../agent/completionGatePolicy.js';
 import { normalizeShellCommandForComparison } from './benchmarkTasks.js';
 import { parseCommandArgv } from '../utils/commandArgv.js';
 
@@ -181,6 +183,15 @@ export function getNpmWrongWorkingDirectoryHint(
 }
 
 export function inferVerifierCommandFromTask(task: string): string | null {
+  return inferSingleVerifierCommand(task, extractRequiredVerifierCommandsFromTask(task));
+}
+
+function inferSingleVerifierCommand(task: string, required: string[]): string | null {
+  // A shortcut or placeholder may only stand for one unambiguous command.
+  // Preserve its selectors and options through the ordinary policy dispatcher.
+  if (required.length) {
+    return required.length === 1 && isAuthoritativeVerifierCommand(required[0], required) ? required[0]! : null;
+  }
   const normalized = task.toLowerCase();
   if (/\bnpm\s+run\s+typecheck\b/.test(normalized)) {
     return 'npm run typecheck';
@@ -215,10 +226,9 @@ export function inferCommandOnlyNoModificationRequest(task: string): string | nu
   ) {
     return null;
   }
-  const verifierCommand = inferVerifierCommandFromTask(task);
-  if (verifierCommand) {
-    return verifierCommand;
-  }
+  const required = extractRequiredVerifierCommandsFromTask(task);
+  const verifierCommand = inferSingleVerifierCommand(task, required);
+  if (verifierCommand || required.length) return verifierCommand;
   const nodeMatch = task.match(/\brun\s+(node\s+[A-Za-z0-9._/\\-]+(?:\.mjs|\.cjs|\.js)?)\b/i);
   return nodeMatch?.[1]?.replace(/\\/g, '/') ?? null;
 }

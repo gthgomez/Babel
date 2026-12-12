@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { evaluateFinalRevisionWitness } from './finalRevision.js'
+import { runDeepCheck } from '../testinfra/deep-verifier.js'
 import { decidePipelineFinalCompletion } from '../pipeline/finalCompletion.js'
 
 function gitEnv(root: string): NodeJS.ProcessEnv {
@@ -42,6 +43,8 @@ function repo(): { root: string; cleanup: () => void } {
   writeFileSync(join(root, '.gitattributes'), '*.bin diff=custom\n')
   execFileSync('git', ['add', '.'], { cwd: root, env, windowsHide: true })
   execFileSync('git', ['commit', '-qm', 'fixture'], { cwd: root, env, windowsHide: true })
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test check.test.cjs' } }))
+  writeFileSync(join(root, 'check.test.cjs'), "require('node:test')('control', () => {})")
   return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -113,7 +116,7 @@ test('git cat-file --filters executes the configured filter and the witness is s
 })
 
 
-test('repo-configured diff.external escapes argv and downgrades to effect-unproven', () => {
+test('repo-configured diff.external escapes argv and downgrades to effect-unproven', async () => {
   const { root, cleanup } = repo()
   try {
     writeFileSync(join(root, 'file.txt'), 'changed\n')
@@ -138,7 +141,7 @@ test('repo-configured diff.external escapes argv and downgrades to effect-unprov
       mode: 'deep', status: 'COMPLETE', projectRoot: root, requiredVerifierCommands: ['npm test'],
       toolCallLog: [
         { step: 1, tool: 'shell_exec', target: `git config diff.external ${external}`, exit_code: 0, stdout: '', stderr: '', verified: true },
-        { step: 2, tool: 'test_run', target: 'npm test', exit_code: 0, stdout: 'ok', stderr: '', verified: true },
+        await runDeepCheck(root, 'npm test', 2),
         { step: 3, tool: 'shell_exec', target: 'git diff', exit_code: 0, stdout: '', stderr: '', verified: true },
       ],
     })
@@ -150,7 +153,7 @@ test('repo-configured diff.external escapes argv and downgrades to effect-unprov
   }
 })
 
-test('hardened diff invocation disables diff.external and stays verified', () => {
+test('hardened diff invocation disables diff.external and stays verified', async () => {
   const { root, cleanup } = repo()
   try {
     writeFileSync(join(root, 'file.txt'), 'changed\n')
@@ -172,7 +175,7 @@ test('hardened diff invocation disables diff.external and stays verified', () =>
       mode: 'deep', status: 'COMPLETE', projectRoot: root, requiredVerifierCommands: ['npm test'],
       toolCallLog: [
         { step: 1, tool: 'file_write', target: 'file.txt', exit_code: 0, stdout: '', stderr: '', verified: true },
-        { step: 2, tool: 'test_run', target: 'npm test', exit_code: 0, stdout: 'ok', stderr: '', verified: true },
+        await runDeepCheck(root, 'npm test', 2),
         { step: 3, tool: 'shell_exec', target: 'git -c core.fsmonitor=false --no-pager diff --no-ext-diff --no-textconv', exit_code: 0, stdout: '', stderr: '', verified: true },
       ],
     })
