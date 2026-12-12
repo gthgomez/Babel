@@ -16,7 +16,7 @@ import {
 import { rememberReadInjection, selectReadWindow } from './readWindow.js'
 import { recoveryTargetIdentity } from './recoveryIdentity.js'
 import { captureLocalizationCandidates, captureLocalizationTestHints, startFailureLocalization } from './failureLocalization.js'
-import type { TestFirstReproduction } from './testFirstRecovery.js'
+import type { TestFirstReproduction } from './assertionRecovery.js'
 import type { ReadInjectionCache } from './readWindow.js'
 
 /**

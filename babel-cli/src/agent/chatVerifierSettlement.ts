@@ -12,7 +12,7 @@ import { mutationPathsFromSessionEvents } from '../evidence/chatRevisionBinding.
 import { formatVerifierReceiptSummary, applyWorkingStateEvent } from './codingLoop/index.js'
 import { reproductionEdited } from './codingLoop/workingState.js'
 import { ingestVerifierResult } from './codingLoop/chatBindings.js'
-import { observeTestFirstReproduction } from './codingLoop/testFirstRecovery.js'
+import { observeTestFirstReproduction } from './codingLoop/assertionRecovery.js'
 import { invalidateVerifierLedger } from './chatEngineSupport.js'
 import { isFatalWindowsProcessExit } from './verifierFailFast.js'
 import { makeFailureCapsule } from './taskContract.js'
