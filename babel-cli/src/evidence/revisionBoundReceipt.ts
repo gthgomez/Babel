@@ -339,6 +339,32 @@ export function discoverVerifierInputClosure(projectRoot: string, freshProof = f
   return captureVerifierInputClosure(projectRoot, freshProof);
 }
 
+/** Never follow a nested Git pointer. Derive the expected registration from
+ * the parent and require a reciprocal, detached Babel implementation checkout. */
+function implementationWorktreeInputs(root: string, child: string): Map<string, (bytes: Buffer) => boolean> | null {
+  const name = path.basename(child)
+  if (!/^impl-[a-zA-Z0-9_-]+$/.test(name) || path.dirname(child) !== path.join(root, '.babel', 'worktrees')) return null
+  const common = path.join(root, '.git')
+  const registrations = path.join(common, 'worktrees')
+  const admin = path.join(registrations, name)
+  if (![common, registrations, admin].every(dir => fs.lstatSync(dir).isDirectory())) return null
+  const marker = path.join(child, '.git')
+  const pointsTo = (base: string, target: string, prefix = '') => (bytes: Buffer) => {
+    const line = bytes.toString('utf8').replace(/\r?\n$/, '')
+    if (!line.startsWith(prefix) || /[\r\n\0]/.test(line)) return false
+    const raw = line.slice(prefix.length)
+    const declared = path.sep === '\\' ? raw.replaceAll('/', '\\') : raw
+    return declared === target || declared === path.relative(base, target)
+  }
+  return new Map<string, (bytes: Buffer) => boolean>([
+    [marker, pointsTo(child, admin, 'gitdir: ')],
+    [path.join(admin, 'gitdir'), pointsTo(admin, marker)],
+    [path.join(admin, 'commondir'), pointsTo(admin, common)],
+    [path.join(admin, 'HEAD'), bytes => gitSha.safeParse(bytes.toString('utf8').trim()).success],
+    [path.join(admin, 'index'), bytes => bytes.subarray(0, 4).toString('ascii') === 'DIRC'],
+  ])
+}
+
 // Repository mode also binds directory types and leaf link strings. A tracked
 // path absent from independent enumeration is incomplete evidence, not deletion.
 // requiredPaths selects the 128_000_000-byte aggregate and the 20_000-entry cap.
@@ -357,7 +383,7 @@ export function captureVerifierInputClosure(
   if (closurePathIsCredential(root)) return unsupported("Input closure includes a credential path");
   const paths: string[] = [];
   const digests: Record<string, string> = Object.create(null);
-  const files: Array<{ absolute: string; relativePath: string; size: number; kind: "file" | "symlink"; admittedStats: fs.Stats }> = [];
+  const files: Array<{ absolute: string; relativePath: string; size: number; kind: "file" | "symlink"; admittedStats: fs.Stats; validate?: (bytes: Buffer) => boolean }> = [];
   const admitted = new Set<string>();
   const stack = [root]
   const workspace = separatelyChecked !== undefined
@@ -390,7 +416,22 @@ export function captureVerifierInputClosure(
         if (Date.now() - started >= 10_000) return unsupported("Input closure proof deadline exceeded");
         // Git's metadata may be a directory or a linked-worktree pointer file.
         if (entry.name === '.git') {
-          if (workspace && dir !== root) return unsupported('Nested Git metadata has a separate owner')
+          if (!workspace || dir === root) continue
+          const registration = implementationWorktreeInputs(root, dir)
+          if (!registration) return unsupported('Nested Git metadata has a separate owner')
+          // Bind both directions of the registration plus the child revision
+          // under the same bounded, no-follow reads as its physical files.
+          for (const [absolute, validate] of registration) {
+            const relativePath = path.relative(root, absolute).split(path.sep).join('/')
+            const stats = fs.lstatSync(absolute)
+            if (!stats.isFile() || stats.size > INPUT_CLOSURE_MAX_BYTES || closurePathIsCredential(relativePath) || separatelyChecked?.has(relativePath))
+              return unsupported('Invalid child worktree metadata')
+            admitted.add(relativePath)
+            budgetBytes += Buffer.byteLength(relativePath, 'utf8') + 1 + stats.size
+            if (admitted.size > INPUT_CLOSURE_REPOSITORY_MAX_ENTRIES || budgetBytes > maxBudgetBytes)
+              return unsupported('Child worktree exceeds the input closure budget')
+            files.push({ absolute, relativePath, size: stats.size, kind: 'file', admittedStats: stats, validate })
+          }
           continue
         }
         const absolute = path.join(dir, entry.name);
@@ -472,6 +513,7 @@ export function captureVerifierInputClosure(
       if (!samePhysicalFile(stats, fs.fstatSync(descriptor))) return unsupported("Input changed during capture");
       if (separatelyChecked?.has(file.relativePath)) continue
       const content = buffer.subarray(0, length);
+      if (file.validate && !file.validate(content)) return unsupported('Child worktree registration is inconsistent')
       paths.push(file.relativePath);
       digests[file.relativePath] = requiredPaths
         ? hashFileContent(canonicalJsonForHash({ kind: 'file', mode: leaf.mode, digest: hashFileContent(content) }))

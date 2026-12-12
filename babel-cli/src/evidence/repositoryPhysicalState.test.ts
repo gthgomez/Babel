@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { platform, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { mock, test } from 'node:test'
-import { RevisionManager, compareRevisions, validateRevisionBoundReceipt } from './revisionBoundReceipt.js'
+import { capturePhysicalWorkspace, RevisionManager, compareRevisions, validateRevisionBoundReceipt } from './revisionBoundReceipt.js'
 
 const windowsPosixPhysicalSymlink = platform() === 'win32'
   ? 'POSIX symlink physical-state binding; Windows reparse points are outside this contract'
@@ -37,6 +37,28 @@ const repositoryRevision = (root: string, required = true) =>
   RevisionManager.computeRevisionSync(root, [], {
     scope_kind: 'repository', git_binding: required ? 'required' : 'optional',
   })
+
+test('a detached implementation child binds its files and index, and cannot redirect Git ownership', () => fixture((root, git) => {
+  const child = join(root, '.babel', 'worktrees', 'impl-child')
+  git(['worktree', 'add', '--quiet', '--detach', child, 'HEAD'])
+  const before = capturePhysicalWorkspace(root)
+  assert.ok(before, 'a registered child must not prevent verification in the parent')
+  fs.writeFileSync(join(child, 'tracked.txt'), 'updated\n')
+  const edited = capturePhysicalWorkspace(root)
+  assert.ok(edited)
+  assert.notEqual(edited.digest, before.digest)
+  git(['-C', child, 'add', 'tracked.txt'])
+  const staged = capturePhysicalWorkspace(root)
+  assert.ok(staged)
+  assert.notEqual(staged.digest, edited.digest)
+  fs.writeFileSync(join(root, '.git', 'worktrees', 'impl-child', 'gitdir'), 'unrelated\n')
+  assert.equal(capturePhysicalWorkspace(root), null)
+}))
+
+test('a nested repository in the child directory cannot claim shared Git ownership', () => fixture((root, git) => {
+  git(['init', '-q', join(root, '.babel', 'worktrees', 'impl-fake')])
+  assert.equal(capturePhysicalWorkspace(root), null)
+}))
 
 for (const flag of ['--skip-worktree', '--assume-unchanged']) {
   test(`repository receipt sees physical edits concealed by ${flag}`, () => fixture((root, git) => {
