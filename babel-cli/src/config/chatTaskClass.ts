@@ -540,9 +540,21 @@ const CAPABILITY_REQUEST = new RegExp(
 // general mutation scan and the historical acceptance projection untouched.
 const CAPABILITY_LABEL = /^ {0,3}(?:feature request:[ \t]*|(?:(?:goal|objective):|\*\*(?:goal|objective):\*\*)[ \t]+)/i
 
-function isCapabilityRequest(opening: string | undefined): boolean {
+// A requested reproduction can precede the change. Consume only a complete
+// opening sequence, never search later prose for a capability or treat
+// reproduction itself as permission to edit.
+const REPRODUCE_THEN = new RegExp(
+  String.raw`^(?:(?:the|this|our) (?:[a-z][\w-]* ){1,4}(?:is broken|fails|stopped working)\. )?` +
+  String.raw`(?:please )?reproduce (?:it|(?:the|this) (?:failure|bug|issue|problem|regression))(?: first)?(?:[,.;]|,? and)? then `, 'i',
+)
+
+const DEFERRED_CAPABILITY = /\b(?:ask|approv(?:e|ed|al)|confirm(?:ation)?|permission|consent|wait|unless|until|if (?:i|we|you)|hypothetical|example only|not required)\b/i
+
+function isCapabilityRequest(opening: string | undefined, taskText: string): boolean {
   if (!opening || !/^ {0,3}\S/.test(opening)) return false
-  const request = stripTaskRequestPrefix(opening.replace(CAPABILITY_LABEL, '')).replace(/[ \t]+/g, ' ')
+  const normalized = stripTaskRequestPrefix(opening.replace(CAPABILITY_LABEL, '')).replace(/[ \t]+/g, ' ')
+  const request = normalized.replace(REPRODUCE_THEN, '')
+  if (request !== normalized && DEFERRED_CAPABILITY.test(taskText)) return false
   const capability = CAPABILITY_REQUEST.test(request) || /^(?:make it possible for|enable (?!is\b|was\b)[a-z][\w-]*)(?=\s|[.!?]?$)/i.test(request)
   return capability && !isReadOnlyTaskFrame(request)
 }
@@ -805,7 +817,7 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
     .test(stripTaskRequestPrefix(positiveMutationScope.trim()));
   const hasMutationTokens =
     declarativePoint ||
-    (allowDeclarativePoint && (isDeclarativeProjectSpec(taskText) || isCapabilityRequest(firstProseLine))) ||
+    (allowDeclarativePoint && (isDeclarativeProjectSpec(taskText) || isCapabilityRequest(firstProseLine, taskText))) ||
     (allowDeclarativePoint && requestsProjectOutcome(taskText)) ||
     foreground ||
     transposedRepair ||
