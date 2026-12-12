@@ -94,7 +94,7 @@ import { isPythonTestCommand } from './authority/commandDecoder.js';
 import { classifyResolvedCommand, commandControlledRoots, hostWindowsSystem32Directory, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, resolveLinuxSystemPython3, type ResolvedCommandExecutable } from './authority/commandResolver.js';
 import { isCanonicalMcpSuccessResult } from './tools/mcpTransport.js';
 import { OutputBuffer } from './ui/outputBuffer.js';
-import { isSandboxReadableTestPath, writeUtf8FileSafely, type TrustedFileCreationEvidence } from './sandboxFileWrites.js';
+import { isSandboxReadableTestPath, workbookExtension, workbookTextWriteError, writeUtf8FileSafely, type TrustedFileCreationEvidence } from './sandboxFileWrites.js';
 export type { TrustedFileCreationEvidence } from './sandboxFileWrites.js';
 import type { ProcessWitness, ProcessWitnessInput } from './diagnostics/bdns/processWitness.js';
 import { MAX_SHELL_OUTPUT_BYTES, normalizeShellOutput } from './shellOutputNormalize.js';
@@ -967,7 +967,7 @@ export class SafeExecutor {
         );
       }
 
-      const workbookFormat = /\.(?:xlsx|xlsm|xlsb|xls|ods)$/i.exec(inputPath)?.[0]?.toLowerCase();
+      const workbookFormat = workbookExtension(inputPath) ?? workbookExtension(safePath)
       const tooLarge = workbookFormat
         ? 'Workbook exceeds the 1 MiB file_read limit. No worksheet cells or formulas were read.'
         : 'File is too large for file_read; use read_range to inspect it.';
@@ -1203,7 +1203,10 @@ export class SafeExecutor {
       this.ensureWithinProjectRoot(inputPath, requestedPath);
       // Check the caller's final target before resolveSafe follows an in-root alias.
       this.assertSafeWritableTarget(inputPath, requestedPath, true);
-      const safePath = this.ensureWritableParentExists(inputPath, this.resolveSafe(inputPath));
+      const safePath = this.resolveSafe(inputPath)
+      const error = workbookTextWriteError(safePath)
+      if (error) return { exit_code: 1, stdout: '', stderr: error }
+      this.ensureWritableParentExists(inputPath, safePath)
 
       let targetPath = safePath;
       if (this.shadowRoot) {
