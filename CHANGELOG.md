@@ -5,6 +5,7 @@
 ### Coding loop
 
 - Babel can start eligible local checks in self-contained Node projects, use failures to guide repairs and check the edited revision.
+- Text-tool sessions can schedule the same governed checks as native-tool sessions. Verification-only requests with missing evidence now flag the gap.
 - Reproduction requests can lead into the requested feature change. Explicit limits on edits and commands still apply.
 - Interrupted commands and missing test counts have separate diagnostics. A successful test process can still leave a broader request unverified.
 - Simple data and documentation edits can end with a shorter, explicitly unverified handoff after a full readback.
