@@ -86,6 +86,7 @@ import {
 import { confirmedMutationPaths } from './mutationTools.js'
 import { detectAndBuildBlockedReport } from './chatEngineSupport.js'
 import type { ThreadDecisionContext, ThreadTerminalResponse } from './threadEventLog.js'
+import { checkFollowUp } from './check-follow-up.js'
 import { redactSecrets } from '../utils/redaction.js'
 import type {
   FinalizeParityTurnExtras,
@@ -220,6 +221,9 @@ function appendCriterionEvidenceSummary(
         return `${label}: No accepted check is bound to this requirement. Review the executed cases and confirm an exact check as acceptance evidence. Add a case only if this behavior is uncovered.`
       }
       const requirement = contract?.acceptance.find(candidate => candidate.id === item.requirement_id)
+      if (requirement?.verification.target?.startsWith('foreground-line:v1:') && item.status === 'missing') {
+        return `${label}: The captured output did not establish the requested line. Compare the file with the exact text and check for extra spaces or lines before repeating any operation.`
+      }
       const proof = missingEvidenceHint(item.proof_plan, requirement)
       return `${label}: ${statusText[item.status]}; next: ${proofPlanLabel(item.proof_plan)}${proof}.`
     }),
@@ -271,6 +275,7 @@ type TerminalAnswerInput = {
   outcome: TerminalOutcome
   status: ChatResult['status']
   hasMutation: boolean
+  checkReview?: ReturnType<typeof checkFollowUp>
   requiredExecutionBlocked?: boolean
   requiredVerifierFailure?: CompletionDecision['requiredVerifierFailure']
   task: string
@@ -409,7 +414,11 @@ function formatTerminalAnswerForOutcome(
   if ((!unverifiedTerminal && !blockedRecovery) || !input.hasMutation) return input.answer
 
   const focusedVerificationNeeded = guidance?.focusedVerificationNeeded ?? false
-  const verificationStatus = guidance?.status ?? describeUnverifiedVerifierStatus(input.toolCallLog)
+  const verificationStatus = [
+    guidance?.status ?? describeUnverifiedVerifierStatus(input.toolCallLog),
+    input.checkReview?.snapshot ? 'Babel ran this check on a private copy of the current local test inputs.' : '',
+    input.checkReview?.failure, input.checkReview?.unavailable,
+  ].filter(Boolean).join(' ')
   const artifactRefs = collectConfirmedMutationArtifactPaths(input.toolCallLog)
   const blockedAnswerLabel = input.requiredExecutionBlocked
     ? 'Babel execution status:'
@@ -867,6 +876,7 @@ export function completeChatStream(
     hasMutation,
     task: snapshot.context.options.task,
     toolCallLog: snapshot.evidence.observability.toolCallLog,
+    checkReview: checkFollowUp(snapshot.evidence.sessionEvents.events.filter(event => event.turn_id === snapshot.context.turnId)),
     ...(requiredExecution ? { requiredExecutionBlocked: true } : {}),
     requiredVerifierFailure: decision.requiredVerifierFailure,
     ...(preservedUnverifiedCandidate !== undefined && !requiredExecution
@@ -1430,6 +1440,8 @@ export function assembleChatResult(
         task: snapshot.context.options.task,
         toolCallLog: snapshot.evidence.observability.toolCallLog,
         verifierReceipt: snapshot.outcome.lastVerifierReceipt,
+        checkReview: checkFollowUp(snapshot.evidence.sessionEvents.events.filter(event => event.turn_id === snapshot.context.turnId)),
+        ...(snapshot.context.taskContract ? { contract: snapshot.context.taskContract } : {}),
         requiredVerifierFailure: kernelDecision?.requiredVerifierFailure,
         ...(kernelDecision?.acceptanceEvidence
           ? { acceptanceEvidence: kernelDecision.acceptanceEvidence }
