@@ -40,10 +40,14 @@ export function readOnlyExecutionConflictReport(input:{
     if(!hasExplicitEditDenial(prose))return null
     const clauses=foregroundTaskClauses(inferFreshTaskAcceptance(executionProse).activeProse)
     const conflict=clauses.some(clause=>{
-      const action=stripQuotedTaskEvidence(clause).split(/\b(?:how|whether|why|what|if)\b/i)[0]!
-      return executionDirective.test(action)&&
-        /\b(?:and|then|to)\s+(?:create|write|save|generate|produce|export)\b/i.test(action)&&
-        /\b(?:files?|artifacts?|outputs?)\b|[\w-]+\.[a-z][\w-]*\b/i.test(clause)
+      // Preserve quoted filenames as targets, never quoted instructions.
+      const named=clause.replace(/(`|")([^\s`"]+\.[a-z][\w-]*)\1/gi,'$2')
+      const action=stripQuotedTaskEvidence(named).split(/\b(?:how|whether|why|what|if)\b/i)[0]!
+      if(!executionDirective.test(action))return false
+      // An input path before "write" is not an output destination.
+      const target=/\b(?:and|then|to)\s+(?:create|write|save|generate|produce|export)\s+(.+)$/i.exec(action)?.[1]
+      if(!target||/\b(?:here|stdout|stderr|in (?:the |this )?chat|to (?:the )?chat)\s*$/i.test(target))return false
+      return /\b(?:files?|artifacts?)\b|[\w-]+\.[a-z][\w-]*\b/i.test(target)
     })
     if(!conflict)return null
   }

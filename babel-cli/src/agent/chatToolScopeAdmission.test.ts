@@ -87,6 +87,7 @@ if(!isSyntheticProviderFixtureReady()){
   test('an output conflict requires an affirmative execution and output directive',()=>{
     const check=(taskText:string)=>readOnlyExecutionConflictReport({taskText,operation:'READ_ONLY',executionProfile:'chat'})
     assert.ok(check('Do not edit any files. Run the exporter and save `result.txt`.'))
+    assert.ok(check('Run node --test foo.test.js and write the output to tests.log. Do not edit any files.'))
     for(const task of [
       'How do I run the exporter and create result.txt?',
       'Should we run the exporter and create result.txt?',
@@ -95,6 +96,11 @@ if(!isSyntheticProviderFixtureReady()){
       'Run the exporter and do not create result.txt.',
       'Run the tests and explain how to create result.txt.',
       'Run the tests and write a summary here.',
+      'Run npm test and write the output in chat.',
+      'Run node --test foo.test.js and write a summary here.',
+      'Run node --test foo.test.js and write a summary.',
+      'Run the exporter and write the output to stdout.',
+      'Run the exporter and write a file list in chat.',
       'Run the exporter. Explain how to create result.txt.',
       'Run the exporter with the label "and create result.txt".',
     ])assert.equal(check(task+' Do not edit any files.'),null,task)
