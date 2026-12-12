@@ -42,7 +42,15 @@ if (!isSyntheticProviderFixtureReady()) {
     }
   }
 
+  const otherWork = new Map([
+    ['script', 'Run python generate.py.'],
+    ['generator', 'Run the generator.'],
+    ['linter', 'Run the project linter.'],
+    ['implementation', 'Also implement the discount in checkout.ts.'],
+    ['source-path', 'Also update checkout.ts.'],
+  ])
   const expectedAnswers = {
+    ...Object.fromEntries([...otherWork.keys()].map(scenario => [scenario, 4])),
     readback: 2, 'intervening-read': 3, 'cached-read': 3,
     'missing-read': 4, 'stale-read': 4, 'partial-read': 4, 'required-check': 4,
     'changed-before-read': 4, 'code-edit': 4, 'unit-tests': 4, 'new-runner': 4, 'python-hint': 4,
@@ -51,7 +59,8 @@ if (!isSyntheticProviderFixtureReady()) {
     test('stop after edit: ' + scenario, async t => {
       const output = scenario === 'code-edit' ? 'summary.ts' : 'summary.txt'
       const task = `Create ${output} containing the title from source.txt.` +
-        (scenario === 'required-check' ? ' Run tests before completing.' : scenario === 'unit-tests' ? ' Run unit tests.' : '')
+        (scenario === 'required-check' ? ' Run tests before completing.' : scenario === 'unit-tests' ? ' Run unit tests.' :
+          otherWork.has(scenario) ? ' ' + otherWork.get(scenario) : '')
       const title = 'Quarterly report\n'.repeat(scenario === 'partial-read' ? 201 : 1)
       t.after(() => {
         rmSync(join(root, output), { force: true })
@@ -103,7 +112,7 @@ if (!isSyntheticProviderFixtureReady()) {
         assert.match(result.answer, /No authoritative verifier execution is recorded/)
       }
       assert.equal(feedback.length, answers - 1)
-      if (!['required-check', 'unit-tests', 'code-edit', 'new-runner', 'python-hint'].includes(scenario)) {
+      if (!otherWork.has(scenario) && !['required-check', 'unit-tests', 'code-edit', 'new-runner', 'python-hint'].includes(scenario)) {
         for (const message of feedback) {
           assert.match(message, /No authoritative verifier/)
           assert.match(message, /read back/i)

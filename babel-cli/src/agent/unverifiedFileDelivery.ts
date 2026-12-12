@@ -23,6 +23,20 @@ function isVersionProbe(command: string): boolean {
 // can create a verification requirement, authorize a process or certify work.
 const artifactTypes = new Set(['.txt', '.md', '.markdown', '.rst', '.adoc', '.csv', '.tsv', '.jsonl', '.ndjson'])
 const checkRequest = /\b(?:tests?|testing|checks?|verif(?:y|ication)|validat(?:e|ion)|build|compile|lint|type[- ]?check|execute)\b/i
+
+// An artifact edit can be only part of the task. A requested command or
+// another type of target keeps the ordinary recovery window. Distinguish
+// an imperative "run" from a noun in phrases such as "the run history".
+function requestsAdditionalWork(task: string): boolean {
+  const prose = mandatoryVerifierProse(task, 'intent')
+  if (checkRequest.test(prose) || /\b(?:implement|fix|debug|repair|refactor|launch|invoke|linter|deploy|publish)\b/i.test(prose)) return true
+  if (/(?:^|[.;!?:,\n]|\b(?:and|by|then|also|please|first|next|must|should|you|before|after|to))\s*\brun(?:ning)?\b/i.test(prose)) return true
+  for (const match of prose.matchAll(/[\w-](\.[a-z][\w-]*)\b/gi)) {
+    if (!artifactTypes.has(match[1]!.toLowerCase())) return true
+  }
+  return false
+}
+
 const inspections = new Set(['read_file', 'read_range', 'grep', 'glob', 'list_dir', 'search'])
 const edits = new Set(['write_file', 'str_replace', 'apply_patch'])
 
@@ -55,7 +69,7 @@ export function fileRecoveryPostImages(
       runtime.objectiveContinuation || runtime.amendments?.length || host.options.resumeExisting || host.options.retainedHistory) return null
   if (host.gatePolicy !== 'required' || !['default', 'general_swe'].includes(host.taskClass) ||
       host.discoveredTestCommands.length || host.options.requiredVerifierCommands?.length || contract.verifier_requirements.length ||
-      hasRequestedLocalExecution(contract.provenance.records) || checkRequest.test(mandatoryVerifierProse(runtime.taskText, 'intent')) ||
+      hasRequestedLocalExecution(contract.provenance.records) || requestsAdditionalWork(runtime.taskText) ||
       contract.acceptance.some(item => item.required && item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND)) return null
   if (host.verifierTampered || host.verifierInputsUnfrozen || host.workingState.failedVerifierHistory?.length ||
       host.workingState.failedVerifierHistoryOverflow || host.parity.sessionPersistenceBoundaryFailed ||
