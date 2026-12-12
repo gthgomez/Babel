@@ -160,10 +160,19 @@ function observeLinuxProcessGroup(groupLeaderPid: number, procRoot = '/proc'): L
   let nonLeaderLive = false;
   let leaderRunnable = false;
   let leaderOnlyLive = false;
+  const observeState = (pid: string, state: string) => {
+    if (state === 'Z' || state === 'X' || state === 'x') return
+    if (Number(pid) !== groupLeaderPid) nonLeaderLive = true
+    else if (state === 'R') leaderRunnable = true
+    else leaderOnlyLive = true
+  }
   for (const pid of processIds) {
     const processStat = processStatFields(join(procRoot, pid, 'stat'));
     if (!processStat || processStat.state === 'gone') { complete = false; continue; }
     if (processStat.processGroup !== groupLeaderPid) continue;
+    // A live member can disappear before its thread records are read. Keep
+    // positive observations and still check every worker of a zombie leader.
+    observeState(pid, processStat.state)
     let threadIds: string[];
     try { threadIds = readdirSync(join(procRoot, pid, 'task')).filter(entry => /^\d+$/.test(entry)); }
     catch { complete = false; continue; }
@@ -174,13 +183,7 @@ function observeLinuxProcessGroup(groupLeaderPid: number, procRoot = '/proc'): L
         complete = false;
         continue;
       }
-      if (threadStat.state === 'Z' || threadStat.state === 'X' || threadStat.state === 'x') continue;
-      if (Number(pid) === groupLeaderPid) {
-        if (threadStat.state === 'R') leaderRunnable = true;
-        else leaderOnlyLive = true;
-      } else {
-        nonLeaderLive = true;
-      }
+      observeState(pid, threadStat.state)
     }
   }
   return {
@@ -238,12 +241,14 @@ export async function waitForProcessGroupExit(
     if (grace !== undefined) {
       const deadline = Date.now() + timeoutMs
       let leaderOnlySince: number | undefined
+      let lostCensus = false
       while (Date.now() < deadline) {
         const observation = observeLinuxProcessGroup(groupLeaderPid)
         if (observation.groupDead) return true
         // A real descendant or a runnable leader thread is settled by the
         // caller's termination, not by waiting out the reaping window.
         if (observation.nonLeaderLive || observation.leaderRunnable) return false
+        lostCensus = !observation.complete && !observation.leaderOnlyLive
         if (!observation.complete) { leaderOnlySince = undefined; }
         else if (observation.leaderOnlyLive) {
           leaderOnlySince ??= Date.now()
@@ -253,7 +258,11 @@ export async function waitForProcessGroupExit(
         }
         await new Promise<void>((resolveDelay) => { setTimeout(resolveDelay, 10) })
       }
-      return false
+      // A single slow /proc walk can consume the polling window when an
+      // unrelated pid vanishes. Before signalling the group, take one fresh
+      // observation only if the last scan saw no live threads. As in the
+      // polling loop, only a complete all-dead observation proves exit.
+      return lostCensus && observeLinuxProcessGroup(groupLeaderPid).groupDead
     }
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
