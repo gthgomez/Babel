@@ -30,7 +30,7 @@ function singleFileRequest(prose: string, root: string, images: ReadonlyMap<stri
   if (images.size !== 1 || checkRequest.test(prose) || /\b(?:also|then|additionally|debug|launch|invoke|linter|deploy|publish)\b/i.test(prose)) return false
   // Distinguish imperative "run" from a noun such as "the run history".
   if (/(?:^|[.;!?:,\n]|\b(?:and|by|please|first|next|must|should|you|before|after|to))\s*\brun(?:ning)?\b/i.test(prose)) return false
-  const directive = /\b(?:create|write|make|update|edit|save|produce|generate|give me)\s+(?:(?:a|an|the)\s+)?[`"']?([\w/-]+\.[\w-]+)\b/i.exec(prose)
+  const directive = /\b(?:create|write|make|update|edit|save|produce|generate|give me)\s+(?:(?:a|an|the)\s+)?[`"']?([\w/-]+\.[\w-]+)(?![\w/-]|\.[\w-])/i.exec(prose)
   if (!directive?.[1] || !images.has(resolve(root, directive[1]))) return false
   const rest = prose.replace(directive[0], ' ')
   if (analyzeTaskShape(rest).operation !== 'READ_ONLY') return false

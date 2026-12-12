@@ -48,6 +48,8 @@ if (!isSyntheticProviderFixtureReady()) {
     ['linter', 'Run the project linter.'],
     ['implementation', 'Also implement the discount in checkout.ts.'],
     ['source-path', 'Also update checkout.ts.'],
+    ['wrong-target', ''],
+    ['compound-target', ''],
     ['extra-script', 'Also create a Python script.'],
     ['extra-function', 'Also patch the checkout function.'],
     ['extra-ui', 'Add a back button to the UI.'],
@@ -67,8 +69,9 @@ if (!isSyntheticProviderFixtureReady()) {
   for (const [scenario, expected] of Object.entries(expectedAnswers)) {
     test('stop after edit: ' + scenario, async t => {
       const output = scenario === 'code-edit' ? 'summary.ts' : 'summary.txt'
+      const target = scenario === 'wrong-target' ? 'missing.txt' : scenario === 'compound-target' ? 'summary.txt.bak' : output
       const followup = otherWork.get(scenario)
-      const task = `Create ${output} containing the title from source.txt${followup?.startsWith('and ') ? '' : '.'}` +
+      const task = `Create ${target} containing the title from source.txt${followup?.startsWith('and ') ? '' : '.'}` +
         (scenario === 'required-check' ? ' Run tests before completing.' : scenario === 'unit-tests' ? ' Run unit tests.' :
           followup ? ' ' + followup : '')
       const title = 'Quarterly report\n'.repeat(scenario === 'partial-read' ? 201 : 1)
