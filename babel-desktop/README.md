@@ -1,10 +1,10 @@
 # Babel Desktop
 
-Babel Desktop is the desktop UI for the authoritative Babel CLI harness. Published releases are Windows x64. Current source also builds an unsigned Linux x64 AppImage. It starts connected to the harness and displays real responses, tools, approvals, sessions and verification outcomes. It never supplies simulated conversations, model responses or tool activity.
+Babel Desktop is the desktop UI for the authoritative Babel CLI harness. Desktop packaging supports Windows x64 and Linux x64. It starts connected to the harness and displays real responses, tools, approvals, sessions and verification outcomes. It never supplies simulated conversations, model responses or tool activity.
 
 ## Install and configure
 
-> **Version note:** this README describes **current source**. Published Desktop downloads are **Windows x64 only**. [v0.2.0](https://github.com/gthgomez/Babel/releases/tag/v0.2.0) and [v0.1.3](https://github.com/gthgomez/Babel/releases/tag/v0.1.3) both attach a Setup.exe and a portable ZIP. Linux and macOS users should use the npm CLI in the [repository README](../README.md). The release-pinned Windows setup steps are [at the v0.2.0 tag](https://github.com/gthgomez/Babel/blob/v0.2.0/babel-desktop/docs/INSTALL-WINDOWS.md). Current-source instructions are in [INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md). OS-protected credential storage described below is current-source behavior and may differ from an installer you download.
+> **Downloads** Check the [release assets](https://github.com/gthgomez/Babel/releases) for each version. Windows x64 builds include Setup and portable ZIP files. For Linux x64, follow the [AppImage instructions](docs/INSTALL-LINUX.md) when the asset is available. macOS users can use the [npm CLI](../README.md).
 
 Use the versioned Windows Setup.exe from the release/download page, or extract the complete portable ZIP. The bundle includes pinned Node, Electron, CLI, dependencies and immutable prompt resources. See [Windows setup](docs/INSTALL-WINDOWS.md).
 
