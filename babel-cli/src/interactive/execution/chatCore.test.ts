@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { describe, it, test } from 'node:test';
 
 import type { ChatEngineOptions, ChatEvent, ChatResult } from '../../agent/chatEngine.js';
+import { exportToolCallsWithTurns } from '../../agent/chatEngineObservability.js'
+import { computeToolCallAggregates } from '../../agent/toolCallExport.js'
 import { ChatEngine } from '../../agent/chatEngine.js';
 import { ChatTurnTelemetryCollector } from '../../agent/chatTurnTelemetry.js';
 import { createSessionEventLog, flushSessionEventLog, recordMutationBatch, recordToolProposed, recordToolStarted, recordToolTerminal, recordVerifierAttempt } from '../../agent/sessionEvents.js';
@@ -808,6 +810,166 @@ for (const terminal of [
 }
 
 describe('completion_verification in buildChatRunPayload', () => {
+  it('reports the host process outcome without turning a tool exit into verification', () => {
+    const task = 'Let users download CSV. Run the project tests.'
+    const entry = { index: 8, tool: 'test_run', target: 'npm test', exit_code: 1,
+      error: 'private stderr', detail: 'exit 1', verifierExecuted: true, processExecuted: true }
+    for (const [change, expected, next] of [
+      [{ processTermination: 'timed_out' }, /"npm test" timed out/, /timeout/],
+      [{ processCompleted: true }, /"npm test" exited with code 1/, /output/],
+      [{ processCompleted: true, exit_code: 0 }, /"npm test" exited with code 0/, /output/],
+      [{}, /started.*exit.*unknown/, /effects/],
+      [{ processTermination: 'cancelled' }, /was cancelled/, /effects/],
+      [{ processTermination: 'terminated' }, /was terminated/, /effects/],
+      [{ preDispatchNoEffect: true }, /blocked before dispatch/, /permissions/],
+      [{ verifierExecuted: false, error: 'process timed_out' }, /invocation.*unconfirmed/, /effects/],
+      [{ target: 'npm test -- --token=private', processCompleted: true }, /exited with code 1/, /output/],
+    ] as const) {
+      const log = [{ ...entry, ...change }]
+      const payload = buildChatRunPayload({ ...completedResult('done'), gatePolicy: 'strict',
+        outcome: 'BLOCKED_POLICY', reason_code: 'recovery_exhausted',
+        toolCalls: exportToolCallsWithTurns(log), toolCallAggregates: computeToolCallAggregates(log),
+      }, { task, projectRoot: '/tmp/project' })
+      const cv = payload['completion_verification'] as Record<string, unknown>
+      assert.equal('verifierProcess' in (payload['toolCalls'] as object[])[0]!, false)
+      assert.match(String(cv['reason']), expected)
+      assert.match(String(payload['next']), next)
+      assert.doesNotMatch(JSON.stringify([cv, payload['next']]), /private|rerun|retry/i)
+      assert.equal(cv['status'], 'not_run')
+      assert.equal(cv['verification'], null)
+      assert.equal(cv['authority'], null)
+      assert.equal(payload['terminal_outcome'], 'BLOCKED_POLICY')
+      assert.deepEqual(payload['checks'], [])
+    }
+  })
+
+  it('distinguishes withheld tests from absent calls and preserves cancellation and tamper safety', () => {
+    for (const [task, change, reason, next] of [
+      ['Let users download CSV. Do not run tests.', {}, /task prohibits/i, /restriction/],
+      ['Let users download CSV. Run the project tests.', {}, /no verifier tool call/i, /permitted/],
+      ['Fix it.', { verifierTampered: true }, /tamper/i, /integrity/],
+      ['Fix it.', { outcome: 'CANCELLED' }, /cancel/i, /effects/],
+    ] as const) {
+      const payload = buildChatRunPayload({ ...completedResult('done'), gatePolicy: 'required',
+        outcome: 'BLOCKED_POLICY', reason_code: 'recovery_exhausted', toolCalls: [],
+        toolCallAggregates: computeToolCallAggregates([]), ...change,
+      }, { task, projectRoot: '/tmp/project' })
+      const cv = payload['completion_verification'] as Record<string, unknown>
+      assert.match(String(cv['reason']), reason)
+      assert.match(String(payload['next']), next)
+      assert.doesNotMatch(String(payload['next']), /run tests|rerun|retry/i)
+    }
+  })
+
+  it('never infers process execution from tool_started, failure output or a synthetic exit', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'babel-unsettled-'))
+    try {
+      const runDir = join(dir, 'session')
+      mkdirSync(runDir)
+      const log = createSessionEventLog('session')
+      const turnId = 'unsettled'
+      const tool = { turn_id: turnId, tool_call_id: 'call', tool_name: 'test_run', target_summary: 'npm test' }
+      recordToolProposed(log, tool)
+      recordToolStarted(log, tool)
+      recordToolTerminal(log, { ...tool, exit_code: 1 })
+      flushSessionEventLog(runDir, log)
+      const payload = buildChatRunPayload({
+        ...failedResult('npm test passed'), runDir, gatePolicy: 'strict',
+        turnTelemetry: new ChatTurnTelemetryCollector(0, () => 10).finalize({
+          turnId, taskClass: 'general_swe', cumulativeSessionTokens: 0,
+        }),
+        toolCalls: [{ tool: 'test_run', target: 'npm test', error: 'process timed_out', exit_code: 1 }],
+      }, { task: 'Run the project tests.', projectRoot: dir })
+      const cv = payload['completion_verification'] as Record<string, unknown>
+      assert.match(String(cv['reason']), /execution is unconfirmed/)
+      assert.doesNotMatch(String(cv['reason']), /exited|started|timed out/)
+      assert.equal(payload['verifier_execution_count'], null)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves earlier current and stale checks alongside a later timeout or denial', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'babel-later-verifier-'))
+    try {
+      for (const historical of [false, true]) for (const scenario of ['timeout', 'blocked', 'withheld']) {
+        const blocked = scenario !== 'timeout'
+        const withheld = scenario === 'withheld'
+        const sessionId = `session-${historical}-${scenario}`
+        const runDir = join(dir, sessionId)
+        mkdirSync(runDir)
+        const log = createSessionEventLog(sessionId)
+        const turnId = 'multiple'
+        const first = { turn_id: turnId, tool_call_id: 'first', tool_name: 'test_run' }
+        const later = { ...first, tool_call_id: 'later' }
+        const receipt = { command: 'npm test', exit_code: 0, summary: 'Observed', receiptId: 'first-receipt', authority: true }
+        recordToolProposed(log, first)
+        recordToolStarted(log, first)
+        recordToolTerminal(log, { ...first, exit_code: 0 })
+        recordVerifierAttempt(log, { turn_id: turnId, command_preview: receipt.command, exit_code: 0,
+          tool_call_id: first.tool_call_id, authoritative: true, receipt })
+        if (historical) recordMutationBatch(log, turnId, { paths: ['orders.js'], changed_bytes: 1, status: 'committed' })
+        recordToolProposed(log, later)
+        if (withheld) {
+          // The host can settle a proposal without exporting a second tool call or starting a process.
+          recordToolTerminal(log, { ...later, cancelled: true, recovery_state: 'TOOL_NOT_STARTED',
+            reason: 'pre_dispatch_denied_or_invalid', target_summary: 'private' })
+        } else {
+          recordToolStarted(log, later)
+          recordToolTerminal(log, { ...later, exit_code: 1, ...(blocked ? { preDispatchNoEffect: true as const } : {}) })
+        }
+        flushSessionEventLog(runDir, log)
+        const entry = { tool: 'test_run', target: receipt.command, processExecuted: true, verifierExecuted: true }
+        const calls = exportToolCallsWithTurns([
+          { ...entry, index: 1, toolCallId: 'first', processCompleted: true, exit_code: 0 },
+          { ...entry, index: 2, toolCallId: 'later', exit_code: 1, error: 'private',
+            ...(blocked ? { preDispatchNoEffect: true as const } : { processTermination: 'timed_out' as const }) },
+        ])
+        if (withheld) calls.pop()
+        const telemetry = new ChatTurnTelemetryCollector(0, () => 10).finalize({
+          turnId, taskClass: 'general_swe', cumulativeSessionTokens: 0,
+        })
+        for (const live of [false, true]) {
+          async function* stream(): AsyncGenerator<ChatEvent, void, undefined> {
+            yield { type: 'done', answer: 'done', usage: EMPTY_USAGE, toolCalls: calls, runDir, turnTelemetry: telemetry,
+              gatePolicy: 'strict', outcome: 'UNVERIFIED_PATCH', ...(live ? { verifierReceipt: receipt, focusedVerificationNeeded: true } : {}) }
+          }
+          const result = await consumeChatStream(stream(), null)
+          const payload = buildChatRunPayload(result, { task: 'Run the project tests.', projectRoot: dir })
+          const cv = payload['completion_verification'] as Record<string, unknown>
+          assert.match(String(cv['reason']), historical ? /stale/ : /passed|exited with code 0/)
+          assert.match(String(cv['reason']), blocked ? /blocked before dispatch/ : /timed out/)
+          if (withheld) {
+            assert.match(String(cv['reason']), /denied or invalid/)
+            assert.equal(String(cv['reason']).match(/npm test/g)?.length, 1)
+          }
+          assert.match(String(payload['next']), blocked ? /permissions/ : /timeout/)
+          assert.doesNotMatch(JSON.stringify([cv, payload['next']]), /private|rerun|retry|exited with code 1/i)
+          assert.equal(cv['status'], 'not_run')
+          assert.deepEqual(cv['verification'], live ? receipt : null)
+          assert.equal(payload['verifier_receipt_settlement_count'], 1)
+          assert.equal(payload['terminal_outcome'], 'UNVERIFIED_PATCH')
+        }
+        assert.equal('verifierProcess' in calls.at(-1)!, false)
+        assert.equal(JSON.stringify(calls).includes('timed_out'), false)
+        // An incomplete in-memory log can predate a newer journal settlement.
+        const settled = { ...first, tool_call_id: 'settled' }
+        recordToolProposed(log, settled)
+        recordToolStarted(log, settled)
+        recordToolTerminal(log, { ...settled, exit_code: 0 })
+        recordVerifierAttempt(log, { turn_id: turnId, command_preview: receipt.command, exit_code: 0,
+          tool_call_id: settled.tool_call_id, authoritative: true, receipt: { ...receipt, receiptId: 'latest-receipt' } })
+        flushSessionEventLog(runDir, log)
+        const latest = buildChatRunPayload({ ...completedResult('done'), runDir, toolCalls: calls,
+          gatePolicy: 'strict', turnTelemetry: telemetry }, { task: 'Run the project tests.', projectRoot: dir })
+        assert.equal(latest['verifier_receipt_settlement_count'], 2)
+        assert.doesNotMatch(JSON.stringify([latest['completion_verification'], latest['next']]), /timed out|blocked before dispatch|stale/)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('uses settled verifier evidence on a length stop without crediting completion', () => {
     const dir = mkdtempSync(join(tmpdir(), 'babel-length-verifier-'));
     try {

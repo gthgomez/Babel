@@ -1806,6 +1806,7 @@ export class ChatEngineActionExecutor {
         target: projectedTarget,
         ...(frozenVerifierDispatch ? { working_directory: frozenVerifierDispatch.identity.cwd } : {}),
         ...((action.type === 'run_command' || action.type === 'test_run') ? {
+          ...(lastResult?.process_termination ? { processTermination: lastResult.process_termination } : {}),
           processExecuted: observedToolExecution && lastResult?.process_started === true && lastResult.launch_failure === undefined,
           processCompleted: observedToolExecution && lastResult?.process_started === true &&
             lastResult.exit_code !== undefined && lastResult.launch_failure === undefined && lastResult.process_termination === 'exited',

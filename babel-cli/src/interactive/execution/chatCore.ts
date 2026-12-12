@@ -4,6 +4,7 @@ import { getActiveExecutionPolicyChoice, getScopedExecutionProfile, resolveExecu
 import { constrainNewSessionPolicy, recordNewSessionPolicy } from '../../config/sessionExecutionPolicy.js';
 import { resolveEffectiveExecutionBoundary } from '../../config/effectiveExecutionBoundary.js';
 import { acquireSessionPolicyLease, type SessionPolicyLease } from '../../config/sessionPolicyLease.js';
+import { missingVerifierDiagnostic } from '../projection/missingVerifier.js'
 import { isHistoricalVerifierCheck, isRecordedWorkspaceChange, projectRecordedVerifierChecks } from '../projection/verifierCheckProjection.js';
 import { chatInspectionCoverage } from '../../agent/chatInspectionCoverage.js';
 import { FOCUSED_VERIFICATION_ACTION, terminalReasonGuidance, type LengthStopEffects } from '../../agent/chatTerminalReason.js';
@@ -1474,13 +1475,24 @@ export function buildChatRunPayload(
   } else if (gatePolicy === 'required' || gatePolicy === 'strict') {
     status = 'not_run';
     required = true;
-    reason = `Verification policy is "${gatePolicy}" but no verifier was executed.`;
+    reason = 'No completion verifier receipt was recorded.'
     verification = null;
   } else {
     status = 'not_required';
     required = false;
     reason = 'Completion verification is not required for chat engine runs.';
     verification = null;
+  }
+
+  if (!lengthStop && required && status === 'not_run') {
+    const diagnostic = missingVerifierDiagnostic(result, context.task, displayedCheck, turnEvents)
+    if (diagnostic) {
+      reason = diagnostic.reason
+      if (isExecute && Array.isArray(payload['next']) &&
+          (!payload['next'].length || payload['next'][0] === FOCUSED_VERIFICATION_ACTION)) {
+        payload['next'] = [diagnostic.next, ...payload['next']]
+      }
+    }
   }
 
   payload['completion_verification'] = {
