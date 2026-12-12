@@ -24,7 +24,7 @@ node --version
 Install the current published CLI and check the installed version.
 
 ```sh
-npm install --global babel-harness@0.3.0
+npm install --global babel-harness@latest
 babel-harness --version
 babel-harness --help
 babel-harness doctor
@@ -71,9 +71,9 @@ These are properties of Babel’s installed CLI and execution profiles.
 
 ## Desktop
 
-Published Desktop builds are **Windows x64 only** (a Setup `.exe` and a portable `.zip`). [v0.2.0](https://github.com/gthgomez/Babel/releases/tag/v0.2.0) and [v0.1.3](https://github.com/gthgomez/Babel/releases/tag/v0.1.3) both include those files. Linux and macOS should use the npm CLI above.
+See [Desktop releases](https://github.com/gthgomez/Babel/releases) for the files available for each version and their checksums. Windows x64 builds include a Setup executable and a portable ZIP. For Linux x64, use the AppImage when listed. macOS users can install the npm CLI.
 
-The Windows installer is unsigned, and SmartScreen can warn. Setup steps for the v0.2.0 tag: [babel-desktop/docs/INSTALL-WINDOWS.md](https://github.com/gthgomez/Babel/blob/v0.2.0/babel-desktop/docs/INSTALL-WINDOWS.md).
+The Windows installer is unsigned and SmartScreen can warn. Read the [Windows setup instructions](babel-desktop/docs/INSTALL-WINDOWS.md).
 
 ## Providers and the sandbox
 
