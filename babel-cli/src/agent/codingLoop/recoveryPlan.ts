@@ -118,12 +118,12 @@ export function admitObservedEdit(
 ) {
   const gate = state.recoveryGate
   const targets = actual.existingTargetIdentities ?? actual.targetIdentities
-  const records = gate?.readRecords ?? []
+  const records = (gate?.readRecords ?? []).slice().reverse()
   // A creation without a read target needs an explicit link to the failure.
   if (!targets.length) return { admitted: false, state, reason: 'unbound_or_missing_plan' }
   const ids: string[] = []
   for (const target of targets) {
-    const read = records.findLast(record => record.target === target)
+    const read = records.find(record => record.target === target)
     if (!read) return { admitted: false, state, reason: 'missing_target_read' }
     ids.push(read.id)
   }
