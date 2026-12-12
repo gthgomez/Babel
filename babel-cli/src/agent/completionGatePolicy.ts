@@ -959,6 +959,8 @@ export interface CompletionProofSelection {
   integrityFindings: string[];
 }
 
+const MISSING_LIVE_REVISION = 'Missing live workspace revision currency'
+
 function sameOwner(context: VerifierExecutionContext, owner: VerifierEvidenceOwner): boolean {
   return context.workspaceRoot === owner.workspaceRoot && context.taskId === owner.taskId
     && context.contractHash === owner.contractHash;
@@ -1022,7 +1024,7 @@ export function selectCompletionProof(input: {
     .every(value => typeof value === 'string' && value.trim().length > 0)) {
     result.evidenceErrors.push('Missing current host verifier owner; rerun with host-bound evidence');
   }
-  if (!input.currentRevisionHash) result.evidenceErrors.push('Missing live workspace revision currency');
+  if (!input.currentRevisionHash) result.evidenceErrors.push(MISSING_LIVE_REVISION);
   const unplanned = input.requiredVerifiers.length === 0 && !!input.unplannedAttemptEnvironmentFingerprint;
   if (!input.requiredVerifiers.length && !unplanned) result.evidenceErrors.push('Missing host-bound required verifiers');
   for (const requirement of input.requiredVerifiers) {
@@ -1941,7 +1943,7 @@ function separateTestResult(selection: CompletionProofSelection): string | undef
   return `A separate ${test} run reported ${passed} passed and ${skipped} skipped. It cannot supply counts for ${required}.`
 }
 
-export type GateFeedback = { message: string; testCountUnproven?: true; separateResult?: string }
+export type GateFeedback = { message: string; noVerifierReceipts?: true; testCountUnproven?: true; separateResult?: string }
 
 /** Keep the controller decision separate from the text shown to the provider. */
 export function buildGateFeedbackForEngine(opts: {
@@ -2037,6 +2039,15 @@ export function buildGateFeedbackForEngine(opts: {
       opts.gateStrikes, // strikeCount
       verification.requiredVerifierCommands,
     )
+    // Without a receipt there is no bound revision to refresh. This signal
+    // is for feedback only. All other evidence errors retain normal recovery.
+    if (opts.hasAnyWrites && verification.honestyPolicy === 'required' && opts.unplannedAttemptEnvironmentFingerprint &&
+        !verification.requiredVerifierCommands.length && !verification.requiredVerifiers.length &&
+        !opts.projectTestCommands?.length && !opts.verifierEvidenceErrors?.length &&
+        !opts.lastVerifierReceipt && opts.executedVerifierLedger?.length === 0 &&
+        selection.evidenceErrors.every(error => error === MISSING_LIVE_REVISION)) {
+      return { message, noVerifierReceipts: true }
+    }
     return { message }
   }
   return { message: buildGateRejectionMessage(log) }

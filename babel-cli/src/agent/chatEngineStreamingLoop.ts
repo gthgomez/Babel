@@ -18,7 +18,7 @@ import {
 import { finalizeStreamingTurnLimit } from "./chatEngineStreamingFinalizer.js";
 import { recoverStreamingRequestAdmission } from './chatEngineRequestRecovery.js';
 import { ProviderHttpError } from '../runners/providerHttpError.js';
-import { settleStreamingCompletion } from "./chatEngineStreamingCompletion.js";
+import { settleStreamingCompletion, type CompletionRecovery } from "./chatEngineStreamingCompletion.js";
 import { requiredLocalExecutionBlock } from './requestedLocalExecution.js';
 import { normalizeChatAnswer, requestedChatJsonKind } from './chatResponseContract.js';
 import { recordChatHarnessFeedback } from "./chatHarnessFeedback.js";
@@ -157,7 +157,7 @@ export class ChatEngineStreamingLoop {
       providerName,
       maxTurns,
     } = prepared;
-    const recovery: { countGapTurn?: number } = {}
+    const recovery: CompletionRecovery = {}
     const missingCheck = prepareMissingLocalCheck(this.host, runtime, submissionGeneration)
     let allToolObservations = "";
     let _turnSpan: Span | null = null;
@@ -2101,6 +2101,7 @@ export class ChatEngineStreamingLoop {
         // no change; a parallel write-count/text-only escalation is unnecessary.
         const disposition = yield* settleStreamingCompletion({
           recovery,
+          runtime,
           host: this.host,
           answer,
           turnResult: { ...turnResult, answer },

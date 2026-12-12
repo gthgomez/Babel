@@ -22,14 +22,22 @@ import { reconcileStreamedAnswer } from "./chatEngineStreamingProtocol.js";
 import { recordChatHarnessFeedback } from "./chatHarnessFeedback.js";
 import { captureGateRejectedCompletionAttempt, formatPreservedUnverifiedTerminalAnswer } from "./preservedUnverifiedTerminal.js";
 import { PROJECT_REQUIRED_MESSAGE, conversationScopeRequiredReport } from './chatToolScopeAdmission.js';
-import { describeUnverifiedVerifierStatus, unverifiedFileDeliveryPaths } from './unverifiedFileDelivery.js';
+import type { TurnRuntimeSnapshot } from './turnRuntime.js'
+import { describeUnverifiedVerifierStatus, FILE_CHECK_FEEDBACK, fileRecoveryPostImages, unverifiedFileDeliveryPaths } from './unverifiedFileDelivery.js';
 import { shellBlockedByIsolation } from './capabilityRecoveryScope.js';
 import { requiredLocalExecutionBlock } from './requestedLocalExecution.js';
+
+/** Submission-local recovery, reset by any intervening tool turn. */
+export interface CompletionRecovery {
+  countGapTurn?: number
+  fileGapTurn?: number
+}
 
 /** Resolve completion gates and settle one completed streaming turn. */
 export async function* settleStreamingCompletion(input: {
   host: ChatEngineStreamingLoopHost;
-  recovery: { countGapTurn?: number };
+  recovery: CompletionRecovery;
+  runtime: TurnRuntimeSnapshot;
   answer: string;
   turnResult: ChatTurn;
   effectiveExecutePolicy: boolean;
@@ -88,22 +96,31 @@ export async function* settleStreamingCompletion(input: {
   );
   const hardGate = isBabelHeadlessEnv() || !process.stdout.isTTY;
 
-  const verification = resolveCompletionVerificationContext({
+  const resolveVerification = () => resolveCompletionVerificationContext({
     taskClass: host.taskClass,
     task: host.options.task,
     requiredVerifierCommands: host.getResolvedRequiredVerifiers(),
     toolCallLog: host.toolCallLog,
   });
-  const retainedPaths = gateResult === "reject" && host.options.projectRoot ? unverifiedFileDeliveryPaths({
+  const verification = resolveVerification()
+  const deliveryPaths = (context: typeof verification, retryPostImages: ReadonlyMap<string, string> | null) => host.options.projectRoot ? unverifiedFileDeliveryPaths({
     projectRoot: host.options.projectRoot,
     taskClass: host.taskClass,
-    verification,
+    verification: context,
+    retryPostImages,
     shellUnavailable: shellBlockedByIsolation(host.isolationBrokerFlags()),
     allowAfterExhaustion: host.gateStrikes >= MAX_COMPLETION_RECOVERY_RETRIES,
     verifierEvidencePresent: Boolean(host.lastVerifierReceipt || host.executedVerifierLedger.length),
     verifierTampered: host.verifierTampered,
     toolCallLog: host.toolCallLog,
   }) : null;
+  const fileOnly = () => effectiveExecutePolicy && !host._hadToolCallsThisTurn ? fileRecoveryPostImages(host, input.runtime) : null
+  // The first rejection leaves a turn for a check. Any tool turn breaks
+  // adjacency, and ordinary exhaustion keeps its existing delivery rules.
+  const retryFeedback = gateResult === 'reject' && input.recovery.fileGapTurn === turn - 1 &&
+    host.gateStrikes < MAX_COMPLETION_RECOVERY_RETRIES ? host.buildGateFeedback() : undefined
+  const readbackRetry = retryFeedback?.noVerifierReceipts ? fileOnly() : null
+  const retainedPaths = gateResult === 'reject' ? deliveryPaths(verification, readbackRetry) : null
   if (gateResult === "reject" && !retainedPaths) {
     host.gatePolicy = verification.effectiveGatePolicy;
     const plan = planCompletionGateReject({
@@ -117,7 +134,7 @@ export async function* settleStreamingCompletion(input: {
       mandatoryVerifierContract: verification.mandatoryVerifierContract,
     });
     const feedback = (plan.kind === 'reject_continue' && plan.useGreenMessage) ||
-      (plan.kind === 'blocked' && !plan.missingInspection) ? host.buildGateFeedback() : undefined
+      (plan.kind === 'blocked' && !plan.missingInspection) ? retryFeedback ?? host.buildGateFeedback() : undefined
     if (feedback?.testCountUnproven && !host.verifierTampered && !host.verifierInputsUnfrozen) {
       // Give the provider the actual gap once. Another final answer on the
       // immediately following turn cannot supply a new test result. Any tool
@@ -153,6 +170,8 @@ export async function* settleStreamingCompletion(input: {
       return "done";
     }
     if (plan.kind === "reject_continue") {
+      const fileGap = feedback?.noVerifierReceipts && fileOnly()
+      if (fileGap) input.recovery.fileGapTurn = turn
       host.gateStrikes = plan.gateStrikesAfter;
       if (turnResult.type === "completion") {
         captureGateRejectedCompletionAttempt(host, answer, submissionGeneration);
@@ -188,7 +207,7 @@ export async function* settleStreamingCompletion(input: {
       host.conversation.push({ role: "assistant", content: answer });
       recordChatHarnessFeedback(
         host,
-        feedback?.message ?? host.buildRejectionMessage(),
+        fileGap ? FILE_CHECK_FEEDBACK : feedback?.message ?? host.buildRejectionMessage(),
       );
       turnSpan.setAttribute(
         "babel.chat.gate_strike",
@@ -294,13 +313,9 @@ export async function* settleStreamingCompletion(input: {
 
   if (retainedPaths) {
     // The critic is a suspension point. Do not retain stale mutation/readback metadata.
-    const currentPaths = host.options.projectRoot ? unverifiedFileDeliveryPaths({
-      projectRoot: host.options.projectRoot, taskClass: host.taskClass, verification,
-      shellUnavailable: shellBlockedByIsolation(host.isolationBrokerFlags()),
-      allowAfterExhaustion: host.gateStrikes >= MAX_COMPLETION_RECOVERY_RETRIES,
-      verifierEvidencePresent: Boolean(host.lastVerifierReceipt || host.executedVerifierLedger.length),
-      verifierTampered: host.verifierTampered, toolCallLog: host.toolCallLog,
-    }) : null;
+    const current = resolveVerification()
+    const currentImages = readbackRetry && host.buildGateFeedback().noVerifierReceipts ? fileOnly() : null
+    const currentPaths = readbackRetry && !currentImages ? null : deliveryPaths(current, currentImages)
     if (!currentPaths) { endSpan(turnSpan, SpanStatusCode.OK); return 'continue'; }
     const delivery = formatPreservedUnverifiedTerminalAnswer({
       authorityReason: shellBlockedByIsolation(host.isolationBrokerFlags())

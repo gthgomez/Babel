@@ -1262,3 +1262,22 @@ test('bound gate feedback distinguishes a missing check from a different failed 
   assert.equal(mixed.testCountUnproven, undefined)
   assert.doesNotMatch(mixed.message, /pytest|tests failed|fix the code|exit code 1/i)
 })
+
+test('an empty verifier ledger explains a missing revision only when no other evidence is owed or invalid', () => {
+  const owner = { workspaceRoot: '/project', taskId: 't', contractHash: 'c', sessionId: 's' }
+  const input = {
+    task: 'Update summary.txt', taskClass: 'default' as const,
+    toolCallLog: [{ tool: 'write_file', target: 'summary.txt', effect_status: 'confirmed_change' as const }],
+    hasAnyWrites: true, verifierOwner: owner, unplannedAttemptEnvironmentFingerprint: 'env',
+    requiredVerifiers: [], executedVerifierLedger: [], lastVerifierReceipt: null,
+  }
+  assert.equal(evaluateCompletionGateForEngine({ ...input, turnType: 'completion', taskIntent: 'execute' }), 'reject')
+  assert.equal(buildGateFeedbackForEngine(input).noVerifierReceipts, true)
+  const receipt = { command: 'npm test', summary: '', exit_code: 1, stale: true }
+  for (const change of [
+    { verifierOwner: { ...owner, sessionId: '' } }, { unplannedAttemptEnvironmentFingerprint: '' },
+    { verifierEvidenceErrors: ['receipt adaptation failed'] }, { requiredVerifierCommands: ['npm test'] },
+    { projectTestCommands: ['npm test'] }, { task: 'Update summary.txt and run tests before completing.' },
+    { executedVerifierLedger: [receipt] }, { lastVerifierReceipt: receipt },
+  ]) assert.equal(buildGateFeedbackForEngine({ ...input, ...change }).noVerifierReceipts, undefined)
+})
