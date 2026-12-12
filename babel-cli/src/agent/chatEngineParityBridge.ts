@@ -599,6 +599,8 @@ export function parityRecordToolBatch(
     at_turn: number;
     /** Owner turn of a live response still eligible to advance progress. */
     currentResponseTurnId?: string | null;
+    /** Host checks use controller feedback, never fabricated provider calls or orphan results. */
+    controllerOwned?: boolean;
     thinking?: string;
     toolCalls: ProviderToolCall[];
     results: Array<{
@@ -644,7 +646,7 @@ export function parityRecordToolBatch(
   const droppedClosedResult = rejectedResultKeys.size > 0;
 
   if (rt.turnId && input.toolCalls.length > 0) {
-    if (acceptedToolCalls.length > 0) {
+    if (!input.controllerOwned && acceptedToolCalls.length > 0) {
       recordAssistantToolCalls(
         rt.eventLog,
         rt.turnId,
@@ -673,7 +675,7 @@ export function parityRecordToolBatch(
       }
     }
     for (const r of acceptedResults) {
-      recordToolResult(rt.eventLog, rt.turnId, {
+      if (!input.controllerOwned) recordToolResult(rt.eventLog, rt.turnId, {
         tool_call_id: r.tool_call_id,
         tool_name: r.tool_name,
         content: r.content,

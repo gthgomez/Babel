@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict'
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { readLocalNodeCheck } from './safe-node-check.js'
+
+function project(t: TestContext) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'babel-check-graph-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (name: string, value: string) => writeFileSync(join(root, name), value)
+  const manifest = (test: string, extra: Record<string, string> = {}) =>
+    put('package.json', JSON.stringify({ private: true, type: 'module', scripts: { test, ...extra } }))
+  const spec = (body: string) => put('examples.test.mjs', `
+    import { test as example } from 'node:test'
+    import assert from 'node:assert/strict'
+    import { list } from './src/list.js'
+    example('rows', () => { ${body} })
+  `)
+  mkdirSync(join(root, 'src'))
+  put('src/list.js', `import { format } from './format.js'
+    export function list(rows) { return format(rows.filter(row => row.open)) }`)
+  put('src/format.js', `export function format(rows) { return rows.map(row => String(row.id)).join(',') }`)
+  spec("assert.equal(list([{open:true,id:1}]), '1')")
+  manifest('node --test examples.test.mjs')
+  return { root, put, manifest, spec, read: (command = 'npm test') => readLocalNodeCheck(root, command) }
+}
+
+test('the closed Node graph includes every local import, excludes unrelated user files and supports direct commands', t => {
+  const { put, read } = project(t)
+  put('notes.txt', 'uncommitted')
+  for (const command of ['npm test', 'npm run test', 'node --test ./examples.test.mjs']) {
+    assert.deepEqual([...read(command)!.files.keys()].sort(), ['examples.test.mjs', 'package.json', 'src/format.js', 'src/list.js'])
+  }
+})
+
+test('reject secondary runners, arbitrary scripts, hooks, shell syntax, hidden configuration and flags', t => {
+  const { manifest, put, read } = project(t)
+  const entry = 'node --test examples.test.mjs'
+  for (const script of ['node --test', 'node --test --watch examples.test.mjs', 'node --test ../examples.test.mjs',
+    'node --test *.mjs', 'npx jest', 'node examples.test.mjs', entry + '; echo extra', entry + '\necho extra']) {
+    manifest(script)
+    assert.equal(read(), undefined, script)
+  }
+  for (const hook of ['pretest', 'posttest']) {
+    manifest(entry, { [hook]: 'echo extra' })
+    assert.equal(read(), undefined, hook)
+  }
+  manifest(entry)
+  put('.npmrc', 'offline=true')
+  assert.equal(read(), undefined)
+})
+
+test('runner references cannot escape into expressions, aliases, test contexts or other imports', t => {
+  const { put, spec, read } = project(t)
+  for (const expression of [
+    'example.run()', 'const start = example.run; start()', 'const other = example; other()',
+    'const f = String.constructor; f()', "const f = String['constructor']; f()",
+    'process.env', 'globalThis', "import('node:fs')", 'import.meta.url', 'this',
+  ]) {
+    spec(expression)
+    assert.equal(read(), undefined, expression)
+  }
+  for (const extra of [
+    "import { run } from 'node:test'", "import * as api from 'node:test'",
+    "test('extra', t => t.mock)", "test('extra', { skip: true }, () => true)",
+  ]) {
+    put('examples.test.mjs', "import test from 'node:test'; " + extra)
+    assert.equal(read(), undefined, extra)
+  }
+})
+
+test('reject unknown effects even in transitively imported source', t => {
+  const { put, read, root } = project(t)
+  for (const code of [
+    "import 'node:child_process'", "import 'third-party'", "import '../secrets/helper.js'",
+    "import './%2e%2e/../list.js'", "import './other.js#ignore/../list.js'",
+    "export * from 'node:fs'", 'export function format() { return process.env }',
+    'export function format() { return fetch() }', 'export function format() { while(true) {} }',
+    'export function format() { return globalThis }',
+  ]) {
+    put('src/format.js', code)
+    assert.equal(read(), undefined, code)
+  }
+  put('src/format.js', 'export function format() { return 0 }')
+  linkSync(join(root, 'src/format.js'), join(root, 'other.js'))
+  assert.equal(read(), undefined)
+})
