@@ -1383,7 +1383,7 @@ export function buildGreenVerifierRejectionMessage(
   const isStrike = strikeCount != null && strikeCount >= 2;
   const preamble = isStrike
     ? `This is rejection #${strikeCount}. ${hasAvailableVerifierCommands
-      ? 'Your previous verification attempts were not valid test runs.'
+      ? 'The available results do not establish completion.'
       : 'No accepted verifier evidence is available.'}${
         strikeCount >= 3 ? ' FINAL ATTEMPT before the task is blocked.' : ''
       } `
@@ -1491,7 +1491,7 @@ export function buildGreenVerifierRejectionMessage(
   }
   if (isStrike) {
     parts.push(
-      'Gate check: file changes exist but no valid verifier attempt was made.',
+      'Current evidence does not cover the required check for the changed files.',
       'Run the project\'s actual test command. Do NOT use shell utilities (del, echo, ls) or agent-owned scripts (_verify*.py, _test_*.py) as the sole verification.',
     );
     parts.push('A missing verifier is not completion.');
@@ -1499,7 +1499,7 @@ export function buildGreenVerifierRejectionMessage(
     if (strikeEscalation) parts.push(strikeEscalation);
   } else {
     parts.push(`COMPLETION_GATE_REJECTED: verifier_missing`);
-    parts.push(`You claimed completion but never ran a real project/dataset test.`);
+    parts.push(`Current evidence does not cover the required project or dataset check.`);
     if (projectTestCommands && projectTestCommands.length > 0) {
       parts.push(
         `Run these commands to verify your fix:\n  ${projectTestCommands.join('\n  ')}`,
@@ -1533,7 +1533,7 @@ export function buildVerifierMissingRejectionMessage(
 ): string {
   const parts: string[] = [
     `COMPLETION_GATE_REJECTED: verifier_missing`,
-    `You claimed completion but never ran a real test.`,
+    `Current evidence does not cover the required test.`,
   ];
 
   if (projectTestCommands && projectTestCommands.length > 0) {

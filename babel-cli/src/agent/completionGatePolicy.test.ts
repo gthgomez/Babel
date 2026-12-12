@@ -315,7 +315,8 @@ describe('isLikelyVerifierCommand', () => {
       2,
     );
     assert.match(msg, /rejection #2/);
-    assert.match(msg, /were not valid test runs/);
+    assert.match(msg, /available results do not establish completion/)
+    assert.doesNotMatch(msg, /were not valid test runs/)
     assert.match(msg, /Do NOT use shell utilities/);
     assert.match(msg, /_verify\*\.py/);
   });
@@ -1233,7 +1234,8 @@ test('bound gate feedback distinguishes a missing check from a different failed 
   assert.equal(rejected([gap]).testCountUnproven, true)
   const stale = rejected([{ ...gap, stale: true }])
   assert.equal(stale.testCountUnproven, undefined)
-  assert.doesNotMatch(stale.message, /reported no executed-test count|tests failed/)
+  assert.doesNotMatch(stale.message, /reported no executed-test count|tests failed|never ran|no valid verifier attempt/)
+  assert.match(stale.message, /current evidence/i)
   const priorFailure = rejected([{ ...gap, exit_code: 1 }, unrelated])
   assert.match(priorFailure.message, /npm test/)
   assert.doesNotMatch(priorFailure.message, /pytest/)
