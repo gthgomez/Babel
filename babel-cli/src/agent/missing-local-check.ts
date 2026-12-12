@@ -6,7 +6,7 @@ import type { HostCheck } from '../sandboxHostCheck.js'
 import type { ChatEngineStreamingLoopHost as Host } from './chatEngineContracts.js'
 import { isReadOnlyChat } from './chatReadOnly.js'
 import { isConfirmedDirectMutation, isVerifierAttemptTool } from './mutationTools.js'
-import { taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
+import { REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
 import { readLocalNodeCheck } from './safe-node-check.js'
 import { recordPolicyIntervened } from './sessionEvents.js'
 import type { TurnRuntimeSnapshot } from './turnRuntime.js'
@@ -15,15 +15,15 @@ import { hashVerifierTrackedContent } from './verifierIntegrity.js'
 import { HOST_CHECK_UNAVAILABLE } from './host-check-reasons.js'
 
 function allowed(host: Host, command: string): boolean {
-  const { processRestrictions: rules, foregroundCommands } = host.getForegroundToolPolicy()
+  const { processRestrictions: rules } = host.getForegroundToolPolicy()
   const prose = host.getForegroundRestrictionProse()
   return process.platform !== 'win32' && !isReadOnlyChat() && process.env['BABEL_ASK'] !== 'true' && !host.hardPlanMode &&
     host.executionProfile !== 'plan' && !host.options.toolExecutorForTesting &&
     !host.verifierTampered && !host.verifierInputsUnfrozen && !host.parity.sessionPersistenceBoundaryFailed &&
     getScopedExecutionProfile(process.env['BABEL_EXECUTION_PROFILE']) === 'host_native' &&
     !rules.commands && !rules.tests && (rules.onlyCommand === undefined || rules.onlyCommand === command) &&
-    !foregroundCommands.length && !taskProhibitsRequestedCommand(prose, command, host.options.projectRoot) &&
-    !prose.some(text => /\b(?:once|one time|one run|no retries|do not (?:rerun|repeat))\b/i.test(text))
+    !taskProhibitsRequestedCommand(prose, command, host.options.projectRoot) &&
+    !prose.some(text => /\b(?:no (?:other|additional) (?:tests?|commands?)|tests? (?:except|other than)|without (?:running|executing)|only (?:if|after)|unless|until (?:I|we)|before (?:running|executing)|wait for (?:me|my)|once|one time|one run|no retries|do not (?:rerun|repeat))\b/i.test(text))
 }
 
 /** Only a completed red with a later confirmed edit to different bytes is replayable. */
@@ -67,6 +67,7 @@ export function prepareMissingLocalCheck(
       runtime.taskIntent !== 'execute' || runtime.effectiveOperation === 'READ_ONLY' || runtime.presentationOnly ||
       runtime.continuedTask || runtime.objectiveContinuation || runtime.amendments?.length ||
       host.options.resumeExisting || host.options.retainedHistory || !contract?.frozen ||
+      contract.acceptance.some(item => item.required && item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND) ||
       contract.user_request !== runtime.taskText || !contract.allowed_effects.includes('idempotent')) return
   const root = scope.projectRoot
   const required = host.getResolvedRequiredVerifiers()

@@ -1,6 +1,6 @@
 import { parse, type AnyNode, type CallExpression, type ImportDeclaration } from 'acorn'
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
-import { join, posix, relative } from 'node:path'
+import { dirname, join, posix, relative, resolve } from 'node:path'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { discoverVerifierInputClosure } from '../evidence/revisionBoundReceipt.js'
 import type { BoundChatVerifierReceipt } from '../evidence/chatRevisionBinding.js'
@@ -12,8 +12,16 @@ import { readVerifierCommandInput, verifierCommandInputFiles, type VerifierComma
 function strictTestCommand(projectRoot: string, command: string, fs: VerifierCommandInputOverrides): string | undefined {
   const npmScript = /^npm\s+(?:run\s+)?([\w:.-]+)$/.exec(command)
   if (!npmScript) return command
-  if ((fs.exists ?? existsSync)(join(projectRoot, '.npmrc'))) return undefined
   try {
+    const exists = fs.exists ?? existsSync
+    if (exists(join(projectRoot, '.npmrc'))) return undefined
+    // npm prepends .bin directories from the package up to the filesystem root.
+    // A local replacement is outside the frozen Node entry point.
+    for (let dir = resolve(projectRoot); ; dir = dirname(dir)) {
+      if (['node', 'node.cmd', 'node.exe', 'node.bat', 'node.com'].some(file =>
+        exists(join(dir, 'node_modules', '.bin', file)))) return undefined
+      if (dir === dirname(dir)) break
+    }
     if (!fs.readFile && !lstatSync(join(projectRoot, 'package.json')).isFile()) return undefined
     const packageText = readVerifierCommandInput(projectRoot, 'package.json', fs)
     if (!packageText) return undefined

@@ -1494,7 +1494,8 @@ export function buildChatRunPayload(
   if (!lengthStop && required && status === 'not_run') {
     const diagnostic = missingVerifierDiagnostic(result, context.task, displayedCheck, turnEvents)
     if (diagnostic) {
-      reason = review.unavailable && !displayedCheck && !result.verifierTampered && !result.reason_code
+      reason = review.unavailable && !displayedCheck && !result.verifierTampered &&
+        (!result.reason_code || result.reason_code === 'recovery_exhausted' || result.reason_code === 'verification_failed')
         ? `${diagnostic.reason} ${review.unavailable}` : diagnostic.reason
       if (isExecute && Array.isArray(payload['next']) &&
           (!payload['next'].length || result.focusedVerificationNeeded)) {

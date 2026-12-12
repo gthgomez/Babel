@@ -36,8 +36,9 @@ export function checkFollowUp(events: readonly SessionEvent[]): {
   }
   if (last.kind !== 'verifier_attempt' || !last.tool_call_id ||
       events.some(event => event.seq > last.seq && (event.kind === 'mutation_batch' ||
-        ((event.kind === 'tool_cancelled' || event.kind === 'tool_started') && event.tool_name === 'test_run')))) return {}
-  const snapshot = events.some(event => event.kind === 'policy_intervened' &&
+        ((event.kind === 'tool_cancelled' || event.kind === 'tool_started') && (event.tool_name === 'test_run' || event.tool_name === 'run_command'))))) return {}
+  const snapshot = last.receipt?.host_check?.kind === 'private-node-snapshot' &&
+    last.receipt.host_check.tool_call_id === last.tool_call_id && events.some(event => event.kind === 'policy_intervened' &&
     event.source === 'completion_gate' && event.action === 'host_check_snapshot' &&
     event.detail === last.tool_call_id && event.seq < last.seq)
   const origin = snapshot ? { snapshot: true as const } : {}

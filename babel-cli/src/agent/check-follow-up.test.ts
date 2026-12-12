@@ -10,7 +10,8 @@ import { HOST_CHECK_UNAVAILABLE } from './host-check-reasons.js'
 
 test('show the failing test only for its settled command, call and current workspace', () => {
   const log = createSessionEventLog('session')
-  const receipt = { command: 'npm test', exit_code: 1, summary: 'red', authority: true }
+  const receipt = { command: 'npm test', exit_code: 1, summary: 'red', authority: true,
+    host_check: { kind: 'private-node-snapshot' as const, environment_policy: 'private-node-offline-v1' as const, tool_call_id: 'check', inputs_digest: 'f'.repeat(64) } }
   const state = createWorkingState('Fix checkout')
   state.failureSurface = {
     kind: 'TEST_FAILURE', causality: 'unknown', changedSincePrevious: false, verifierId: 'npm test', exitCode: 1, errorSignature: 'failure',

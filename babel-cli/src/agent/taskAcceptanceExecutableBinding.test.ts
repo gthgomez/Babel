@@ -1479,6 +1479,8 @@ test('complete finite conjunctions require an exact test case for every point', 
     a + ' and ' + b + ' for every input', a + ' without logging', a + ' and ' + b + ' if enabled',
     a + ' or ' + b, a + ' for every input', 'increment adds one to every input, e.g. ' + a + ' and ' + b,
     a + ' and increment(5) returns 7', 'increment adds one to every input',
+    'increment (5) returns 6 and increment (0) returns 1', 'increment (5) returns 6 without logging',
+    'increment should return 6 for an input of 5 and 1 for zero',
   ]) {
     const contract = admit(bullet + unsupported + link)
     assert.ok(contract.acceptance[0]?.required && contract.acceptance[0].verification.verifier_id.startsWith('meaning:'), unsupported)
@@ -1488,6 +1490,14 @@ test('complete finite conjunctions require an exact test case for every point', 
     task: bullet + a + link + '\n- ' + a + '; verified by: `' + command + '` must pass.',
   }).taskContract
   assert.ok(conflict.acceptance.every(row => row.required && row.verification.verifier_id.startsWith('meaning:')))
+  const bin = join(root, 'node_modules', '.bin')
+  mkdirSync(bin, { recursive: true })
+  for (const shim of ['node', 'node.cmd']) {
+    writeFileSync(join(bin, shim), 'inert fixture')
+    const shadowed = admit(prefix + a + '.')
+    assert.ok(shadowed.acceptance.every(row => !row.verification.target?.startsWith(POINT_TARGET_PREFIX)), shim)
+    rmSync(join(bin, shim))
+  }
   write(cases.slice(0, -2))
   const missing = admit(prefix + a + ' and ' + b + '.')
   assert.ok(missing.acceptance[0]?.verification.target?.startsWith(POINT_TARGET_PREFIX))

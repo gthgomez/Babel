@@ -31,11 +31,19 @@ import assert from 'node:assert/strict'
 import { total } from './rate.js'
 test('charge per unit', () => assert.equal(total(4), 12))
 `
+  const withheld = new Map([
+    ['approval', 'Run tests only after my approval.'],
+    ['skip', 'Skip running the test suite.'],
+    ['project-ban', 'Do not run the project tests.'],
+    ['npm-ban', 'Do not run npm scripts.'],
+    ['other-command', 'Run `node --test only.mjs`.'],
+    ['limited-command', 'Run `node --test only.mjs` and no other tests.'],
+  ])
   const cases = process.platform === 'win32' ? ['unsupported-platform']
-    : ['repair', 'implicit-repair', 'correct', 'wrong', 'prior', 'baseline', 'ordinary', 'prohibited', 'tamper', 'lifecycle', 'once']
+    : ['repair', 'implicit-repair', 'correct', 'wrong', 'prior', 'baseline', 'ordinary', 'prohibited', 'tamper', 'lifecycle', 'once', ...withheld.keys()]
   for (const scenario of cases) test('stop after edit: ' + scenario, async () => {
     const repair = scenario.endsWith('repair')
-    const task = repair ? 'Let customers see the full price with shipping at checkout.'
+    const task = withheld.has(scenario) ? 'Fix rate.js. ' + withheld.get(scenario) : repair ? 'Let customers see the full price with shipping at checkout.'
       : scenario === 'ordinary' ? 'Let customers see their final charge.'
         : scenario === 'prohibited' ? 'Fix rate.js. Do not run tests.'
           : scenario === 'once' ? 'Fix rate.js. Run npm test only once.' : explicit
@@ -96,7 +104,7 @@ test('free shipping starts at 50', () => assert.equal(total(5000), 5000))
     if (repair) assert.match(readFileSync(join(root, 'shipping.js'), 'utf8'), />= 5000/)
     else assert.equal(readFileSync(join(root, 'rate.js'), 'utf8'), source.replace('n }', replacement + ' }'))
     const starts = events.flatMap(e => e.kind === 'tool_started' && e.tool_name === 'test_run' ? [e.tool_call_id] : [])
-    const denied = ['prohibited', 'tamper', 'lifecycle', 'once', 'unsupported-platform'].includes(scenario)
+    const denied = withheld.has(scenario) || ['prohibited', 'tamper', 'lifecycle', 'once', 'unsupported-platform'].includes(scenario)
     const expected = denied ? [] : repair || scenario === 'baseline' ? [1, 0] : [scenario === 'wrong' ? 1 : 0]
     assert.equal(starts.length, expected.length)
     const receipts = events.flatMap(e => e.kind === 'verifier_attempt' && e.authoritative ? [e] : [])
@@ -108,6 +116,7 @@ test('free shipping starts at 50', () => assert.equal(total(5000), 5000))
       const metadata = receipts.find(e => e.tool_call_id === id)?.receipt?.host_check
       assert.equal(metadata?.tool_call_id, id)
       assert.equal(metadata?.kind, 'private-node-snapshot')
+      assert.equal(metadata?.environment_policy, 'private-node-offline-v1')
       const history = engine.getParityEventLog().events
       assert.ok(history.some(e => e.kind === 'assistant_message' && e.provenance === 'controller' &&
         e.authoritative === false && e.content.includes('Host check')))

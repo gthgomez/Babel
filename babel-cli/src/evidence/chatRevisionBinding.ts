@@ -56,7 +56,7 @@ export type BoundChatVerifierReceipt = {
   capturedAt?: number;
   argv?: string[];
   /** Private copies execute at the equivalent relative path in the validated input snapshot. */
-  host_check?: { kind: 'private-node-snapshot'; tool_call_id: string; inputs_digest: string };
+  host_check?: { kind: 'private-node-snapshot'; environment_policy: 'private-node-offline-v1'; tool_call_id: string; inputs_digest: string };
   /** Working directory relative to the execution root (the snapshot root for host checks). */
   working_directory?: string;
   /** Execution-environment fingerprint or frozen policy token at capture time. */

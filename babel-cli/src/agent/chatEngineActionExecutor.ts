@@ -1346,7 +1346,7 @@ export class ChatEngineActionExecutor {
         });
         const cachedVerifier = this.host.verifierReceiptCache.get(cacheIdentity.key);
         if (
-          cachedVerifier && !(failedReplay && (recoveryGate?.failureSignature === 'unbound-red-verifier' || driftedCandidate || !recoveryGate?.binding)) &&
+          cachedVerifier && !cachedVerifier.receipt.host_check && !(failedReplay && (recoveryGate?.failureSignature === 'unbound-red-verifier' || driftedCandidate || !recoveryGate?.binding)) &&
           cachedVerifier.cwd === cacheIdentity.cwd &&
           cachedVerifier.envKey === cacheIdentity.envKey &&
           cachedVerifier.writeCountAtCache === this.host.writeCount &&

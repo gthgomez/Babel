@@ -236,6 +236,10 @@
       "class": "core",
       "capability": "native foreground file custody"
     },
+    "dist/sandboxHostCheck.js": {
+      "class": "core",
+      "capability": "private input staging for governed local checks"
+    },
     "dist/sandboxProcessTermination.js": {
       "class": "core",
       "capability": "sandbox process termination"

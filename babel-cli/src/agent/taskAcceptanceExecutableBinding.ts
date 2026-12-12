@@ -565,7 +565,8 @@ function isNumericCallRelevance(spec: RelevanceSpec | null): boolean {
 
 /** An aggregate success cannot settle a compound or quantified numeric claim. */
 export function requiresPointEvidence(behavior: string): boolean {
-  return /[A-Za-z_$][\w$]*\(\s*-?\d/.test(behavior) ||
+  return /[A-Za-z_$][\w$]*\s*\(\s*[+-]?(?:\d|\.\d)/.test(behavior) ||
+    /\b(?:returns?|yields?|produces?|equals?|outputs?|gives?)\s+(?:exactly\s+)?[`'"]?[+-]?(?:\d|\.\d)/i.test(behavior) ||
     /\b(?:any|every|each|all)\s+(?:signed\s+)?(?:inputs?|numbers?|integers?|values?)\b/i.test(behavior) ||
     isQuantifiedArithmeticBehavior(behavior)
 }

@@ -432,7 +432,7 @@ function formatTerminalAnswerForOutcome(
         authorityReason: [
           'Completion status: BLOCKED_POLICY.',
           `A policy or recovery boundary stopped this attempt: ${singleLineEvidence(input.answer)}`,
-          describeUnverifiedVerifierStatus(input.toolCallLog),
+          verificationStatus,
         ].join('\n'),
         retainedCandidate: input.preservedUnverifiedCandidate.candidate,
         artifactRefs: retainedRefs,
@@ -450,7 +450,7 @@ function formatTerminalAnswerForOutcome(
       input.answer,
       '',
       'Verification status:',
-      describeUnverifiedVerifierStatus(input.toolCallLog),
+      verificationStatus,
     ].join('\n')
   }
   const recoveryOnly = artifactRefs.length > 0 && isRecoveryOnlyPlaceholder(input.answer)

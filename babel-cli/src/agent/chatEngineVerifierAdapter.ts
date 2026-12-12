@@ -496,7 +496,7 @@ export async function captureAndRecordVerifierReceipt(input: {
         closure?.mode !== 'bound' || [...check.files].some(([name, content]) =>
           closure.digests[name] !== createHash('sha256').update(content).digest('hex'))) return null;
     receipt.host_check = {
-      kind: 'private-node-snapshot', tool_call_id: check.id,
+      kind: 'private-node-snapshot', environment_policy: 'private-node-offline-v1', tool_call_id: check.id,
       inputs_digest: sha256Canonical(Object.fromEntries(check.files)),
     };
   }
@@ -523,7 +523,9 @@ export async function captureAndRecordVerifierReceipt(input: {
   // live receipt; restore reconstructs this same projection from the wrapper.
   const orderedReceipt = { ...receipt, order: { sessionId: event.session_id, seq: event.seq } };
   upsertVerifierReceipt(input.ledger, orderedReceipt);
-  input.cache.set(identity.key, {
+  // An ordinary run must never claim an identical environment to a private copy.
+  if (check) input.cache.delete(identity.key);
+  else input.cache.set(identity.key, {
     receipt: orderedReceipt,
     writeCountAtCache: input.writeCount,
     cwd: identity.cwd,
