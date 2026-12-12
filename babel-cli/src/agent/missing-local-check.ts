@@ -14,6 +14,18 @@ import { hashVerifierTrackedContent } from './verifierIntegrity.js'
 
 import { HOST_CHECK_UNAVAILABLE } from './host-check-reasons.js'
 
+// Automatic initiation is optional. When a clause qualifies execution in an
+// unfamiliar way, leave the decision to the normal tool path. These tests can
+// only suppress a host proposal, never authorize or amend a command.
+export function withholdsAutomaticCheck(prose: readonly string[]): boolean {
+  const execution = /\b(?:runs?|running|execut\w*|launch\w*|commands?|shell|scripts?|testing|tests?|suites?|checks?|verification|verify|npm|node|anything|processes)\b/i
+  const limited = /\b(?:no|not|never|don['’]t|mustn['’]t|cannot|can['’]t|without|skip|avoid|omit|defer|stop|prevent|forbid\w*|disallow\w*|exclude|disabled?|except|prohibited|instead|manual\w*)\b/i
+  const pending = /\b(?:ask|approve\w*|approval|permission|consent|confirm\w*|authori[sz]\w*|wait|unless|until|only (?:if|after)|before (?:running|executing)|when I|if I|I will|I'll|I’ll|leave (?:it|them) to me)\b/i
+  return prose.some(line => line.split(/(?<=[.!?;])\s+/).some(clause =>
+    /\b(?:once|one time|one run|no retries|do not (?:rerun|repeat))\b/i.test(clause) ||
+    (execution.test(clause) && (pending.test(clause) || limited.test(clause)))))
+}
+
 function allowed(host: Host, command: string): boolean {
   const { processRestrictions: rules } = host.getForegroundToolPolicy()
   const prose = host.getForegroundRestrictionProse()
@@ -23,7 +35,7 @@ function allowed(host: Host, command: string): boolean {
     getScopedExecutionProfile(process.env['BABEL_EXECUTION_PROFILE']) === 'host_native' &&
     !rules.commands && !rules.tests && (rules.onlyCommand === undefined || rules.onlyCommand === command) &&
     !taskProhibitsRequestedCommand(prose, command, host.options.projectRoot) &&
-    !prose.some(text => /\b(?:no (?:other|additional) (?:tests?|commands?)|tests? (?:except|other than)|without (?:running|executing)|only (?:if|after)|unless|until (?:I|we)|before (?:running|executing)|wait for (?:me|my)|once|one time|one run|no retries|do not (?:rerun|repeat))\b/i.test(text))
+    !withholdsAutomaticCheck(prose)
 }
 
 /** Only a completed red with a later confirmed edit to different bytes is replayable. */

@@ -86,3 +86,23 @@ test('reject unknown effects even in transitively imported source', t => {
   linkSync(join(root, 'src/format.js'), join(root, 'other.js'))
   assert.equal(read(), undefined)
 })
+
+test('automatic checks defer when execution is withheld or qualified in owner prose', async () => {
+  const { withholdsAutomaticCheck } = await import('./missing-local-check.js')
+  const { foregroundRestrictionProse } = await import('./chatForegroundCommitment.js')
+  for (const limit of [
+    'Do not test.', 'No npm test.', 'Do not use npm.', 'No automatic tests.', 'Do not execute anything.',
+    'Wait until I approve running checks.', 'Run the tests only after confirmation.', 'Skip running tests.',
+    'I will run the suite.', 'Do not launch child processes.', 'Avoid executing the project tests.',
+    'Run `node --test only.mjs` and no other tests.', 'Run the tests manually.', 'Hold off on testing until I confirm.',
+  ]) {
+    for (const prefix of ['', 'Requirements:\n- ', '* ', '1. ']) {
+      const text = 'Fix checkout.\n' + prefix + limit
+      assert.equal(withholdsAutomaticCheck(foregroundRestrictionProse(text)), true, text)
+    }
+  }
+  for (const text of ['Fix checkout.', 'Fix checkout. Run npm test.', 'Fix checkout. Run the project tests.',
+    'Export without duplicates. Run tests.', 'Fix checkout.\nRequirements:\n- `npm test` must pass.']) {
+    assert.equal(withholdsAutomaticCheck(foregroundRestrictionProse(text)), false, text)
+  }
+})

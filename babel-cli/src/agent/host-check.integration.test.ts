@@ -34,6 +34,12 @@ test('charge per unit', () => assert.equal(total(4), 12))
   const withheld = new Map([
     ['approval', 'Run tests only after my approval.'],
     ['skip', 'Skip running the test suite.'],
+    ['bullet', 'Requirements:\n- Do not run any commands without my approval.'],
+    ['conditional', 'Requirements:\n- Run tests after I approve.'],
+    ['no-automatic', 'No automatic tests.'],
+    ['no-process', 'Do not run anything.'],
+    ['no-test', 'Do not test.'],
+    ['named-denial', 'Skip npm test.'],
     ['project-ban', 'Do not run the project tests.'],
     ['npm-ban', 'Do not run npm scripts.'],
     ['other-command', 'Run `node --test only.mjs`.'],

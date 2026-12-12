@@ -32,6 +32,24 @@ const explicitCommandLimit = /^(?:please\s+)?(?:(?:only\s+(?:run|execute)|(?:run
 const otherCommandBan = /^(?:please\s+)?(?:do not|don['’]t|must not|never)\s+(?:run|execute)\s+(?:any\s+)?(?:other|additional)\s+(?:shell\s+)?commands?$/i
 const adoptedQuote = /^(?:"((?:[^"\\]|\\.)*)"|“([^”]*)”|'([^']*)'|‘([^’]*)’|`([^`]+)`)\s*[.!]?$/u
 
+// Normalize owner-authored directives once for both the tool offer and dispatch.
+// Only a complete directive can narrow the tools available to a provider.
+function declaredProcessBans(clause: string): string[] {
+  const directive = clause.replace(/^(?:please\s+)?(?:you\s+)?/i, '')
+  if (/\b(?:except|other than)\b/i.test(directive)) return []
+  if (/^(?:do not|don['’]t|never|must not)\s+test\b/i.test(directive)) return ['Do not run tests.']
+  const withheld = /^(?:(?:do not|don['’]t|never|must not|avoid)\s+(?:run(?:ning)?|execut(?:e|ing)|use|using)|skip|defer|no)\s+(.+)$/i.exec(directive)?.[1]
+  const conditional = /^(?:(?:ask|check with|wait for|obtain|get|request)\b.{0,60}\bbefore\s+(?:running|executing)|(?:only\s+)?(?:run|execute))\s+(.+)$/i.exec(directive)?.[1]
+  const pending = conditional && /\b(?:ask|permission|confirm(?:ation)?|approval|approve|authorize|consent|check with)\b/i.test(directive)
+  const target = (withheld ?? (pending ? conditional : undefined))?.replace(/^(?:running|executing)\s+/i, '')
+  if (!target) return []
+  if (pending && /^`?(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|node\s+--test|pytest)\b/i.test(target)) return ['Do not run tests.']
+  if (/^(?:(?:any|the|all|project|local|unit|automated|full|these|existing)\s+)*(?:tests?|checks?|suites?|testing|verification)\b/i.test(target)) return ['Do not run tests.']
+  if (/^(?:(?:any|the|all|project|local|shell)\s+)*(?:scripts?|commands?|anything)\b/i.test(target)) return ['Do not run commands.']
+  if (/^(?:(?:the|any|all)\s+)?`?npm(?:`?$|\s+(?:scripts?|(?:run\s+)?test)\b)/i.test(target)) return ['Do not run npm test.', 'Do not run npm run test.']
+  return []
+}
+
 /** Owner text may import restrictions from an explicitly adopted quote. It never imports grants. */
 export function foregroundRestrictionProse(request: string): string[] {
   const direct = inferFreshTaskAcceptance(request).activeProse
@@ -45,23 +63,7 @@ export function foregroundRestrictionProse(request: string): string[] {
   const prose = [...direct, ...adopted]
   const explicitDenials = prose.flatMap(line => splitProse(line, commandQualifier).slice(1))
   const declaredBans = [...prose, ...explicitDenials].flatMap(line =>
-    splitProse(line, /[.!?;](?=\s|$)/).flatMap(clause => {
-      // Only owner directives at a clause boundary can restrict tools. Quoted
-      // examples and requests to preserve tests do not match these actions.
-      const directive = clause.replace(/^(?:please\s+)?(?:you\s+)?/i, '')
-      const withheld = /^(?:(?:do not|don['’]t|never|must not|avoid)\s+(?:run(?:ning)?|execut(?:e|ing))|skip|defer|no)\s+(.+)$/i.exec(directive)?.[1]
-      const approval = /^(?:(?:ask|check with|wait for|obtain|get|request)\b.{0,60}\bbefore\s+(?:running|executing)|(?:only\s+)?(?:run|execute))\s+(.+)$/i.exec(directive)?.[1]
-      const pending = approval && /\b(?:ask|permission|confirm(?:ation)?|approval|approve|authorize|consent|check with)\b/i.test(directive)
-      const target = (withheld ?? (pending ? approval : undefined))?.replace(/^(?:running|executing)\s+/i, '')
-      if (target && !/\b(?:except|other than)\b/i.test(target)) {
-        if (/^(?:(?:any|the|all|project|local|unit|automated|full|these|existing)\s+)*(?:tests?|checks?|suites?|testing|verification)\b/i.test(target) ||
-            (pending && /^`?(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|node\s+--test|pytest)\b/i.test(target))) return ['Do not run tests.']
-        if (/^(?:(?:any|the|all|project|local|shell)\s+)*(?:scripts?|commands?)\b/i.test(target)) return ['Do not run commands.']
-        if (/^(?:(?:the|any|all)\s+)?npm\s+scripts?\b/i.test(target)) return ['Do not run npm test.', 'Do not run npm run test.']
-      }
-      const match = /^no\s+((?:shell\s+)?commands?|tests?)\s+(?:are|is)\s+(?:allowed|permitted)$/i.exec(clause)
-      return match ? [`Do not run ${match[1]}.`] : []
-    }))
+    foregroundTaskClauses([line], true, 'keep-prefix').flatMap(declaredProcessBans))
   return [...prose, ...explicitDenials, ...declaredBans]
 }
 

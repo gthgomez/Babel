@@ -125,3 +125,13 @@ test('a restricted npm script does not remove separately permitted direct Node e
     assert.equal(taskProhibitsRequestedCommand(text, 'node --test math.test.mjs', root), false)
   }
 })
+
+test('requirements and lists preserve the same process restrictions as standalone prose', () => {
+  for (const directive of ['Do not run the project tests.', 'Skip tests.', 'Do not run any commands without my approval.',
+    'Run tests after I approve.', 'Do not execute anything.', 'Skip npm test.', 'No npm test.', 'Do not use npm.']) {
+    for (const prefix of ['', 'Requirements: ', 'Requirements:\n- ', '1. ', '* [ ] ']) {
+      const prose = foregroundRestrictionProse('Fix checkout.\n' + prefix + directive)
+      assert.equal(taskProhibitsRequestedCommand(prose, 'npm test', root), true, prefix + directive)
+    }
+  }
+})
