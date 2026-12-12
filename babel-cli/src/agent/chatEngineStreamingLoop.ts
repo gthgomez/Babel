@@ -1624,6 +1624,9 @@ export class ChatEngineStreamingLoop {
         // Only reset gate strikes when this turn includes a mutation —
         // read-only turns don't reset the counter.
         if (this.host.currentTurnHasMutation()) {
+          // A later malformed proposal concerns a new candidate. A read,
+          // denial or no-op cannot buy another correction on the same one.
+          textToolProtocolRepairUsed = false;
           this.host.gateStrikes = 0;
           this.host.criticStrikes = 0;
           this.host.turnsWithoutWrite = 0;
@@ -2038,6 +2041,7 @@ export class ChatEngineStreamingLoop {
         if (malformedText) {
           const disposition = yield* handleMalformedDecisionProtocol({
             decision: turnResult.protocolError === 'malformed_decision_request',
+            suppliedRepairPlan: /^repair_plan:/im.test(turnResult.answer),
             host: this.host, generation: submissionGeneration, turnSpan: _turnSpan,
             alreadyRetried: textToolProtocolRepairUsed, operation: effectiveOperation, isReadOnlyInspection,
           })

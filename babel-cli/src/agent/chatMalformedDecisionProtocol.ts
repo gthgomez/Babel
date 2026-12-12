@@ -30,6 +30,7 @@ export async function* handleMalformedDecisionProtocol(input: {
   turnSpan: Span | null
   alreadyRetried: boolean
   decision: boolean
+  suppliedRepairPlan?: boolean
   operation: TaskOperation | undefined
   isReadOnlyInspection: boolean
 }): AsyncGenerator<ChatEvent, 'retry' | 'stopped', undefined> {
@@ -51,7 +52,10 @@ export async function* handleMalformedDecisionProtocol(input: {
   host.conversation.push({ role: 'assistant', content: input.decision ? protocolAnswer : 'Invalid tool request. No action was dispatched.' })
   recordChatHarnessFeedback(host, buildScopedTextProtocolRejectMessage(
     host, operation, isReadOnlyInspection,
-    input.decision ? '`request_user_decision` needs a question, impact, and 2–6 concrete options. No action from the malformed response was dispatched. Reissue a valid decision request if the choice still blocks the task.' : undefined,
+    input.decision ? '`request_user_decision` needs a question, impact, and 2–6 concrete options. No action from the malformed response was dispatched. Reissue a valid decision request if the choice still blocks the task.'
+      : input.suppliedRepairPlan
+        ? 'Invalid edit proposal. Nothing ran. Omit repair_plan and resubmit a concrete edit after reading its target. Babel will check current reads, scope and the active failure before editing.'
+        : undefined,
   ))
   endSpan(turnSpan, SpanStatusCode.OK)
   yield { type: 'thought', text: input.decision ? '[Text tool protocol: malformed decision request]' : '[Text tool protocol: unrecognized tool call]' }
