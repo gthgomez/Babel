@@ -873,6 +873,20 @@ describe('completion_verification in buildChatRunPayload', () => {
       assert.match(String(cv['reason']), expected)
       assert.match(String(payload['next']), next)
       assert.doesNotMatch(JSON.stringify([cv, payload['next']]), /private|rerun|retry/i)
+
+      const separate = buildChatRunPayload({
+        ...failedResult('Budget used'), outcome: 'BUDGET_EXHAUSTED', reason_code: 'budget_exhausted', gatePolicy: 'strict',
+        verifierReceipt: { command: 'npm test', exit_code: 0, summary: 'Observed' },
+        toolCalls: exportToolCallsWithTurns(calls), toolCallAggregates: computeToolCallAggregates(calls),
+      }, { task: 'Check the result.', projectRoot: '/tmp/project' }, { taskIntent: 'explain' })
+      const detail = separate['completion_verification'] as Record<string, unknown>
+      assert.match(String(detail['reason']), /passed before the task budget ran out/)
+      assert.match(String(detail['reason']), expected)
+      assert.match(String(detail['reason']), /separate check/i)
+      assert.match(String(separate['next']), next)
+      assert.equal(detail['authority'], null)
+      assert.equal(separate['verifier_receipt'], undefined)
+      assert.doesNotMatch(JSON.stringify([detail, separate['next']]), /private|rerun|retry/i)
     }
   })
 
@@ -1016,6 +1030,19 @@ describe('completion_verification in buildChatRunPayload', () => {
           assert.deepEqual(cv['verification'], live ? receipt : null)
           assert.equal(payload['verifier_receipt_settlement_count'], 1)
           assert.equal(payload['terminal_outcome'], 'UNVERIFIED_PATCH')
+
+          const stopped = buildChatRunPayload({
+            ...result, outcome: 'BUDGET_EXHAUSTED', reason_code: 'budget_exhausted',
+          }, { task: 'Run the project tests.', projectRoot: dir })
+          const detail = stopped['completion_verification'] as Record<string, unknown>
+          assert.match(String(detail['reason']), historical ? /stale/ : /passed before/)
+          assert.match(String(detail['reason']), /budget/)
+          assert.match(String(detail['reason']), blocked ? /later check.*blocked before dispatch/i : /later check.*timed out/i)
+          assert.match(String(stopped['next']), blocked ? /permissions/ : /timeout/)
+          assert.doesNotMatch(JSON.stringify([detail, stopped['next']]), /private|rerun|retry|exited with code 1/i)
+          assert.equal(detail['status'], historical ? 'stale' : 'incomplete')
+          assert.equal(detail['authority'], null)
+          assert.equal(stopped['verifier_receipt'], undefined)
         }
         assert.equal('verifierProcess' in calls.at(-1)!, false)
         assert.equal(JSON.stringify(calls).includes('timed_out'), false)
@@ -1031,6 +1058,10 @@ describe('completion_verification in buildChatRunPayload', () => {
           gatePolicy: 'strict', turnTelemetry: telemetry }, { task: 'Run the project tests.', projectRoot: dir })
         assert.equal(latest['verifier_receipt_settlement_count'], 2)
         assert.doesNotMatch(JSON.stringify([latest['completion_verification'], latest['next']]), /timed out|blocked before dispatch|stale/)
+        const stopped = buildChatRunPayload({ ...failedResult('Budget used'), runDir, toolCalls: calls,
+          outcome: 'BUDGET_EXHAUSTED', gatePolicy: 'strict', turnTelemetry: telemetry }, { task: 'Run the project tests.', projectRoot: dir })
+        assert.doesNotMatch(JSON.stringify([stopped['completion_verification'], stopped['next']]), /timed out|blocked before dispatch|stale/)
+
       }
     } finally {
       rmSync(dir, { recursive: true, force: true })

@@ -1312,7 +1312,7 @@ export function buildChatRunPayload(
     sessionLoopSteps: [],
     lite: true,
     liteCommand,
-    suppressImplementationNext: isExecute,
+    suppressImplementationNext: isExecute || budgetStop,
     ...(result.runDir !== undefined ? { runDir: result.runDir } : {}),
     ...(result.outcome !== undefined ? { outcome: result.outcome } : {}),
   }) as unknown as Record<string, unknown>;
@@ -1417,7 +1417,8 @@ export function buildChatRunPayload(
     verification = null;
     if (displayedCheck && historicalCheck) {
       status = 'stale';
-      reason = `Previous check "${displayedCheck.command}" is stale for the current files.`;
+      reason = `Previous check "${displayedCheck.command}" is stale for the current files.`
+      if (budgetStop) reason += ' The task budget ran out.'
     } else if (displayedCheck) {
       const owner = interruptedReceipt?.executionContext;
       const settledTool = interruptedAttempt?.kind === 'verifier_attempt' && interruptedAttempt.tool_call_id &&
@@ -1452,8 +1453,9 @@ export function buildChatRunPayload(
     if (budgetStop) {
       // An absent receipt can still represent a started or timed-out process.
       // Preserve that evidence before the internal process state is serialized.
-      const detail = !displayedCheck && required !== false
-        ? missingVerifierDiagnostic(result, context.task, displayedCheck, turnEvents) : undefined;
+      const detail = displayedCheck || required !== false
+        ? missingVerifierDiagnostic(result, context.task, displayedCheck, turnEvents, displayedCheck ? 'additional_attempt' : 'full')
+        : undefined
       if (detail) reason += ' ' + detail.reason;
       if (!displayedCheck && !result.verifierTampered && review.unavailable) reason += ' ' + review.unavailable;
       if (Array.isArray(payload['next']) && payload['next'].length === 0) {
