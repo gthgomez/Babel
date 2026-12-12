@@ -17,7 +17,7 @@
     "package:linux": "node scripts/package-linux.mjs"
   },
   "devDependencies": {
-    "electron": "44.5.1",
+    "electron": "44.12.2",
     "playwright": "1.61.1"
   },
   "engines": {
