@@ -23,7 +23,7 @@ export interface VerifierIdentity {
   scope: VerifierScope;
   /** Normalized path / filter selectors when scope is targeted. */
   targetSelectors: string[];
-  /** Stable key for plan dedupe (family + scope + selectors). */
+  /** Structural coverage key (family + scope + selectors), never an argv identity. */
   identityKey: string;
   displayCommand: string;
 }
@@ -91,6 +91,33 @@ const NON_EXECUTING_FLAG_PREFIXES = ['--list', '--collect-only', '--show-config'
  */
 export function classifyVerifierScope(command: string): VerifierScope {
   return analyzeVerifierIdentity(command)?.scope ?? 'unknown';
+}
+
+function verifierArgvKey(command: string): string | undefined {
+  try {
+    return JSON.stringify(parseCommandArgv(command))
+  } catch {
+    return undefined
+  }
+}
+
+/** Compare exact process arguments. Malformed commands can never prove execution. */
+export function sameVerifierArgv(left: string, right: string): boolean {
+  const key = verifierArgvKey(left)
+  return key !== undefined && key === verifierArgvKey(right)
+}
+
+/** Preserve the first spelling of each argv within one working directory and environment. */
+export function uniqueVerifierCommands(commands: readonly string[]): string[] {
+  const seen = new Set<string>()
+  return commands.map(command => command.trim()).filter(command => {
+    if (!command) return false
+    // Retain unsupported obligations so callers can report the missing proof.
+    const key = verifierArgvKey(command) ?? `invalid:${command}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 /**
@@ -207,8 +234,7 @@ export function satisfiesVerifierRequirement(required: string, actual: string): 
 }
 
 /**
- * Symmetric match used only for optional-plan overlap filtering.
- * Prefer {@link satisfiesVerifierRequirement} for plan-vs-execution.
+ * Symmetric structural scope match. This ignores execution detail like instrumentation.
  */
 export function sameVerifierIdentity(left: string, right: string): boolean {
   const a = analyzeVerifierIdentity(left);

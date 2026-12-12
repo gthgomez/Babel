@@ -1,4 +1,4 @@
-import { discoverVerifierInputClosure, RevisionManager, compareRevisions, type WorkspaceRevision } from '../evidence/revisionBoundReceipt.js'
+import { capturePhysicalWorkspace, discoverVerifierInputClosure } from '../evidence/revisionBoundReceipt.js'
 import { canonicalizeContained } from '../bridge/workspaceBound.js'
 import type { RequiredVerifierRecord, VerifierEvidenceOwner } from '../executor/contracts.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
@@ -31,16 +31,21 @@ export function chatVerifierRequirements(owner: VerifierEvidenceOwner | undefine
   })
 }
 
-/** Freeze actual verifier inputs separately from the Git recovery binding. */
-export function freezeChatVerifierCandidate(root: string): WorkspaceRevision | null {
+/**
+ * Keep verifier-specific input limits and bind the same physical project as
+ * recovery, including the Git index, modes and installed dependency bytes.
+ */
+export function freezeChatVerifierCandidate(root: string): string | null {
   try {
     let closure = discoverVerifierInputClosure(root)
-    if (closure.mode === 'unsupported' && closure.reason === 'Input closure exceeds the file cap') closure = discoverVerifierInputClosure(root, true)
-    return closure.mode === 'bound' && closure.paths.length ? RevisionManager.computeRevisionSync(root, closure.paths) : null
+    if (closure.mode === 'unsupported' && closure.reason === 'Input closure exceeds the file cap')
+      closure = discoverVerifierInputClosure(root, true)
+    if (closure.mode !== 'bound' || closure.paths.length === 0) return null
+    return capturePhysicalWorkspace(root)?.digest ?? null
   } catch { return null }
 }
 
-export function chatVerifierCandidateCurrent(root: string, candidate: WorkspaceRevision | null): boolean {
-  const current = freezeChatVerifierCandidate(root)
-  return !!candidate && !!current && !compareRevisions(candidate, current).stale
+/** Both dispatch and settlement must have a complete matching measurement. */
+export function chatVerifierCandidateCurrent(root: string, candidate: string | null): boolean {
+  return candidate !== null && freezeChatVerifierCandidate(root) === candidate
 }

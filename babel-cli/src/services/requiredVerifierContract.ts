@@ -5,8 +5,8 @@ import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifie
 import type { ToolCallLog } from '../schemas/agentContracts.js';
 import { isVerifierCommand, type TerminalStatus } from './terminalStatus.js';
 import {
-  analyzeVerifierIdentity,
-  sameVerifierIdentity,
+  sameVerifierArgv,
+  uniqueVerifierCommands,
   satisfiesVerifierRequirement,
 } from './verifierIdentity.js';
 
@@ -124,12 +124,12 @@ export function buildVerifierPlan(
   task: string,
   additionalRequiredVerifiers: readonly string[] = [],
 ): VerifierContractEntry[] {
-  const required = uniqueCommands([
+  const required = uniqueVerifierCommands([
     ...extractRequiredVerifierCommandsFromTask(task),
     ...additionalRequiredVerifiers.filter((command) => isVerifierCommand(command)),
   ]);
   const optional = extractOptionalVerifierCommands(task).filter(
-    (command) => !required.some((item) => sameVerifierIdentity(item, command)),
+    (command) => !required.some((item) => sameVerifierArgv(item, command)),
   );
   return [
     ...required.map((command, index) =>
@@ -291,48 +291,9 @@ function extractOptionalVerifierCommands(task: string): string[] {
   const commands: string[] = [];
   const optionalPattern = /\bRun\s+([^\n.;]+?)\s+if\s+possible\b/gi;
   for (const match of task.matchAll(optionalPattern)) {
-    if (match[1]) commands.push(cleanCommand(match[1]));
+    if (match[1]) commands.push(match[1].trim())
   }
-  return uniqueCommands(commands.filter((command) => isVerifierCommand(command)));
-}
-
-function splitCommandList(raw: string): string[] {
-  return raw
-    .split(/\s+&&\s+|;\s+/)
-    .map(cleanCommand)
-    .filter(Boolean);
-}
-
-function trimTrailingTaskLabels(raw: string): string {
-  return raw.replace(
-    /\s+\b(?:Expected outcome|Allowed files?|Allowed director(?:y|ies)|Forbidden files?|Risk rating|Task id)\s*:.*$/i,
-    '',
-  );
-}
-
-function cleanCommand(raw: string): string {
-  return raw
-    .replace(/\s+/g, ' ')
-    .replace(
-      /\s+from\s+(?:the\s+)?[A-Za-z0-9_.\\/-]+(?:\s+(?:directory|folder|subdirectory))?$/i,
-      '',
-    )
-    .replace(/[.。]\s*$/, '')
-    .trim();
-}
-
-function uniqueCommands(commands: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const output: string[] = [];
-  for (const command of commands.map(cleanCommand).filter(Boolean)) {
-    const identity = analyzeVerifierIdentity(command);
-    const key = identity?.identityKey ?? cleanCommand(command).toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      output.push(command);
-    }
-  }
-  return output;
+  return uniqueVerifierCommands(commands.filter(command => isVerifierCommand(command)))
 }
 
 function summarizeVerifierStream(text: string | null | undefined): string | null {

@@ -124,14 +124,42 @@ test('required verifier command-path matrix supports parsed aliases and exact un
   assert.equal(summary.completionBlockingStatus, null);
 });
 
-test('command-path variants from plan and execution dedupe identical verifier keys', () => {
+test('plans retain distinct executables and aliases but collapse identical parsed argv', () => {
   const plan = buildVerifierPlan(
-    'Verifier commands: npm test && ./node_modules/.bin/npm run test && npm test',
+    'Verifier commands: npm test && ./node_modules/.bin/npm run test && npm  "test" && npm run test',
   );
 
-  // Structural identity: npm test and path-prefixed npm run test share npm-test#full.
-  assert.equal(plan.length, 1);
-  assert.equal(plan[0]?.command, 'npm test');
+  assert.deepEqual(plan.map(row => row.command), ['npm test', './node_modules/.bin/npm run test', 'npm run test'])
+})
+
+test('plans preserve every requested instrumentation mode in either order', () => {
+  const commands = ['node --test', 'node --test --experimental-test-coverage', 'node --test --test-only']
+  for (const ordered of [commands, [...commands].reverse()]) {
+    const task = 'Requirements:\n' + ordered.map(command => '- ' + command + ' must pass.').join('\n')
+    const plan = buildVerifierPlan(task, ['node --test'])
+    assert.deepEqual(plan.map(row => row.command), ordered)
+    const result = summarizeVerifierContract(reconcileVerifierPlan(plan, [command('node --test', 0)]))
+    assert.deepEqual(result.missingRequiredVerifiers, ordered.filter(command => command !== 'node --test'))
+  }
+})
+
+test('quoted argument whitespace and token boundaries survive extraction, host merging and settlement', () => {
+  const withSpace = 'node --test "my test.mjs"'
+  const withTwo = 'node --test "my  test.mjs"'
+  const plan = buildVerifierPlan('Requirements:\n- ' + withTwo + ' must pass.', [
+    withSpace, "node  --test 'my  test.mjs'", 'node --test my test.mjs', 'node --test ""',
+  ])
+  assert.deepEqual(plan.map(row => row.command), [withTwo, withSpace, 'node --test my test.mjs', 'node --test ""'])
+  assert.deepEqual(reconcileVerifierPlan(plan, [command(withSpace, 0)]).map(row => row.state),
+    ['missing', 'passed', 'missing', 'missing'])
+  assert.equal(reconcileVerifierPlan(plan, [command(withTwo, 0)])[0]?.state, 'passed')
+})
+
+test('an optional mode remains visible when a different mode is mandatory', () => {
+  const plan = buildVerifierPlan('Run npm test before completing. Run npm test -- --coverage if possible.')
+  assert.deepEqual(plan.map(row => [row.command, row.required]), [
+    ['npm test', true], ['npm test -- --coverage', false],
+  ])
 });
 
 test('verifier plan creation trims human cwd phrase from command text', () => {

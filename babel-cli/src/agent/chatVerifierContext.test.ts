@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { tmpdir } from 'node:os'
-import { realpathSync } from 'node:fs'
-import { chatVerifierOwner, chatVerifierRequirements } from './chatVerifierContext.js'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { chatVerifierOwner, chatVerifierRequirements, freezeChatVerifierCandidate, chatVerifierCandidateCurrent } from './chatVerifierContext.js'
 
 test('requirements bind host owner, exact targeted selectors and current environment independently from receipts', () => {
   const owner = chatVerifierOwner({ projectRoot: tmpdir(), sessionId: 'session', taskId: 'task', contractHash: 'contract' })!
@@ -47,4 +48,27 @@ test('default engine currency uses live bytes; explicit missing-currency test ov
     assert.equal(host.buildVerifierInput().currentWorkspaceRevisionHash,undefined)
     assert.deepEqual(host.buildVerifierInput().currentReceiptRevisionHashes,{})
   } finally {rmSync(root,{recursive:true,force:true})}
+})
+
+
+test('the dispatch fence detects a changed dependency, file mode and unavailable workspace', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-candidate-inputs-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'source.js'), 'original')
+  mkdirSync(join(root, 'node_modules'))
+  const dependency = join(root, 'node_modules', 'input.js')
+  writeFileSync(dependency, 'original')
+  const candidate = freezeChatVerifierCandidate(root)
+  assert.ok(candidate)
+  writeFileSync(dependency, 'modified')
+  assert.equal(chatVerifierCandidateCurrent(root, candidate), false)
+  writeFileSync(dependency, 'original')
+  assert.equal(chatVerifierCandidateCurrent(root, candidate), true)
+  if (process.platform !== 'win32') {
+    chmodSync(dependency, 0o700)
+    assert.equal(chatVerifierCandidateCurrent(root, candidate), false)
+  }
+  writeFileSync(join(root, '.env'), '')
+  assert.equal(freezeChatVerifierCandidate(root), null)
+  assert.equal(chatVerifierCandidateCurrent(root, null), false)
 })

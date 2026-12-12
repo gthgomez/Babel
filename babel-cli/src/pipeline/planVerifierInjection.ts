@@ -1,4 +1,4 @@
-import { verifierExecutionFingerprint } from '../services/verifierIdentity.js';
+import { uniqueVerifierCommands } from '../services/verifierIdentity.js'
 import { mandatoryVerifierProse } from '../config/verifierIntent.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -98,19 +98,7 @@ function isAcceptanceSectionBoundCommand(command: string): boolean {
   return false;
 }
 
-function uniqueCommands(commands: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const output: string[] = [];
-  for (const command of commands.map(cleanCommand).filter(Boolean)) {
-    const normalized = verifierExecutionFingerprint(command) || command;
-    if (!seen.has(normalized)) {
-      seen.add(normalized);
-      output.push(command);
-    }
-  }
-  return output;
-}
-
+/** Extract mandatory verification obligations without rewriting their argv. */
 export function extractRequiredVerifierCommandsFromTask(task: string): string[] {
   task = mandatoryVerifierProse(task);
   const acceptanceCommands: string[] = [];
@@ -159,7 +147,7 @@ export function extractRequiredVerifierCommandsFromTask(task: string): string[] 
       if (match[1]) proseCommands.push(cleanCommand(clause.slice(offset, offset + match[1].length)));
     }
   }
-  return uniqueCommands([
+  return uniqueVerifierCommands([
     ...acceptanceCommands.filter((command) => isAcceptanceSectionBoundCommand(command)),
     ...proseCommands.filter((command) => isVerifierCommand(command)),
   ]);
