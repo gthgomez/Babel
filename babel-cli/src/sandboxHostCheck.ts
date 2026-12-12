@@ -26,6 +26,17 @@ export function activeHostCheck(): HostCheck | undefined {
   return scope.getStore()
 }
 
+/** Explain an unavailable toolchain before attempting dispatch. Launch still
+ * resolves the actual child environment and rechecks the pinned identities. */
+export function hasHostCheckToolchain(root: string, command: string): boolean {
+  const options = { cwd: root, env: process.env, controlledRoots: [root] }
+  const node = resolveCommandExecutable('node', options)
+  if (!node?.trusted || node.path !== process.execPath) return false
+  if (!command.startsWith('npm ')) return true
+  const npm = resolveCommandExecutable('npm', options)
+  return !!npm?.trusted && npm.path.endsWith('/npm/bin/npm-cli.js')
+}
+
 /**
  * Never re-open mutable project scripts after the last authorization check.
  * Only previously validated ESM files with static relative imports can run in

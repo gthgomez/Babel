@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { getScopedExecutionProfile } from '../config/executionPolicySelection.js'
-import type { HostCheck } from '../sandboxHostCheck.js'
+import { hasHostCheckToolchain, type HostCheck } from '../sandboxHostCheck.js'
 import type { ChatEngineStreamingLoopHost as Host } from './chatEngineContracts.js'
 import { isReadOnlyChat } from './chatReadOnly.js'
 import { isConfirmedDirectMutation, isVerifierAttemptTool } from './mutationTools.js'
@@ -18,12 +18,18 @@ import { HOST_CHECK_UNAVAILABLE } from './host-check-reasons.js'
 // unfamiliar way, leave the decision to the normal tool path. These tests can
 // only suppress a host proposal, never authorize or amend a command.
 export function withholdsAutomaticCheck(prose: readonly string[]): boolean {
-  const execution = /\b(?:runs?|running|execut\w*|launch\w*|commands?|shell|scripts?|testing|tests?|suites?|checks?|verification|verify|npm|node|anything|processes)\b/i
+  const execution = /\b(?:runs?|running|execut\w*|launch\w*|commands?|shell|scripts?|testing|tests?|suites?|checks?|verification|verify|npm|node|anything|(?:sub)?process(?:es)?)\b/i
   const limited = /\b(?:no|not|never|don['’]t|mustn['’]t|cannot|can['’]t|without|skip|avoid|omit|defer|stop|prevent|forbid\w*|disallow\w*|exclude|disabled?|except|prohibited|instead|manual\w*)\b/i
-  const pending = /\b(?:ask|approve\w*|approval|permission|consent|confirm\w*|authori[sz]\w*|wait|unless|until|only (?:if|after)|before (?:running|executing)|when I|if I|I will|I'll|I’ll|leave (?:it|them) to me)\b/i
-  return prose.some(line => line.split(/(?<=[.!?;])\s+/).some(clause =>
-    /\b(?:once|one time|one run|no retries|do not (?:rerun|repeat))\b/i.test(clause) ||
-    (execution.test(clause) && (pending.test(clause) || limited.test(clause)))))
+  // An approval condition can occupy its own sentence or requirements item.
+  // Do not infer that a preceding or following execution request waives it.
+  const pending = /\b(?:ask|approv\w*|permission|consent|confirm\w*|authori[sz]\w*|wait|pause|hold (?:off|on)|check with me|go[- ]ahead|(?:edits?|patch|changes?) only|only (?:make )?(?:the )?(?:edits?|patch|changes?))\b/i
+  const deferred = /\b(?:later|unless|until|only (?:if|after)|before (?:running|executing)|when I|if I|I will|I['’]ll|leave .+ to me)\b/i
+  return prose.some(line => pending.test(line) || line.split(/(?<=[.!?;])\s+/).some(clause => {
+    if (/\b(?:once|one time|one run|no retries|do not (?:rerun|repeat))\b/i.test(clause)) return true
+    // Protecting test files does not prohibit executing them.
+    if (/^(?:please )?(?:do not|don['’]t|never) (?:edit|modify|change) (?:the )?tests?[.!;]?$/i.test(clause.trim())) return false
+    return execution.test(clause) && (deferred.test(clause) || limited.test(clause))
+  }))
 }
 
 function allowed(host: Host, command: string): boolean {
@@ -108,6 +114,7 @@ export function prepareMissingLocalCheck(
     const candidate = readLocalNodeCheck(root, command)
     if (!candidate) return unavailable(HOST_CHECK_UNAVAILABLE[2])
     if (!missingAfterEdit(host, command, candidate.files)) return
+    if (!hasHostCheckToolchain(root, command)) return unavailable(HOST_CHECK_UNAVAILABLE[4])
     const edits = new Set(host.toolCallLog.flatMap(row =>
       isConfirmedDirectMutation(row.tool, row.error, row.effect_status)
         ? (row.mutation_paths ?? []).map(path => relative(root, path)) : []))

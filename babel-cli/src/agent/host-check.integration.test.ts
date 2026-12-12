@@ -33,6 +33,9 @@ test('charge per unit', () => assert.equal(total(4), 12))
 `
   const withheld = new Map([
     ['approval', 'Run tests only after my approval.'],
+    ['separate-approval', 'Run tests. Ask me first.'],
+    ['defer-bullet', 'Requirements:\n- Hold off on running tests.'],
+    ['subprocess-ban', 'No subprocesses.'],
     ['skip', 'Skip running the test suite.'],
     ['bullet', 'Requirements:\n- Do not run any commands without my approval.'],
     ['conditional', 'Requirements:\n- Run tests after I approve.'],

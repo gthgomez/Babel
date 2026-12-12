@@ -500,7 +500,10 @@ Linux and macOS with the native host profile. Babel checks the original manifest
 tests and imports, then runs a private copy of the current inputs. The run record
 identifies that copy. A new attempt after a failing check requires a change to its
 inputs. A blocked command, timeout or uncertain process outcome cannot trigger a retry.
-Other runners can still be proposed through the usual tool policy.
+The Node and npm installation must be outside the project. If a shared, writable
+tool cache prevents Babel from verifying npm, use a private installation and
+restart Babel with its bin directory first on PATH. Other runners can still
+be proposed through the usual tool policy.
 
 When a check fails, inspect the failing assertion and reread each existing source
 file you intend to change. Submit the correction directly. Babel connects these

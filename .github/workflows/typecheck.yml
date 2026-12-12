@@ -113,6 +113,21 @@ jobs:
         if: runner.os == 'Windows'
         with:
           python-version: '3.12'
+      # The Ubuntu tool cache permits writes by other principals. Exercise
+      # ordinary native command resolution with a pinned private installation.
+      - name: Install private Linux test toolchain
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          prefix="$(mktemp -d "$HOME/babel-node.XXXXXXXX")"
+          cd "$prefix"
+          curl --fail --silent --show-error --retry 3 --location --proto '=https' \
+            https://nodejs.org/dist/v22.19.0/node-v22.19.0-linux-x64.tar.xz -o node.tar.xz
+          echo 'c0649af18e6a24f6fe5535a3e86b341dd49a8e71117c8b68bde973ef834f16f2  node.tar.xz' | sha256sum --check -
+          tar -xJf node.tar.xz --strip-components=1
+          echo "$prefix/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: consumer-candidate
