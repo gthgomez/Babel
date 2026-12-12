@@ -557,6 +557,8 @@ test('reproducing a defect before a capability request keeps the intended change
     'The order export is broken. Reproduce the failure first, then let the team download the orders they’re looking at.',
     'Reproduce this regression, then allow customers to bookmark products.',
     'Please reproduce it first and then let staff filter the queue.',
+    'Reproduce the issue, then let managers export selected rows.',
+    'Reproduce this bug, then allow the team to view the records they are editing.',
     'Our report filter stopped working. Reproduce the problem. Then enable customers to filter orders.',
   ]) {
     assert.equal(classifyChatTaskIntent(request), 'execute', request)
@@ -583,6 +585,17 @@ test('reproduction, advice and evidence do not independently authorize a feature
     'Reproduce the issue first, then let us discuss the behavior.',
     'The order export is broken. Reproduce the failure, then let users download files. Explain only.',
     'Reproduce the issue first, then allow users to download reports (not required).',
+    ...['No implementation.', 'No implementation yet.', 'Only describe the solution.',
+      'Just give me advice.', 'Analysis only.', 'Stop after reproducing.',
+      'Only reproduce it for now.', 'For illustration only.', 'This is just an example.',
+      'Wait for my go-ahead.', 'Not now.'].map(note => request + ' ' + note),
+    ...['only after I authorize it.', 'after I give the go-ahead.', 'pending review.',
+      'when approved.', 'if authorized.', 'later.', ', but not yet.', '(out of scope).',
+      'as an example.', 'subject to permission.', 'for illustration.'].map(note =>
+        'Reproduce the failure, then let users download reports ' + note),
+    'Reproduce the issue first, then enable it only after I give the go-ahead.',
+    'Reproduce the bug, then let me view the logs.',
+    'Reproduce the failure, then allow us to see the results.',
     request + ' Wait for my approval.', request + '\nAsk before making edits.',
     'Reproduce the issue, then let users export reports only if I approve.',
     'Reproduce the issue, then allow staff to print reports as an example only.',

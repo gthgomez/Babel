@@ -548,13 +548,24 @@ const REPRODUCE_THEN = new RegExp(
   String.raw`(?:please )?reproduce (?:it|(?:the|this) (?:failure|bug|issue|problem|regression))(?: first)?(?:[,.;]|,? and)? then `, 'i',
 )
 
-const DEFERRED_CAPABILITY = /\b(?:ask|approv(?:e|ed|al)|confirm(?:ation)?|permission|consent|wait|unless|until|if (?:i|we|you)|hypothetical|example only|not required)\b/i
+// A second clause must itself be a complete product instruction. A match
+// on the opening words alone would swallow a subsequent scope restriction.
+// Accept a group, action and direct object, with an optional relative clause.
+const PRODUCT_GROUP = String.raw`(?:(?:the|our) )?(?:team|staff|[a-z][\w-]{2,}s)`
+const STANDALONE_CAPABILITY = new RegExp(
+  String.raw`^(?:let ${PRODUCT_GROUP}|(?:allow|enable) ${PRODUCT_GROUP} to) ${CAPABILITY_ACTION} ` +
+  String.raw`(?:(?:the|their|a|an) )?(?:(?:current|visible|selected|filtered|matching|saved) )?[a-z][\w-]*` +
+  String.raw`(?: they(?:['’]re| are) [a-z]+ing(?: at| for)?)?[.!]?$`, 'i',
+)
 
 function isCapabilityRequest(opening: string | undefined, taskText: string): boolean {
   if (!opening || !/^ {0,3}\S/.test(opening)) return false
-  const normalized = stripTaskRequestPrefix(opening.replace(CAPABILITY_LABEL, '')).replace(/[ \t]+/g, ' ')
-  const request = normalized.replace(REPRODUCE_THEN, '')
-  if (request !== normalized && DEFERRED_CAPABILITY.test(taskText)) return false
+  const request = stripTaskRequestPrefix(opening.replace(CAPABILITY_LABEL, '')).replace(/[ \t]+/g, ' ')
+  const feature = request.replace(REPRODUCE_THEN, '')
+  if (feature !== request) {
+    return opening.trim() === taskText.trim() && STANDALONE_CAPABILITY.test(feature.trimEnd()) &&
+      !isReadOnlyTaskFrame(feature)
+  }
   const capability = CAPABILITY_REQUEST.test(request) || /^(?:make it possible for|enable (?!is\b|was\b)[a-z][\w-]*)(?=\s|[.!?]?$)/i.test(request)
   return capability && !isReadOnlyTaskFrame(request)
 }
