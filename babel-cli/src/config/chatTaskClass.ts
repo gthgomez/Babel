@@ -839,14 +839,23 @@ export function isReadOnlyTaskFrame(taskText: string): boolean {
     /\(\s*(?:example only|not required)(?:\s*[,;]\s*(?:example only|not required))*\s*\)[.!]?\s*$/i.test(first) ||
     (first.trimEnd().endsWith('?') && /\bor\b/i.test(first))
   )
-  const adviceQuestion = /^(?:(?:should|can|could|would)\s+(?:i|we)\b|tell\s+me\s+whether\b|if\s+(?:i|we)\b[^.;!?\n]*\?|(?:i|we)\s+want\s+to\s+know\b|is\s+it\s+possible\b)/i.test(unfenced)
+  // An assessment of the consequences of an action is advice. The ordinary
+  // clause checks below still recognize a separate instruction to act.
+  const assessment = /^(?:(?:is|was)\s+it|(?:would|could|will)\s+it\s+be)\s+(?:\w+\s+)?(?:safe|advisable|necessary|reasonable|risky|worthwhile|possible|wise|ok(?:ay)?)\b/i.test(unfenced) ||
+    /^(?:is|would|could|will|does|can)\s+(?:\w+ing|(?:the|this|that)\s+\w+)\b[^?!;\n]*\?/i.test(unfenced)
+  const adviceQuestion = assessment || /^(?:(?:should|can|could|would)\s+(?:i|we)\b|tell\s+me\s+whether\b|if\s+(?:i|we)\b[^.;!?\n]*\?|(?:i|we)\s+want\s+to\s+know\b)/i.test(unfenced)
   const topicOnly = illustrative || asksForGuidance(unfenced) || /^(?:let\s+(?:me|us)\s+(?:see|know|discuss|consider)\b|(?:do\s+not|don['’]t|never)\s+(?:let|allow|enable)\b|(?:research|suggest|recommend|propose|plan)\b|read\s+(?:(?:this|the|these)\s+)?(?:requirements?|ticket|proposal)\b|(?:examples?|samples?|quoted text):)/i.test(unfenced)
   if (GUIDANCE_OUTPUT.test(stripTaskRequestPrefix(request))) return false
   if (!adviceQuestion && !topicOnly && !/^\s*(?:explain|describe|summarize|review|audit|what|why|how)\b/i.test(unfenced)) return false;
   // Nested topic verbs ("a plan to repair X and update Y") do not become
   // independent imperatives. Keep this projection local to actual guidance:
   // "use the plan to repair X" is a direct request.
-  const prose = stripInformationalFrames(illustrative ? unfenced.slice(first.length) : unfenced)
+  // Coordinated verbs within the same question name the actions under
+  // consideration. Retain the boundary and any subsequent instructions.
+  const topicText = assessment
+    ? unfenced.replace(/^(?:(?!\.(?=\s)|\bif\s+so\b)[^;!?\n])*\?/i, '?')
+    : illustrative ? unfenced.slice(first.length) : unfenced
+  const prose = stripInformationalFrames(topicText)
     .replace(/\b(?:(?:plan|guide|steps?|instructions?|strategy|ideas?)\s+to|why\s+(?:i|we|you)\s+should)\b(?:(?!\b(?:then|afterwards)\b|\.(?=\s|$))[^;!?\n])*/gi, ' ')
   // Bare coordinated names ("explain add and remove behavior") are topics.
   // A separate imperative, an immediate "review and fix", or an explicit
