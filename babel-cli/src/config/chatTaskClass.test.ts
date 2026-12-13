@@ -22,6 +22,8 @@ describe('chatTaskClass', () => {
       'Is it safe to remove old.ts?', 'Would it be safe to rename these entry points?',
       'Is deleting the legacy adapter safe?', 'Is it advisable to update the lockfile?',
       'Is it safe to remove old.ts and update the imports?',
+      'Is it safe to remove old.ts and update the imports',
+      'Is it safe to remove old.ts? Also update the guide. Do not edit any files.',
       'Would it be safe to delete the cache and remove the index?',
       'Would removing the cache break offline mode?', 'Tell me whether I should edit settings.json.',
     ]) {
@@ -32,6 +34,8 @@ describe('chatTaskClass', () => {
       'Can you remove old.ts?', 'Safely remove old.ts.',
       'Is it safe to remove old.ts? Then update the guide.',
       'Is it safe to remove old.ts? Update the guide.',
+      'Is it safe to remove old.ts? Also update the guide.',
+      'Is it safe to remove old.ts. Please update the guide.',
       'Would it be safe to change the default? If so, fix the implementation.',
     ]) assert.notEqual(resolveTaskShape(task).operation, 'READ_ONLY', task)
   })

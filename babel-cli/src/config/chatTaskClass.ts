@@ -853,7 +853,8 @@ export function isReadOnlyTaskFrame(taskText: string): boolean {
   // Coordinated verbs within the same question name the actions under
   // consideration. Retain the boundary and any subsequent instructions.
   const topicText = assessment
-    ? unfenced.replace(/^(?:(?!\.(?=\s)|\bif\s+so\b)[^;!?\n])*\?/i, '?')
+    ? unfenced.replace(/^(?:(?!\.(?=\s)|\bif\s+so\b)[^;!?\n])*(?=[;!?\n]|\.(?=\s)|$)/i, '')
+      .replace(/^([.;!?\n])\s*(?:also|additionally)[,\s]+/i, '$1 ')
     : illustrative ? unfenced.slice(first.length) : unfenced
   const prose = stripInformationalFrames(topicText)
     .replace(/\b(?:(?:plan|guide|steps?|instructions?|strategy|ideas?)\s+to|why\s+(?:i|we|you)\s+should)\b(?:(?!\b(?:then|afterwards)\b|\.(?=\s|$))[^;!?\n])*/gi, ' ')
