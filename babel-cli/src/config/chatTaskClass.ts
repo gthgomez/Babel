@@ -10,7 +10,7 @@
  */
 
 import type { ChatEngineLimits } from './chatEngineLimits.js';
-import { hasResolvedRelativeEditLimit, isExclusivePathEditConstraint } from '../utils/relative-edit-scope.js';
+import { CORRECTION_VERBS, hasResolvedRelativeEditLimit, isExclusivePathEditConstraint } from '../utils/relative-edit-scope.js';
 import { API_SURFACE_OBJECT } from './api-surface.js'
 import { autonomyClassFromEnv, autonomyTaskClassFor } from './autonomyPolicy.js';
 import { Marked, type Token, type Tokens } from 'marked';
@@ -373,6 +373,7 @@ function stripPathLikeTokens(text: string): string {
   const normalized = text.replace(/\b(?:and|or)\s*\/\s*(?:and|or)\b/gi, ' or ');
   return normalized
     // Preserve explicit file-target intent before path operands are discarded.
+    .replace(new RegExp(String.raw`\b(${CORRECTION_VERBS})[ \t]+(?:only[ \t]+)?([\x60"']?)(?:[\w.\-]+[\\/])*[\w.-]+\.[a-z0-9]{1,12}\2(?=[\s,.;!?]|$)`, 'gi'), '$1 the file')
     .replace(new RegExp(`\\b(?:${FILE_ARTIFACT_VERB_SOURCE})\\b`, 'gi'), 'write')
     .replace(/\b[\w.-]*[\\/][\w.-]+/g, ' ')
     .replace(/\b[\w-]+\.[a-z0-9]{1,8}\b/gi, ' ');
@@ -511,9 +512,9 @@ const GUARDED_MUTATION_VERBS =
 const MUTATION_VERB_SOURCE =
   `implement|create|write|refactor|apply|modify|edit|add|replace|rename|improve|${FILE_ARTIFACT_VERB_SOURCE}|${GUARDED_MUTATION_VERBS}`;
 const DESTRUCTIVE_VERB_SOURCE = 'delete|remove|rm|drop|erase|unlink';
-const READ_ONLY_VERB_SOURCE = `(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE}|save|turn|(?:make|produce|generate)(?=\\s+(?:${ARTIFACT_OBJECT_SOURCE}))|change|touch|alter|clean)`;
+const READ_ONLY_VERB_SOURCE = `(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE}|${CORRECTION_VERBS}|save|turn|(?:make|produce|generate)(?=\\s+(?:${ARTIFACT_OBJECT_SOURCE}))|change|touch|alter|clean)`;
 const READ_ONLY_VERB_GERUND_SOURCE =
-  String.raw`(?:(?:making|producing|generating)(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|saving|turning|editing|modifying|changing|writing|deleting|removing|fixing|patching|repairing|refactoring|touching|altering|creating|updating|adding|replacing|renaming|improving|implementing|applying|dropping|erasing|unlinking|cleaning|porting)`
+  String.raw`(?:(?:making|producing|generating)(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|saving|turning|editing|modifying|changing|writing|deleting|removing|fixing|patching|repairing|correcting|rectifying|adjusting|amending|refactoring|touching|altering|creating|updating|adding|replacing|renaming|improving|implementing|applying|dropping|erasing|unlinking|cleaning|porting)`
 // Coordinates verb lists including the Oxford comma form (", or" / ", and"):
 // a serial-comma list must be consumed in full or its trailing verb survives
 // stripping and is misread as positive mutation authority.
@@ -625,8 +626,9 @@ const SEQUENCED_MUTATION_SOURCE =
 // Protecting these inputs is compatible with a production repair. Admit only
 // a complete known object list: unknown objects or trailing qualifications
 // remain global denials. This never supplies positive mutation intent.
+export const TEST_EDIT_OBJECT = String.raw`(?:(?:regression|hidden)\s+)?(?:test\s+suite|tests?(?:\s+files?)?)`;
 const PROTECTED_EDIT_OBJECT = '(?:(?:the|any|our|your|this|that)\\s+)?(?:' +
-  '(?:existing\\s+)?(?:(?:regression|hidden)\\s+)?tests?(?:\\s+files?)?|test\\s+suite|package\\s+scripts?|' +
+  `(?:existing\\s+)?${TEST_EDIT_OBJECT}|package\\s+scripts?|` +
   'scripts?(?:\\s+or\\s+data)?|data|(?:third[- ]party\\s+)?dependencies|' +
   // A named set of siblings is protected. The entire object list must still
   // match, so "other records or any files" cannot mask a global veto.
@@ -664,12 +666,30 @@ export function isScopedEditObject(object: string): boolean {
     /^(?:the|this|that|its)\s+(?!.*\b(?:filesystem|file[\s_-]+system|entire|whole)\b)(?:[A-Za-z0-9_.-]+\s+){0,3}(?:file|test|spec|fixture|module|script|manifest)(?:\s+in\s+[`"']?[\w./\\-]+\.[A-Za-z0-9_-]{1,12}[`"']?)?$/i.test(object);
 }
 
-export function* scopedEditProhibitions(text: string): Generator<{ start: number, end: number, object: string }> {
+export function* scopedEditProhibitions(text: string): Generator<{ start: number, end: number, directive: string, object: string }> {
   for (const directive of text.matchAll(new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'))) {
     const afterVerb = directive.index + directive[0].length;
     const clause = editDenialObjectClause(text, afterVerb);
     const object = clause.trim()
-    if (isScopedEditObject(object)) yield { start: directive.index, end: afterVerb + clause.length, object }
+    if (isScopedEditObject(object)) yield { start: directive.index, end: afterVerb + clause.length, directive: directive[0], object }
+  }
+}
+
+/** Preserve the governing verb across a coordinated list, including a
+ * change of verb. "Do not add scripts or edit tests" still permits new
+ * production files. Paths are whole objects even when they contain '/'. */
+export function* protectedEditTargets(text: string): Generator<{ target: string, creationOnly: boolean }> {
+  const next = new RegExp(String.raw`(?:^|${COORD_SEPARATOR})(?:(${READ_ONLY_VERB_SOURCE})\s+)?(${PROTECTED_EDIT_OBJECT})(?=$|${COORD_SEPARATOR})`, 'iy')
+  const creation = new RegExp(String.raw`^(?:do\s*not|don['’]t|never|without(?:\s+any)?)\s+(?:add|create|adding|creating)(?:${COORD_SEPARATOR}(?:add|create|adding|creating))*$`, 'i')
+  for (const { directive, object } of scopedEditProhibitions(text)) {
+    let creationOnly = creation.test(directive)
+    next.lastIndex = 0
+    while (next.lastIndex < object.length) {
+      const part = next.exec(object)
+      if (!part) break
+      if (part[1]) creationOnly = /^(?:add|create)$/i.test(part[1])
+      yield { target: part[2]!, creationOnly }
+    }
   }
 }
 
@@ -958,10 +978,15 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
     return [{ command, testLike }]
   });
   const foreground = commands.length > 0
-  // "Correct" may also be an adjective. Require a direct, defect-specific
-  // imperative, as we do for adjacent transpositions of "fix".
-  const directRepair = allowDeclarativePoint && /^(?:fxi|ifx|correct|rectify)\s+(?:the|this|that|an?)\s+[^.;!?\r\n]{0,100}\b(?:bug|defect|error|mistake|regression|typo|issue|off-by-one)\b/i
-    .test(stripTaskRequestPrefix(positiveMutationScope.trim()));
+  // In "correct the result" the determiner begins the object of an
+  // imperative. In "correct results matter" the same word is an adjective.
+  // Keep a diagnostic noun requirement for misspellings of "fix" only.
+  const correction = new RegExp(`^(?:${CORRECTION_VERBS})\\s+(?:the|this|these|those|our|my|its|an?)\\s+[a-z0-9_]`, 'i')
+  const directRepair = allowDeclarativePoint && foregroundTaskClauses(positiveMutationScope.split(/\r?\n/), false, 'keep-prefix').some(clause => {
+    const opening = stripTaskRequestPrefix(clause.replace(/^(?:then|also|afterwards)\s+/i, '')).replace(/^only\s+/i, '')
+    return correction.test(opening) ||
+      /^(?:fxi|ifx|correct|rectify)\s+(?:the|this|that|an?)\s+[^.;!?\r\n]{0,100}\b(?:bug|defect|error|mistake|regression|typo|issue|off-by-one)\b/i.test(opening)
+  });
   // Completing a feature or connecting components is an implementation
   // request. Restrict these broad verbs to direct, product-related objects.
   const integration = allowDeclarativePoint &&

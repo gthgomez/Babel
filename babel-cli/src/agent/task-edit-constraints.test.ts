@@ -24,6 +24,7 @@ function workspace(t: { after: (fn: () => void) => void }): string {
 test('explicit paths constrain every edit including patches, nested names and opaque effects', t => {
   const root = workspace(t)
   for (const request of ['Fix the bug. Only change src/code.ts.', 'Fix src/code.ts only. Do not edit src/other.ts.', 'Please modify only `src/code.ts`.',
+    'Correct `src/code.ts` only.', 'Only adjust src/code.ts.', 'Please amend only src/code.ts.', 'Rectify src/code.ts only.',
     'Only change src/code.ts and run npm test.', 'Fix imports, but only edit src/code.ts.', 'Fix imports. Edit src/code.ts only.']) {
     const guard = (action: ChatToolAction) => taskEditDenial(foregroundRestrictionProse(request), action, root, () => false)
     assert.equal(guard(write('./src/code.ts')), undefined, request)
@@ -36,6 +37,21 @@ test('explicit paths constrain every edit including patches, nested names and op
     assert.ok(guard({ type: 'run_command', command: 'node modify.mjs' }))
     assert.equal(guard({ type: 'read_file', path: 'src/other.ts' }), undefined)
   }
+})
+
+test('a mutation child cannot widen a test preservation clause, while read-only delegation remains available', t => {
+  const root = workspace(t)
+  for (const request of ['Fix the bug. Do not correct tests.', 'Fix the bug. Do not amend our test suite.', 'Keep the tests intact.',
+    'Correct the total, do not amend tests.',
+    'Correct the total. Do not change the API or amend tests.', 'Fix the bug. Do not adjust `src/other.ts` or tests.']) {
+    const guard = (action: ChatToolAction) => taskEditDenial(foregroundRestrictionProse(request), action, root, () => false)
+    assert.ok(guard({ type: 'sub_agent', task: 'fix both', mutation: true }), request)
+    assert.equal(guard({ type: 'sub_agent', task: 'investigate', mutation: false }), undefined, request)
+    assert.equal(guard(write('src/code.ts')), undefined, request)
+  }
+  assert.equal(taskEditDenial(['Fix the tests.'], { type: 'sub_agent', task: 'fix both', mutation: true }, root, () => false), undefined)
+  const protectedTargets = foregroundRestrictionProse('Fix the bug. Do not adjust `src/other.ts` or tests.')
+  assert.ok(taskEditDenial(protectedTargets, write('src/other.ts'), root, () => false))
 })
 
 test('ordinary file mentions and examples never narrow the source search', t => {

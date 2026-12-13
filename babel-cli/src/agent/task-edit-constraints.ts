@@ -5,18 +5,18 @@ import { foregroundTaskClauses, parseForegroundCommandClause } from '../utils/co
 import { physicalWorkspacePath, resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { canonicalScopedCommand, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import type { ChatToolAction } from './chatToolDefinitions.js'
-import { relativeEditLimits } from '../utils/relative-edit-scope.js'
-import { scopedEditProhibitions } from '../config/chatTaskClass.js'
-import { directEditTargets } from './requestedLocalExecution.js'
+import { CORRECTION_VERBS, EXCLUSIVE_EDIT_SOURCE, relativeEditLimits } from '../utils/relative-edit-scope.js'
+import { protectedEditTargets, scopedEditProhibitions } from '../config/chatTaskClass.js'
+import { directEditTargets, testEditRestrictions } from './requestedLocalExecution.js'
 
 interface EditDenial {
   detail: 'task-path-limit' | 'repair-prerequisite'
   observation: string
 }
 
-const editLimit = /(?:^|,\s*|\b(?:and|but)\s+)(?:please\s+)?(?:(?:only\s+(?:change|edit|modify|touch|update|fix)|(?:change|edit|modify|touch|update|fix)\s+only)\s+(.+)|(?:change|edit|modify|touch|update|fix)\s+(.+)\s+only)$/i
-const pathBan = /(?:^|,\s*|\b(?:and|but)\s+)(?:please\s+)?(?:do not|don['’]t|never|must not)\s+(?:change|edit|modify|touch|update|remove|delete)\s+(.+)$/i
-const repair = /^(?:and\s+)?(?:only\s+)?if\s+(.+?)\s+fails?\b[,\s]+(?:then\s+)?(?:please\s+)?(?:fix|repair|correct|resolve|change|edit|modify|patch|update)\b/i
+const editLimit = new RegExp(String.raw`(?:^|,\s*|\b(?:and|but)\s+)${EXCLUSIVE_EDIT_SOURCE}$`, 'i')
+const pathBan = new RegExp(String.raw`(?:^|,\s*|\b(?:and|but)\s+)(?:please\s+)?(?:do not|don['’]t|never|must not)\s+(?:change|edit|modify|touch|update|remove|delete|${CORRECTION_VERBS})\s+(.+)$`, 'i')
+const repair = new RegExp(String.raw`^(?:and\s+)?(?:only\s+)?if\s+(.+?)\s+fails?\b[,\s]+(?:then\s+)?(?:please\s+)?(?:fix|repair|${CORRECTION_VERBS}|resolve|change|edit|modify|patch|update)\b`, 'i')
 const run = /^(?:please\s+)?(?:run|execute)\s+(.+)$/i
 const repeatSameCheck = /,?\s+(?:and\s+)?(?:re-?run|repeat)\s+(?:it|them|the tests?|the check)$/i
 
@@ -33,7 +33,7 @@ function repairCondition(prose: readonly string[]): {
 } {
   const clauses = foregroundTaskClauses(prose, true, 'keep-prefix').flatMap(line => {
     if (!run.test(line)) return [line]
-    const parts = /^(.*?)(?:,\s*|\s+)(?:(?:and|then)\s+)?((?:if\s+|(?:fix|repair|correct|resolve)\s+.+\bonly if\b|fix\s+(?:any|the)\s+(?:test\s+)?failures\b).*)$/i.exec(line)
+    const parts = new RegExp(String.raw`^(.*?)(?:,\s*|\s+)(?:(?:and|then)\s+)?((?:if\s+|(?:fix|repair|${CORRECTION_VERBS}|resolve)\s+.+\bonly if\b|fix\s+(?:any|the)\s+(?:test\s+)?failures\b).*)$`, 'i').exec(line)
     return parts ? [parts[1]!, parts[2]!] : [line]
   })
   const commands = new Set<string | null>()
@@ -41,7 +41,7 @@ function repairCondition(prose: readonly string[]): {
   for (const [index, clause] of clauses.entries()) {
     const previous = index ? run.exec(clauses[index - 1]!)?.[1] : undefined
     const subject = repair.exec(clause)?.[1] ??
-      /^(?:please\s+)?(?:fix|repair|correct|resolve|change|edit|modify|patch|update)\b.+?\bonly if\s+(.+?)\s+fails?\b/i.exec(clause)?.[1]
+      new RegExp(String.raw`^(?:please\s+)?(?:fix|repair|${CORRECTION_VERBS}|resolve|change|edit|modify|patch|update)\b.+?\bonly if\s+(.+?)\s+fails?\b`, 'i').exec(clause)?.[1]
     if (!subject && !(previous && /^fix\s+(?:any|the)\s+(?:test\s+)?failures\b/i.test(clause))) continue
     const target = !subject || /^(?:it|they|(?:the )?(?:tests?|suite|check))$/i.test(subject) ? previous : subject
     const command = target ? commandText(target) : null
@@ -64,17 +64,17 @@ export function conditionalRepairCommand(prose: readonly string[]): string | nul
 // Keep this grammar deliberately small. A direction to do other work, an
 // execution qualifier, or an unparsed remainder keeps the foreground fence.
 function simpleEdit(clause: string): boolean {
-  const object = /^(?:please\s+)?(?:fix|repair|correct|resolve|patch|edit|modify|change|update|implement|add|write|create)\s+(.+)$/i.exec(clause)?.[1]
+  const object = new RegExp(String.raw`^(?:please\s+)?(?:fix|repair|${CORRECTION_VERBS}|resolve|patch|edit|modify|change|update|implement|add|write|create)\s+(.+)$`, 'i').exec(clause)?.[1]
   if (!object) return false
   const subjects = object.split(/\s+and\s+/i)
   return subjects.every((subject, index) => {
     // A bare word after "and" may itself be an imperative. A determiner
     // or explicit code reference is needed for a second object.
     if (index && !/^(?:(?:the|a|an|this)\s+|\x60)/i.test(subject)) return false
-    return subject.split(/\s+(?:in|of)\s+/i).every(part => {
+    return subject.split(/\s+(?:in|of|for)\s+/i).every(part => {
       const noun = part.replace(/^(?:the|a|an|this)\s+/i, '')
       if (!/^(?:[a-z_][\w./-]*|\x60[a-z_][\w./-]*\x60)(?:\s+[a-z_][\w-]*){0,2}$/i.test(noun)) return false
-      return !/\b(?:once|twice|one|single|only|again|repeat\w*|re-?(?:run|try)\w*|runs?|launch\w*|execut\w*|invok\w*|invocation\w*|attempts?|limit\w*|approval|permission|wait|stop|then|after|before|with|without|no|never|not)\b/i.test(noun)
+      return !/\b(?:now|once|twice|one|single|only|again|repeat\w*|re-?(?:run|try)\w*|runs?|launch\w*|execut\w*|invok\w*|invocation\w*|attempts?|limit\w*|approval|permission|wait|stop|then|after|before|with|without|no|never|not)\b/i.test(noun)
     })
   })
 }
@@ -107,6 +107,17 @@ function pathLimits(prose: readonly string[]): PathLimit[] {
   for (const clause of foregroundTaskClauses(prose, true, 'keep-prefix')) {
     const directive = clause.split(/,?\s+(?:and|then)\s+(?=(?:run|rerun|execute)\s+)/i, 1)[0]!
     const match = editLimit.exec(directive)
+    if (!match) {
+      // A path and a category can share one prohibition. Keep literal
+      // paths as exclusions and leave the test category to its own guard.
+      const targets = [...protectedEditTargets(directive)]
+      const paths = targets.flatMap(({ target }) => /^[\x60"']?([\w./\\-]+\.[A-Za-z0-9_-]{1,12})[\x60"']?$/.exec(target)?.[1] ?? [])
+      if (paths.length && paths.length === targets.filter(({ target }) => /[./\\`]/.test(target)).length &&
+          paths.every(p => !p.split(/[\\/]/).includes('..'))) {
+        limits.push({ paths, exclude: true })
+        continue
+      }
+    }
     const preserved = [...scopedEditProhibitions(directive)][0]?.object
     const text = match?.[1] ?? match?.[2] ?? pathBan.exec(directive)?.[1] ?? preserved ??
       /^(?:no changes? to |keep )(.+?)(?: unchanged| intact)?$/i.exec(directive)?.[1]
@@ -146,6 +157,11 @@ export function taskEditDenial(
   const direct = action.type === 'write_file' || action.type === 'str_replace' || action.type === 'apply_patch'
   const process = action.type === 'test_run' || action.type === 'run_command'
   if (!direct && !process && action.type !== 'mcp_request' && !(action.type === 'sub_agent' && action.mutation)) return
+  // A mutation-capable child cannot inherit a selective test-file prohibition.
+  // Keep inspection and the parent's permitted source edits available.
+  if (action.type === 'sub_agent' && action.mutation && testEditRestrictions(prose)) {
+    return { detail: 'task-path-limit', observation: 'This delegation cannot enforce the test edit restriction. Use read-only delegation or edit permitted source files directly.' }
+  }
   const limits = pathLimits(prose)
   const snapshot = action.type === 'test_run' ? activeHostCheck() : undefined
   if (limits.length && !(snapshot && action.type === 'test_run' && snapshot.command === action.command && snapshot.root === root)) {

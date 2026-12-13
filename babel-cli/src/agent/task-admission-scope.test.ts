@@ -68,6 +68,72 @@ test('a separate implementation instruction and an explicit output file are acti
   }
 })
 
+test('a direct correction names what to change without having to diagnose a defect', () => {
+  for (const goal of [
+    'Correct the displayed total when an order has discounts.',
+    'Please rectify this rounding calculation.',
+    'Could you correct our date formatting?',
+    'Correct these labels on the summary screen.',
+    'Adjust the report so it shows local dates.',
+    'Amend the timeout calculation.',
+  ]) {
+    for (const tail of ['', ' Check that it works.', ' Run npm test.']) {
+      const task = goal + tail
+      const state = submit(task)
+      assert.equal(state.taskIntent, 'execute', task)
+      assert.equal(taskClass.requestsImplementation(task), true, task)
+      assert.equal(state.taskShape?.verification, undefined, task)
+      assert.equal(state.taskShape?.verificationOnly, undefined, task)
+      assert.equal(submit(task, { operation: 'READ_ONLY' }).effectiveOperation, 'READ_ONLY', task)
+      assert.equal(submit(task, { replayOperation: 'READ_ONLY' }).effectiveOperation, 'READ_ONLY', task)
+      assert.equal(submit(task + ' Ask me before editing.').effectiveOperation, 'READ_ONLY', task)
+    }
+  }
+})
+
+test('a separate direct correction or literal file target survives inspection and evidence stripping', () => {
+  for (const task of [
+    'Inspect the code. Correct the displayed total.',
+    'Review the importer. Then rectify the date range.',
+    'Correct `src/math.ts`.',
+    'Please adjust src/totals.js.',
+    'Only amend `src/math.ts`.',
+    'Correct only `src/math.ts`.',
+    'Rectify src/math.ts only.',
+  ]) {
+    assert.equal(submit(task).taskIntent, 'execute', task)
+    assert.equal(submit(task + ' Do not change files.').effectiveOperation, 'READ_ONLY', task)
+  }
+})
+
+test('correction topics, denials and prior verification scopes stay read-only', () => {
+  for (const task of [
+    'Check that our order total is correct.',
+    'Is it correct that the total includes tax?',
+    'Correct totals matter. Check that it works.',
+    'Inspect the example. "Read the first file. Correct the displayed total."',
+    'Review the code. Correct behavior matters.',
+    'Review the importer. Example: Correct the date range.',
+    'Describe how to correct `src/math.ts`.',
+    'Do not correct `src/math.ts`.',
+    'Read this quote: “Inspect the code. Correct `src/math.ts`.”',
+    'Correct me if I am wrong. Does it round twice?',
+    'Describe how to adjust the dates.',
+    'Would it be safe to correct the rounding calculation?',
+    'Tell me whether to amend the format.',
+    'Before correcting the amount, explain the current logic.',
+    'Check the label. Do not correct anything.',
+    'Check the date formatting without adjusting it.',
+    'Report the results. For example: Correct the displayed total.',
+    'Correct the displayed total. Do not modify the code.',
+  ]) {
+    const state = submit(task)
+    assert.equal(state.effectiveOperation, 'READ_ONLY', task)
+  }
+  const previous = submit('Check whether rounding is correct.')
+  assert.equal(submit('Also correct the rounding.', { previous }).effectiveOperation, 'READ_ONLY')
+})
+
 test('a description of correctness or an example is not an edit request', () => {
   for (const task of [
     'Is the addition correct? Check the result.',

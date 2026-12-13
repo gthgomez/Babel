@@ -6,7 +6,10 @@ export interface RelativeEditLimit {
   paths: string[]
 }
 
-const EDIT = String.raw`(?:fix|repair|correct|update|change|modify|edit|touch|patch|refactor|replace|rename|create|write|add|remove|delete|convert|migrate|port)`
+export const CORRECTION_VERBS = 'correct|rectify|adjust|amend'
+const EDIT = String.raw`(?:fix|repair|${CORRECTION_VERBS}|update|change|modify|edit|touch|patch|refactor|replace|rename|create|write|add|remove|delete|convert|migrate|port)`
+const exclusiveVerb = `(?:change|edit|modify|touch|update|fix|${CORRECTION_VERBS})`
+export const EXCLUSIVE_EDIT_SOURCE = String.raw`(?:please\s+)?(?:(?:only\s+${exclusiveVerb}|${exclusiveVerb}\s+only)\s+(.+)|${exclusiveVerb}\s+(.+)\s+only)`
 const PREFIX = String.raw`(?:(?:also|additionally|then)\s+)?(?:(?:can|could|would)\s+you\s+|i\s+(?:want|need)\s+you\s+to\s+)?(?:please\s+)?`
 const EXCLUSION = new RegExp(String.raw`^${PREFIX}(?:do not|don['’]t|never|must not)\s+${EDIT}\s+(?:anything else|(?:any |all )?other files?)$`, 'i')
 const EDIT_TARGETS = new RegExp(String.raw`^${PREFIX}${EDIT}\s+(?:(?:the\s+)?files?\s+)?(.+)$`, 'i')
@@ -27,7 +30,7 @@ function explicitPaths(text: string): string[] {
 
 /** A complete exclusive path ceiling does not itself request an implementation. */
 export function isExclusivePathEditConstraint(clause: string): boolean {
-  const target = /^(?:please\s+)?(?:(?:only\s+(?:change|edit|modify|touch|update|fix)|(?:change|edit|modify|touch|update|fix)\s+only)\s+(.+)|(?:change|edit|modify|touch|update|fix)\s+(.+)\s+only)$/i.exec(clause)
+  const target = new RegExp('^' + EXCLUSIVE_EDIT_SOURCE + '$', 'i').exec(clause)
   const text = target?.[1] ?? target?.[2]
   if (!text) return false
   const mask = text.replace(/`[^`]*`|"[^"]*"|'[^']*'/g, value => 'Q'.repeat(value.length))

@@ -3,7 +3,8 @@ import { lstatSync } from 'node:fs'
 import { basename, relative, resolve } from 'node:path'
 import { isCredentialTargetPath } from '../authority/protectedPath.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
-import { hasExplicitEditDenial, isReadOnlyTaskFrame, scopedEditProhibitions } from '../config/chatTaskClass.js'
+import { TEST_EDIT_OBJECT, hasExplicitEditDenial, isReadOnlyTaskFrame, protectedEditTargets } from '../config/chatTaskClass.js'
+import { CORRECTION_VERBS } from '../utils/relative-edit-scope.js'
 import { isConventionallyNamedTestSource } from '../sandboxFileWrites.js'
 import type { BlockedReport } from '../schemas/agentContracts.js'
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause, parseSingleProcessArgv } from '../utils/commandArgv.js'
@@ -425,43 +426,57 @@ export function taskProhibitsCopyEdit(activeProse: readonly string[], action: Di
   })
 }
 
-/** Honor explicit test preservation for conventional test paths before a direct workspace edit. */
-export function taskProhibitsDirectTestEdit(activeProse: readonly string[], action: DirectEdit, projectRoot: string): boolean {
-  const testEdit = String.raw`(?:add|create|write|edit|change|modify|replace|rename|delete|remove|touch|update)`
+/** Reuse the same preservation decision for direct edits and delegation. */
+export function testEditRestrictions(activeProse: readonly string[]): { prohibitsCreation: boolean; prohibitsExisting: boolean } | undefined {
+  const testEdit = String.raw`(?:add|create|write|edit|change|modify|replace|rename|delete|remove|touch|update|${CORRECTION_VERBS})`
   const separator = String.raw`(?:,?\s+(?:and|or|nor)\s+|,\s*)`
   const negative = String.raw`(?:please\s+)?(?:do\s+not|don['’]t|must\s+not|never)\s+`
-  const scope = String.raw`(${testEdit}(?:${separator}${testEdit})*)\s+(?:to\s+)?((?:(?:the|any|all|existing|current|new)(?:\s+(?:and|or))?\s+)*)tests?(?:\s+files?)?(?:\s+(?:and|or)\s+fixtures?)?(?:\s+(?:for|in|during)\s+(?:this|the current)\s+(?:task|repair|change|request|turn))?`
+  const modifiers = '(?:the|any|all|our|your|this|that|existing|current|new)'
+  const object = String.raw`(?:${modifiers}\s+)*${TEST_EDIT_OBJECT}`
+  const bareObject = new RegExp('^' + object + '$', 'i')
+  const gerund = new RegExp(String.raw`^.*\bwithout (?:editing|modifying|changing|touching|correcting|rectifying|adjusting|amending) (${object})$`, 'i')
+  const scope = String.raw`(${testEdit}(?:${separator}${testEdit})*)\s+(?:to\s+)?((?:${modifiers}(?:\s+(?:and|or))?\s+)*)${TEST_EDIT_OBJECT}(?:\s+(?:and|or)\s+fixtures?)?(?:\s+(?:for|in|during)\s+(?:this|the current)\s+(?:task|repair|change|request|turn))?`
   const boundary = String.raw`(?=$|(?:,\s*|\s+)(?:(?:and|but)\s+)?(?:(?:just|only)\s+)?(?:run|execute|use)\b|,?\s+(?:and|or|nor|but)\s+(?:${negative}|${testEdit}\b))`
   const denial = new RegExp(String.raw`(?:^|\b(?:and|but|or|nor)\s+)${negative}${scope}${boundary}`, 'gi')
   const implicitDenial = new RegExp(String.raw`^,?\s+(?:or|nor)\s+${scope}${boundary}`, 'i')
   const quotedEvidence = /(`+).*?\1|"(?:\\.|[^"\\])*"|“[^”]*”|‘[^’]*’|(?<![\p{L}\p{N}])'(?:\\.|[^'\\])*'(?![\p{L}\p{N}])/gu
   const clauses = activeProse.flatMap(line => {
     // Sentence punctuation inside a closing quotation can end active prose.
-    const unquoted = line.replace(quotedEvidence, span => span.match(/[.!?](?=[`"'”’]+$)/)?.[0] ?? ' ')
+    const unquoted = line.replace(quotedEvidence, span => {
+      // A literal path can share its governing prohibition with later objects.
+      if (/^[`"'][\w./\\-]+\.[a-z0-9_-]{1,12}[`"']$/i.test(span)) return span
+      return span.match(/[.!?](?=[`"'”’]+$)/)?.[0] ?? ' '
+    })
     return foregroundTaskClauses([unquoted], true, 'keep-prefix').map(clause => clause
       .replace(/,?\s+(?:and|then)\s+(?=(?:run|rerun|execute)\s+).+$/i, '')
       .replace(/^(?:no\s+(tests?(?: files?)?) (?:may|can|should)|(?:the )?(tests?(?: files?)?) (?:must|may|can|should) not) be (?:modified|changed|edited|touched)$/i, 'Do not edit $1$2')
       .replace(/^no changes? to (.+)$/i, 'Do not change $1')
       .replace(/^keep (.+) (?:unchanged|intact)$/i, 'Do not change $1')
-      .replace(/^.*\bwithout (?:editing|modifying|changing|touching) ((?:the |any |existing |current )*tests?(?: files?)?)$/i, 'Do not change $1'))
+      .replace(gerund, 'Do not change $1'))
   })
   // Reuse the object list from admission. A shared verb still governs the
   // tests when the API or scripts come first in a preservation request.
-  const shared = clauses.flatMap(clause => [...scopedEditProhibitions(clause)].flatMap(({ object }) => {
-    const parts = object.split(/,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+/i)
-    return parts.length > 1 ? parts.filter(part => /^(?:(?:the|any|all|existing|current|new)\s+)*tests?(?:\s+files?)?$/i.test(part))
-      .map(part => 'Do not change ' + part) : []
-  }))
+  const shared = clauses.flatMap(clause => [...protectedEditTargets(clause)]
+    .filter(({ target }) => bareObject.test(target))
+    .map(({ target, creationOnly }) => (creationOnly ? 'Do not add ' : 'Do not change ') + target))
   const restrictions = [...clauses, ...shared].flatMap(clause => [...clause.matchAll(denial)].flatMap(match => {
     const next = clause.slice(match.index + match[0].length).match(implicitDenial)
     return next ? [match, next] : [match]
   }))
-  if (restrictions.length === 0) return false
+  if (restrictions.length === 0) return undefined
   const creationOnly = new RegExp(`^(?:add|create)(?:${separator}(?:add|create))*$`, 'i')
   const existing = /\b(?:current|existing)\b/i
   const added = /\bnew\b/i
   const prohibitsCreation = restrictions.some(match => !existing.test(match[2]!) || added.test(match[2]!))
   const prohibitsExisting = restrictions.some(match => (!added.test(match[2]!) || existing.test(match[2]!)) && !creationOnly.test(match[1]!))
+  return { prohibitsCreation, prohibitsExisting }
+}
+
+/** Honor explicit test preservation for conventional test paths before a direct workspace edit. */
+export function taskProhibitsDirectTestEdit(activeProse: readonly string[], action: DirectEdit, projectRoot: string): boolean {
+  const restriction = testEditRestrictions(activeProse)
+  if (!restriction) return false
+  const { prohibitsCreation, prohibitsExisting } = restriction
   const isTestPath = (path: string) => isConventionallyNamedTestSource(basename(path)) ||
     /(?:^|[\\/])(?:tests?|__tests__)[\\/]|_test\.go$/i.test(path)
   const root = physicalWorkspacePath(projectRoot, projectRoot)
@@ -470,7 +485,7 @@ export function taskProhibitsDirectTestEdit(activeProse: readonly string[], acti
     const physical = physicalWorkspacePath(projectRoot, resolved)
     if (!isTestPath(relative(projectRoot, resolved)) && !isTestPath(relative(root, physical))) return false
     // The sandbox's ordinary write may create or replace at dispatch time.
-    return prohibitsCreation || (!target.createOnly && prohibitsExisting)
+    return (prohibitsCreation && (target.createOnly || action.type === 'write_file')) || (!target.createOnly && prohibitsExisting)
   })
 }
 

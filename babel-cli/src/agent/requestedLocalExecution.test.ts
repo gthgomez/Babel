@@ -56,6 +56,17 @@ test('a required ordinary suite checks the current repair without a duplicate on
   }
 })
 
+test('ordinary correction requests and product qualifiers keep the required suite current', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-correction-suite-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const edit of ['Rectify the total', 'Adjust the timeout', 'Amend the calculation', 'Fix the displayed total for discounted orders']) {
+    const task = edit + '. Run npm test.'
+    const contract = resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot, verifierRequirements: ['npm test'] }).taskContract
+    assert.deepEqual(contract.verifier_requirements, ['npm test'], task)
+    assert.equal(contract.acceptance.some(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND), false, task)
+  }
+})
+
 test('attached execution limits and other actions do not grant routine suite retries', t => {
   const projectRoot = mkdtempSync(join(tmpdir(), 'babel-attached-limits-'))
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
@@ -68,6 +79,9 @@ test('attached execution limits and other actions do not grant routine suite ret
     'Fix the balance and regenerate the report by launching the exporter. Run npm test.',
     'Fix the balance with no retries. Run npm test.',
     'Fix the balance in a single pass. Run npm test.',
+    'Adjust the total for one run. Run npm test.',
+    'Rectify the timeout for a single invocation. Run npm test.',
+    'Fix the total for now. Run npm test.',
     'Fix the balance, then seek approval. Run npm test.',
     'Run npm test. If it fails, fix the balance and stop and rerun it.',
     'Fix the balance. Run node --test.',
@@ -494,6 +508,19 @@ test('explicit test edit restrictions guard additions, replacements and mixed pa
   const root = process.cwd()
   const writesTest = { type: 'write_file', path: '/project/test_development.py', content: 'test fixture' } as const
   assert.equal(taskProhibitsDirectTestEdit(prose, writesTest, root), true)
+  for (const restriction of [
+    'Do not correct the test suite.', 'Do not rectify existing regression tests.',
+    'Never adjust hidden tests.', 'Repair the code without amending the test suite.',
+    'Do not adjust our test files.', 'Do not change the API or the test suite.',
+    'Do not touch the existing hidden tests.', 'Do not amend the tests.',
+    'Do not change the API or amend tests.', 'Do not rectify `src/code.ts` or tests.',
+    'Never change the API, adjust scripts, or amend the test suite.',
+    'Correct the total, do not amend tests.',
+    'Do not adjust data or update the existing regression tests.',
+  ]) {
+    assert.equal(taskProhibitsDirectTestEdit([restriction], writesTest, root), true, restriction)
+    assert.equal(taskProhibitsDirectTestEdit([restriction], { ...writesTest, path: 'label.py' }, root), false, restriction)
+  }
   for (const path of ['test.py', 'test.js', 'test-label.js', 'candidate_test.go'])
     assert.equal(taskProhibitsDirectTestEdit(prose, { ...writesTest, path }, root), true)
   assert.equal(taskProhibitsDirectTestEdit(['Never modify the test files.'], {
@@ -518,6 +545,13 @@ test('explicit test edit restrictions guard additions, replacements and mixed pa
     type: 'apply_patch', patch: '--- /dev/null\n+++ b/test_development.py\n@@ -0,0 +1 @@\n+new\n',
   } as const
   assert.equal(taskProhibitsDirectTestEdit(['Do not change the existing tests.'], addsTest, root), false)
+  const replaceTest = { type: 'str_replace', file_path: 'test_label.py', old_str: 'name', new_str: 'label' } as const
+  for (const clause of ['Do not change the API or add tests.', 'Do not add scripts or tests.', 'Do not add new tests.']) {
+    assert.equal(taskProhibitsDirectTestEdit([clause], addsTest, root), true, clause)
+    assert.equal(taskProhibitsDirectTestEdit([clause], replaceTest, root), false, clause)
+  }
+  assert.equal(taskProhibitsDirectTestEdit(['Do not add scripts or modify tests.'], replaceTest, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Do not change "src/code.ts" or tests.'], replaceTest, root), true)
   for (const request of ['Do not add new tests and do not modify existing tests.',
     'Do not add new tests or change existing tests.', 'Do not add or edit any new or existing test files.',
     'Do not add or change tests in this task.', 'Do not add or change tests, just run them.']) {
