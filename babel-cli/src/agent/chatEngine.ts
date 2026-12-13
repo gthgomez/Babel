@@ -1769,9 +1769,8 @@ export class ChatEngine {
   }
 
   /**
-   * On first successful mutation: activate post-write repair mode —
-   * wall slice + cost slice + one nudge. Investigation tools stay available.
-   * Idempotent.
+   * Enter repair on failure. A later stall or critic rejection can shorten
+   * the remaining time once. Investigation tools stay available.
    */
   private applyPostWriteRepairBudget(): void {
     const update = computePostWriteRepairBudget({

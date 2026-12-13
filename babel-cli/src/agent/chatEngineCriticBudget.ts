@@ -305,19 +305,16 @@ export interface RepairBudgetEvidence {
  * ceilings, cancellation and stall handling remain independent.
  */
 export function shouldEnterRepairBudget(input: RepairBudgetEvidence): boolean {
-  if (!input.hasMutation) return false;
-  if (input.currentVerifierFailed) return true;
-  if (input.criticRejected) return true;
-  return (
-    input.intervention === 'last_chance_repair' ||
-    input.intervention === 'terminal_blocked'
-  );
+  return input.hasMutation && (input.currentVerifierFailed || needsShortRepairWindow(input));
+}
+
+/** A single failed test can be intentional. Shorten time only on rejection or stalled progress. */
+export function needsShortRepairWindow(input: RepairBudgetEvidence): boolean {
+  return input.criticRejected || input.intervention === 'last_chance_repair' || input.intervention === 'terminal_blocked';
 }
 
 /**
- * After first successful mutation: shrink remaining wall so thrash cannot
- * burn the full general_swe 10m after a patch already exists (Wave A: wall
- * killed sessions with incomplete gold while soft investigate nudges spammed).
+ * Bound the remaining wall once a repair has stalled or the critic has rejected it.
  *
  * Window = clamp(remaining × fraction, minMs, maxMs), then cap = elapsed + window.
  * Never raises the session wall. If remaining &lt; minMs, use all remaining.
