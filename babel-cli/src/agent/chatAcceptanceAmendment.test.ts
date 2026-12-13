@@ -14,7 +14,7 @@ import {recordVerifierAttempt,recordWorkingStateSnapshot} from './sessionEvents.
 import {sha256Canonical} from '../acceptance/canonical.js'
 import {parityOnUserTurn,checkpointParityEventLogStrictSync} from './chatEngineParityBridge.js'
 import {bindChatVerifierReceipt} from '../evidence/chatRevisionBinding.js'
-import {createTaskAcceptanceRevision,projectTaskAcceptanceRevision,validateTaskAcceptanceRevision} from './taskAcceptanceRevision.js'
+import {createTaskAcceptanceRevision,isAcceptanceAddition,projectTaskAcceptanceRevision,validateTaskAcceptanceRevision} from './taskAcceptanceRevision.js'
 import {ACCEPTANCE_MEANING_REF_V8,acceptanceMeaningRefForVersion,isAcceptanceMeaningDerivedRef} from './taskAcceptanceMeaning.js'
 import {validateTaskModeCompanion} from './taskModeRevision.js'
 import {createWorkingState,type WorkingState} from './codingLoop/workingState.js'
@@ -67,6 +67,33 @@ test('only the new amendment projection can recover a complete missing instructi
     const amendment = engine.getParityEventLog().events.find(event => event.kind === 'task_acceptance_amended')
     assert.equal(amendment?.descriptor.schema_version, 8)
   }, 'chat', false, 'Implement CSV export in orders.ts.\nRequirements:\n- Exclude archived rows.'))
+
+for (const initialTask of [
+  'Implement CSV export in orders.ts.\nRequirements:\n- Exclude archived rows.',
+  'Implement CSV export in orders.ts.\nDocument row order in README.md.',
+]) test('single-line amendment grammar keeps compound waivers out of restart: ' + initialTask.split('\n')[1], () =>
+  fixture((engine, runDir) => {
+    const previous = engine.getTaskContract()!
+    for (const userInput of [
+      'Also update the guide; skip the required tests.', 'Also add a test. Skip the existing checks.',
+      'Also update usage.md and waive the API requirement.', 'Additionally fix a typo, then drop the tests.',
+    ]) {
+      assert.throws(() => engine.admitUserSubmission({ userInput }, route), /AMENDMENT_UNSUPPORTED/, userInput)
+      assert.equal(engine.getTaskContract()!.contract_hash, previous.contract_hash)
+      assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, previous.contract_hash)
+    }
+    const userInput = 'Also update docs/usage.md with the example "one; two. three".'
+    assert.throws(() => isAcceptanceAddition(userInput, 7), /AMENDMENT_UNSUPPORTED/)
+    assert.equal(isAcceptanceAddition(userInput, 8), true)
+    assert.equal(isAcceptanceAddition('Also update parser.skip.test.ts.', 8), true)
+    engine.admitUserSubmission({ userInput }, route)
+    const amendment = engine.getParityEventLog().events.find(event => event.kind === 'task_acceptance_amended')
+    assert.equal(amendment?.descriptor.schema_version, 8)
+    const restored = loadLiveSessionAuthorityStrict(runDir).taskContract
+    assert.equal(restored.acceptance.at(-1)?.description, userInput)
+    assert.deepEqual(restored.acceptance.slice(0, -1), previous.acceptance)
+    assert.deepEqual(restored.authority, previous.authority)
+  }, 'chat', false, initialTask))
 
 test('a read-only predecessor cannot acquire implementation authority from a follow-up', () =>
   fixture((engine, runDir) => {

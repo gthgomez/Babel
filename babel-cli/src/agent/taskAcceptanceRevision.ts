@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { stripQuotedTaskEvidence } from '../config/chatTaskClass.js'
+import { foregroundTaskClauses } from '../utils/commandArgv.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { deepFreeze } from '../acceptance/freeze.js'
 import {
@@ -68,15 +70,25 @@ function isStandaloneAcceptanceStatus(input: string): boolean {
   return isStatusPrompt(prose) || /^what(?:'s| is) (?:the )?current status\??$/i.test(prose)
 }
 
-/** Continuity syntax alone never authorizes changing frozen acceptance. */
-export function isAcceptanceAddition(input: string): boolean {
+const ADDITIVE_EDIT = /^(?:please\s+)?(?:also|additionally|and)\b[\s,:]+(?:update|implement|fix|repair|document|extend)\s+\S/i
+const LATER_WAIVER = /(?:[,;!?]\s*|\.\s+|\b(?:and|but|then|also|instead)\s+)(?:(?:please|then|also)\s+){0,2}(?:skip|remove|drop|ignore|waive|replace|stop requiring|no longer|(?:do not|don['’]t)\s+(?:run|require))\b/i
+
+function singleActiveAddition(input: string): boolean {
+  const prose = stripQuotedTaskEvidence(input)
+  return !/[\r\n?]/.test(prose) && !LATER_WAIVER.test(prose) &&
+    /^(?:please\s+)?(?:also|additionally|and)\b[\s,:]+\w+\s+[^\s.,:;!?]/i.test(input.trim()) &&
+    foregroundTaskClauses([prose]).length === 1
+}
+
+/** Earlier descriptors and migrations retain their original admission grammar. */
+export function isAcceptanceAddition(input: string, version: TaskAcceptanceDescriptorV1['schema_version'] = 7): boolean {
   if (!isAmendmentPrompt(input)) return false
   const directive = input.trim().replace(/^(?:please\s+)?(?:also|additionally|and)\b[\s,:]*/i, '')
-  if (/^(?:skip|remove|drop|ignore|waive|replace|stop requiring|no longer)\b/i.test(directive))
+  if (/^(?:skip|remove|drop|ignore|waive|replace|stop requiring|no longer)\b/i.test(directive) ||
+      (version === 8 && !/[\r\n]/.test(input) && LATER_WAIVER.test(stripQuotedTaskEvidence(directive))))
     throw new Error('TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED: Required checks cannot be waived by ambiguous prose; identify an explicit task change instead')
   const positive = /^(?:require|preserve|ensure|support|add|include|keep|maintain|reject|prevent|display|return|allow|validate|run|test)\b/i.test(directive) ||
-    (!/[\r\n?]/.test(input) &&
-      /^(?:please\s+)?(?:also|additionally|and)\b[\s,:]+(?:update|implement|fix|repair|document|extend)\s+\S/i.test(input.trim()))
+    (version === 8 && ADDITIVE_EDIT.test(input.trim()) && singleActiveAddition(input))
   if (!positive && isStandaloneAcceptanceStatus(directive)) return false
   if (!positive && isRetainedCorrection(input))
     throw new Error('TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED: This correction was not applied; the current task and constraints remain. Restate the complete revised task, including every requirement and restriction to retain, as a new request.')
@@ -105,9 +117,7 @@ export function projectTaskAcceptanceRevision(
   // parsing, changes to earlier descriptors, or reclassification of commands.
   if (kind === 'add' && version === 8 && inferred.unresolved &&
       inferred.sources.every(source => source.status === 'unresolved') &&
-      !/[\r\n?]/.test(userInput) &&
-      /^(?:please\s+)?(?:also|additionally|and)\b[\s,:]+\w+\s+[^\s.,:;!?]/i.test(userInput.trim()) &&
-      isAcceptanceAddition(userInput)) {
+      singleActiveAddition(userInput) && isAcceptanceAddition(userInput, version)) {
     const active = inferTaskAcceptanceForVersion(userInput, 9)
     if (active.structurallyComplete && !active.unresolved && active.sources.length === 1 &&
         active.sources[0]?.status === 'inferred' && active.criteria[0]?.description === userInput.trim()) {
@@ -225,14 +235,16 @@ export function createTaskAcceptanceRevision(
   if (kind === 'initialize') {
     if (!isLegacyAcceptancePlaceholder(current) || source.userInput !== current.user_request)
       throw new Error('TASK_ACCEPTANCE_INITIALIZATION_UNAVAILABLE')
-  } else if (!isAcceptanceAddition(source.userInput)) return null
+  } else if (!isAcceptanceAddition(source.userInput, kind === 'add' ? 8 : 2)) return null
   // Only a new user addition can admit a new runtime obligation. Legacy
   // initialization and migration still use their historical V2 semantics.
   const legacyVersion = kind === 'add' ? 4 : 2
   const legacyProjection = projectTaskAcceptanceRevision(current, source.userInput, kind, legacyVersion)
   const literal = kind === 'add'
     ? projectTaskAcceptanceRevision(current, source.userInput, kind, 7) : legacyProjection
-  const needsActiveLine = kind === 'add' && literal.unresolved
+  // Newly accepted syntax must also be recorded when its rows happen to
+  // match a historical projection. Replay checks both the grammar and rows.
+  const needsActiveLine = kind === 'add' && (literal.unresolved || ADDITIVE_EDIT.test(source.userInput.trim()))
   const projected = needsActiveLine
     ? projectTaskAcceptanceRevision(current, source.userInput, kind, 8) : literal
   const initialVersion = needsActiveLine ? 8 :
