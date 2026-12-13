@@ -209,6 +209,9 @@ export interface ExecutorCompletionInput {
     exit_code?: number
     stale?: boolean
     mutation_paths?: string[]
+    effect_status?: import('../agent/mutationTools.js').MutationEffectStatus
+    effect_scope?: import('../agent/mutationTools.js').MutationEffectScope
+    retry_forbidden?: boolean
     preDispatchNoEffect?: true
     read_revision_hash?: string
     verifierExecuted?: boolean
@@ -225,6 +228,8 @@ export interface ExecutorCompletionInput {
 
 /** Durable decision made by the shared completion authority. */
 export interface CompletionDecision {
+  /** Independent delivery facts; these do not change completion or permission decisions. */
+  delivery?: import('./deliveryStatus.js').DeliveryStatus
   requestedOutcome: TerminalOutcome | 'PLAN_COMPLETE'
   finalOutcome: TerminalOutcome | 'PLAN_COMPLETE'
   allowed: boolean
@@ -303,6 +308,7 @@ export function classifyToolEffect(toolName: string): ToolEffectClass {
     'read_file',
     'file_read',
     'list_dir',
+    'directory_list',
     'grep',
     'glob',
     'semantic_search',

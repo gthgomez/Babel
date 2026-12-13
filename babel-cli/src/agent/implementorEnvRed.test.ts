@@ -106,10 +106,10 @@ describe('W0.4 env-red honesty', () => {
     );
   });
 
-  test('tool log with pytest missing triggers env_blocked', () => {
+  test('host executable errors block while process import diagnostics stay repairable', () => {
     assert.equal(
       detectEnvBlockedFromToolLog([
-        { tool: 'run_command', detail: 'exit 127', error: 'pytest: command not found' },
+        { tool: 'run_command', detail: 'exit 127', processExecuted: false, error: 'pytest: command not found' },
       ]),
       true,
     );
@@ -117,11 +117,13 @@ describe('W0.4 env-red honesty', () => {
       detectEnvBlockedFromToolLog([
         {
           tool: 'test_run',
+          processExecuted: true,
+          processCompleted: true,
           stderr:
             "ImportError while loading conftest 'C:\\ws\\tests\\conftest.py'\nModuleNotFoundError: No module named 'pkg'",
         },
       ]),
-      true,
+      false,
     );
   });
 
@@ -146,7 +148,7 @@ describe('W0.4 env-red honesty', () => {
     assert.equal(fields.operator_card, null);
   });
 
-  test('resolveImplementorHarnessFields: pre-write ImportError stays ENV_BLOCKED', () => {
+  test('resolveImplementorHarnessFields: a pre-write ImportError remains available for dependency diagnosis', () => {
     const fields = resolveImplementorHarnessFields({
       answer: 'Cannot run tests.',
       toolCalls: [
@@ -160,9 +162,9 @@ describe('W0.4 env-red honesty', () => {
       emptyPatch: true,
       legacyAnswerStatus: 'ANSWER_READY',
     });
-    assert.equal(fields.env_blocked, true);
-    assert.equal(fields.status, 'ENV_BLOCKED');
-    assert.equal(fields.failure_class_hint, 'env_blocked');
+    assert.equal(fields.env_blocked, false);
+    assert.equal(fields.status, 'ANSWER_READY');
+    assert.equal(fields.failure_class_hint, null);
   });
 
   test('empty_patch KPI quarantined when env_blocked', () => {
@@ -181,7 +183,7 @@ describe('W0.4 env-red honesty', () => {
         {
           tool: 'test_run',
           detail: 'pytest -q',
-          error: 'pytest: command not found',
+          processExecuted: false, error: 'pytest: command not found',
         },
       ],
       hasAnyWrites: false,
@@ -200,7 +202,7 @@ describe('W0.4 env-red honesty', () => {
       answer: 'Patch applied; pytest not found on PATH',
       toolCalls: [
         { tool: 'str_replace', detail: 'ok' },
-        { tool: 'test_run', error: 'pytest: command not found' },
+        { tool: 'test_run', processExecuted: false, error: 'pytest: command not found' },
       ],
       hasAnyWrites: true,
       emptyPatch: false,
@@ -247,7 +249,7 @@ describe('W0.4 env-red honesty', () => {
         {
           tool: 'test_run',
           target: 'pytest',
-          error: 'pytest: command not found',
+          processExecuted: false, error: 'pytest: command not found',
         },
       ],
     };

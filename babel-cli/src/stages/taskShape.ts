@@ -34,6 +34,8 @@ export type SemanticExpectation =
 
 export interface BoundedTaskContract {
   readOnly: boolean;
+  verification?: { readonly allowNewFiles: boolean };
+  verificationOnly?: readonly string[];
   bounded: boolean;
   requestedTargets: string[];
   contentTargets: string[];
@@ -419,8 +421,10 @@ export function normalizeRequestedFileTargetsForBoundedContract(userRequest: str
 export function getRequestedTargetContract(rawTask: string): BoundedTaskContract {
   // Mentioned input paths remain useful for discovery, but a read-only task
   // must never turn them into mandatory file_write postconditions.
-  const inspection = /^(?:read|inspect|list|view|scan|check|open|find|locate)\b/i.test(stripTaskRequestPrefix(rawTask)) && resolveTaskShape(rawTask).operation==='READ_ONLY';
-  const readOnly = hasExplicitEditDenial(rawTask) || isReadOnlyTaskFrame(rawTask) || inspection;
+  const shape = resolveTaskShape(rawTask);
+  const verificationOnly = shape.verificationOnly;
+  const verification = shape.verificationOnly ? undefined : shape.verification;
+  const readOnly = hasExplicitEditDenial(rawTask) || isReadOnlyTaskFrame(rawTask) || shape.operation === 'READ_ONLY' || verification !== undefined || verificationOnly !== undefined;
   const requestedTargets = readOnly
     ? [] : normalizeRequestedFileTargetsForBoundedContract(rawTask);
   const reportTarget = requestedTargets.find((target) => isWriteReportTarget(target)) ?? null;
@@ -491,6 +495,8 @@ export function getRequestedTargetContract(rawTask: string): BoundedTaskContract
 
   return {
     readOnly,
+    ...(verification ? { verification } : {}),
+    ...(verificationOnly ? { verificationOnly } : {}),
     bounded: requestedTargets.length > 0 && requestedTargets.length <= 4,
     requestedTargets,
     contentTargets,
@@ -503,8 +509,30 @@ export function getRequestedTargetContract(rawTask: string): BoundedTaskContract
 
 // ─── Prompt line builders ─────────────────────────────────────────────────────
 
+function verificationTaskLines(scope: { readonly allowNewFiles: boolean }): string[] {
+  return [
+    '--- BEHAVIORAL VERIFICATION TASK ---',
+    'Named implementation paths are inspection inputs, not required write outputs. Keep the implementation and all existing tests unchanged.',
+    'Use relevant single-process local verifier commands and report the results and their coverage. Inspection alone does not fulfill requested behavioral verification.',
+    scope.allowNewFiles
+      ? 'New verification assets may be created in test/spec/verification paths or conventional check/test files. You may correct only files this task created whose identity and bytes remain unchanged since its last write; pre-existing files cannot be overwritten.'
+      : 'Do not create or modify files. Use permitted existing checks.',
+    'A failed check does not authorize an implementation repair. Task command/path restrictions, Plan mode, physical trust and executor authority still apply.',
+    'Host-native execution is not a filesystem immutability sandbox. An observed green command alone does not prove the entire requested behavioral contract.',
+  ];
+}
+
+function exactVerificationLines(commands: readonly string[]): string[] {
+  return ['--- EXACT PROCESS VERIFICATION ---',
+    'Inspect as needed, execute only the exact requested foreground checks, and report their actual results. No file edits or new verification assets are authorized.',
+    ...commands.map(command => `Requested check: ${command}`),
+    'A failed check is an observation, not permission to repair implementation. All command/path constraints, Plan mode and physical trust still apply.']
+}
+
 export function getBoundedTaskPlanningLines(rawTask: string): string[] {
   const contract = getRequestedTargetContract(rawTask);
+  if (contract.verificationOnly) return exactVerificationLines(contract.verificationOnly);
+  if (contract.verification) return verificationTaskLines(contract.verification);
   if(contract.readOnly)return ['--- READ-ONLY TASK CONTRACT ---','Named paths are inspection inputs. Do not propose file_write steps.'];
   const exactInvariantLines = formatExactInvariantPromptLines(contract.exactInvariants, 'planning');
   if (!contract.bounded) {
@@ -565,6 +593,8 @@ export function getBoundedTaskPlanningLines(rawTask: string): string[] {
 
 export function getBoundedTaskQaLines(rawTask: string): string[] {
   const contract = getRequestedTargetContract(rawTask);
+  if (contract.verificationOnly) return exactVerificationLines(contract.verificationOnly);
+  if (contract.verification) return verificationTaskLines(contract.verification);
   if(contract.readOnly)return ['--- READ-ONLY TASK CONTRACT REVIEW ---','Named paths are inspection inputs, not required write outputs. Reject all file_write steps.'];
   const exactInvariantLines = formatExactInvariantPromptLines(contract.exactInvariants, 'qa');
   if (!contract.bounded) {
@@ -611,6 +641,8 @@ export function getBoundedTaskQaLines(rawTask: string): string[] {
 
 export function getBoundedExecutorContractLines(rawTask: string): string[] {
   const contract = getRequestedTargetContract(rawTask);
+  if (contract.verificationOnly) return exactVerificationLines(contract.verificationOnly);
+  if (contract.verification) return verificationTaskLines(contract.verification);
   const exactInvariantLines = formatExactInvariantPromptLines(contract.exactInvariants, 'executor');
   if (!contract.bounded) {
     return exactInvariantLines;

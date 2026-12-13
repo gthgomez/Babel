@@ -122,7 +122,7 @@ export function resolveEngineIdentity(options = {}) {
     source,
     executionProfile,
     readiness: {
-      ready: Boolean(ready&&(!isPackaged||!requiresSandbox||diagnostics?.ready===true)),
+      ready: Boolean(ready&&(!requiresSandbox||(!isPackaged&&executionProfile!=='safe_repo')||diagnostics?.ready===true)),
       provider: diagnostics?.provider ?? 'unknown',
       docker: diagnostics?.docker ?? 'unknown',
       sandboxImage:diagnostics?.sandboxImage??'unknown',

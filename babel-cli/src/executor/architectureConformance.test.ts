@@ -29,6 +29,10 @@ import {
 import { createExecutorKernel } from "./kernel.js";
 import { createRuntimeCoordinator } from "../runtime/coordinator.js";
 import { createRunControl } from "../runtime/run-control.js";
+import { deriveDeliveryStatus, historicalDeliveryStatus } from './deliveryStatus.js';
+import type { FinalRevisionWitnessV1 } from '../authority/finalRevision.js';
+import { parseTextToolTurn } from '../agent/textToolParser.js';
+import type { TerminalOutcome } from '../schemas/agentContracts.js';
 import {
   evaluateExecuteCompletionHonesty,
   parseStructuredVerifierCommand,
@@ -66,6 +70,34 @@ function readJson<T>(relFromRepo: string): T {
   const full = path.join(REPO_ROOT, relFromRepo);
   return JSON.parse(readFileSync(full, "utf8")) as T;
 }
+
+test('H25 delivery goldens keep review readiness, behavioral evidence and historical proof separate', () => {
+  const fixture = readJson<{ cases: Array<{ outcome: TerminalOutcome; hasChanges: boolean;
+    revisionStatus: FinalRevisionWitnessV1['status']; ready_for_review: boolean; behavior_verified: boolean }> }>(
+      'examples/golden-harness/fixture/delivery-status.json');
+  for (const row of fixture.cases) {
+    const witness: FinalRevisionWitnessV1 = { schema_version: 1, contract: 'final-revision-v1',
+      status: row.revisionStatus, candidate: { schema_version: 1, contract: 'final-revision-v1',
+        scope: { kind: 'repository' }, git_commit_hash: null, composite_tree_hash: 'a'.repeat(64), captured_at: 1 },
+      verified_against: 'required_verifier', stale_paths: [], unverified_paths: [], reason: null };
+    const result = deriveDeliveryStatus({ outcome: row.outcome, hasChanges: row.hasChanges,
+      finalRevision: witness, reason: 'synthetic_contract_golden' });
+    assert.equal(result.ready_for_review, row.ready_for_review);
+    assert.equal(result.behavior_verified, row.behavior_verified);
+    const historical = historicalDeliveryStatus(result);
+    assert.equal(historical.ready_for_review, false);
+    assert.equal(historical.behavior_verified, false);
+  }
+});
+
+test('H26 text observations have executable bounded continuation tools', () => {
+  const range = parseTextToolTurn('[TOOL:read_range]\nfile_path: large.txt\nstart_line: 4001\nend_line: 4010');
+  assert.equal(range.type, 'tool_calls');
+  assert.equal(range.actions?.[0]?.type, 'read_range');
+  const artifact = parseTextToolTurn('[TOOL:read_artifact]\nartifact_id: 00000000-0000-0000-0000-000000000000\nquery: missing detail');
+  assert.equal(artifact.type, 'tool_calls');
+  assert.equal(artifact.actions?.[0]?.type, 'read_artifact');
+});
 
 // ── Mode policies (H1–H4) ──────────────────────────────────────────────────
 

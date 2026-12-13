@@ -43,6 +43,7 @@ import {
   handleMcpToolSearch,
   mcpAutoDispatchDenied,
   runWithApprovedMcpJit,
+  runWithMcpExecutionRoot,
 } from './tools/mcpTransport.js';
 import { handleWebFetch, handleWebSearch } from './tools/webContext.js';
 import { handlePluginTool } from './services/plugins.js';
@@ -1127,7 +1128,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['mcp', 'external'],
     input: { required: ['server', 'query'], optional: [] },
-    handler: (req) => handleMcpRequest(req as Extract<ToolCallRequest, { tool: 'mcp_request' }>),
+    handler: (req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleMcpRequest(req as Extract<ToolCallRequest, { tool: 'mcp_request' }>)),
   },
   {
     name: 'mcp_resource_list',
@@ -1137,8 +1139,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['mcp', 'external', 'read'],
     input: { required: ['server'], optional: [] },
-    handler: (req) =>
-      handleMcpResourceList(req as Extract<ToolCallRequest, { tool: 'mcp_resource_list' }>),
+    handler: (req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleMcpResourceList(req as Extract<ToolCallRequest, { tool: 'mcp_resource_list' }>)),
   },
   {
     name: 'mcp_resource_read',
@@ -1148,8 +1150,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['mcp', 'external', 'read'],
     input: { required: ['server', 'uri'], optional: [] },
-    handler: (req) =>
-      handleMcpResourceRead(req as Extract<ToolCallRequest, { tool: 'mcp_resource_read' }>),
+    handler: (req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleMcpResourceRead(req as Extract<ToolCallRequest, { tool: 'mcp_resource_read' }>)),
   },
   {
     name: 'mcp_prompt_list',
@@ -1159,8 +1161,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['mcp', 'external', 'read'],
     input: { required: ['server'], optional: [] },
-    handler: (req) =>
-      handleMcpPromptList(req as Extract<ToolCallRequest, { tool: 'mcp_prompt_list' }>),
+    handler: (req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleMcpPromptList(req as Extract<ToolCallRequest, { tool: 'mcp_prompt_list' }>)),
   },
   {
     name: 'mcp_prompt_get',
@@ -1170,8 +1172,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['mcp', 'external', 'read'],
     input: { required: ['server', 'name'], optional: ['arguments'] },
-    handler: (req) =>
-      handleMcpPromptGet(req as Extract<ToolCallRequest, { tool: 'mcp_prompt_get' }>),
+    handler: (req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleMcpPromptGet(req as Extract<ToolCallRequest, { tool: 'mcp_prompt_get' }>)),
   },
   {
     name: 'mcp_tool_search',
@@ -1181,8 +1183,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['mcp', 'external', 'read'],
     input: { required: ['server'], optional: ['query', 'limit', 'schema_limit'] },
-    handler: (req) =>
-      handleMcpToolSearch(req as Extract<ToolCallRequest, { tool: 'mcp_tool_search' }>),
+    handler: (req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleMcpToolSearch(req as Extract<ToolCallRequest, { tool: 'mcp_tool_search' }>)),
   },
   {
     name: 'web_search',
@@ -1557,7 +1559,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['search', 'read'],
     input: { required: ['symbol'], optional: ['direction', 'max_depth'] },
-    handler: (req) => handleKgTracePath(req as Extract<ToolCallRequest, { tool: 'kg_trace_path' }>),
+    handler: (req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleKgTracePath(req as Extract<ToolCallRequest, { tool: 'kg_trace_path' }>)),
   },
   {
     name: 'kg_search_graph',
@@ -1568,8 +1571,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['search', 'read'],
     input: { required: ['query'], optional: ['kind', 'limit'] },
-    handler: (req) =>
-      handleKgSearchGraph(req as Extract<ToolCallRequest, { tool: 'kg_search_graph' }>),
+    handler: (req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleKgSearchGraph(req as Extract<ToolCallRequest, { tool: 'kg_search_graph' }>)),
   },
   {
     name: 'kg_impact_analysis',
@@ -1580,8 +1583,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['search', 'read'],
     input: { required: [], optional: ['files', 'symbol', 'depth'] },
-    handler: (req) =>
-      handleKgImpactAnalysis(req as Extract<ToolCallRequest, { tool: 'kg_impact_analysis' }>),
+    handler: (req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleKgImpactAnalysis(req as Extract<ToolCallRequest, { tool: 'kg_impact_analysis' }>)),
   },
   {
     name: 'kg_architecture',
@@ -1592,8 +1595,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['search', 'read'],
     input: { required: [], optional: ['scope', 'detail'] },
-    handler: (req) =>
-      handleKgArchitecture(req as Extract<ToolCallRequest, { tool: 'kg_architecture' }>),
+    handler: (req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleKgArchitecture(req as Extract<ToolCallRequest, { tool: 'kg_architecture' }>)),
   },
   {
     name: 'kg_index_status',
@@ -1604,7 +1607,8 @@ const EXECUTOR_TOOL_DEFINITIONS = [
     dryRunBehavior: 'live',
     policyTags: ['search', 'read'],
     input: { required: [], optional: [] },
-    handler: () => handleKgIndexStatus(),
+    handler: (_req, context) => runWithMcpExecutionRoot(context.projectRoot ?? projectRootStore.getStore(), () =>
+      handleKgIndexStatus()),
   },
   {
     name: 'lsp',

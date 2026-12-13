@@ -2,12 +2,15 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { join, posix, resolve, win32 } from 'node:path';
 import { classifyExecutionRisk, COMMAND_SPECS, normalizeExecutionBase, type ClassifiedInvocation } from './commandSpec.js';
+import { isReadOnlyHostMount } from './hostGit.mjs';
 
 export interface ResolvedCommandExecutable {
   path: string;
   base: string;
   trusted: boolean;
   identity?: string;
+  /** Mount provenance must remain readonly when it supplied installation trust. */
+  requiresReadOnlyMount?: true;
 }
 
 export interface CommandResolverOptions {
@@ -37,6 +40,8 @@ export interface CommandResolverOptions {
   effectiveUid?: number;
   /** Test seam for deterministic owner fixtures; SafeExecutor reads stat ownership. */
   ownerUid?: (path: string) => number | undefined;
+  /** Test seam; production reads the deepest matching kernel mount on Linux. */
+  isReadOnlyHostMount?: (path: string) => boolean;
 }
 
 export interface ResolvedCommandPolicy {
@@ -425,11 +430,19 @@ export function resolveCommandExecutable(
       (platform === 'win32' || trustedRoot === undefined) && isHostPathIdentity &&
       (platform === 'win32' || trustedHostOwnership) &&
       !isControlled && !sharedWritablePath && identity !== undefined;
-    const trusted = identity !== undefined && (trustedWindowsSystemShell || trustedSystemIdentity || trustedHostPathIdentity);
+    // Readonly filesystems (including mounted distributions) have stronger
+    // protection than ancestor owner/mode heuristics. Keep the operator PATH,
+    // canonical name, project exclusions and exact file pin mandatory.
+    const immutableHostPathIdentity = platform === 'linux' && knownCommand && compatibleHostIdentity &&
+      isHostPathIdentity && !isControlled &&
+      (options.isReadOnlyHostMount ?? (path => options.realpath ? false : isReadOnlyHostMount(path)))(canonical);
+    const mutableInstallationTrusted = trustedWindowsSystemShell || trustedSystemIdentity || trustedHostPathIdentity;
+    const trusted = identity !== undefined && (mutableInstallationTrusted || immutableHostPathIdentity);
     return {
       path: canonical,
       base: normalizeExecutionBase(api.basename(canonical)),
       trusted,
+      ...(!mutableInstallationTrusted && immutableHostPathIdentity ? { requiresReadOnlyMount: true as const } : {}),
       ...(identity !== undefined ? { identity } : {}),
     };
   }
@@ -446,15 +459,29 @@ export function resolveLinuxSystemPython3(options: CommandResolverOptions): Reso
   return isPathChainWritableByOtherPrincipal(executable.path, 'linux', isSharedWritable) ? null : executable
 }
 
+/** Find a protected operator-startup interpreter without inheriting a changed task PATH. */
+export function resolveLinuxHostPython3(options: CommandResolverOptions): ResolvedCommandExecutable | null {
+  if ((options.platform ?? process.platform) !== 'linux') return null
+  const hostPath = options.hostPath ?? HOST_CONFIGURED_PATH ?? ''
+  for (const directory of hostPath.split(':').filter(path => posix.isAbsolute(path))) {
+    const executable = resolveCommandExecutable(posix.join(directory, 'python3'), {
+      ...options, hostPath, env: { ...options.env, PATH: hostPath },
+    })
+    if (executable?.trusted) return executable
+  }
+  return resolveLinuxSystemPython3(options)
+}
+
 /** Recheck canonical path and file identity immediately before process creation. */
 export function isResolvedCommandCurrent(
   executable: ResolvedCommandExecutable,
-  options: { realpath?: (path: string) => string; fileIdentity?: (path: string) => string | undefined; platform?: NodeJS.Platform } = {},
+  options: { realpath?: (path: string) => string; fileIdentity?: (path: string) => string | undefined; platform?: NodeJS.Platform; isReadOnlyHostMount?: (path: string) => boolean } = {},
 ): boolean {
   try {
     const realpath = options.realpath ?? ((path: string) => realpathSync(path));
     const platform = options.platform ?? process.platform;
     if (canonicalPathKey(realpath(executable.path), platform) !== canonicalPathKey(executable.path, platform)) return false;
+    if (executable.requiresReadOnlyMount && !(options.isReadOnlyHostMount ?? isReadOnlyHostMount)(executable.path)) return false;
     if (executable.identity === undefined) return true;
     const fileIdentity = options.fileIdentity ?? ((path: string) => {
       const stats = statSync(path);

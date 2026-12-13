@@ -144,6 +144,59 @@ test('binds an exact one-time npm script in fresh owner prose without changing a
   }
 })
 
+test('one-time binding separates literal argv, count modifiers and quoted output operands', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-once-grammar-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const task of [
+    'Run npm run tally once to create "summary.csv".',
+    "Run npm run tally once to create 'summary.csv'.",
+    'Execute `npm run tally` exactly once to create `summary.csv`.',
+    'Run npm run tally to create summary.csv exactly once.',
+    'Run npm run tally only once to create summary.csv.',
+    'Run npm run tally just one time to create summary.csv.',
+  ]) {
+    const { taskContract } = resolveLiveSessionAuthority({ mode: 'chat', projectRoot, task })
+    const effect = requestedForegroundEffect(taskContract, { type: 'run_command', command: 'npm run tally' }, projectRoot)
+    assert.ok(effect, task)
+    assert.deepEqual(effect.argv, ['npm', 'run', 'tally'], task)
+    assert.equal(effect.observedOutputPath, 'summary.csv', task)
+    assert.equal(isOneTimeNpmForegroundRequest(taskContract, 'npm run tally'), true, task)
+    assert.equal(substitutesRequestedProcessOutput(taskContract.provenance.records, [task], {
+      type: 'write_file', path: 'summary.csv', content: 'substitute',
+    }, projectRoot), true, task)
+    const denied = [task, 'Do not touch summary.csv.']
+    assert.equal(admit(denied).criteria.length, 0, task)
+    assert.equal(taskProhibitsDeclaredJob(denied, 'npm run tally', projectRoot), true, task)
+    assert.equal(taskProhibitsDeclaredJob(denied, 'npm run other', projectRoot), false, task)
+  }
+  for (const [task, command, path] of [
+    ['Run node tally.mjs once.', 'node tally.mjs', undefined],
+    ['Run node tally.mjs once to create report.once.csv.', 'node tally.mjs', 'report.once.csv'],
+    ['Run node tally.mjs --format csv only once to create "a summary.csv".', 'node tally.mjs --format csv', 'a summary.csv'],
+    ['Run widget report "once" exactly once to create out/report.json.', 'widget report once', 'out/report.json'],
+  ] as const) {
+    const { taskContract } = resolveLiveSessionAuthority({ mode: 'chat', projectRoot, task })
+    const effect = requestedForegroundEffect(taskContract, { type: 'run_command', command }, projectRoot)
+    assert.ok(effect, task)
+    assert.equal(effect.observedOutputPath, path, task)
+    assert.equal(isOneTimeNpmForegroundRequest(taskContract, command), false, task)
+    assert.equal(requestedForegroundEffect(taskContract, { type: 'run_command', command: command + ' --extra' }, projectRoot), undefined, task)
+  }
+  for (const path of ['credentials.json', '".env"', '`secrets/key.txt`']) {
+    const task = `Run node tally.mjs only once to write ${path}.`
+    assert.equal(admit([task]).criteria.length, 0, task)
+    assert.equal(taskProhibitsDeclaredJob([task], 'node tally.mjs', projectRoot), true, task)
+  }
+  for (const request of [
+    'Run node tally.mjs once if inputs are ready.',
+    'Run node tally.mjs once to create summary.csv if inputs are ready.',
+    'Run npm run tally to create summary.csv once and explain the answer.',
+    'Run npm run tally once to create summary.csv exactly once.',
+    'Run node tally.mjs once. Do not execute commands.',
+    'Run node tally.mjs only once to create summary.csv. Do not touch summary.csv.',
+  ]) assert.equal(admit([request]).criteria.length, 0, request)
+})
+
 test('one-time scripts keep their literal argv and distinguish requested files from a bare run', t => {
   const projectRoot = mkdtempSync(join(tmpdir(), 'babel-npm-effect-'))
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
@@ -289,7 +342,6 @@ test('joined, conditional and passive one-time requests do not grant a command',
     'The note says “Run npm run tally once.”',
     'Run npm run tally once. Do not run shell commands.',
     'Read-only. Run npm run tally once.',
-    'Run node tally.mjs once.',
   ]) assert.equal(admit([request]).criteria.length, 0, request)
 })
 

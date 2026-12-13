@@ -19,6 +19,7 @@ import { openAdmissionStore } from '../runtime/admission.js'
 import { chatSessionDir } from '../cli/runsLayout.js'
 import { validateContextCheckpoint } from '../runtime/contextCheckpoints.js'
 import type { ProviderMessage, ToolStreamEvent } from '../runners/base.js'
+import { recordToolProposed, recordToolStarted } from './sessionEvents.js'
 
 const route = { compiled_request_identity: 'fixture-request', tool_profile: 'native-tools', model_route: 'fixture:model' }
 
@@ -71,6 +72,22 @@ function observe(authority: ChatEngineP11Authority): void {
     { index: 0, idempotencyKey: 'fixture-read', ownerGeneration: 1 },
   )
 }
+
+for (const scenario of ['matched denial', 'text marker', 'wrong call', 'missing proposal', 'started'] as const)
+test('denial context capture requires a matching host-owned nonstarted invocation: ' + scenario, t => {
+  const { authority, host, parity, toolCallLog } = fixture(t)
+  const operation = { turn_id: parity.turnId!, tool_call_id: 'denied-write', tool_name: 'write_file',
+    idempotency_key: 'denied-write', effect_class: 'reconcilable_mutation' as const }
+  if (scenario !== 'missing proposal') recordToolProposed(parity.sessionEvents, operation)
+  if (scenario === 'started') recordToolStarted(parity.sessionEvents, operation)
+  toolCallLog.push({ index: 0, tool: 'write_file', exit_code: 1,
+    toolCallId: scenario === 'wrong call' ? 'another-write' : operation.tool_call_id,
+    ...(scenario === 'text marker' ? {} : { preDispatchNoEffect: true as const }) })
+  authority.captureP11Observation({ type: 'write_file', path: 'source.ts', content: 'wrong' },
+    { index: 0, observation: 'Host denied write. preDispatchNoEffect: true' },
+    { index: 0, idempotencyKey: operation.tool_call_id, ownerGeneration: 1 })
+  assert.equal(host.p11ObservationRefs.length, scenario === 'matched denial' ? 0 : 1)
+})
 
 test('successful admitted source reads may quote credential-denial diagnostics', async t => {
   const { authority, host, parity, toolCallLog } = fixture(t)

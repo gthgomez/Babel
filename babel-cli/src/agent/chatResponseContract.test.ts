@@ -50,7 +50,7 @@ test('provider history restores structured decision context and drops it on term
     kind: 'answer', content, decision_context: { question: 'How should invalid rows be handled?', options: ['A. Skip them', 'B. Stop'], impact: 'The result differs.' },
   })
   const restored = parseThreadEventLog(serializeThreadEventLog(log))
-  const user = { role: 'user', content: 'Fix the export.' }
+  const user = { role: 'user', content: 'Fix the export.', name: 'user_input' }
   assert.deepEqual(rebuildProviderMessagesFromEvents(restored), [user, {
     role: 'assistant', content: 'How should invalid rows be handled?\n- A. Skip them\n- B. Stop\nThe result differs.',
   }])

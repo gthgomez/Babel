@@ -22,6 +22,18 @@ const providerIds = [
 ]
 
 describe('toolExecutionIdentity', () => {
+  test('new submissions use their accepted batch identity even when the turn index restarts', () => {
+    const first = resolveActionToolCallId({ actionIndex: 0, turn: 0, batchId: 'proposal-first' })
+    const resumed = resolveActionToolCallId({ actionIndex: 0, turn: 0, batchId: 'proposal-resumed' })
+    assert.notEqual(first, resumed)
+    assert.equal(first, resolveActionToolCallId({ actionIndex: 0, turn: 0, batchId: 'proposal-first' }))
+    const batch = projectDurableToolBatch({
+      turnSlice: [{ tool: 'read_file', target: 'source.ts', index: 0 }], turn: 0, batchId: 'proposal-resumed',
+    })
+    assert.equal(batch.toolCalls[0]!.id, resumed)
+    assert.equal(batch.results[0]!.identity.idempotencyKey, resumed)
+  })
+
   test('resolves provider IDs by original action index, not completion position', () => {
     assert.equal(
       resolveActionToolCallId({

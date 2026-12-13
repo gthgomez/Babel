@@ -1044,7 +1044,7 @@ export function evaluateFinalRevisionWitness(input: {
   const changedForWitness = mutatedPaths.length > 0 ? mutatedPaths : inspectionReads(log).map(read => read.path)
 
   const deep = input.deep === true && required.length > 0
-  const candidate = deep || changedForWitness.length > 0
+  const candidate = deep || mutations.length > 0 || changedForWitness.length > 0
     ? captureFinalRevisionCandidate(input.projectRoot, deep ? [] : changedForWitness) : null
   const base = (status: FinalRevisionStatus, reason: string | null, verifiedAgainst: FinalRevisionWitnessV1['verified_against'], stalePaths: string[] = [], unverifiedPaths: string[] = []): FinalRevisionWitnessV1 => ({
     schema_version: 1,

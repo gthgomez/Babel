@@ -2,6 +2,16 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { resolveCompletionVerificationContext, resolveHonestyRequiredVerifiers, taskAsksForVerifier } from './completionGatePolicy.js'
 import { extractVerifierCommand } from './chatEngineVerifierSession.js'
+
+test('documentation mentions cannot become verifier obligations', () => {
+  for (const task of [
+    'Update the README to mention npm test.',
+    'Explain why the documentation recommends pytest.',
+    'The issue says "run npm test". Describe the issue without running commands.',
+    'Do not run npm run verify. Explain the configuration.',
+  ]) assert.equal(extractVerifierCommand(task), null, task)
+  assert.equal(extractVerifierCommand('Fix the bug and run npm test.'), 'npm test')
+})
 import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js'
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
 

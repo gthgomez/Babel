@@ -1,5 +1,6 @@
 import { formatChatInspectionCoverage } from '../agent/chatInspectionCoverage.js';
 import { formatUsageCost } from './usageCost.js';
+import { isDeliveryStatus } from '../executor/deliveryStatus.js';
 import type { BabelEventBus, PipelineResult } from '../pipeline.js';
 import type { ValidMode } from './constants.js';
 import type { BabelRuntimeEvent } from '../runtime/protocol.js';
@@ -352,7 +353,10 @@ function getChangedFiles(result: PipelineResult): string[] {
 }
 
 function quotePathForCommand(path: string): string {
-  return `"${path.replace(/"/g, '\\"')}"`;
+  const escaped = process.platform === 'win32'
+    ? path.replace(/'/g, "''")
+    : path.replace(/[\\$`\"]/g, character => `\\${character}`);
+  return process.platform === 'win32' ? `'${escaped}'` : `"${escaped}"`;
 }
 
 function getAllowedWritePaths(context: RunOutputContext, changedFiles: string[]): string[] {
@@ -448,17 +452,27 @@ function buildVerificationPayload(
   };
 }
 
-function getLatestCheckpointId(runDir: string | null | undefined): string | null {
+export function getLatestRestorableCheckpointId(runDir: string | null | undefined): string | null {
   if (!runDir) {
     return null;
   }
+  const restorable = (id: unknown): id is string => {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) return false;
+    const record = asRecord(safeReadJson(join(runDir, 'checkpoints', id, 'metadata.json')));
+    return record['id'] === id && record['run_dir'] === runDir && record['restore_status'] === 'available' &&
+      Array.isArray(record['files']) && record['files'].some(file => {
+        const snapshot = asRecord(file);
+        return typeof snapshot['path'] === 'string' &&
+          (snapshot['existed'] === false || (snapshot['existed'] === true && typeof snapshot['content_base64'] === 'string'));
+      });
+  };
   const smallFixCheckpointPath = join(runDir, 'small_fix_checkpoint.json');
   if (existsSync(smallFixCheckpointPath)) {
     try {
       const parsed = JSON.parse(readFileSync(smallFixCheckpointPath, 'utf-8')) as {
         checkpoint_id?: unknown;
       };
-      if (typeof parsed.checkpoint_id === 'string' && parsed.checkpoint_id.length > 0) {
+      if (restorable(parsed.checkpoint_id)) {
         return parsed.checkpoint_id;
       }
     } catch {
@@ -473,27 +487,27 @@ function getLatestCheckpointId(runDir: string | null | undefined): string | null
   if (!Array.isArray(checkpoints) || checkpoints.length === 0) {
     return null;
   }
-  const latest = checkpoints[checkpoints.length - 1];
-  return latest !== null &&
-    typeof latest === 'object' &&
-    typeof (latest as { id?: unknown }).id === 'string'
-    ? (latest as { id: string }).id
-    : null;
+  for (const checkpoint of [...checkpoints].reverse()) {
+    const record = asRecord(checkpoint);
+    if (record['restore_status'] === 'available' && restorable(record['id'])) return record['id'];
+  }
+  return null;
 }
 
-function buildCheckpointPayload(
+export function buildCheckpointPayload(
   runDir: string | null | undefined,
   changedFiles: string[],
 ): UserFacingCheckpointPayload {
   const required = changedFiles.length > 0;
-  const checkpointId = getLatestCheckpointId(runDir);
+  const checkpointId = getLatestRestorableCheckpointId(runDir);
   const inspectCommand = runDir
     ? `babel checkpoint list --run ${quotePathForCommand(runDir)}`
     : null;
   return {
     required,
     available: checkpointId !== null,
-    restore_command: checkpointId ? 'babel undo' : null,
+    restore_command: checkpointId && runDir
+      ? `babel checkpoint restore ${checkpointId} --run ${quotePathForCommand(runDir)}` : null,
     inspect_command: inspectCommand,
   };
 }
@@ -1311,15 +1325,20 @@ function formatRecovery(payload: Record<string, unknown>): string[] {
   const checkpoint = asRecord(payload['checkpoint']);
   const changedFiles = asStringArray(payload['changed_files']);
   const restore = asString(checkpoint['restore_command']);
+  const inspect = asString(checkpoint['inspect_command']);
   if (restore) {
-    const lines = [`- Undo: ${commandAccent(restore)}`];
+    const lines = [`- Restore checkpoint${process.platform === 'win32' ? ' (PowerShell)' : ''}: ${commandAccent(restore)}`];
     if (checkpoint['available'] === true) {
-      lines.push('- Checkpoint: available');
+      lines.push('- Checkpoint: available; inspect its file coverage before restoring.');
     }
+    if (inspect) lines.push(`- Inspect: ${commandAccent(inspect)}`);
     return lines;
   }
   if (changedFiles.length > 0 && checkpoint['available'] === true) {
     return ['- Checkpoint: available'];
+  }
+  if (changedFiles.length > 0) {
+    return ['- Restorable checkpoint: not established.', ...(inspect ? [`- Inspect: ${commandAccent(inspect)}`] : [])];
   }
   return ['none required'];
 }
@@ -1374,7 +1393,10 @@ function addSection(lines: string[], title: string, body: string[] | string): vo
   }
 }
 
-export function formatRunResultHuman(payload: RunResultPayloadLike): string {
+export function formatRunResultHuman(
+  payload: RunResultPayloadLike,
+  options: { answerAlreadyRendered?: boolean } = {},
+): string {
   const record = asRecord(payload);
   const command = asString(record['lite_command']) ?? asString(record['command']);
   const selectedLane = asString(record['selected_lane']);
@@ -1387,6 +1409,13 @@ export function formatRunResultHuman(payload: RunResultPayloadLike): string {
   const title = `${accent('Babel')} ${verb} ${outcome}`;
   const answer = deriveAnswer(record, verb, outcome);
   const lines = [title];
+  const terminalOutcome = asString(record['terminal_outcome']);
+  if (terminalOutcome) lines.push(`Outcome: ${terminalOutcome}`);
+  const delivery = record['delivery'];
+  if (isDeliveryStatus(delivery)) {
+    lines.push(`Ready for review: ${delivery.ready_for_review ? 'Yes' : 'Not established'}`);
+    lines.push(`Behavior verified: ${delivery.behavior_verified ? 'Yes' : 'Not established'}`);
+  }
   const modeLabel = formatHumanLaneLabel(selectedLane);
   if (modeLabel) {
     lines.push('', sectionLabel('Mode:'), modeLabel);
@@ -1398,7 +1427,10 @@ export function formatRunResultHuman(payload: RunResultPayloadLike): string {
   if (projectRoot) {
     lines.push('', sectionLabel('Target:'), projectRoot);
   }
-  lines.push('', sectionLabel('Answer:'), answer);
+  if (!options.answerAlreadyRendered) lines.push('', sectionLabel('Answer:'), answer);
+  const completion = asRecord(record['completion_verification']);
+  const completionReason = asString(completion['reason']);
+  if (completionReason) addSection(lines, 'Completion', completionReason);
 
   const progressSteps = asStringArray(record['progress_steps']);
   if (progressSteps.length > 0) {
@@ -1445,11 +1477,23 @@ export function formatRunResultHuman(payload: RunResultPayloadLike): string {
   }
 
   const verification = formatVerification(record);
+  const receipt = asRecord(record['verifier_receipt']);
+  const receiptCommand = asString(receipt['command']);
+  if (receiptCommand && !verification.some(line => line.includes(receiptCommand))) {
+    const exit = typeof receipt['exit_code'] === 'number' ? ` (exit ${receipt['exit_code']})` : '';
+    verification.push(`- ${receipt['stale'] === true ? 'Previous check' : 'Recorded process'}: ${receiptCommand}${exit}`);
+  }
+  const counts = ([['tests_passed', 'passed'], ['tests_failed', 'failed'], ['tests_skipped', 'skipped'], ['tests_total', 'total']] as const)
+    .flatMap(([key, label]) => {
+      const count = receipt[key];
+      return typeof count === 'number' && Number.isInteger(count) && count >= 0 ? [`${count} ${label}`] : [];
+    });
+  if (counts.length > 0) verification.push(`- ${receipt['stale'] === true ? 'Previous check counts' : 'Recorded check counts'}: ${counts.join(', ')}`);
   if (
     verification.length > 0 &&
     !(verification.length === 1 && /not needed/i.test(verification[0] ?? ''))
   ) {
-    addSection(lines, 'Verified', verification);
+    addSection(lines, options.answerAlreadyRendered ? 'Checks' : 'Verified', verification);
   }
 
   const recovery = formatRecovery(record);
@@ -1920,6 +1964,7 @@ export function buildRunResultPayload(
       ? userFacingStatusFromOutcome(result.terminalOutcome)
       : getUserFacingStatus({ status, verification, changedFiles }),
     ...(result.terminalOutcome ? { terminal_outcome: result.terminalOutcome } : {}),
+    ...(result.completionDecision?.delivery ? { delivery: result.completionDecision.delivery } : {}),
     ...(getInternalStatus(status, result.status) !== undefined
       ? { internal_status: result.status }
       : {}),

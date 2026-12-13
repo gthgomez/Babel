@@ -1,4 +1,5 @@
 import { readdir, realpath, lstat, open } from 'node:fs/promises';
+import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 const HIDDEN = new Set(['.git','node_modules','.venv','venv','__pycache__','.ssh','.aws','.azure','.gnupg','.config','.kube','.npmrc','.pypirc','.netrc','credentials','credentials.json','secrets','secrets.json','id_rsa','id_ed25519','id_ecdsa','keychain','cookies']);
@@ -11,6 +12,28 @@ function partsOf(relative) {
   const parts = relative.replace(/\\/g,'/').split('/').filter(p => p && p !== '.');
   if (parts.some(p => p === '..' || denied(p))) throw new Error('This path is outside the permitted file-viewing scope');
   return parts;
+}
+
+/** Display paths share the file viewer's scope; this does not grant file access. */
+export function projectRelativeEventPath(root, value) {
+  if (typeof root !== 'string' || !path.isAbsolute(root) || typeof value !== 'string' ||
+      value.length > 4096 || value.includes('\0') || value.replace(/\\/g,'/').split('/').includes('..')) return null;
+  try {
+    const base=realpathSync(root);
+    if (path.win32.isAbsolute(value) && !path.isAbsolute(value)) return null;
+    const parts=partsOf(path.isAbsolute(value)?path.relative(base,value):value);
+    if(!parts.length)return null;
+    let target=base,missing=false;
+    for(const part of parts){
+      target=path.join(target,part);
+      if(missing)continue;
+      try{if(lstatSync(target).isSymbolicLink())return null;}
+      catch(error){if(error.code==='ENOENT')missing=true;else return null;}
+    }
+    const relation=path.relative(base,missing?target:realpathSync(target));
+    if(!relation||relation==='..'||relation.startsWith(`..${path.sep}`)||path.isAbsolute(relation))return null;
+    return relation.replace(/\\/g,'/');
+  }catch{return null;}
 }
 export async function resolveScoped(root, relative, {allowMissing = false} = {}) {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('Select a project first');

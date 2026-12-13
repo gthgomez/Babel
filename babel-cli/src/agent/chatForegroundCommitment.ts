@@ -10,6 +10,7 @@ import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClaus
 import { redactSecrets } from '../utils/redaction.js'
 import { resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { foregroundDenialTargets, GENERAL_COMMANDS, splitProse, TESTS } from '../utils/commandDenialProse.js'
+import { requestsBehaviorVerification } from '../config/verifierIntent.js'
 
 export interface ForegroundCommitment extends RequestedForegroundEffect {
   readonly command: string
@@ -25,6 +26,8 @@ export interface ChatProcessRestrictions {
   readonly tests: boolean
   /** Limit tool proposals to inspection, these frozen checks and named foreground effects. */
   readonly verificationOnly?: readonly string[]
+  /** The user requested behavioral checking, without requesting implementation edits. */
+  readonly verification?: { readonly allowNewFiles: boolean }
   /** Undefined leaves normal admission in place. Null means no exact command can satisfy the limit. */
   readonly onlyCommand?: string | null
 }
@@ -69,10 +72,13 @@ export function foregroundRestrictionProse(request: string): string[] {
     foregroundTaskClauses([line], true, 'keep-prefix').flatMap(clause =>
       splitProse(clause, /,\s+(?=(?:please\s+)?(?:skip|defer|no|hold off)\b)/)))
   const approvalRequired = clauses.some(isStandaloneCommandApproval)
+  const behaviorApprovalRequired = requestsBehaviorVerification(request) && clauses.some((clause, index) =>
+    !approvalForSeparateCheck(clause, clauses[index - 1]) &&
+    (isStandaloneCommandApproval(clause) || approvalForSeparateCheck(clause, clauses[index - 1], true)))
   const declaredBans = clauses.flatMap((clause, index) =>
     approvalForSeparateCheck(clause, clauses[index - 1])
       ? ['Do not run tests.'] : declaredProcessBans(clause, approvalRequired))
-  return [...prose, ...explicitDenials, ...declaredBans]
+  return [...prose, ...explicitDenials, ...declaredBans, ...(behaviorApprovalRequired ? ['Do not run commands.'] : [])]
 }
 
 export function canonicalScopedCommand(command: string): string | null {

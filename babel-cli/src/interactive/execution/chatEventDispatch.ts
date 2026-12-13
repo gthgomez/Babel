@@ -245,6 +245,7 @@ export function terminalResultFromDoneEvent(
     gatePolicy?: ChatResult['gatePolicy'];
     foregroundExecutionObserved?: true;
     focusedVerificationNeeded?: true;
+    delivery?: ChatResult['delivery'];
     toolCallAggregates?: ChatResult['toolCallAggregates'];
   },
 ): ChatResult {
@@ -285,6 +286,7 @@ export function terminalResultFromDoneEvent(
     ...(verifierReceipt ? { verifierReceipt } : {}),
     ...(opts?.foregroundExecutionObserved ? { foregroundExecutionObserved: true } : {}),
     ...(opts?.focusedVerificationNeeded ? { focusedVerificationNeeded: true } : {}),
+    ...(opts?.delivery ? { delivery: opts.delivery } : {}),
     ...(blockedReport ? { blockedReport } : {}),
     ...(budgetExceeded ? { budgetExceeded: true as const } : {}),
     ...(opts?.criticReceipt ? { criticReceipt: opts.criticReceipt } : {}),

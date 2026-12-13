@@ -31,6 +31,18 @@ export type MutationEffectStatus =
 /** Workspace affected by an observed tool effect; independent of effect certainty. */
 export type MutationEffectScope = 'parent_candidate' | 'isolated_child' | 'unknown';
 
+/** Unfinished or indeterminate effects cannot support a settled delivery claim. */
+export function hasUnresolvedOperationEffect(row: {
+  preDispatchNoEffect?: boolean | undefined;
+  effect_status?: MutationEffectStatus | undefined;
+  retry_forbidden?: boolean | undefined;
+  processExecuted?: boolean | undefined;
+  processCompleted?: boolean | undefined;
+}): boolean {
+  return row.preDispatchNoEffect !== true && (row.effect_status === 'indeterminate' ||
+    row.retry_forbidden === true || (row.processExecuted === true && row.processCompleted !== true));
+}
+
 /** Only explicitly scoped child effects belong to the current parent candidate. */
 export function isConfirmedParentChildMutation(input: {
   tool: string;

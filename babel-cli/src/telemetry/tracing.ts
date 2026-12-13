@@ -14,6 +14,7 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
 import {
+  AlwaysOnSampler,
   InMemorySpanExporter,
   SimpleSpanProcessor,
   type ReadableSpan,
@@ -85,6 +86,9 @@ function buildRuntimeKey(): string {
 async function shutdownActiveRuntime(): Promise<void> {
   if (activeRuntime?.provider) {
     await activeRuntime.provider.shutdown();
+    // This module owns the global provider it registered. A stopped provider
+    // otherwise remains installed and rejects the replacement on config reload.
+    trace.disable();
   }
 
   activeRuntimeKey = '';
@@ -191,6 +195,8 @@ async function ensureTelemetryRuntime(): Promise<TelemetryRuntime> {
   }
 
   const provider = new NodeTracerProvider({
+    // Test evidence must not depend on the host's production sampling ratio.
+    ...(inMemoryTestMode ? { sampler: new AlwaysOnSampler() } : {}),
     resource: resourceFromAttributes({
       [ATTR_SERVICE_NAME]: serviceName,
     }),
@@ -472,15 +478,18 @@ export class PipelineTrace {
   }
 }
 
+const endedSpans = new WeakSet<Span>();
+
 export function endSpan(
   span: Span | null,
   status: SpanStatusCode,
   attributes: Attributes = {},
   error?: unknown,
 ): void {
-  if (!span) {
+  if (!span || endedSpans.has(span)) {
     return;
   }
+  endedSpans.add(span);
 
   span.setAttributes(normalizeAttributes(attributes));
   if (error) {

@@ -102,15 +102,16 @@ for(const scenario of ['host','docker','file-output','captured-output','matching
       const spawn = childProcess.spawnSync;
       const mocked = t.mock.method(childProcess, 'spawnSync', (command: string, args?: string[], options?: unknown) => {
         const result = Reflect.apply(spawn, childProcess, [command, args, options]);
-        if (command === 'git' && args?.[0] === 'ls-files' &&
+        if (/(?:^|[\\/])git(?:\.exe)?$/i.test(command) && args?.includes('ls-files') &&
             new Error().stack?.includes('captureWorkspaceRevisionIdentity') &&
-            result.status === 0 && typeof result.stdout === 'string') {
+            result.status === 0 && Buffer.isBuffer(result.stdout)) {
           const deprecation = 'warning: core.fsyncObjectFiles is deprecated; use core.fsync instead\n';
           if (listingFailure) {
             listFaults++;
-            return { ...result, stdout: result.stdout.replace('notes.txt\0', ''), stderr: deprecation + 'synthetic enumeration diagnostic\n' };
+            return { ...result, stdout: Buffer.from(result.stdout.toString('utf8').replace('notes.txt\0', '')),
+              stderr: Buffer.from(deprecation + 'synthetic enumeration diagnostic\n') };
           }
-          return { ...result, stderr: deprecation };
+          return { ...result, stderr: Buffer.from(deprecation) };
         }
         return result;
       });

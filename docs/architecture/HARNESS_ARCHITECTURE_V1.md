@@ -182,7 +182,7 @@ V1; admission records, task allowances, and durable event logs remain independen
 | **Owner** | Workspace controllers |
 | **Sources** | `services/workspaceTransactions.ts`, `services/worktreeSafety.ts` |
 | **Maturity** | **IMPLEMENTED** for file writes; shell mutations weaker |
-| **Gaps** | Shell-side-effect transactions incomplete; `worktreeSafety` refuses destructive restoration/deletion without exclusive writer evidence, preserving current bytes and snapshots with an explicit failed rollback rather than asserting shared-writer atomicity |
+| **Gaps** | Shell-side-effect transactions incomplete. Existing-file Undo requires host-witnessed physical identity and a current postimage; absent or conflicting proof preserves current work with an explicit conflict. Atomic capture requires run evidence on the project volume. `worktreeSafety` refuses destructive restoration/deletion without exclusive writer evidence. Neither path asserts shared-writer atomicity. |
 | **Target** | All reconcilable mutations revision-linked |
 
 ### 7. Independent Verifier Kernel
@@ -586,3 +586,57 @@ owns construction. Protocol owners are `runners/protocol/openai-chat-completions
 and `runners/protocol/native-messages.ts`. Native adapters cannot grant tool or
 completion authority. Saved auto-apply enables only the transition between separate
 planning and implementation stages; it cannot override permissions or stale scope.
+
+## Execution and delivery contract (2026-12-12 amendment)
+
+| ID | Requirement | Primary implementation and checks |
+|----|-------------|-----------------------------------|
+| H23 | An unfamiliar CLI or Desktop workspace MUST receive a physical-identity-bound execution grant. Revocation and identity changes MUST prevent the next process start, including after asynchronous preparation. Inspection alone MUST NOT create a grant. Task-bound local execution grants MUST expire on invocation settlement; inherited asynchronous callbacks MUST NOT retain them. | `config/workspaceTrust.ts`, `sandbox.ts`, `workspaceTrust.test.ts`, `trustedLocalCode.test.ts`, native project authority |
+| H24 | Routing MUST NOT erase an exact user-authorized foreground operation or an admitted behavioral verification obligation. Operations MUST still satisfy frozen task constraints, mode, execution policy, workspace trust, budget and cancellation. Verification-only tasks may run scoped local checks and create verification assets; they MUST NOT overwrite pre-existing files or gain arbitrary-code authority. Exact check-only requests MUST retain exact command scope in Chat and Deep. | `requestedLocalExecution.ts`, `verificationTask.ts`, `verificationAssetScope.ts`, `chatReadOnly.ts`, task admission and action dispatch |
+| H25 | Ready for review and Behavior verified MUST be independent, host-derived facts. A passing command MUST NOT certify a broader feature. Late completion checks MUST settle before authoritative terminal publication. Historical facts MUST NOT become current proof on resume. | `executor/deliveryStatus.ts`, `pipeline/finalCompletion.ts`, `services/completionVerification.ts`, `completionDelivery.integration.test.ts` |
+| H26 | Native and text tool observations MUST retain bounded continuation instructions and process origin. Completed process or model prose MUST NOT impersonate a host launch failure or stop request. | `chatArtifactContinuationParity.test.ts`, `implementorEvidence.test.ts`, `controllerEvidenceIsolation.test.ts` |
+| H27 | Separate accepted responses MUST have distinct execution identities. Unknown effects remain unresolved across restart; only documented equivalent defaults may share reconciliation identity. | `chatRepeatedSubmissionIdentity.test.ts`, `sessionEventCausality.test.ts` |
+
+Execution trust is an additional boundary, not a replacement for isolation or
+authorization. It is scoped to the physical project, stored outside project
+content, shared by CLI and Desktop, and checked again immediately before launch.
+Trusted embeddings that do not enter the CLI trust scope retain responsibility
+for establishing their host boundary. Host Git and search helpers are pinned
+outside task-controlled roots; Git callbacks and ripgrep configuration cannot
+turn inspection into project-code execution.
+
+Review readiness means a current changed candidate is available for review with
+no known failed required check, unresolved effect or integrity error. It grants no
+merge permission and does not assert that every requested behavior is correct.
+Behavior verification additionally requires the authoritative verified outcome
+and current relevant inputs. CLI text, structured results, Desktop and resumed
+sessions consume these same facts. Missing metadata establishes neither fact.
+
+Automatic checks after individual edits are removed: models may complete coherent
+multi-file changes before requesting a check. Explicit checks and the final
+verification gates remain effective. Unavailable physical identity must produce a
+specific diagnostic; it must not be relabeled as observed workspace drift.
+
+Verification asset custody requires an authentic host creation receipt and a
+committed mutation. Output validation must preserve this private receipt without
+accepting lookalike model or subprocess metadata. Correction requires the same
+physical file and unchanged bytes, retains the previous inode, and exclusively
+creates the replacement. A live continuation may transfer custody only within the
+same accepted contract and physical root, while the previous submission remains
+retired. Cold-resume custody must not be invented from current dirty files.
+
+A fulfilled verification-approval condition MUST be bound to the latest pending
+structured decision, selected user option, task, contract, project root,
+original sources and exact restriction projection. The accepted input and
+canonical journal own that binding. Reopening MUST validate it again; cached
+runtime projections MUST NOT independently grant permission. All unrelated
+prohibitions, mode limits and explicit command scopes remain effective.
+
+Undo must not follow a substituted symlink or overwrite a later user edit. Stable
+pre/post images and physical entry witnesses govern existing-file restoration;
+missing witnesses require retained evidence and a reported conflict. Safe
+restoration stages bytes privately and publishes exclusively while retaining the
+captured prior inode. Creation removal retains its captured inode as well. A
+current observed target entry always wins over a conflicting restoration. These
+rules do not establish filesystem metadata or native-platform behavior beyond
+the executed qualification controls.

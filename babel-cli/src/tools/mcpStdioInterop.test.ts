@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-import { executeMcpMethod } from './mcpTransport.js'
+import { executeMcpMethod, runWithMcpExecutionRoot } from './mcpTransport.js'
 import { MCP_MAX_FRAME_BYTES } from '../mcp/framing.js'
 
 // The official MCP SDK is an explicit devDependency used only by these tests.
@@ -108,13 +108,13 @@ test(
     )
 
     try {
-      const result = await executeMcpMethod(
+      const result = await runWithMcpExecutionRoot(dir, () => executeMcpMethod(
         'fixture',
         'tools/call',
         { name: 'lookup', arguments: { query: 'héllo 🌍' } },
         20_000,
         { fixture: { command: process.execPath, args: [serverPath] } },
-      )
+      ))
       assert.equal(result.exit_code, 0, result.stderr)
       assert.equal(result.mcp_lifecycle?.reason_code, 'response_received')
       assert.match(result.stdout, /echo:héllo 🌍/u)
@@ -150,13 +150,13 @@ test(
     )
 
     try {
-      const result = await executeMcpMethod(
+      const result = await runWithMcpExecutionRoot(dir, () => executeMcpMethod(
         'fixture',
         'tools/list',
         undefined,
         20_000,
         { fixture: { command: process.execPath, args: [serverPath] } },
-      )
+      ))
       assert.equal(result.exit_code, 1)
       assert.equal(result.mcp_lifecycle?.reason_code, 'frame_limit_exceeded')
       assert.match(result.stderr, /MCP_FRAME_LIMIT|exceeds/iu)

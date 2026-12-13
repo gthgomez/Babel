@@ -115,6 +115,9 @@ export async function prepareStreamingSubmission(
       role: "user",
       content: formatPlanHandoffUserMessage(host.planHandoff),
     });
+    if (host.parity.turnId) recordUserMessage(host.parity.eventLog, host.parity.turnId,
+      formatPlanHandoffUserMessage(host.planHandoff),
+      { name: 'plan_handoff', provenance: 'controller', authoritative: false });
     host.policyEventLog.record({
       at_turn: host._turnIndex,
       kind: "progress_policy",

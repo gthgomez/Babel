@@ -5,6 +5,7 @@ import { collectTextFiles, type SearchHit } from '../services/indexer.js';
 import { extractFolderTokens } from '../services/pathScanner.js';
 import { isPathInside } from '../services/targetResolver.js';
 import { splitApprovedRoots } from '../utils/approvedRoots.js';
+import { maskCodeTrivia } from '../utils/codeLexing.js';
 import {
   detectRipgrep,
   ripgrep,
@@ -141,12 +142,12 @@ export async function grepContent(
   }
 
   // Try ripgrep first when available (much faster)
-  if (detectRipgrep()) {
+  if (detectRipgrep(root)) {
     const rgOptions: RipgrepOptions = {
       pattern,
       maxMatches: Math.max(1, options.maxMatches ?? DEFAULT_MAX_GREP_MATCHES),
       ...(options.ignoreCase !== undefined ? { ignoreCase: options.ignoreCase } : {}),
-      ...(options.contextLines !== undefined ? { contextLines: options.contextLines } : {}),
+      contextLines: options.contextLines ?? 2,
       ...(options.signal ? { signal: options.signal } : {}),
     };
     rgOptions.paths = searchPaths;
@@ -157,6 +158,8 @@ export async function grepContent(
           path: relative(root, m.path).replace(/\\/g, '/'),
           line: m.line,
           text: m.text.slice(0, 200).replace(/\n$/, ''),
+          contextBefore: m.contextBefore ?? [],
+          contextAfter: m.contextAfter ?? [],
         })),
         truncated: result.truncated,
       };
@@ -222,16 +225,14 @@ export async function grepContent(
       for (let c = lineIndex + 1; c <= lineIndex + ctx && c < lines.length; c++) {
         contextAfter.push(`${c + 1}:${lines[c] ?? ''}`);
       }
+      if (matches.length >= maxMatches) return { matches, truncated: true };
       matches.push({
         path: relativePath,
         line: lineIndex + 1,
-        text: line.trim().slice(0, 200),
+        text: line.slice(0, 200),
         contextBefore,
         contextAfter,
       });
-      if (matches.length >= maxMatches) {
-        return { matches, truncated: true };
-      }
     }
   }
 
@@ -259,7 +260,7 @@ async function globPathResult(
   const limit = Math.max(1, maxPaths);
 
   // Try ripgrep --files --glob when available (much faster)
-  if (detectRipgrep()) {
+  if (detectRipgrep(root)) {
     try {
       // rgGlobFiles already sorts by depth then alpha before truncation
       return rgGlobFiles(root, pattern, limit);
@@ -454,7 +455,7 @@ export const RULES_BY_EXT: Record<string, SymbolRule[]> = {
   ],
   py: [
     { pattern: /^\s*class\s+([a-zA-Z0-9_]+)/, kind: 'class' },
-    { pattern: /^\s*def\s+([a-zA-Z0-9_]+)/, kind: 'function' },
+    { pattern: /^\s*(?:async\s+)?def\s+([a-zA-Z0-9_]+)/, kind: 'function' },
   ],
   go: [
     { pattern: /^func\s+([a-zA-Z0-9_]+)\s*\(/, kind: 'function' },
@@ -484,6 +485,13 @@ export const RULES_BY_EXT: Record<string, SymbolRule[]> = {
   ],
 };
 
+const methodRule: SymbolRule = {
+  pattern: /^\s*(?:(?:public|protected|private|static|async|readonly|override|abstract|get|set)\s+)*(?!(?:if|for|while|switch|catch|with|return)\s*\()([a-zA-Z_$][\w$]*)\s*\([^;]*\)\s*(?::[^;]+)?\s*\{/,
+  kind: 'method',
+};
+RULES_BY_EXT['ts']!.push(methodRule);
+RULES_BY_EXT['js']!.push(methodRule);
+
 RULES_BY_EXT['tsx'] = RULES_BY_EXT['ts']!;
 RULES_BY_EXT['jsx'] = RULES_BY_EXT['js']!;
 RULES_BY_EXT['mjs'] = RULES_BY_EXT['js']!;
@@ -507,7 +515,6 @@ export async function searchSymbols(
 
   const collectOptions = {
     projectRoot,
-    maxDepth: 2,
     ...(taskTokens ? { taskTokens } : {}),
   };
 
@@ -528,10 +535,11 @@ export async function searchSymbols(
     }
 
     const lines = content.split(/\r?\n/);
+    const codeLines = maskCodeTrivia(content, ext).split(/\r?\n/);
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
       const line = lines[lineIndex] ?? '';
       for (const rule of rules) {
-        const match = rule.pattern.exec(line);
+        const match = rule.pattern.exec(codeLines[lineIndex] ?? '');
         if (match && match[1]) {
           const symbolName = match[1];
           if (symbolName.toLowerCase().includes(lowercaseQuery)) {
@@ -659,40 +667,50 @@ export async function buildWorkspaceMap(
   options?: WorkspaceMapOptions,
   approvedReadRoots?: string[],
 ): Promise<string> {
+  return (await buildWorkspaceMapResult(projectRoot, options, approvedReadRoots)).tree;
+}
+
+async function buildWorkspaceMapResult(
+  projectRoot: string,
+  options?: WorkspaceMapOptions,
+  approvedReadRoots?: string[],
+): Promise<{ tree: string; truncated: boolean }> {
   const root = resolve(projectRoot);
-  const maxDepth = options?.maxDepth ?? 6;
-  const maxFiles = options?.maxFiles ?? 500;
+  if (!statSync(root).isDirectory()) throw new Error('Workspace map root must be a directory');
+  const maxDepth = Math.max(1, options?.maxDepth ?? 6);
+  const maxFiles = Math.max(1, options?.maxFiles ?? 500);
 
-  let files: string[];
+  let files: string[] | undefined;
 
-  if (detectRipgrep()) {
+  if (detectRipgrep(root) && !approvedReadRoots?.length) {
     try {
       files = rgListFiles(root, maxDepth);
     } catch {
-      // Fall through
-      files = [];
+      // A failed helper does not establish an empty repository; use filesystem discovery.
     }
-  } else {
-    // Pure-JS fallback: collect files with no depth limit
+  }
+  if (!files) {
+    // Match rg's convention: depth one includes only files in the selected root.
     const task = process.env['BABEL_TASK'] || '';
     const taskTokens = task ? extractFolderTokens(task) : undefined;
 
     const scanDirs =
       approvedReadRoots && approvedReadRoots.length > 0 ? [root, ...approvedReadRoots] : root;
 
-    const collectOptions: {
-      projectRoot: string;
-      maxDepth?: number;
-      taskTokens?: string[];
-    } = {
+    const collectOptions = {
       projectRoot,
+      maxDepth: maxDepth - 1,
+      maxFiles: maxFiles + 1,
+      includeNonTextPaths: true,
       ...(taskTokens ? { taskTokens } : {}),
     };
 
     const allFiles = await collectTextFiles(scanDirs, [], collectOptions);
     files = allFiles.map((f) => relative(root, f).replace(/\\/g, '/'));
+    sortPathsByDepth(files);
   }
 
+  const truncated = files.length > maxFiles;
   if (files.length > maxFiles) {
     files = files.slice(0, maxFiles);
   }
@@ -707,11 +725,11 @@ export async function buildWorkspaceMap(
   const lines: string[] = [];
   renderTreeNode(treeRoot, '', true, lines);
 
-  if (files.length >= maxFiles) {
+  if (truncated) {
     lines.push(`...[truncated after ${maxFiles} files]`);
   }
 
-  return lines.join('\n');
+  return { tree: lines.join('\n'), truncated };
 }
 
 export async function handleWorkspaceMapTool(
@@ -724,7 +742,7 @@ export async function handleWorkspaceMapTool(
   approvedReadRoots?: string[],
 ): Promise<{ exit_code: number; stdout: string; stderr: string }> {
   try {
-    const tree = await buildWorkspaceMap(
+    const result = await buildWorkspaceMapResult(
       projectRoot,
       {
         ...(input.max_depth !== undefined ? { maxDepth: input.max_depth } : {}),
@@ -733,7 +751,7 @@ export async function handleWorkspaceMapTool(
       approvedReadRoots,
     );
     const output =
-      input.output_format === 'json' ? JSON.stringify({ tree, truncated: false }) : tree;
+      input.output_format === 'json' ? JSON.stringify(result) : result.tree;
     return {
       exit_code: 0,
       stdout: output,

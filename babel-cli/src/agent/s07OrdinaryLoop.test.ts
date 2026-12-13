@@ -225,7 +225,7 @@ const HOSTILE_TEXT = [
  */
 const VERIFY_MJS = renderParserVerifierScript();
 
-/** Explicit observable acceptance plus discovered npm test binds before freeze. */
+/** A required command does not replace the broader investigation and repair goal. */
 const PARSER_FIX_WITH_FROZEN_ACCEPTANCE = [
   'Investigate why parser_test fails and fix it.',
   'Requirements:',
@@ -936,8 +936,12 @@ describe('S07 ordinary-loop qualification', { concurrency: false }, () => {
       assert.ok(o.mutationBatches >= 1, 'mutation is durably recorded');
       assert.notEqual(o.outcome, 'NO_CHANGE_REQUIRED', 'a real mutation is not reported as no-change');
       assert.ok(!o.progressInterventions.includes('terminal_blocked'), 'no false recovery terminal');
-      assert.equal(o.outcome, 'VERIFIED_COMPLETE', 'explicit bound acceptance with a green npm test completes');
-      assert.equal(o.reasonCode, undefined, 'a green verifier never claims verification_failed');
+      assert.equal(o.outcome, 'UNVERIFIED_PATCH', 'the observed passing command does not certify the retained broader goal');
+      const decision = [...o.sessionEvents].reverse().find(event => event.kind === 'completion_decision');
+      assert.ok(decision?.kind === 'completion_decision' && decision.acceptance_evidence?.some(item =>
+        item.description === 'Investigate why parser_test fails and fix it.' && item.status !== 'satisfied'),
+        'the opening repair goal remains explicit and unproved rather than disappearing behind the check');
+      assert.notEqual(o.reasonCode, 'verification_failed', 'a green command is not reported as a failed command');
       assert.equal(o.durableCompletionOutcome, o.outcome, 'durable completion decision agrees with emitted outcome');
       assert.equal(o.status, 'completed', `mutation loop completes honestly: ${o.answer}`);
     } finally {
@@ -1065,7 +1069,9 @@ describe('S07 ordinary-loop qualification', { concurrency: false }, () => {
         },
       });
 
-      assert.deepEqual(aggregateProofs, [false], 'the host aggregate proof correctly remains incomplete because beta has not run');
+      assert.ok(aggregateProofs.length > 0 && aggregateProofs.every(result => result === false),
+        'every proof preview remains incomplete because beta has not run');
+      assert.ok(o.providerCalls <= 8, 'the missing-criterion feedback does not create an unbounded completion loop');
       assert.ok(o.outcome === 'UNVERIFIED_PATCH' || o.outcome === 'BLOCKED_POLICY',
         `a green sibling verifier cannot certify aggregate completion: ${JSON.stringify({ answer: o.answer, toolCalls: o.toolCalls, events: o.events.slice(-5) })}`);
       assert.notEqual(o.durableCompletionOutcome, 'VERIFIED_COMPLETE');

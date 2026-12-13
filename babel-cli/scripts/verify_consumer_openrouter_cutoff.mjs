@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { consumerEnvironment } from './consumer_environment.mjs'
+import { trustSyntheticWorkspace } from './consumer_workspace_trust.mjs'
 
 const model = 'deepseek-v4.1-flash-openrouter'
 const original = 'export const add = (a, b) => a - b\n'
@@ -45,6 +46,7 @@ function runFixture(bin, root, scenario) {
   git('init', '-q')
   git('add', '.')
   git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'Fixture')
+  if (scenario === 'uncertain') trustSyntheticWorkspace(bin, project, env)
   const steps = scenario === 'settled' ? [read, change]
     : scenario === 'uncertain' ? [wait]
       : scenario === 'positive' ? [read] : []

@@ -335,15 +335,15 @@ export async function promptForProviderCredential(name: string, env: NodeJS.Proc
 export async function maybePromptForMissingProviderCredential(
   env: NodeJS.ProcessEnv = process.env,
   argv: string[] = process.argv,
-  options?: InteractiveCredentialOptions,
+  options?: InteractiveCredentialOptions & { credentialEnvVar?: string },
 ): Promise<void> {
   const inStream = options?.input ?? input;
   const outStream = options?.output ?? output;
   if (usesDesktopResolvedCredentials(env) || !isInteractive(inStream, outStream, env) || isMachineOutput(argv)) return;
-  const missing = listProviderSpecs()
-    .filter(spec => spec.authorityConformance === 'certified' && spec.credentialEnvVar)
-    .map(spec => spec.credentialEnvVar!)
-    .filter(name => !env[name]);
+  // Callers must resolve the selected route before asking for its credential.
+  // An unused provider is never a reason to interrupt an otherwise valid run.
+  const selected = options?.credentialEnvVar;
+  const missing = selected && isEditableCredentialName(selected) && !env[selected]?.trim() ? [selected] : [];
   if (missing.length === 0) return;
   const target = resolvePrivateCredentialEnvPath(env);
   outStream.write('\nBabel needs a provider credential for live model calls.\n');

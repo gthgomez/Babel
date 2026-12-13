@@ -65,7 +65,10 @@ function getPackageScripts(packageJson: Record<string, unknown> | null): Record<
   return result;
 }
 
-function detectPackageManager(root: string): 'pnpm' | 'yarn' | 'bun' | 'npm' {
+export function detectPackageManager(root: string, packageJson = readPackageJson(root)): 'pnpm' | 'yarn' | 'bun' | 'npm' {
+  const declared = packageJson?.['packageManager'];
+  const match = typeof declared === 'string' ? /^(pnpm|yarn|bun|npm)(?:@|$)/.exec(declared.trim()) : null;
+  if (match) return match[1] as 'pnpm' | 'yarn' | 'bun' | 'npm';
   if (fileExists(root, 'pnpm-lock.yaml')) return 'pnpm';
   if (fileExists(root, 'yarn.lock')) return 'yarn';
   if (fileExists(root, 'bun.lockb') || fileExists(root, 'bun.lock')) return 'bun';
@@ -185,7 +188,7 @@ export function analyzeProjectRoot(
 
   const packageJson = readPackageJson(projectRoot);
   if (packageJson) {
-    const manager = detectPackageManager(projectRoot);
+    const manager = detectPackageManager(projectRoot, packageJson);
     const scripts = getPackageScripts(packageJson);
     addStack(stacks, 'node');
     commands.install.push(manager === 'npm' ? 'npm install' : `${manager} install`);

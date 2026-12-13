@@ -28,6 +28,8 @@ import { getRunAbortSignal, throwIfRunAborted, withRunCancellation } from './run
 import { runAdversarialQaGate, compileQaReviewContext, reviewDeepPlan } from './pipeline/qaStage.js';
 import { proposeDeepPlan } from './pipeline/deepPlanning.js';
 import { answerDeepEvidence } from './pipeline/deepEvidenceReport.js';
+import { isConfirmedMutation } from './agent/mutationTools.js';
+import { isLocalVerificationCommand } from './agent/verificationTask.js';
 import { runChatExecutorLoop, formatToolCallForDisplay } from './pipeline/chatExecutorLoop.js';
 import { SpanStatusCode } from '@opentelemetry/api';
 import { z } from 'zod';
@@ -171,6 +173,8 @@ import { writeLatestRunPointers } from './pipeline/runPointers.js';
 import { buildSweTask } from './pipeline/sweTask.js';
 import { buildPipelineFinalTerminalState } from './pipeline/finalization.js';
 import { assessPipelineVerification } from './pipeline/finalCompletion.js';
+import { applyCompletionVerification, evaluateCompletionVerification, type CompletionVerificationGate } from './services/completionVerification.js';
+import { verifyWorkspaceProject } from './services/workspaceManager.js';
 import {
   finalizeV9LiveSessionForPipeline,
   maybeInitializeV9LiveSession,
@@ -360,6 +364,8 @@ export interface PipelineOptions {
   lockedFiles?: string[];
   /** Select executor/QA posture for the run without changing the default safe path. */
   executionProfile?: ExecutionProfileName;
+  /** Explicit job verifier commands, evaluated before terminal publication. */
+  completionVerifyCommands?: string[];
   /** Enable performance benchmarking and output latency metrics. */
   benchmark?: boolean;
   /** Whether to update latest run pointer files during this invocation. */
@@ -377,8 +383,9 @@ export interface PipelineResult {
   manifest: OrchestratorManifest;
   plan: SwePlan | null;
   status: TerminalStatus;
-  /** Controller-observed cancellation, independent of generated model output. */
-  terminalOutcome?: 'CANCELLED';
+  /** Controller-owned terminal outcome, independent of generated model output. */
+  terminalOutcome?: import('./schemas/agentContracts.js').TerminalOutcome;
+  completionVerification?: CompletionVerificationGate;
   finalAnswer?: string;
   manualPromptPath?: string;
   repairPromptPath?: string;
@@ -1036,7 +1043,9 @@ async function runBabelPipelineInternal(
         attemptSafetySummary: terminalContext.attemptSafetySummary,
         verifierContractSummary: verifierContract.summary,
         finalRevision: finalCompletion.finalRevision,
-        ...(finalCompletion.decision ? { completionDecision: finalCompletion.decision } : {}),
+        ...(finalCompletion.decision ? { completionDecision: finalCompletion.decision,
+          ...(finalCompletion.decision.finalOutcome !== 'PLAN_COMPLETE'
+            ? { terminalOutcome: finalCompletion.decision.finalOutcome } : {}) } : {}),
       } }
     }
     let { verifierContract, finalizedResult } = assess()
@@ -1050,8 +1059,6 @@ async function runBabelPipelineInternal(
       manifest: finalizedResult.manifest,
       plan: finalizedResult.plan,
     });
-    const traceSummary = await pipelineTrace.finish(finalizedResult.status);
-    evidence.writeTraceContext(traceSummary);
     // Trigger Project Memory Extraction on success
     if (!getRunAbortSignal()?.aborted && finalizedResult.status === 'COMPLETE' && !options.disableMemoryExtraction) {
       await (options.memoryExtractor ?? extractAndSaveMemories)(
@@ -1060,14 +1067,33 @@ async function runBabelPipelineInternal(
         evidence,
       );
     }
-    // Post-run hooks, trace settlement and memory extraction can all suspend.
+    const completionRoot = inferProjectRoot(finalizedResult.manifest) ?? runtimeProjectRoot;
+    const completionGate = evaluateCompletionVerification({
+      pipelineStatus: finalizedResult.status,
+      executionProfile: executionProfile.name,
+      projectRoot: completionRoot,
+      verification: !getRunAbortSignal()?.aborted && finalizedResult.status === 'COMPLETE' && executionProfile.name === 'workspace_manager'
+        ? verifyWorkspaceProject(completionRoot, {
+            ...(options.completionVerifyCommands?.length ? { commands: options.completionVerifyCommands } : {}),
+          })
+        : null,
+    });
+    result = applyCompletionVerification(result, completionGate);
+    finalizedResult = { ...finalizedResult, ...applyCompletionVerification(finalizedResult, completionGate) };
+    // Post-run hooks, trace settlement, memory extraction and the manager check can all change inputs.
     // Refresh live proof after them and never upgrade an already rejected run.
-    if (finalizedMode === 'deep' && finalizedResult.finalRevision.status === 'verified') {
+    if (completionGate.required || finalizedMode === 'deep') {
+      ({ verifierContract, finalizedResult } = assess())
+    }
+    const traceSummary = await pipelineTrace.finish(finalizedResult.status);
+    evidence.writeTraceContext(traceSummary);
+    if (finalizedMode === 'deep') {
       ({ verifierContract, finalizedResult } = assess())
     }
     evidence.writeDebugFile('verifier_plan.json', `${JSON.stringify(verifierContract.plan, null, 2)}\n`)
     evidence.writeDebugFile('verifier_execution_summary.json', `${JSON.stringify(verifierContract.summary, null, 2)}\n`)
     evidence.writeDebugFile('final_revision.json', `${JSON.stringify(finalizedResult.finalRevision, null, 2)}\n`)
+    evidence.writeDebugFile('completion_verification.json', `${JSON.stringify(completionGate, null, 2)}\n`)
     // Finalization can suspend; cancellation remains effective until it settles.
     if (getRunAbortSignal()?.aborted) {
       delete finalizedResult.completionDecision
@@ -2856,15 +2882,30 @@ async function runBabelPipelineInternal(
             intent: originalIntentContract,
             runDir: evidence.runDir,
             answer,
+            verificationTask: requestedTargetContractForMode.verification !== undefined,
           });
           evidence.writeDebugFile(
             'report_finalizer.json',
             `${JSON.stringify(reportFinalizer, null, 2)}\n`,
           );
-          log('Read-only evidence report ready.');
+          // A checking task may have created an authorized diagnostic. Its
+          // completed report must use the existing mutation finalizer, which
+          // keeps broad behavioral proof unverified, rather than claim that
+          // no modification occurred and reject its own legitimate asset.
+          const finalCheck = requestedTargetContractForMode.verification ? [...toolCallLog].reverse().find(row =>
+            row.processExecuted === true && row.processCompleted === true && row.simulated !== true &&
+            !row.denial && isLocalVerificationCommand(row.target)) : undefined;
+          const reportStatus: TerminalStatus = finalCheck && finalCheck.exit_code !== 0 ? 'VERIFIER_FAILED'
+            : requestedTargetContractForMode.verification &&
+            toolCallLog.some(row => row.tool === 'file_write' && isConfirmedMutation({
+              tool: row.tool, effectStatus: row.effect_status, effectScope: row.effect_scope,
+              mutationPaths: row.mutation_paths,
+              ...(row.exit_code !== 0 ? { error: row.stderr || 'execution_failed' } : {}),
+            })) ? 'COMPLETE' : 'READ_ONLY_NO_MODIFICATION';
+          log('Evidence report ready.');
           v9StackTelemetry = markRuntimeTelemetryOutcome(
             v9StackTelemetry,
-            'READ_ONLY_NO_MODIFICATION',
+            reportStatus,
             effectiveMode,
           );
           writeRuntimeTelemetrySnapshot(evidence, v9StackTelemetry);
@@ -2872,7 +2913,7 @@ async function runBabelPipelineInternal(
             runDir: evidence.runDir,
             manifest,
             plan: approvedPlan,
-            status: 'READ_ONLY_NO_MODIFICATION',
+            status: reportStatus,
             finalAnswer: reportFinalizer.answer,
           });
         }

@@ -14,6 +14,7 @@ import {
 import type { ThreadEvent, ThreadEventLog } from './threadEventLog.js'
 import type { SessionEventLog } from './sessionEvents.js'
 import {assertCanonicalAcceptanceAmendments} from './taskAcceptanceSource.js'
+import {assertVerificationDecisionReply} from './verificationDecisionApproval.js'
 
 export const TASK_OBJECTIVE_LIFECYCLE_FILENAME = 'task-objective-lifecycle.json'
 export {OBJECTIVE_LIFECYCLE_REF} from './taskContract.js'
@@ -45,7 +46,7 @@ export interface TaskObjectiveLifecycleV1 {
 /** Bind accepted host inputs and, when recorded, the resolved objective operation. */
 export function acceptedObjectiveInputDigest(
   input: Pick<Extract<ThreadEvent, { kind: 'turn_started' }>,
-    'task' | 'requestedOperation' | 'requestedTaskIntent' | 'requestedContinueTask' | 'objectiveOperation'>,
+    'task' | 'requestedOperation' | 'requestedTaskIntent' | 'requestedContinueTask' | 'objectiveOperation' | 'verificationDecisionReply'>,
 ): string {
   return sha256Canonical({
     task: input.task,
@@ -53,6 +54,7 @@ export function acceptedObjectiveInputDigest(
     requestedTaskIntent: input.requestedTaskIntent ?? null,
     requestedContinueTask: input.requestedContinueTask ?? false,
     ...(input.objectiveOperation ? { objectiveOperation: input.objectiveOperation } : {}),
+    ...(input.verificationDecisionReply ? { verificationDecisionReply: input.verificationDecisionReply } : {}),
   })
 }
 
@@ -230,6 +232,7 @@ export function assertObjectiveLifecycle(
         )
       if (event.kind !== 'turn_started' || submission.kind !== 'user_submitted')
         throw new Error('OBJECTIVE_LIFECYCLE_INVALID: Canonical binding')
+      assertVerificationDecisionReply(logs.thread.events, event)
       if (
         admitted.kind !== 'task_attempt_admitted' ||
         admitted.turn_id !== attempt.turn_id ||

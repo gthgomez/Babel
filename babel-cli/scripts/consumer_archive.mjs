@@ -26,7 +26,7 @@ export function verifyConsumerContents(manifest) {
   for (const path of files) {
     // The executor tool manifest is a runtime JSON asset: toolManifest.ts reads
     // it beside the compiled module. Exact path only — do not open dist/**/*.json.
-    assert.match(path, /^(?:package\.json|README\.md|LICENSE|bin\/babel\.js|bin\/check-node-engine\.mjs|dist\/.*\.js|dist\/cli\/build-info\.json|dist\/authority\/ownedFileAssertion\.windows\.ps1|dist\/bridge\/opencode-acp-source-pin\.json|dist\/bridge\/claude-agent-sdk-pin\.json|dist\/bridge\/claudeCodeIsolatedResolveWorker\.mjs|dist\/voice\/(?:audio-capture|vad)-worker\.mjs|dist\/services\/playbooks\/.*\.json|dist\/tools\/tool-manifest\.json|resources\/.*)$/)
+    assert.match(path, /^(?:package\.json|README\.md|LICENSE|bin\/babel\.js|bin\/check-node-engine\.mjs|dist\/.*\.js|dist\/cli\/build-info\.json|dist\/authority\/hostGit\.mjs|dist\/authority\/ownedFileAssertion\.windows\.ps1|dist\/bridge\/opencode-acp-source-pin\.json|dist\/bridge\/claude-agent-sdk-pin\.json|dist\/bridge\/claudeCodeIsolatedResolveWorker\.mjs|dist\/voice\/(?:audio-capture|vad)-worker\.mjs|dist\/services\/playbooks\/.*\.json|dist\/tools\/tool-manifest\.json|resources\/.*)$/)
     assert.doesNotMatch(path, /(?:^|\/)(?:\.env[^/]*|node_modules|runs|cache|logs|testinfra|__snapshots__)(?:\/|$)|\.test\.js$|\.(?:map|ts|sqlite|log|tgz)$/)
     assert.ok(!path.split('/').some(part => !part || part === '.' || part === '..') && !/[:\\]/.test(path), 'Unsafe package path')
   }
@@ -38,6 +38,7 @@ export function verifyConsumerContents(manifest) {
     'dist/bridge/claude-agent-sdk-pin.json',
     'dist/bridge/claudeCodeIsolatedResolveWorker.mjs',
     'dist/cli/build-info.json',
+    'dist/authority/hostGit.mjs',
   ]) assert.ok(files.includes(required), required)
 }
 

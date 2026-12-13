@@ -39,10 +39,19 @@ export function bindRequestedOutputLine(
   criteria: readonly AcceptanceRequirementV1[],
   jobs: readonly AcceptanceRequirementV1[],
 ): readonly AcceptanceRequirementV1[] {
-  const requirement = criteria[0]
-  if (jobs.length !== 1 || criteria.length !== 1 || !requirement?.required ||
+  if (jobs.length !== 1) return criteria
+  const job = jobs[0]!
+  // Fresh objective capture also retains the opening operation before a
+  // Requirements list. This exact job already carries that obligation. Only
+  // consolidate it when the complete request binds to the same literal line;
+  // any additional goal or constraint still prevents this bounded adapter.
+  const operation = job.description.startsWith(operationPrefix)
+    ? job.description.slice(operationPrefix.length) + '.' : undefined
+  const distinct = criteria.filter(item => item.description !== operation)
+  const requirement = distinct[0]
+  if (distinct.length !== 1 || criteria.length > 2 || !requirement?.required ||
       !requirement.verification.verifier_id.startsWith('meaning:')) return criteria
-  const expected = outputLine(request, jobs[0]!, requirement.description)
+  const expected = outputLine(request, job, requirement.description)
   if (!expected) return criteria
   return [{
     ...requirement, type: 'runtime',

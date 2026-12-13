@@ -24,6 +24,8 @@ test('text protocol manual documents every parser tool and its accepted fields',
 test('documented text-tool shapes produce the corresponding supported actions', () => {
   const examples: Array<[string, string]> = [
     ['read_file', 'path: src/app.ts'],
+    ['read_range', 'file_path: src/app.ts\nstart_line: 3001\nend_line: 3010'],
+    ['read_artifact', 'artifact_id: 00000000-0000-0000-0000-000000000000\nquery: diagnostic'],
     ['write_file', 'path: src/app.ts\ncontent:\n  export const ok = true;'],
     ['str_replace', 'file_path: src/app.ts\nold_str: old\nnew_str: new'],
     ['grep', 'pattern: needle\npath: src/'],

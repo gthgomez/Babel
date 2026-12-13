@@ -500,7 +500,7 @@
     {
       "name": "get_code_outline",
       "category": "search",
-      "description": "Reads a code file and returns a list of its classes, functions, methods, and interfaces with their line numbers. Read-only.",
+      "description": "Reads a code file and returns lexical class, function, method, and interface candidates with line numbers. Comments and strings are excluded; unsupported syntax may be omitted. Read-only.",
       "mutating": false,
       "dryRunBehavior": "live",
       "policyTags": ["search", "read", "filesystem"],
@@ -517,7 +517,7 @@
     {
       "name": "find_code_definition",
       "category": "search",
-      "description": "Search the codebase for the declaration and full body/block of a code symbol (class, function, interface, method). Read-only.",
+      "description": "Find a lexical declaration candidate and balanced body/block for a code symbol (class, function, interface, method). Confirm ownership and unsupported syntax by reading the file. Read-only.",
       "mutating": false,
       "dryRunBehavior": "live",
       "policyTags": ["search", "read", "filesystem"],
@@ -534,7 +534,7 @@
     {
       "name": "find_code_references",
       "category": "search",
-      "description": "Locate references and usage occurrences of a symbol across codebase code files, excluding its definition. Read-only.",
+      "description": "Locate literal symbol and import-alias reference candidates across code files, excluding its definition, comments and strings. This lexical search does not resolve bindings or a call graph. Read-only.",
       "mutating": false,
       "dryRunBehavior": "live",
       "policyTags": ["search", "read", "filesystem"],

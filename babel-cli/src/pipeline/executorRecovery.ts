@@ -235,7 +235,11 @@ export function inferCommandOnlyNoModificationRequest(task: string): string | nu
   ) {
     return null;
   }
-  return inferSingleVerifierCommand(task, true);
+  const commandTask = task
+    .replace(/\bdo not (?:modify|edit|change|write)[^.]*\.?/gi, ' ')
+    .replace(/\bwithout modifying[^.]*\.?/gi, ' ')
+    .replace(/\bno file changes[^.]*\.?/gi, ' ');
+  return inferSingleVerifierCommand(commandTask, true);
 }
 
 export function isOptionalVerifierRequest(task: string): boolean {

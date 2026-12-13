@@ -36,7 +36,8 @@ export interface ChatEngineCompactionBinding {
   abortController: AbortController;
   writeCount: number;
   readonly _turnIndex: number;
-  toolCallLog: Array<{ tool: string; target: string }>;
+  toolCallLog: ChatEngineCompactionHost['toolCallLog'];
+  workingState?: Pick<import('./codingLoop/workingState.js').WorkingState, 'failureSurface'>;
   lastVerifierReceipt?: { command: string; exit_code: number } | null;
   parity: import('./chatEngineParityBridge.js').ParityRuntime;
   engineRunDir: string;
@@ -137,6 +138,7 @@ export async function runChatEngineCompactionFor(
     writeCount: engine.writeCount,
     turnIndex: engine._turnIndex,
     toolCallLog: engine.toolCallLog,
+    ...(engine.workingState ? { workingState: engine.workingState } : {}),
     ...(engine.lastVerifierReceipt
       ? { lastVerifierReceipt: engine.lastVerifierReceipt }
       : {}),

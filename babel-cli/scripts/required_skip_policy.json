@@ -2,6 +2,40 @@
   "schemaVersion": 1,
   "rules": [
     {
+      "id": "owned-replacement-cross-volume-fixture",
+      "platforms": ["linux", "darwin", "win32"],
+      "reasons": ["No independent writable volume fixture on this platform", "Independent volume fixture unavailable"],
+      "rationale": "The real cross-volume denial control executes when an independent writable filesystem is available. Missing fixture capability remains visible and is not counted as qualified cross-volume behavior.",
+      "suites": ["unit", "harness-runtime"],
+      "files": {
+        "src/ownedFileReplacement.test.ts": ["a cross-volume run directory fails before target capture"]
+      }
+    },
+    {
+      "id": "owned-replacement-posix-kill",
+      "platforms": ["win32"],
+      "reasons": ["POSIX SIGKILL boundary control"],
+      "rationale": "Linux executes the physical SIGKILL-after-capture recovery control. Windows runs the portable ownership and preservation cases without claiming POSIX signal qualification.",
+      "suites": ["unit", "harness-runtime"],
+      "files": {
+        "src/ownedFileReplacement.test.ts": ["SIGKILL after capture leaves durable recovery mapping and original bytes without claiming publication"]
+      }
+    },
+    {
+      "id": "owned-replacement-windows-symlink-fixture",
+      "platforms": ["win32"],
+      "reasons": ["Windows symlink creation unavailable"],
+      "rationale": "This negative control attempts an actual file symlink and may report the Windows profile's missing creation privilege. No symlink containment result is inferred from that skip.",
+      "suites": ["unit", "harness-runtime"],
+      "files": {
+        "src/ownedFileReplacement.test.ts": ["an unexpected symlink is refused before any owned read or capture"],
+        "src/services/workspaceTransactions.test.ts": [
+          "existing-file Undo never follows a replacement symlink into outside user data",
+          "creation rollback refuses an unexpected captured symlink before reading its target"
+        ]
+      }
+    },
+    {
       "id": "windows-guarded-plan-reader",
       "platforms": ["linux", "darwin"],
       "reasons": ["Windows guarded candidate"],
@@ -351,6 +385,18 @@
         ],
         "src/processTree.test.ts": [
           "returns false when the leader died but a same-group descendant remains (POSIX)"
+        ]
+      }
+    },
+    {
+      "id": "posix-verifier-metadata-custody",
+      "platforms": ["win32"],
+      "reasons": ["POSIX executable and fsmonitor fixture; Windows metadata custody covered separately"],
+      "rationale": "Linux executes the POSIX shadow-executable and fsmonitor negative. Windows retains the portable verifier settlement, mutation, termination and incomplete-capture controls, and existing native Git custody tests.",
+      "suites": ["unit", "harness-runtime"],
+      "files": {
+        "src/agent/testRunEffectSettlement.test.ts": [
+          "effect inspection uses protected Git and suppresses repository fsmonitor execution"
         ]
       }
     },

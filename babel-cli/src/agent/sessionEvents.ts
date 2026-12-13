@@ -68,7 +68,7 @@ export type { InterruptedToolRecovery } from './sessionEventSchema.js';
 export type { SessionEventKind } from './sessionEventSchema.js';
 export type { SessionEventBase } from './sessionEventSchema.js';
 export type { SessionEvent } from './sessionEventSchema.js';
-export { operationFingerprint } from './sessionEventCausality.js';
+export { operationFingerprint, operationFingerprintCandidates } from './sessionEventCausality.js';
 export type { RecoveredOutcomeReconciliationAuthorization } from './sessionEventSchema.js';
 export { assertRecoveredOutcomeReconciliationAuthorization } from './sessionEventCausality.js';
 export { assertSessionEventToolLifecycleCausalities } from './sessionEventCausality.js';
@@ -165,17 +165,28 @@ export function hasRecoveredOutcomeReconciliationAuthorization(
 /** True only when an equivalent unknown non-idempotent effect lacks durable operator reconciliation. */
 export function requiresRecoveredOutcomeReconciliation(
   log: SessionEventLog,
-  fingerprint: string,
+  fingerprint: string | readonly string[],
   recoveredIdempotencyKey?: string,
 ): boolean {
-  return log.events.some((event) =>
+  return recoveredOutcomeReconciliationFingerprint(log, fingerprint, recoveredIdempotencyKey) !== undefined;
+}
+
+/** Return the original durable digest that still requires explicit reconciliation. */
+export function recoveredOutcomeReconciliationFingerprint(
+  log: SessionEventLog,
+  fingerprint: string | readonly string[],
+  recoveredIdempotencyKey?: string,
+): string | undefined {
+  const fingerprints = new Set(typeof fingerprint === 'string' ? [fingerprint] : fingerprint);
+  const pending = log.events.find((event) =>
     event.kind === 'tool_cancelled' &&
     event.recovery_state === 'TOOL_OUTCOME_UNKNOWN' &&
-    event.args_digest === fingerprint &&
+    event.args_digest !== undefined && fingerprints.has(event.args_digest) &&
     (recoveredIdempotencyKey === undefined || event.idempotency_key === recoveredIdempotencyKey) &&
-    !hasRecoveredOutcomeReconciliationAuthorization(log, event.idempotency_key, fingerprint) &&
+    !hasRecoveredOutcomeReconciliationAuthorization(log, event.idempotency_key, event.args_digest) &&
     (event.effect_class === 'non_idempotent_local_effect' || event.effect_class === 'external_side_effect'),
   );
+  return pending?.kind === 'tool_cancelled' ? pending.args_digest : undefined;
 }
 
 export function createSessionEventLog(sessionId?: string): SessionEventLog {
@@ -935,6 +946,7 @@ export function recordCompletionDecision(
     reason: string;
     evidenceRefs: string[];
     policyVersion: string;
+    delivery?: import('../executor/deliveryStatus.js').DeliveryStatus;
     acceptanceEvidence?: CriterionEvidenceResultV1[];
     acceptanceEvidenceOmitted?: number;
     reasonCode?: TerminalReasonCode;
@@ -950,6 +962,7 @@ export function recordCompletionDecision(
     reason: input.reason,
     evidence_refs: [...input.evidenceRefs],
     policy_version: input.policyVersion,
+    ...(input.delivery ? { delivery: structuredClone(input.delivery) } : {}),
     ...(input.acceptanceEvidence !== undefined
       ? { acceptance_evidence: structuredClone(input.acceptanceEvidence) }
       : {}),
@@ -1402,10 +1415,26 @@ export function markInterruptedToolsOnResume(
 
 /** Model-visible, secret-free repair guidance from settled resume evidence. */
 export function resumedToolRecoveryGuidance(log: SessionEventLog): string | null {
+  const settledNoEffectFeedback = (event: Extract<SessionEvent, { kind: 'tool_cancelled' }>): boolean => {
+    if (event.recovery_state !== 'TOOL_NOT_STARTED' || event.reason !== 'pre_dispatch_denied_or_invalid' ||
+        event.effect_class !== classifyToolEffect(event.tool_name) ||
+        (event.preDispatchNoEffect !== true && event.effect_class !== 'read_only')) return false;
+    // The projection settles host-denied or read cache/limit feedback without a physical start.
+    // Only an exact proposal/cancellation pair is conclusive. A missing,
+    // reused or started identity remains visible for inspection.
+    const lifecycle = log.events.filter(candidate => 'tool_call_id' in candidate && 'idempotency_key' in candidate &&
+      (candidate.tool_call_id === event.tool_call_id || candidate.idempotency_key === event.idempotency_key));
+    const proposal = lifecycle[0];
+    return lifecycle.length === 2 && lifecycle[1] === event && proposal?.kind === 'tool_proposed' &&
+      proposal.turn_id === event.turn_id && proposal.tool_call_id === event.tool_call_id &&
+      proposal.idempotency_key === event.idempotency_key && proposal.tool_name === event.tool_name &&
+      proposal.effect_class === event.effect_class;
+  };
   const recoveries = log.events.filter(
     (event): event is Extract<SessionEvent, { kind: 'tool_cancelled' }> =>
       event.kind === 'tool_cancelled' &&
       event.recovery_state !== undefined &&
+      !settledNoEffectFeedback(event) &&
       !(event.args_digest && hasRecoveredOutcomeReconciliationAuthorization(log, event.idempotency_key, event.args_digest)),
   );
   if (recoveries.length === 0) return null;

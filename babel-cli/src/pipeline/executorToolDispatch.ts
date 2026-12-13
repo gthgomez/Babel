@@ -9,10 +9,78 @@ import type { ToolCallLog } from '../schemas/agentContracts.js';
 import { isVerifierCommand } from '../services/terminalStatus.js';
 import { canonicalizeExecutorTargetForLog, getTarget } from '../stages/executorHelpers.js';
 import { BABEL_ROOT } from './paths.js';
-import { createExecutorKernel, type ExecutorKernel } from '../executor/kernel.js';
+import { createExecutorKernel, getKernelToolMutationEvidence, type ExecutorKernel } from '../executor/kernel.js';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { assertPlannerPathsAllowed, scopedHandoffPath } from '../agent/planHandoff.js';
+import { isLocalVerificationCommand } from '../agent/verificationTask.js';
+import { VerificationAssetScope } from '../agent/verificationAssetScope.js';
+import { taskEditDenial } from '../agent/task-edit-constraints.js';
+import { taskProhibitsDirectTestEdit, taskProhibitsRequestedCommand } from '../agent/requestedLocalExecution.js';
+import { chatProcessRestrictions, foregroundRestrictionProse, matchesForegroundCommandLimit } from '../agent/chatForegroundCommitment.js';
+import { decodeCommand } from '../authority/commandDecoder.js';
+import type { ChatToolAction } from '../agent/chatToolDefinitions.js';
+
+/** Reuse the accepted verification facet at every staged execution boundary. */
+export function scopeVerificationExecutorKernel(kernel: ExecutorKernel, scope: {
+  projectRoot: string | null;
+  task: string;
+  allowNewFiles: boolean;
+  commands?: readonly string[];
+  isCurrent: () => boolean;
+}): ExecutorKernel {
+  const prose = foregroundRestrictionProse(scope.task);
+  const restrictions = chatProcessRestrictions(prose);
+  const assets = scope.projectRoot && scope.allowNewFiles
+    ? new VerificationAssetScope(scope.projectRoot, scope.isCurrent) : undefined;
+  return { ...kernel, tools: { async execute(req, context) {
+    const denied = (reason: string): ToolResult => ({ exit_code: 126, stdout: '',
+      stderr: '[VERIFICATION_TASK_SCOPE] ' + reason,
+      denial: { category: 'executor_policy', reason_code: 'verification_task_scope', message: reason,
+        tool: req.tool, active_mode: kernel.policy.mode, required_mode: null, evidence: [] } });
+    if (!scope.isCurrent()) return denied('The accepted verification task is no longer current. Nothing started.');
+    if (req.tool === 'file_write' || req.tool === 'shell_exec' || req.tool === 'test_run') {
+      const root = scope.projectRoot;
+      if (!root) return denied('The physical project root is unavailable. Nothing started.');
+      let action: ChatToolAction;
+      if (req.tool === 'file_write') {
+        if (!assets?.canWrite(req.path))
+          return denied('Only new verification assets and their unchanged task-owned creations may be written. Pre-existing implementation and tests must remain unchanged.');
+        action = { type: 'write_file', path: req.path, content: req.content };
+        if (taskProhibitsDirectTestEdit(prose, action, root)) return denied('The task prohibits editing test files.');
+      } else {
+        action = { type: req.tool === 'shell_exec' ? 'run_command' : 'test_run', command: req.command,
+          ...(req.working_directory ? { cwd: req.working_directory } : {}) };
+        if (!isLocalVerificationCommand(req.command)) return denied('This task permits local verifier commands, not arbitrary code or external effects.');
+        if (scope.commands && !scope.commands.some(command => matchesForegroundCommandLimit(command, req.command, root, req.working_directory)))
+          return denied('Only the exact requested foreground checks may execute. No process started.');
+        if (restrictions.commands || restrictions.onlyCommand === null ||
+            (restrictions.tests && decodeCommand(req.command).capability === 'run_tests') ||
+            (restrictions.onlyCommand !== undefined && !matchesForegroundCommandLimit(restrictions.onlyCommand, req.command, root, req.working_directory)) ||
+            taskProhibitsRequestedCommand(prose, req.command, root, req.working_directory))
+          return denied('The task prohibits this command. No process started.');
+      }
+      const constraint = taskEditDenial(prose, action, root, () => false);
+      if (constraint) return denied(constraint.observation);
+      const ownedContext: ToolContext = { ...context, projectRoot: root, onBeforeDispatch() {
+        context.onBeforeDispatch?.();
+        if (!scope.isCurrent()) throw new Error('VERIFICATION_TASK_RETIRED: No operation may start for an expired verification task.');
+      } };
+      if (req.tool !== 'file_write') return kernel.tools.execute(req, ownedContext);
+      const runDir = context.runDir;
+      if (!runDir) return denied('The evidence run directory is unavailable. No verification file was written.');
+      try {
+        const result = await assets!.execute(req.path, req.content, runDir,
+          () => kernel.tools.execute({ ...req, createOnly: true }, ownedContext));
+        assets!.record(req.path, req.content, [result], getKernelToolMutationEvidence(result)?.writeCommitted === true);
+        return result;
+      } catch (error) { return denied(error instanceof Error ? error.message : 'The verification asset could not be safely written.'); }
+    }
+    if (!['file_read', 'directory_list', 'grep', 'glob', 'workspace_map', 'git_context'].includes(req.tool))
+      return denied('This task permits inspection, local checks and authorized new verification assets.');
+    return kernel.tools.execute(req, context);
+  } } };
+}
 
 /** Plan-bound dispatch fence: only reads and writes inside the approved scope. */
 export function scopeExecutorKernel(kernel: ExecutorKernel, scope: { projectRoot: string; allowedPaths: string[] }): ExecutorKernel {
@@ -102,6 +170,14 @@ export function buildExecutorToolCallEntry(params: {
   target?: string;
 }): ToolCallLog {
   const revision = revisions.get(params.toolResult)
+  const effect = getKernelToolMutationEvidence(params.toolResult)
+  // A completed checker has an independently captured physical before/after
+  // witness even when the executor did not open a mutation transaction. That
+  // witness proves its workspace effect; exit status alone never does.
+  const effectStatus = effect?.status === 'indeterminate' && !effect.hasEffectReceipt &&
+      revision?.before && revision.after
+    ? revision.before === revision.after ? 'confirmed_no_change' : 'confirmed_change'
+    : effect?.status
   return {
     step: params.step,
     tool: params.req.tool,
@@ -121,6 +197,7 @@ export function buildExecutorToolCallEntry(params: {
     ...(params.toolResult.process_termination !== undefined
       ? { processCompleted: params.toolResult.process_termination === 'exited' } : {}),
     ...(revision ? { verifier_revision: revision } : {}),
+    ...(effect && effectStatus ? { effect_status: effectStatus, mutation_paths: [...effect.paths] } : {}),
     verified: params.toolResult.exit_code === 0,
   };
 }

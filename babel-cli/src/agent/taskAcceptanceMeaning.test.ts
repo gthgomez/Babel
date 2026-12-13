@@ -39,6 +39,18 @@ function acceptance(task: string) {
   return resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: null, executionScope: { kind: 'conversation' } }).taskContract
 }
 
+test('ordinary user goals survive explicit verifier lists without adopting quoted instructions', () => {
+  for (const prefix of ['Wire the export button to the API.', 'Port parser.js to TypeScript.', 'The interface should display saved reports.']) {
+    const task = `${prefix}\nRequirements:\n- npm test must pass.`
+    const meaning = inferFreshTaskAcceptance(task)
+    assert.ok(meaning.criteria.some(item => item.description === prefix), prefix)
+    assert.ok(meaning.criteria.some(item => item.description.includes('npm test')), prefix)
+  }
+  const explanation = inferFreshTaskAcceptance('Explain how to combine the rows without executing commands.')
+  assert.ok(explanation.criteria.some(item => item.description.startsWith('Explain how to combine')))
+  assert.ok(explanation.criteria.every(item => !item.verification.executable_id))
+})
+
 test('a green-test requirement does not displace the requested arithmetic repair', () => {
   for (const goal of [
     'Repair addition in src/math.js so it correctly adds any two numbers.',
@@ -65,15 +77,16 @@ test('initial acceptance captures explicit user criteria before publishing the f
   ].join('\n')
   const contract = acceptance(request)
   assert.deepEqual(contract.acceptance_criteria, [
+    'Update the fixture buttons.',
     'The button remains visible.',
     'Failed checks remain visible.',
   ])
   assert.equal(contract.user_request, request)
   assert.equal(Object.isFrozen(contract), true)
   assert.ok(contract.acceptance.every(criterion => criterion.required))
-  assert.equal(new Set(contract.acceptance.map(criterion => criterion.verification.verifier_id)).size, 2,
+  assert.equal(new Set(contract.acceptance.map(criterion => criterion.verification.verifier_id)).size, 3,
     'Different behavioral requirements cannot inherit one generic verification identity')
-  assert.ok(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v8:explicit:')))
+  assert.ok(contract.provenance.records.some(record => record.ref.startsWith('task-acceptance-meaning:v9:explicit:')))
 })
 
 test('fenced, quoted and introduced example requirements cannot become acceptance authority', () => {
@@ -207,7 +220,6 @@ test('quoted output requests, command invocations and examples stay outside acce
     'Example:\nMerge the accounts and give me an owners.tsv.',
     'Non-goals:\nThe source is raw.csv. Make Counts.csv.',
     'The data is archived. Make events.csv (example only).',
-    'Explain how to combine invoices and give me a report.csv.',
   ]) {
     const task = `${prose}\nRequirements:\n- ${TEST_CRITERION}`
     assert.deepEqual(acceptance(task).acceptance_criteria, [TEST_CRITERION], task)
@@ -395,9 +407,10 @@ test('a verifier marker in an output literal does not erase the behavior in v4',
   }
 })
 
-test('a newly preserved labeled goal does not activate unrelated prose', () => {
+test('a fresh labeled goal retains the separately requested demo update', () => {
   const task = `Goal: ${EXPORT_GOAL}\nUpdate the demo mentioned in the issue.\nRequirements:\n- ${TEST_CRITERION}`
-  assert.deepEqual(acceptance(task).acceptance_criteria, [EXPORT_GOAL, TEST_CRITERION])
+  assert.deepEqual(acceptance(task).acceptance_criteria, [EXPORT_GOAL, 'Update the demo mentioned in the issue.', TEST_CRITERION])
+  assert.deepEqual(inferTaskAcceptanceForVersion(task, 8).criteria.map(item => item.description), [EXPORT_GOAL, TEST_CRITERION])
 })
 
 test('v2 precedence retains v1 projection when explicit criteria exist (S07 positive)', () => {
@@ -558,11 +571,12 @@ test('v2 active-prose fallback captures plain vague requests when v1 is unresolv
   assert.ok(meaning.provenance.some(record => record.ref.startsWith('task-acceptance-meaning:v2:inferred:')))
 })
 
-test('v2 precedence preserves full raw user_request on contracts while narrowing certification criteria', () => {
+test('fresh acceptance retains the explanation objective and preservation constraint', () => {
   const request = OBJECTIVE_CRASH_INITIAL
   const contract = acceptance(request)
   assert.equal(contract.user_request, request)
-  assert.deepEqual(contract.acceptance_criteria, ['Preserve its public API.'])
+  assert.deepEqual(contract.acceptance_criteria, ['Explain fixture A.', 'Preserve its public API.'])
+  assert.deepEqual(inferTaskAcceptanceForVersion(request, 8).criteria.map(item => item.description), ['Preserve its public API.'])
 })
 
 test('v2 precedence keeps v1 explicit/inferred/unresolved when v1 already resolves meaning', () => {

@@ -25,6 +25,16 @@ if (!isSyntheticProviderFixtureReady()) {
   process.env['BABEL_LIVE'] = 'true'
   process.env['BABEL_DIFF_CRITIC'] = '0'
   const root = process.cwd()
+  function assertSettledCheckEffects(engine: InstanceType<typeof ChatEngine>, ids: readonly (string | undefined)[]) {
+    for (const id of ids) {
+      assert.ok(typeof id === 'string', 'a physical verifier needs its own call identity')
+      const row = engine['toolCallLog'].find(entry => entry.toolCallId === id)
+      assert.ok(row, 'a physical verifier needs its own observed tool row')
+      assert.equal(row.processExecuted, true)
+      assert.equal(row.processCompleted, true)
+      assert.equal(row.effect_status, 'confirmed_no_change', 'a completed check must settle its observed workspace effect')
+    }
+  }
   function scriptedRunner(next: () => ToolStreamEvent | null | undefined, answer = 'Updated the calculation.') {
     return {
       async *executeWithToolsStream() {
@@ -181,6 +191,7 @@ test('charge per unit', () => assert.equal(total(4), 12))
     const events = engine.getParityRuntime().sessionEvents.events
     const attempts = events.flatMap(e => e.kind === 'verifier_attempt' && e.authoritative ? [e] : [])
     assert.deepEqual(attempts.flatMap(e => e.receipt?.host_check ? [e.receipt.command] : []), recovered)
+    assertSettledCheckEffects(engine, attempts.map(e => e.tool_call_id))
     if (scenario === 'dual-lifecycle' || scenario === 'dual-deferred') {
       assert.notEqual(result.outcome, 'VERIFIED_COMPLETE')
       return
@@ -364,6 +375,7 @@ test('free shipping starts at 50', () => assert.equal(total(5000), 5000))
       return
     }
     assert.deepEqual(receipts.map(e => e.exit_code), expected)
+    assertSettledCheckEffects(engine, receipts.map(e => e.tool_call_id))
     if (silent) {
       const feedback = engine.getParityEventLog().events.flatMap(e => e.kind === 'assistant_message' &&
         e.provenance === 'controller' && e.content.includes('COMPLETION_GATE_REJECTED') ? [e.content] : [])

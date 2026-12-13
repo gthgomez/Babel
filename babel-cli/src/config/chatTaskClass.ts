@@ -10,6 +10,7 @@
  */
 
 import type { ChatEngineLimits } from './chatEngineLimits.js';
+import { hasResolvedRelativeEditLimit, isExclusivePathEditConstraint } from '../utils/relative-edit-scope.js';
 import { API_SURFACE_OBJECT } from './api-surface.js'
 import { autonomyClassFromEnv, autonomyTaskClassFor } from './autonomyPolicy.js';
 import { Marked, type Token, type Tokens } from 'marked';
@@ -20,6 +21,8 @@ import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClaus
 import { GENERAL_COMMANDS, TESTS, prohibitedArgv, prohibitedCommandTargets } from '../utils/commandDenialProse.js';
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js';
 import { isVerifierCommand } from '../services/terminalStatus.js';
+import { requestsBehaviorVerification } from './verifierIntent.js';
+import { parseProcessObservationRequest } from '../utils/processObservationRequest.js';
 
 /** Supported chat task classes (product-facing). */
 export type ChatTaskClass =
@@ -351,6 +354,8 @@ export interface TaskShape {
   advisory?: true
   /** An exact foreground check requests execution, never a workspace repair. */
   verificationOnly?: readonly string[]
+  /** Behavioral checking permits local verifiers, independently of implementation edits. */
+  verification?: { readonly allowNewFiles: boolean }
 }
 
 /**
@@ -502,13 +507,13 @@ const NOUN_GUARD_PREFIX =
 const ARTIFACT_OBJECT_SOURCE = String.raw`(?:(?:one|a|an|the|this|that|any|my|our|your)\s+)?(?:(?:new|updated|final|resulting|local|self-contained|standalone|plain|text|html|csv|json|pdf|markdown)\s+){0,4}(?:files?|documents?|reports?|briefs?|copies)\b|[\x60"']?[^\s\x60"'<>]+\.[a-z0-9]{1,12}(?=[\s\x60"',.;!?]|$)`;
 const FILE_ARTIFACT_VERB_SOURCE = String.raw`save(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|turn(?=\s+[^.;!?\n]{1,100}\binto\s+(?:${ARTIFACT_OBJECT_SOURCE}))`;
 const GUARDED_MUTATION_VERBS =
-  `${NOUN_GUARD_PREFIX}(?:change|patch|fix|update|repair|resolve|optimize|bump|convert|migrate)`;
+  `${NOUN_GUARD_PREFIX}(?:change|patch|fix|update|repair|resolve|optimize|bump|convert|migrate|port)`;
 const MUTATION_VERB_SOURCE =
   `implement|create|write|refactor|apply|modify|edit|add|replace|rename|improve|${FILE_ARTIFACT_VERB_SOURCE}|${GUARDED_MUTATION_VERBS}`;
 const DESTRUCTIVE_VERB_SOURCE = 'delete|remove|rm|drop|erase|unlink';
 const READ_ONLY_VERB_SOURCE = `(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE}|save|turn|(?:make|produce|generate)(?=\\s+(?:${ARTIFACT_OBJECT_SOURCE}))|change|touch|alter|clean)`;
 const READ_ONLY_VERB_GERUND_SOURCE =
-  String.raw`(?:(?:making|producing|generating)(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|saving|turning|editing|modifying|changing|writing|deleting|removing|fixing|patching|repairing|refactoring|touching|altering|creating|updating|adding|replacing|renaming|improving|implementing|applying|dropping|erasing|unlinking|cleaning)`
+  String.raw`(?:(?:making|producing|generating)(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|saving|turning|editing|modifying|changing|writing|deleting|removing|fixing|patching|repairing|refactoring|touching|altering|creating|updating|adding|replacing|renaming|improving|implementing|applying|dropping|erasing|unlinking|cleaning|porting)`
 // Coordinates verb lists including the Oxford comma form (", or" / ", and"):
 // a serial-comma list must be consumed in full or its trailing verb survives
 // stripping and is misread as positive mutation authority.
@@ -718,15 +723,23 @@ const CHECK_CONDITION = new RegExp(String.raw`\s+${APPROVAL_CONDITION}$`, 'i')
 const NEXT_APPROVAL = /^(?:please\s+)?(?:(?:ask|check with) me first|(?:only )?after (?:my )?(?:approval|confirmation|consent)|wait for my (?:approval|go[- ]ahead))$/i
 
 export function isStandaloneCommandApproval(clause: string): boolean {
-  return NEXT_APPROVAL.test(clause)
+  return NEXT_APPROVAL.test(clause) || new RegExp(`^${APPROVAL_CONDITION}$`, 'i').test(clause)
 }
 
-export function approvalForSeparateCheck(clause: string, previous?: string): boolean {
+export function approvalForSeparateCheck(clause: string, previous?: string, includeBehavior = false): boolean {
   const action = isStandaloneCommandApproval(clause) ? previous : clause.replace(CHECK_CONDITION, '')
   if (!action || action === clause) return false
   const request = stripTaskRequestPrefix(action)
   const argv = parseForegroundCommandClause(request)
-  return argv ? isVerifierCommand(formatArgvAsCommand(argv)) : CHECK_DIRECTIVE.test(request)
+  return (argv !== null && isVerifierCommand(formatArgvAsCommand(argv))) || CHECK_DIRECTIVE.test(request) ||
+    (includeBehavior && requestsBehaviorVerification(request))
+}
+
+/** A bound user decision can satisfy only an already recognized check condition. */
+export function withoutVerificationApprovalCondition(clause: string, previous?: string): string | undefined {
+  if (isStandaloneCommandApproval(clause)) return ''
+  const action = clause.replace(CHECK_CONDITION, '')
+  return action !== clause && approvalForSeparateCheck(clause, previous, true) ? action : undefined
 }
 
 function hasExplicitNoChangeClause(taskText: string): boolean {
@@ -762,7 +775,10 @@ export function hasExplicitEditDenial(taskText: string): boolean {
     // restriction. A later denial or a quoted "then fix" remains independent.
     if (/^without\b/i.test(directive[0]) &&
         new RegExp(`(?:,\\s*|\\band\\s+)${SEQUENCED_MUTATION_SOURCE}`, 'i').test(stripQuotedTaskEvidence(objectClause))) continue
-    if (!isScopedEditObject(objectClause)) return true;
+    if (!isScopedEditObject(objectClause) && !hasResolvedRelativeEditLimit(
+      inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse,
+      directive[0] + ' ' + objectClause,
+    )) return true;
   }
   return false;
 }
@@ -890,9 +906,21 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
   const goal = allowDeclarativePoint
     ? findOpeningLabeledGoal(taskText, true, true)
     : findOpeningLabeledGoal(taskText);
-  const mutationText = goal
-    ? `${goal.operative ? goal.text : ''}${taskText.slice(goal.end)}`.toLowerCase()
-    : t;
+  const originalMutationText = goal
+    ? `${goal.operative ? goal.text : ''}${taskText.slice(goal.end)}`
+    : taskText;
+  // Classification consumes the same active owner prose as acceptance. A
+  // positive verb inside excluded requirements or examples cannot request an
+  // edit. Original text remains intact for task identity and hard constraints.
+  const mutationProse = allowDeclarativePoint
+    ? inferFreshTaskAcceptance(stripFencedCodeBodies(originalMutationText)).activeProse
+    : [originalMutationText];
+  // A path ceiling on an affirmative checking task narrows its files; it does
+  // not turn checking into an implementation request. Keep the original prose
+  // for actual path enforcement, and retain clauses with a repair purpose.
+  const mutationText = (allowDeclarativePoint && requestsBehaviorVerification(taskText)
+    ? foregroundTaskClauses(mutationProse, false, 'keep-prefix').filter(clause => !isExclusivePathEditConstraint(clause))
+    : mutationProse).join('\n').toLowerCase();
   const mutationScope = stripInformationalFrames(
     stripQuotedTaskEvidence(stripPathLikeTokens(stripScopedEditProhibitions(stripFencedCodeBodies(mutationText)))),
   );
@@ -906,11 +934,11 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
       ? isDeclarativeBehaviorPoint(goal.text)
       : firstProseLine !== undefined && /^ {0,3}\S/.test(firstProseLine) && isDeclarativeBehaviorPoint(firstProseLine)
   );
-  const activeProse = allowDeclarativePoint && /\b(?:run|execute)\s+`/i.test(taskText)
+  const activeProse = allowDeclarativePoint && /\b(?:run|execute)\s+/i.test(taskText)
     ? inferFreshTaskAcceptance(taskText).activeProse : [];
   const commandDenials = prohibitedCommandTargets(activeProse);
   const commands = foregroundTaskClauses(activeProse).flatMap(clause => {
-    const argv = taskText.includes(clause) ? parseForegroundCommandClause(clause) : null;
+    const argv = taskText.includes(clause) ? parseProcessObservationRequest(clause) : null;
     if (!argv) return [];
     const command = formatArgvAsCommand(argv);
     const verifier = analyzeVerifierIdentity(command);
@@ -1008,7 +1036,11 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
     !SEPARATE_COMMAND.test(stripQuotedTaskEvidence(stripFencedCodeBodies(taskText)))
   const shape: TaskShape = { operation, complexity, ...(advisory ? { advisory: true } : {}) }
   if (!implementation && foreground && commands.every(check => check.testLike)) {
+    shape.operation = 'READ_ONLY'
     shape.verificationOnly = commands.map(check => check.command)
+  }
+  if (allowDeclarativePoint && !implementation && !advisory && requestsBehaviorVerification(taskText)) {
+    shape.verification = { allowNewFiles: !hasExplicitEditDenial(taskText) }
   }
   return { shape, implementation, readOnlyFrame }
 }
@@ -1032,9 +1064,11 @@ export function resolveTaskShape(
 ): TaskShape {
   const { shape, readOnlyFrame } = analyzeTaskRequest(taskText, allowDeclarativePoint)
   if (hasExplicitEditDenial(taskText) || (readOnlyFrame && shape.operation === 'READ_ONLY')) {
-    return { ...shape, operation: 'READ_ONLY' }
+    return { ...shape, operation: 'READ_ONLY',
+      ...(requested === 'READ_ONLY' && shape.verification ? { verification: { allowNewFiles: false } } : {}) }
   }
-  if (requested === 'READ_ONLY') return { ...shape, operation: 'READ_ONLY' }
+  if (requested === 'READ_ONLY') return { ...shape, operation: 'READ_ONLY',
+    ...(shape.verification ? { verification: { allowNewFiles: false } } : {}) }
   if (acceptedOperation) return { ...shape, operation: acceptedOperation }
   return requested === 'AUTO' ? shape : { ...shape, operation: 'MUTATING' }
 }

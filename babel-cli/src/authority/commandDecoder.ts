@@ -102,6 +102,8 @@ export interface DecodedCommand {
    * package scripts, interpreter eval). PDP/executor require an OS sandbox.
    */
   requiresIsolation?: boolean;
+  /** A code carrier also names a publication/consequential action; local-code trust is insufficient. */
+  requiresSeparateAuthority?: boolean;
 }
 
 // ─── Lexer ──────────────────────────────────────────────────────────────────
@@ -1039,14 +1041,18 @@ function escalateFromArbitraryFloor(floor: DecodedCommand, embedded: DecodedComm
   const floorRank = capabilityKindRank(floor.capability);
   const embeddedRank = capabilityKindRank(embedded.capability);
   if (embeddedRank < floorRank) {
-    return { ...floor, requiresIsolation: true };
+    return { ...floor, requiresIsolation: true,
+      ...(embedded.requiresSeparateAuthority || CAPABILITY_KINDS[embedded.capability] !== 'local'
+        ? { requiresSeparateAuthority: true } : {}) };
   }
   if (embeddedRank > floorRank) {
-    return { ...embedded, requiresIsolation: true };
+    return { ...embedded, requiresIsolation: true,
+      ...(floor.requiresSeparateAuthority ? { requiresSeparateAuthority: true } : {}) };
   }
   const winner =
     moreSevere(embedded.semantic, floor.semantic) === embedded.semantic ? embedded : floor;
-  return { ...winner, requiresIsolation: true };
+  return { ...winner, requiresIsolation: true,
+    ...(floor.requiresSeparateAuthority || embedded.requiresSeparateAuthority ? { requiresSeparateAuthority: true } : {}) };
 }
 
 /**
@@ -1200,6 +1206,7 @@ export function decodeCommand(command: string, opts: { repoRoot?: string; cwd?: 
           force: prev.force || next.force,
           delete: prev.delete || next.delete,
           ambiguous: prev.ambiguous === true || next.ambiguous === true,
+          ...(prev.requiresSeparateAuthority || next.requiresSeparateAuthority ? { requiresSeparateAuthority: true } : {}),
         };
       }
     }

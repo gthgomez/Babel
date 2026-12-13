@@ -70,6 +70,7 @@ export function mapChatEventToTurnStreamEvent(event: ChatEvent): TurnStreamEvent
       return {
         type: 'done',
         answer: event.answer,
+        ...(event.delivery ? { delivery: event.delivery } : {}),
         usage: event.usage,
         status: terminal.status,
         ...(terminal.outcome !== undefined ? { outcome: terminal.outcome } : {}),

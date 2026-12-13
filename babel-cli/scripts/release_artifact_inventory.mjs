@@ -17,6 +17,7 @@ const REQUIRED_ASSETS = [
   'dist/bridge/claude-agent-sdk-pin.json',
   'dist/bridge/claudeCodeIsolatedResolveWorker.mjs',
   'dist/authority/ownedFileAssertion.windows.ps1',
+  'dist/authority/hostGit.mjs',
 ]
 
 /** Load the committed classification of every shipped payload path. */

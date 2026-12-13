@@ -4,7 +4,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { getScopedExecutionProfile } from '../config/executionPolicySelection.js'
 import { hasHostCheckToolchain, type HostCheck } from '../sandboxHostCheck.js'
 import { uniqueVerifierCommands } from '../services/verifierIdentity.js'
+import { redactSecrets } from '../utils/redaction.js'
 import type { ChatEngineStreamingLoopHost as Host } from './chatEngineContracts.js'
+import { recordChatHarnessFeedback } from './chatHarnessFeedback.js'
 import { isReadOnlyChat } from './chatReadOnly.js'
 import { isConfirmedDirectMutation, isVerifierAttemptTool } from './mutationTools.js'
 import { REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
@@ -14,7 +16,7 @@ import { taskEditDenial } from './task-edit-constraints.js'
 import type { TurnRuntimeSnapshot } from './turnRuntime.js'
 import { hashVerifierTrackedContent } from './verifierIntegrity.js'
 
-import { HOST_CHECK_UNAVAILABLE } from './host-check-reasons.js'
+import { HOST_CHECK_PREFLIGHT, HOST_CHECK_UNAVAILABLE, type HostCheckPreflightReason } from './host-check-reasons.js'
 
 // Automatic initiation is optional. When a clause qualifies execution in an
 // unfamiliar way, leave the decision to the normal tool path. These tests can
@@ -37,16 +39,51 @@ export function withholdsAutomaticCheck(prose: readonly string[]): boolean {
   }))
 }
 
-function allowed(host: Host, command: string): boolean {
+function admissionUnavailable(host: Host, command: string): HostCheckPreflightReason | undefined {
   const { processRestrictions: rules } = host.getForegroundToolPolicy()
   const prose = host.getForegroundRestrictionProse()
-  return process.platform !== 'win32' && !isReadOnlyChat() && process.env['BABEL_ASK'] !== 'true' && !host.hardPlanMode &&
-    host.executionProfile !== 'plan' && !host.options.toolExecutorForTesting &&
-    !host.verifierTampered && !host.verifierInputsUnfrozen && !host.parity.sessionPersistenceBoundaryFailed &&
-    getScopedExecutionProfile(process.env['BABEL_EXECUTION_PROFILE']) === 'host_native' &&
-    !rules.commands && !rules.tests && (rules.onlyCommand === undefined || rules.onlyCommand === command) &&
-    !taskProhibitsRequestedCommand(prose, command, host.options.projectRoot) &&
-    !withholdsAutomaticCheck(prose)
+  if (isReadOnlyChat() || process.env['BABEL_ASK'] === 'true' || host.hardPlanMode ||
+      host.executionProfile === 'plan' || rules.commands || rules.tests ||
+      (rules.onlyCommand !== undefined && rules.onlyCommand !== command) ||
+      taskProhibitsRequestedCommand(prose, command, host.options.projectRoot) || withholdsAutomaticCheck(prose)) {
+    return 'policy_withheld'
+  }
+  if (host.verifierTampered || host.verifierInputsUnfrozen || host.parity.sessionPersistenceBoundaryFailed) {
+    return 'integrity_unavailable'
+  }
+  if (process.platform === 'win32') return 'platform_unsupported'
+  if (host.options.toolExecutorForTesting) return 'custom_executor'
+  if (getScopedExecutionProfile(process.env['BABEL_EXECUTION_PROFILE']) !== 'host_native') return 'profile_unsupported'
+}
+
+function allowed(host: Host, command: string): boolean {
+  return admissionUnavailable(host, command) === undefined
+}
+
+/** Explain capability limits before model work; this neither grants nor dispatches a command. */
+function preflightFrozenChecks(host: Host, root: string, commands: readonly string[]): void {
+  const turnId = host.parity.turnId
+  if (!turnId || !commands.length || host.parity.sessionEvents.events.some(event =>
+    event.kind === 'policy_intervened' && event.turn_id === turnId && event.source === 'verification_preflight' &&
+    event.action === 'automatic_check_support')) return
+  const unavailable = uniqueVerifierCommands(commands).flatMap(command => {
+    const pathLimited = taskEditDenial(host.getForegroundRestrictionProse(),
+      { type: 'run_command', command }, root, () => false)?.detail === 'task-path-limit'
+    const reason = admissionUnavailable(host, command) ??
+      (!readLocalNodeCheck(root, command, { pathLimited }) ? 'adapter_unsupported' :
+        !hasHostCheckToolchain(root, command) ? 'toolchain_unavailable' : undefined)
+    if (!reason) return []
+    const label = redactSecrets(command).replace(/[\p{C}\s]+/gu, ' ').replace(/[`<>]/g, '').slice(0, 240)
+    return [{ command: label, reason }]
+  })
+  if (!unavailable.length) return
+  recordPolicyIntervened(host.parity.sessionEvents, turnId, {
+    source: 'verification_preflight', action: 'automatic_check_support', detail: JSON.stringify(unavailable),
+  })
+  recordChatHarnessFeedback(host, 'Automatic check support for the frozen requirements:\n' +
+    unavailable.map(item => '- ' + JSON.stringify(item.command) + ': ' + HOST_CHECK_PREFLIGHT[item.reason]).join('\n') +
+    '\nThese are advisory capability diagnostics. The normal governed command route still applies its task, trust and execution policy. ' +
+    'No requirement is satisfied or removed by an unavailable automatic adapter.')
 }
 
 /** A started check is replayable only after a completed red and a confirmed change to its inputs. */
@@ -120,12 +157,16 @@ export function prepareMissingLocalCheck(
   const scope = host.options.executionScope
   const contract = host.parity.liveAuthority?.taskContract
   if (scope?.kind !== 'project' || scope.projectRoot !== host.options.projectRoot ||
-      runtime.taskIntent !== 'execute' || runtime.effectiveOperation === 'READ_ONLY' || runtime.presentationOnly ||
+      runtime.presentationOnly ||
       runtime.continuedTask || runtime.objectiveContinuation || runtime.amendments?.length ||
       host.options.resumeExisting || host.options.retainedHistory || !contract?.frozen ||
-      contract.acceptance.some(item => item.required && item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND) ||
-      contract.user_request !== runtime.taskText || !contract.allowed_effects.includes('idempotent')) return
+      contract.user_request !== runtime.taskText) return
   const root = scope.projectRoot
+  // Discovered scripts are not owner requirements and cannot enter this advice.
+  preflightFrozenChecks(host, root, contract.verifier_requirements)
+  if (runtime.taskIntent !== 'execute' || runtime.effectiveOperation === 'READ_ONLY' ||
+      contract.acceptance.some(item => item.required && item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND) ||
+      !contract.allowed_effects.includes('idempotent')) return
   const required = host.getResolvedRequiredVerifiers()
   const choices = uniqueVerifierCommands(required.length ? required : host.discoveredTestCommands.map(item => item.command))
   // Discovery alone still needs one unambiguous check. Multiple commands and

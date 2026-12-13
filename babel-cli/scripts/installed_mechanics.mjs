@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, readFileSync, writeFileSync } fro
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { trustSyntheticWorkspace } from './consumer_workspace_trust.mjs'
 
 const tool = (id, name, input) => [
   { type: 'tool_use', id, name, input },
@@ -143,6 +144,8 @@ export async function runInstalledMechanics(packageRoot, projectRoot) {
       event.tool === 'str_replace' && /denied|blocked|read.only|not authorized/i.test(event.error ?? event.detail ?? '')),
       'denial must be visible, not inferred solely from unchanged bytes')
 
+    trustSyntheticWorkspace(join(packageRoot, 'bin', 'babel.js'), fixture, process.env)
+
     const implicitFixTask = 'Investigate why parser_test fails and fix it.'
     const explicitFixTask = [
       implicitFixTask,
@@ -273,7 +276,17 @@ export async function runInstalledMechanics(packageRoot, projectRoot) {
     assert.equal(repaired.terminal.status, 'completed', JSON.stringify({ terminal: repaired.terminal,
       events: repaired.events.filter((event) => !['answer_chunk', 'tool_start', 'tool_complete', 'tool_failed', 'failed'].includes(event.type)),
       receipt: fixing.lastVerifierReceipt }))
-    assert.equal(repaired.terminal.outcome, 'VERIFIED_COMPLETE')
+    assert.equal(repaired.terminal.outcome, 'UNVERIFIED_PATCH',
+      'the passing command does not certify the retained broader investigation and repair goal')
+    const repairDecision = [...repaired.durable].reverse().find(event => event.kind === 'completion_decision')
+    assert.ok(repairDecision?.acceptance_evidence?.some(item =>
+      item.description === implicitFixTask && item.status !== 'satisfied'),
+    'the opening repair goal remains explicit and unproved rather than disappearing behind the check')
+    assert.ok(repairDecision.acceptance_evidence.some(item =>
+      item.description === '`npm test` passes.' && item.status === 'satisfied'),
+    'the executed named check retains its affirmative current evidence')
+    assert.notEqual(repairDecision.reason_code, 'verification_failed',
+      'a green command remains a successful command even when broader behavior is unproved')
 
     const cancelledEngine = create(explicitFixTask)
     const cancelled = await drive(cancelledEngine, explicitFixTask, [read('cancel-read'),

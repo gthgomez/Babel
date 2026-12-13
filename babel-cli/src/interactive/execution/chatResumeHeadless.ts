@@ -1,8 +1,6 @@
-import { existsSync } from 'node:fs';
-
 import { ChatEngine, type ChatEngineOptions } from '../../agent/chatEngine.js';
 import { loadThreadEventLogFromDir, validateRepoIdentityOnResume } from '../../agent/threadEventLog.js';
-import { chatSessionDir, openSessionAdmissionStore, transcriptPath } from '../../cli/runsLayout.js';
+import { chatSessionDir, openSessionAdmissionStore } from '../../cli/runsLayout.js';
 import {assertConversationRestoreScope,normalizeChatExecutionScope,requireProjectRoot} from '../../agent/chatExecutionScope.js';
 import {recoverCheckpointArtifacts} from '../../agent/liveSessionBridge.js';
 import { acquireSessionPolicyLease, type SessionPolicyLease } from '../../config/sessionPolicyLease.js';
@@ -18,8 +16,8 @@ export function isSafeChatSessionId(value: string): boolean {
 
 /**
  * Restore one persisted chat engine for a later `babel run`.
- * Refuses an id that is not a safe segment, a missing transcript, or a
- * repository identity Babel cannot verify.
+ * Canonical journals restore independently of the display transcript. Refuses
+ * unsafe ids, invalid authority or repository identity Babel cannot verify.
  */
 export async function openResumedChatEngine(
   sessionId: string,
@@ -28,9 +26,6 @@ export async function openResumedChatEngine(
 ): Promise<ChatEngine> {
   if (!isSafeChatSessionId(sessionId)) {
     throw new Error('Chat session id is not valid.');
-  }
-  if (!existsSync(transcriptPath(sessionId))) {
-    throw new Error(`Chat session ${sessionId} has no transcript to resume. Start a new session.`);
   }
   const lease=ownership.lease ?? acquireSessionPolicyLease(sessionId);
   if (lease.sessionId!==sessionId) throw new Error('Session ownership does not match the requested session.');

@@ -260,9 +260,10 @@ export function applyAskGroundingReview(
       answer,
       review: {
         schema_version: 1,
-        status: 'pass',
+        status: 'unverified',
         target_root: projectRoot,
-        local_evidence_count: 1,
+        local_evidence_count: 0,
+        reason: 'No independent check of the answer claims was performed. Project existence does not verify file contents or computed facts.',
       },
     };
   }

@@ -157,6 +157,7 @@ export type ParityCompletionDecisionPayload = {
   reason: string;
   evidenceRefs: string[];
   policyVersion: string;
+  delivery?: import('../executor/deliveryStatus.js').DeliveryStatus;
   acceptanceEvidence?: import('../evidence/evidenceGraph.js').CriterionEvidenceResultV1[];
   acceptanceEvidenceOmitted?: number;
   reasonCode?: import('../schemas/agentContracts.js').TerminalReasonCode;
@@ -234,6 +235,7 @@ export function parityOnUserTurn(
     objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
     requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;
     requestedContinueTask?: boolean;
+    verificationDecisionReply?: import('./verificationDecisionApproval.js').VerificationDecisionReplyV1;
     taskAttempt?: TaskAttemptBinding;
   },
 ): void {
@@ -256,6 +258,7 @@ export function parityOnUserTurn(
     ...(input.objectiveOperation !== undefined ? { objectiveOperation: input.objectiveOperation } : {}),
     ...(input.requestedTaskIntent !== undefined ? { requestedTaskIntent: input.requestedTaskIntent } : {}),
     ...(input.requestedContinueTask !== undefined ? { requestedContinueTask: input.requestedContinueTask } : {}),
+    ...(input.verificationDecisionReply ? { verificationDecisionReply: input.verificationDecisionReply } : {}),
     ...input.taskAttempt,
   });
   // W2 PR-E dual-write: session event mirrors user submission.
@@ -778,7 +781,8 @@ export function parityRecordToolBatch(
         id: r.tool_call_id,
         name: r.tool_name,
         exitCode: r.exit_code ?? 0,
-        terminal: /\bCIRCUIT_BREAKER\b/.test(r.content),
+        // Stop authority belongs to RunControl, never repository or process text.
+        terminal: false,
       })),
     });
   }

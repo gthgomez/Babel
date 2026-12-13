@@ -291,7 +291,7 @@ describe('H4 executeActionWithPolicy live capability gates', () => {
     assert.equal(readFileSync(file, 'utf8'), outsiderContent);
   });
 
-  it('records successful rollback evidence when a tool returns a nonzero exit code', async () => {
+  it('records partial rollback and preserves an unwitnessed write when a tool returns nonzero', async () => {
     const file = join(tmp, 'failed-mut.ts');
     writeFileSync(file, 'before', 'utf-8');
     const action: AgentAction = { type: 'write_file', path: file, content: 'after' };
@@ -307,15 +307,16 @@ describe('H4 executeActionWithPolicy live capability gates', () => {
       mode: 'chat',
     });
     assert.ok(result.effectTransaction);
-    assert.strictEqual(result.effectTransaction!.status, 'rollback');
-    assert.strictEqual(result.effectTransaction!.rollback_result, 'success');
+    assert.strictEqual(result.effectTransaction!.status, 'rollback_failed');
+    assert.strictEqual(result.effectTransaction!.rollback_result, 'partial');
     assert.ok(result.effectTransaction!.pre_revision);
     assert.ok(result.effectTransaction!.post_revision);
-    assert.strictEqual(
+    assert.notStrictEqual(
       result.effectTransaction!.pre_revision!.compositeTreeHash,
       result.effectTransaction!.post_revision!.compositeTreeHash,
     );
-    assert.strictEqual(readFileSync(file, 'utf-8'), 'before');
+    assert.match(result.results[0]?.stderr ?? '', /ROLLBACK_CONFLICT/);
+    assert.strictEqual(readFileSync(file, 'utf-8'), 'after');
   });
 
   it('captures shell pre/post revisions and policy linkage', async () => {

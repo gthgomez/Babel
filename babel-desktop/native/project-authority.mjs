@@ -3,6 +3,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {lstat,realpath,open,mkdir,rename,rm} from 'node:fs/promises';
 import {dirname,isAbsolute,join,resolve,relative,sep} from 'node:path';
+import {resolveHostGit,assertHostGitCurrent} from './host-git.mjs';
 
 const exec=promisify(execFile);
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -19,7 +20,8 @@ function gitEnvironment(){
   return {...env,LC_ALL:'C',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_NO_LAZY_FETCH:'1',GIT_NO_REPLACE_OBJECTS:'1'};
 }
 async function git(root,args){
-  return exec('git',['-c','core.fsmonitor=false','-C',root,...args],{env:gitEnvironment(),windowsHide:true,timeout:3000,maxBuffer:16384,encoding:'utf8'});
+  const executable=resolveHostGit(root);assertHostGitCurrent(executable);
+  return exec(executable.path,['--no-pager','-c','core.fsmonitor=false','-c','core.hooksPath=','-C',root,...args],{env:gitEnvironment(),windowsHide:true,timeout:3000,maxBuffer:16384,encoding:'utf8'});
 }
 
 /** Observe directory and Git ownership independently of branch/HEAD movement. */
@@ -130,6 +132,13 @@ export class ProjectAuthority {
     const epoch=this.#epoch,scope=await this.inspect(root);
     if(epoch!==this.#epoch||!scope.trusted)throw new Error('Trust this exact project before granting access.');
     return {...scope,epoch};
+  }
+  async read(root,operation){
+    const epoch=this.#epoch,identity=await inspectProjectIdentity(root);
+    const result=await operation(identity.root);
+    const current=await inspectProjectIdentity(root);
+    if(epoch!==this.#epoch||!sameIdentity(identity,current))throw new Error('Project identity changed during inspection.');
+    return result;
   }
   isCurrent(admission){
     return !this.#readOnly&&admission?.epoch===this.#epoch&&!this.#fenced.has(rootKey(admission?.identity?.root))&&this.#state.grants.some(grant=>sameIdentity(grant.identity,admission?.identity)&&grant.revision===admission?.revision);

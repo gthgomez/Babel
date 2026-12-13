@@ -40,7 +40,7 @@ test('resume refuses a transcript whose repository identity is unproven', async 
   );
 });
 
-test('headless resume retains policy and exclusive ownership with durable admission evidence', {timeout:20000}, async () => {
+for (const keepTranscript of [true, false]) test(`headless resume retains policy and exclusive ownership with durable admission evidence (transcript=${keepTranscript})`, {timeout:20000}, async () => {
   process.env['BABEL_RUNS_DIR']=root;
   const priorProfile=process.env['BABEL_EXECUTION_PROFILE'];process.env['BABEL_EXECUTION_PROFILE']='host_native';
   const project=join(root,'project');await mkdir(project,{recursive:true});
@@ -62,6 +62,7 @@ test('headless resume retains policy and exclusive ownership with durable admiss
     for await(const event of original.submitMessageStream('Inspect the fixture.','explain'))if(event.type==='done')terminal=true;
     assert.equal(terminal,true);
     original.closeAdmissionStore();
+    if (!keepTranscript) await rm(transcriptPath(id));
     const restored=await openResumedChatEngine(id,{...options,executionPolicy:{profile:'host_native',source:'persisted',expectedBoundary:'host'}});
     try{
       assert.equal(restored.getEngineRunId(),id);

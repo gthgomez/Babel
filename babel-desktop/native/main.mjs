@@ -6,14 +6,16 @@ import {readFile,writeFile,rename,mkdir,stat,realpath} from 'node:fs/promises';
 import {basename,dirname,join,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {BabelChild,buildRunArgs,EXECUTION_PROFILE} from './child.mjs';
+import {BabelChild,buildRunArgs,EXECUTION_PROFILE,environmentForExecutionProfile} from './child.mjs';
 import {PrivateWorkerRun,WORKER_PROVIDER_KEYS} from './private-worker-run.mjs';
 import {resolveSessionExecutionProfile,workerThreadCompatible} from './session-profile.mjs';
 import {SharedProtocolRun} from './sharedProtocolRun.mjs';
-import {RemoteBridgeChild,releaseBridgeIfCurrent} from './remoteHost.mjs';
+import {RemoteBridgeChild,releaseBridgeIfCurrent,sharedBridgeRunBlockReason} from './remoteHost.mjs';
 import {listDirectory,readProjectFile} from './workspace.mjs';
+import {projectPacketPaths} from './event-paths.mjs';
 import {readProjectDiff} from './project-diff.mjs';
 import {ProjectAuthority,inspectProjectIdentity} from './project-authority.mjs';
+import {inspectCliWorkspaceTrust,grantCliWorkspaceTrust,ensureCliWorkspaceTrust,revokeCliWorkspaceTrust} from './workspace-trust.mjs';
 import {RunAdmissionLedger} from './run-admission.mjs';
 import {APP_URL,REPOSITORY_URL,isAppUrl,parsePreferences} from './security.mjs';
 import {resolveOfficialCli,bundledEnvironment,resolveDesktopProfile} from './runtime.mjs';
@@ -96,7 +98,7 @@ let dockerInstallationCache;
  */
 function sharedDiagnostics(runtime,options,executionProfile){
   if(diagnosticsInFlight?.key===executionProfile)return diagnosticsInFlight.promise;
-  const promise=diagnoseRuntime(runtime,options).finally(()=>{if(diagnosticsInFlight?.promise===promise)diagnosticsInFlight=null;});
+  const promise=diagnoseRuntime(runtime,options).then(result=>({...result,executionProfile})).finally(()=>{if(diagnosticsInFlight?.promise===promise)diagnosticsInFlight=null;});
   diagnosticsInFlight={key:executionProfile,promise};
   return promise;
 }
@@ -114,13 +116,13 @@ let finishingClose=false;
 let composerDrafts=null;
 let draftCloseRequest=null;
 let draftCloseReady=false;
-let preferences={cliEntry:null,projectRoot:null,projectCredentialRoot:null};
+let preferences=parsePreferences(null);
 let runner=null;
 let residentWorker=null;
 let residentWorkerIdentity=null;
 function residentWorkerEntry(cliEntry){return cliEntry?join(dirname(cliEntry),'protocol','privateWorkerMain.js'):null;}
 function residentWorkerEligible({conversationOnly,mode,provider,runAuthority,selectedModel,cliEntry,executionProfile,workerCompatible}){
-  if(conversationOnly||mode!=='chat'||executionProfile!=='host_native'||EXECUTION_PROFILE!=='host_native')return false;
+  if(conversationOnly||mode!=='chat'||executionProfile!=='host_native')return false;
   if(workerCompatible===false)return false;
   if(!runAuthority||!selectedModel||typeof selectedModel.modelId!=='string')return false;
   if(!Object.hasOwn(WORKER_PROVIDER_KEYS,provider))return false;
@@ -138,9 +140,10 @@ async function retireResidentWorker(){
  * always launched the guarded Docker profile, so a legacy session with no
  * record retains that Docker boundary instead of silently acquiring host authority.
  */
-function resolveDesktopExecutionProfile(sessionId){
+function resolveDesktopExecutionProfile(sessionId,projectIdentity){
+  const selected=preferences.executionProfileRoot===preferences.projectRoot&&preferences.executionProfileIdentity===projectIdentity?.id?preferences.executionProfile:null;
   return resolveSessionExecutionProfile(sessionId,{
-    sessionsDir:runsSessionsDir(packageRoot,runtimeEnvironment().BABEL_RUNS_DIR),defaultProfile:EXECUTION_PROFILE,
+    sessionsDir:runsSessionsDir(packageRoot,runtimeEnvironment().BABEL_RUNS_DIR),defaultProfile:preferences.projectRoot?selected:EXECUTION_PROFILE,
   });
 }
 let projectAuthority=null;
@@ -156,13 +159,14 @@ let connectionChangeBusy=false;
 let cliUpdate={state:'unchecked'};
 let preferencePath;
 function remoteBlocksLocalRunAdmission(){
-  return Boolean(remoteBridge?.running&&!remoteBridge?.sharedSession);
+  return Boolean(remoteBridge&&(remoteBridge.state==='stopping'||(remoteBridge.running&&(!remoteBridge.sharedSession||remoteBridge.state!=='ready'))));
 }
 function busy(){
   return Boolean(
     runAdmission||
     runner?.busy||
     remoteBridge?.running||
+    remoteBridge?.state==='stopping'||
     updateBusy||
     connectionChangeBusy,
   );
@@ -171,6 +175,15 @@ function assertRunAdmissionIdle(){
   if(runAdmission||runner?.busy||remoteBlocksLocalRunAdmission()||updateBusy||connectionChangeBusy){
     throw new Error('Wait for the current Babel run to finish before starting another.');
   }
+}
+async function stopOwnedRemoteBridge(){
+  const bridge=remoteBridge;
+  if(!bridge)return;
+  bridge.stop();
+  // Retain ownership while awaiting exit; a timeout must keep local admission
+  // blocked instead of permitting another executor beside an unclosed child.
+  await bridge.waitForOwnedChildExit(8_000);
+  remoteBridge=releaseBridgeIfCurrent(remoteBridge,bridge);
 }
 
 protocol.registerSchemesAsPrivileged([{scheme:'babel',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
@@ -197,27 +210,42 @@ function activeCliEntry(){
 }
 function cliPackageDir(){const entry=activeCliEntry();return entry?dirname(dirname(entry)):null;}
 function cliCheckoutRoot(){const dir=cliPackageDir();return dir?dirname(dir):null;}
-async function getInfo({passive=false}={}){
+async function getInfo({passive=false,sessionId}={}){
+  const infoEpoch=runAdmissionEpoch,infoProjectRoot=preferences.projectRoot;
   const official=officialRuntime();
   const cliEntry=activeCliEntry();
+  let executionProfile=null,executionProfileError=null;
   let ready=false;
   let scope={scope:preferences.projectRoot?'project':'conversation',trusted:false,identity:null,reason:null};
   try{scope=await projectAuthority.inspect(preferences.projectRoot);}catch{scope.reason='Project identity is unavailable. Select and verify the project again.';}
-  try{ready=Boolean(cliEntry&&(!preferences.projectRoot||scope.trusted)&&(await stat(cliEntry)).isFile());}catch{}
-  if(app.isPackaged&&preferences.projectRoot&&!diagnostics&&passive!==true){
-    try{diagnostics=await sharedDiagnostics(official,{env:await ownedCliEnvironment(),cwd:app.getPath('userData'),executionProfile:EXECUTION_PROFILE},EXECUTION_PROFILE);}
+  try{executionProfile=resolveDesktopExecutionProfile(sessionId,scope.identity).profile;}catch(error){executionProfileError=error.message;}
+  const selectedProfile=preferences.executionProfileRoot===preferences.projectRoot&&preferences.executionProfileIdentity===scope.identity?.id?preferences.executionProfile:null;
+  if(scope.trusted&&cliEntry){
+    try{
+      const shared=await inspectCliWorkspaceTrust({entry:cliEntry,identity:scope.identity,env:runtimeEnvironment()});
+      if(!shared.trusted&&shared.revision!==null){scope.trusted=false;scope.reason='Project code-execution trust was revoked. Trust this project again before running code.';}
+    }catch{scope.trusted=false;scope.reason='Project execution trust could not be verified. Build or update the selected CLI, then inspect project trust.';}
+  }
+  try{ready=Boolean(executionProfile&&cliEntry&&(!preferences.projectRoot||scope.trusted)&&(await stat(cliEntry)).isFile());}catch{}
+  if(diagnostics?.executionProfile!==executionProfile)diagnostics=null;
+  if((app.isPackaged||executionProfile==='safe_repo')&&preferences.projectRoot&&executionProfile&&!diagnostics&&passive!==true){
+    try{diagnostics=await sharedDiagnostics({...official,path:cliEntry,ready:Boolean(cliEntry)},
+      {env:environmentForExecutionProfile(await ownedCliEnvironment(),executionProfile),cwd:app.getPath('userData'),executionProfile},executionProfile);}
     catch{diagnostics={ready:false,provider:'unavailable',error:'Credential storage or project authority is unavailable. Review provider settings and project trust.'};}
   }
+  const dockerInstallation=process.platform==='linux'?await linuxDockerInstallation():null;
+  if(infoEpoch!==runAdmissionEpoch||infoProjectRoot!==preferences.projectRoot)return getInfo({passive:true,sessionId});
   const engine=resolveEngineIdentity({
     isPackaged:app.isPackaged,resourcesPath:process.resourcesPath,desktopVersion:app.getVersion(),
     cliEntry,official,advancedEntry:Boolean(!app.isPackaged&&preferences.cliEntry),ready,
-    executionProfile:EXECUTION_PROFILE,diagnostics,update:cliUpdate,requiresSandbox:Boolean(preferences.projectRoot),
+    executionProfile,diagnostics,update:cliUpdate,requiresSandbox:Boolean(preferences.projectRoot),
   });
   if(official.engineId&&official.engineId!=='bundled') engine.activeEngineId=official.engineId;
   return {
     cliName:cliEntry?basename(cliEntry):null,
     projectName:preferences.projectRoot?basename(preferences.projectRoot):null,
     projectRoot:preferences.projectRoot,
+    executionProfileSelection:{profile:selectedProfile,projectRoot:preferences.projectRoot,sessionId:sessionId??null,error:executionProfileError},
     projectAuthority:scope,
     ready,
     officialCliLabel:official.label,
@@ -225,7 +253,7 @@ async function getInfo({passive=false}={}){
     runtimeSource:!app.isPackaged&&preferences.cliEntry?'advanced':official.ready?official.source:'missing',
     packaged:app.isPackaged,
     platform:process.platform,
-    dockerInstallation:process.platform==='linux'?await linuxDockerInstallation():null,
+    dockerInstallation,
     diagnostics,
     engine,
     sandbox:{image:runtimeEnvironment().BABEL_BENCHMARK_DOCKER_IMAGE??null,reference:preferences.sandboxImageReference??runtimeEnvironment().BABEL_BENCHMARK_DOCKER_IMAGE??null,recommended:RECOMMENDED_IMAGE},
@@ -237,9 +265,9 @@ async function getInfo({passive=false}={}){
           state:remoteBridge.state,
           port:remoteBridge.port,
           url:remoteBridge.port?`http://127.0.0.1:${remoteBridge.port}`:null,
-          blocksLocalRuns:remoteBridge.sharedSession
-            ? false
-            : remoteBridge.state==='ready' || remoteBridge.state==='starting',
+          blocksLocalRuns:Boolean(sharedBridgeRunBlockReason(remoteBridge,executionProfile)),
+          localRunBlockReason:sharedBridgeRunBlockReason(remoteBridge,executionProfile),
+          executionProfile:remoteBridge.executionProfile,
           sharedSession:Boolean(remoteBridge.sharedSession),
           desktopClientId:remoteBridge.desktopClientId??null,
         }
@@ -341,7 +369,7 @@ async function start(){
   protocol.handle('babel',request=>isAppUrl(request.url)?new Response(html,{headers:{'Content-Type':'text/html; charset=utf-8','X-Content-Type-Options':'nosniff'}}):new Response('Not found',{status:404}));
   session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
-  handle('babel:get-info',()=>getInfo());
+  handle('babel:get-info',options=>getInfo({sessionId:options?.sessionId}));
   handle('babel:check-connection',async options=>{
     if(!options||typeof options!=='object'||!['private','project'].includes(options.scope))throw new Error('Select an explicit credential destination.');
     // Only the native authority decides which credential and endpoint are used.
@@ -363,7 +391,20 @@ async function start(){
     if(!draftCloseRequest||request?.token!==draftCloseRequest.token)return {accepted:false};
     draftCloseRequest.finish(request.saved===true);return {accepted:true};
   });
-  handle('babel:refresh-diagnostics',async()=>{assertIdle();diagnostics=null;dockerInstallationCache=undefined;return getInfo();});
+  handle('babel:refresh-diagnostics',async options=>{assertIdle();diagnostics=null;dockerInstallationCache=undefined;return getInfo({sessionId:options?.sessionId});});
+  handle('babel:set-execution-profile',async options=>withConnectionChange(async()=>{
+    if(!options||!['host_native','safe_repo'].includes(options.profile))throw new Error('Choose Host or Docker.');
+    const root=preferences.projectRoot;
+    if(!root||options.projectRoot!==root||await realpath(root)!==root)throw new Error('The selected project changed. Reopen Setup and choose its execution profile again.');
+    const identity=await inspectProjectIdentity(root);
+    const previous={executionProfile:preferences.executionProfile,executionProfileRoot:preferences.executionProfileRoot,executionProfileIdentity:preferences.executionProfileIdentity};
+    preferences.executionProfile=options.profile;preferences.executionProfileRoot=root;preferences.executionProfileIdentity=identity.id;
+    try{await savePreferences();}catch(error){Object.assign(preferences,previous);throw error;}
+    runAdmissionEpoch++;
+    diagnostics=null;
+    await retireResidentWorker();
+    return getInfo({sessionId:options.sessionId});
+  }));
   handle('babel:configure-sandbox',async options=>withConnectionChange(async()=>{
     if(!options||typeof options!=='object')throw new Error('Invalid sandbox setup request.');
     let configured;
@@ -589,26 +630,40 @@ async function start(){
   });
   handle('babel:choose-project',()=>withNativeDialog(()=>withConnectionChange(async()=>{
     const selection=await dialog.showOpenDialog(window,{title:'Open project',properties:['openDirectory']});
-    if(!selection.canceled){preferences.projectRoot=await realpath(selection.filePaths[0]);await savePreferences();await retireResidentWorker();}
+    if(!selection.canceled){
+      const root=await realpath(selection.filePaths[0]);
+      const previous={projectRoot:preferences.projectRoot,executionProfile:preferences.executionProfile,executionProfileRoot:preferences.executionProfileRoot,executionProfileIdentity:preferences.executionProfileIdentity};
+      if(root!==preferences.projectRoot){preferences.executionProfile=null;preferences.executionProfileRoot=null;preferences.executionProfileIdentity=null;}
+      preferences.projectRoot=root;
+      try{await savePreferences();}catch(error){Object.assign(preferences,previous);throw error;}
+      runAdmissionEpoch++;diagnostics=null;await retireResidentWorker();
+    }
     return getInfo();
   })));
   handle('babel:trust-project',()=>withNativeDialog(()=>withConnectionChange(async()=>{
     const root=preferences.projectRoot;
     const generation=projectAuthority.generation;
     const identity=await inspectProjectIdentity(root);
+    const cliTrust=await inspectCliWorkspaceTrust({entry:activeCliEntry(),identity,env:runtimeEnvironment()});
     const consent=await dialog.showMessageBox(window,{type:'question',title:'Trust this project?',message:'Allow Babel to work in this exact project?',detail:`${identity.root}\n${identity.branch?`Branch: ${identity.branch}\n`:''}\nBabel can read project content, send it to your selected provider, change files and run routine checks under CLI policy. Consequential operations retain their approvals. Trust is remembered for this directory and repository identity until you revoke it.`,buttons:['Cancel','Trust project'],defaultId:0,cancelId:0,noLink:true});
-    if(consent.response===1)await projectAuthority.grant(root,identity,generation);
+    if(consent.response===1){
+      await projectAuthority.grant(root,identity,generation);
+      try{await grantCliWorkspaceTrust({entry:activeCliEntry(),status:cliTrust,env:runtimeEnvironment()});}
+      catch(error){await projectAuthority.revoke(root);throw error;}
+      await retireResidentWorker();
+    }
     return getInfo();
   })));
   handle('babel:revoke-project-trust',async()=>{
     if(!preferences.projectRoot)throw new Error('No project is selected.');
-    const revocation=projectAuthority.revoke(preferences.projectRoot);
+    const root=preferences.projectRoot;
+    const revocation=projectAuthority.revoke(root);
     runAdmissionEpoch++;
     remoteAdmissionEpoch++;
     runAuthority=null;
-    runner?.cancel();remoteBridge?.stop();remoteBridge=null;
-    await retireResidentWorker();
-    try{await revocation;}catch{throw new Error('Project access stopped in this app, but revocation could not be saved. Retry before reopening Babel.');}
+    runner?.cancel();
+    const results=await Promise.allSettled([revocation,revokeCliWorkspaceTrust({entry:activeCliEntry(),root,env:runtimeEnvironment()}),stopOwnedRemoteBridge(),retireResidentWorker()]);
+    if(results.some(result=>result.status==='rejected'))throw new Error('Project revocation is incomplete: an execution surface could not be stopped or its revocation saved. Retry before reopening Babel.');
     return getInfo();
   });
   handle('babel:list-sessions',options=>listSavedChats(packageRoot,{
@@ -630,10 +685,9 @@ async function start(){
     messageLimit:Number(options?.messageLimit) > 0 ? Number(options.messageLimit) : undefined,
   }));
   const withProjectAccess=async operation=>{
-    const admission=await projectAuthority.admit(preferences.projectRoot);
-    const result=await operation(admission.identity.root);
-    const current=await projectAuthority.admit(preferences.projectRoot);
-    if(!projectAuthority.isCurrent(admission)||current.identity.id!==admission.identity.id)throw new Error('Project authority changed during the request.');
+    const root=preferences.projectRoot;
+    const result=await projectAuthority.read(root,operation);
+    if(preferences.projectRoot!==root)throw new Error('Selected project changed during inspection.');
     return result;
   };
   handle('babel:list-directory',relative=>withProjectAccess(root=>listDirectory(root,relative)));
@@ -662,12 +716,25 @@ async function start(){
     if(!cliEntry)throw new Error(app.isPackaged?'Bundled CLI or Node is missing.':'Build or select the official Babel CLI first');
     if(!preferences.projectRoot)throw new Error('Open a project first');
     const admission=await projectAuthority.admit(preferences.projectRoot);
+    await ensureCliWorkspaceTrust({entry:cliEntry,identity:admission.identity,env:runtimeEnvironment()});
+    // Starting a server grants authority for new remote threads. A saved
+    // session's policy alone is not a grant for the currently selected root.
+    const executionProfile=resolveDesktopExecutionProfile(undefined,admission.identity).profile;
+    if(options?.sessionId&&resolveDesktopExecutionProfile(options.sessionId,admission.identity).profile!==executionProfile){
+      throw new Error('The saved session and project execution choices differ. Choose the matching Host or Docker profile for this project in Setup before starting the remote bridge.');
+    }
     const port=Number(options?.port??4545);
     if(!Number.isInteger(port)||port<1024||port>65535)throw new Error('Invalid remote bridge port');
     if(admissionEpoch!==remoteAdmissionEpoch||!projectAuthority.isCurrent(admission))throw new Error('Remote startup was cancelled.');
-    const childEnvironment=await ownedCliEnvironment();
+    const childEnvironment=environmentForExecutionProfile(await ownedCliEnvironment(),executionProfile);
+    if(app.isPackaged||executionProfile==='safe_repo'){
+      diagnostics=await sharedDiagnostics({...officialRuntime(),path:cliEntry,ready:true},{env:childEnvironment,cwd:app.getPath('userData'),executionProfile},executionProfile);
+      if(!diagnostics.ready)throw new Error(packagedSandboxPrerequisiteMessage());
+    }
+    const current=await projectAuthority.admit(preferences.projectRoot);
+    if(current.identity.id!==admission.identity.id)throw new Error('Project identity changed while starting remote access.');
     if(admissionEpoch!==remoteAdmissionEpoch||!projectAuthority.isCurrent(admission))throw new Error('Remote startup was cancelled.');
-    const bridge=new RemoteBridgeChild({executable:officialRuntime().executable,entry:cliEntry,projectRoot:admission.identity.root,env:childEnvironment,inheritEnv:false});
+    const bridge=new RemoteBridgeChild({executable:officialRuntime().executable,entry:cliEntry,projectRoot:admission.identity.root,executionProfile,env:childEnvironment,inheritEnv:false});
     remoteBridge=bridge;
     try{
       const result=await bridge.start({
@@ -679,19 +746,14 @@ async function start(){
       emitSharedSessionTrace('start-remote-bridge:ready',{state:bridge.state,phase:String(bridge.port??'')});
       return result;
     }catch(error){
-      remoteBridge=releaseBridgeIfCurrent(remoteBridge,bridge);
+      if(bridge.state!=='stopping')remoteBridge=releaseBridgeIfCurrent(remoteBridge,bridge);
       emitSharedSessionTrace('start-remote-bridge:error',{code:error instanceof Error?error.message:'error'});
       throw error;
     }
   }));
   handle('babel:stop-remote-bridge',async()=>{
     remoteAdmissionEpoch++;
-    const bridge=remoteBridge;
-    remoteBridge=null;
-    bridge?.stop();
-    if(bridge){
-      await bridge.waitForOwnedChildExit(8_000);
-    }
+    await stopOwnedRemoteBridge();
     return {stopped:true};
   });
   handle('babel:run',async request=>{
@@ -704,19 +766,30 @@ async function start(){
     const cliEntry=activeCliEntry();
     if(!cliEntry)throw new Error(app.isPackaged?(process.platform==='win32'?'Bundled CLI or Node is missing. Extract the complete ZIP again.':'Bundled CLI or Node is missing. Download the complete AppImage again.'):'The official Babel CLI is not built. Build babel-cli/dist/index.js, or choose another entry from Advanced.');
     const conversationOnly=!preferences.projectRoot;
-    const sessionPolicy=resolveDesktopExecutionProfile(request.sessionId);
+    let initialIdentity=null;
+    if(!conversationOnly){
+      const admission=await projectAuthority.admit(preferences.projectRoot);
+      await ensureCliWorkspaceTrust({entry:cliEntry,identity:admission.identity,env:runtimeEnvironment()});
+      initialIdentity=admission.identity;
+    }
+    const sessionPolicy=resolveDesktopExecutionProfile(request.sessionId,initialIdentity);
     const effectiveProfile=sessionPolicy.profile;
     const resumeProfileSelection=Boolean(request.sessionId)&&!sessionPolicy.recorded;
-    if(!conversationOnly)await projectAuthority.admit(preferences.projectRoot);
+    const bridge=remoteBridge;
+    const remoteEpoch=remoteAdmissionEpoch;
+    const sharedBridge=bridge?.state==='ready'&&bridge.sharedSession&&bridge.port&&bridge.desktopClientId;
+    const bridgeBlockReason=sharedBridgeRunBlockReason(bridge,effectiveProfile,request.mode);
+    if(bridgeBlockReason)throw new Error(bridgeBlockReason);
+    if(sharedBridge&&conversationOnly)throw new Error('Shared remote sessions require an open project.');
     // Read-only admission check: the run owns its one diagnostic decision below,
     // so admission never triggers an extra capability probe or doctor child.
-    if(!(await getInfo({passive:true})).ready)throw new Error('The selected Babel CLI or project is no longer available');
+    if(!(await getInfo({passive:true,sessionId:request.sessionId})).ready)throw new Error('The selected Babel CLI, execution profile or project is no longer available');
     // Exactly one credential resolution per run. The doctor and the child must
     // observe the same credential, and a stale environment must never be reused
     // across a credential change.
-    const runEnvironment=await ownedCliEnvironment();
-    if(app.isPackaged&&!conversationOnly){
-      diagnostics=await sharedDiagnostics(officialRuntime(),{env:runEnvironment,cwd:app.getPath('userData'),executionProfile:effectiveProfile},effectiveProfile);
+    const runEnvironment=environmentForExecutionProfile(await ownedCliEnvironment(),effectiveProfile);
+    if((app.isPackaged||effectiveProfile==='safe_repo')&&!conversationOnly){
+      diagnostics=await sharedDiagnostics({...officialRuntime(),path:cliEntry,ready:true},{env:runEnvironment,cwd:app.getPath('userData'),executionProfile:effectiveProfile},effectiveProfile);
       if(!diagnostics.ready)throw new Error(packagedSandboxPrerequisiteMessage());
     }
     // Validate native-bound scope and route before spawning; no arbitrary flags.
@@ -743,12 +816,6 @@ async function start(){
     buildRunArgs(cliEntry, preferences.projectRoot, runRequest);
     const childEnvironment=applySelectedModelEnvironment(runEnvironment,selectedModel);
     if(admissionEpoch!==runAdmissionEpoch){runAuthority=null;return {started:false};}
-    const bridge=remoteBridge;
-    const remoteEpoch=remoteAdmissionEpoch;
-    const sharedBridge=bridge?.state==='ready'&&bridge.sharedSession&&bridge.port&&bridge.desktopClientId;
-    if(sharedBridge&&conversationOnly){
-      throw new Error('Shared remote sessions require an open project.');
-    }
     if(!await runAdmissionLedger.claim(request.runId))return {started:false,reason:'run_already_admitted'};
     if(runAuthority){
       const admittedIdentity=runAuthority.identity;
@@ -798,13 +865,15 @@ async function start(){
       if(runAuthority) await retireResidentWorker();
     }
     backgroundStatus='Babel is working';
-    void Promise.resolve(runner.start(runRequest, handleBabelPacket)).catch(error=>{
-      handleBabelPacket({runId:runRequest.runId,kind:'event',event:{type:'run_error',error:error instanceof Error?error.message:'Babel could not start this run.'}});
-      handleBabelPacket({runId:runRequest.runId,kind:'exit',code:1,signal:null,diagnosticAvailable:false,displayLimited:false});
+    const eventProjectRoot=runAuthority?.identity.root??null;
+    const receivePacket=packet=>handleBabelPacket(projectPacketPaths(packet,eventProjectRoot));
+    void Promise.resolve(runner.start(runRequest, receivePacket)).catch(error=>{
+      receivePacket({runId:runRequest.runId,kind:'event',event:{type:'run_error',error:error instanceof Error?error.message:'Babel could not start this run.'}});
+      receivePacket({runId:runRequest.runId,kind:'exit',code:1,signal:null,diagnosticAvailable:false,displayLimited:false});
     });
     try{updateTray();}catch{ /* Tray refresh cannot invalidate an already admitted run. */ }
     emitSharedSessionTrace('babel:run:started',{runId:runRequest.runId});
-    return {started:true};
+    return {started:true,executionProfile:effectiveProfile};
     }finally{runAdmission=false;}
   });
   createWindow();

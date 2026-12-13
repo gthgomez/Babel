@@ -22,14 +22,14 @@ test('the run path resolves the credential environment once for doctor and child
   // Exactly one direct resolution in the run path: the diagnostic environment is
   // reused for the child instead of being resolved again with a stale key.
   assert.equal(resolutions.length,1,`expected one credential resolution, found ${resolutions.length}`);
-  assert.match(run,/const runEnvironment=await ownedCliEnvironment\(\)/);
-  assert.match(run,/sharedDiagnostics\(officialRuntime\(\),\s*\{env:runEnvironment/);
+  assert.match(run,/const runEnvironment=environmentForExecutionProfile\(await ownedCliEnvironment\(\),effectiveProfile\)/);
+  assert.match(run,/sharedDiagnostics\(\{\.\.\.officialRuntime\(\),path:cliEntry,ready:true\},\{env:runEnvironment/);
   assert.match(run,/applySelectedModelEnvironment\(runEnvironment,selectedModel\)/);
 });
 
 test('admission uses read-only getInfo so it cannot trigger a nested doctor',()=>{
   const run=region("handle('babel:run'","handleBabelPacket(packet)");
-  assert.match(run,/getInfo\(\{passive:true\}\)/);
+  assert.match(run,/getInfo\(\{passive:true,sessionId:request\.sessionId\}\)/);
   // A bare getInfo() call would let admission spawn its own doctor. Strip
   // comments before looking, since the code deliberately documents the rule.
   const code=run.replace(/\/\/[^\n]*/g,'');
@@ -39,7 +39,7 @@ test('admission uses read-only getInfo so it cannot trigger a nested doctor',()=
 test('getInfo skips the synchronous doctor when asked for passive information',()=>{
   const getInfo=region('async function getInfo(','async function credentialRequestContext');
   assert.match(getInfo,/passive!==true/);
-  assert.match(getInfo,/app\.isPackaged&&preferences\.projectRoot&&!diagnostics&&passive!==true/);
+  assert.match(getInfo,/\(app\.isPackaged\|\|executionProfile==='safe_repo'\)&&preferences\.projectRoot&&executionProfile&&!diagnostics&&passive!==true/);
 });
 
 test('an in-flight doctor is shared per execution profile instead of spawned repeatedly',()=>{
@@ -58,18 +58,18 @@ test('a completed doctor is still invalidated when the connection changes',()=>{
   }
 });
 
-test('the doctor is only spawned for a packaged project run',()=>{
+test('the doctor is spawned for packaged project runs and explicit Docker development runs',()=>{
   const run=region("handle('babel:run'","handleBabelPacket(packet)");
   // The doctor's cost is bounded to the case that actually authorizes project
-  // tools; a conversation-only or development run never pays for it here.
-  const packagedBranch=run.slice(run.indexOf('if(app.isPackaged&&!conversationOnly)'),run.indexOf('// Validate native-bound scope'));
+  // tools; a conversation-only or Host development run does not pay for it here.
+  const packagedBranch=run.slice(run.indexOf("if((app.isPackaged||effectiveProfile==='safe_repo')&&!conversationOnly)"),run.indexOf('// Validate native-bound scope'));
   assert.match(packagedBranch,/sharedDiagnostics/);
   assert.doesNotMatch(run,/diagnoseRuntime/,'The run path must use the shared in-flight doctor, not a direct call.');
 });
 
 test('a missing sandbox prerequisite stays fail-closed at admission',()=>{
   const run=region("handle('babel:run'","handleBabelPacket(packet)");
-  const packagedBranch=run.slice(run.indexOf('if(app.isPackaged&&!conversationOnly)'),run.indexOf('// Validate native-bound scope'));
+  const packagedBranch=run.slice(run.indexOf("if((app.isPackaged||effectiveProfile==='safe_repo')&&!conversationOnly)"),run.indexOf('// Validate native-bound scope'));
   assert.match(packagedBranch,/packagedSandboxPrerequisiteMessage/);
   assert.doesNotMatch(run,/BABEL_ALLOW_HOST_FALLBACK/,'A missing Docker must never fall back to host execution.');
 });
@@ -79,7 +79,7 @@ test('the run path keeps project authority and execution-boundary revalidation',
   // Authorization checks are never traded for latency.
   assert.match(run,/await projectAuthority\.admit\(preferences\.projectRoot\)/);
   assert.match(run,/projectAuthority\.isCurrent\(runAuthority\)/);
-  assert.match(run,/resolveDesktopExecutionProfile\(request\.sessionId\)/);
+  assert.match(run,/resolveDesktopExecutionProfile\(request\.sessionId,initialIdentity\)/);
   assert.match(run,/runAdmissionLedger\.claim\(request\.runId\)/);
   assert.match(run,/if\(admissionEpoch!==runAdmissionEpoch/);
 });

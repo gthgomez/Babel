@@ -48,6 +48,7 @@ import type { ToolDefinition } from '../runners/base.js';
 import { buildOpenAiCompatibleNativeWireBody } from '../runners/openAiCompatibleNativeWire.js';
 import { mapProviderMessages } from '../runners/providerResponseStream.js';
 import type { CompactionRecoveryPressure } from './compactionRequestPressure.js';
+import { confirmedMutationPaths, type MutationEffectStatus } from './mutationTools.js';
 
 export type CompactionCommitStatus =
   | 'committed'
@@ -1030,7 +1031,10 @@ export interface ChatEngineCompactionHost {
   abortSignal: AbortSignal;
   writeCount: number;
   turnIndex: number;
-  toolCallLog: ReadonlyArray<{ tool: string; target: string }>;
+  toolCallLog: ReadonlyArray<{ tool: string; target: string; error?: string;
+    mutation_paths?: string[]; effect_status?: MutationEffectStatus;
+    effect_scope?: import('./mutationTools.js').MutationEffectScope }>;
+  workingState?: { failureSurface?: import('./codingLoop/failureSurface.js').FailureSurface };
   lastVerifierReceipt?: {
     command: string;
     exit_code: number;
@@ -1241,12 +1245,27 @@ function operationalStateFor(host: ChatEngineCompactionHost): CompactionOperatio
     ? String(host.lastVerifierReceipt.boundRevision.compositeTreeHash)
     : '';
   const last = host.progress.receipts[host.progress.receipts.length - 1];
+  const changedPaths = [...new Set(host.toolCallLog.flatMap(entry => confirmedMutationPaths({
+    tool: entry.tool, target: entry.target, error: entry.error, effectStatus: entry.effect_status,
+    effectScope: entry.effect_scope, mutationPaths: entry.mutation_paths,
+  })))];
+  const failure = host.workingState?.failureSurface;
+  const unresolvedFailures = failure ? [
+    `${failure.kind}: ${failure.errorSignature}; exit=${failure.exitCode ?? 'unsettled'}; causality=${failure.causality}`,
+    ...failure.failingTests.map(name => `failing test: ${name}`),
+    ...failure.failingFiles.map(file => `failing file: ${file}`),
+  ] : host.lastVerifierReceipt && host.lastVerifierReceipt.exit_code !== 0
+    ? [`${host.lastVerifierReceipt.command} exited ${host.lastVerifierReceipt.exit_code}; historical until rerun`]
+    : [];
   return {
     task: host.options.task,
     progressSummary: last
       ? `deltas=${last.deltas.join(',')} streak=${host.progress.consecutiveNoProgress}`
       : 'none',
     patchSummary: host.writeCount > 0 ? `writes=${host.writeCount}` : '',
+    changedPaths,
+    unresolvedFailures,
+    ...(failure ? { evidenceRefs: [...failure.evidenceRefs] } : {}),
     verifierSummary: host.lastVerifierReceipt
       ? `${host.lastVerifierReceipt.command}→${host.lastVerifierReceipt.exit_code}`
       : '',

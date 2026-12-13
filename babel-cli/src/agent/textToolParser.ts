@@ -24,6 +24,7 @@ import { ChatTurnSchema, type ChatTurn } from './chatToolDefinitions.js'
 // particular, a text command cannot add background or detached options.
 const textToolFields: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   read_file: { path: '' },
+  read_range: { file_path: '', start_line: '1-indexed inclusive', end_line: '1-indexed inclusive' },
   read_artifact: {
     artifact_id: '', query: 'optional literal search', start_line: 'optional', end_line: 'optional',
     start_column: 'optional long-line continuation',

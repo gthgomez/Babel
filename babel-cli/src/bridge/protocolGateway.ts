@@ -32,6 +32,8 @@ import type { OpenCodeAcpRuntimeRegistry } from './openCodeAcpRuntime.js';
 import type { HarnessAdapterId } from './harnessAdapterContract.js';
 import { ControlLeaseRegistry } from './controlLease.js';
 import type { BridgeClientContext } from './bridgeClientAuth.js';
+import type { ExecutionPolicyChoice } from '../config/executionPolicySelection.js';
+import { nativeThreadExecutionPolicy } from './nativeExecutionPolicy.js';
 
 export const MAX_RPC_BYTES = 2 * 1024 * 1024;
 
@@ -75,11 +77,13 @@ export class ProtocolGateway {
   private readonly enforceControlLease: boolean;
   private readonly commandCodeRegistry: CommandCodeAcpRuntimeRegistry | undefined;
   private readonly openCodeRegistry: OpenCodeAcpRuntimeRegistry | undefined;
+  private readonly nativeExecutionPolicy: Readonly<ExecutionPolicyChoice> | undefined;
   private subscribers = new Set<GatewaySubscriber>();
 
   constructor(options: {
     allowedWorkspaceRoot: string;
     engineFactory?: ProtocolHostState['engineFactory'];
+    nativeExecutionPolicy?: Readonly<ExecutionPolicyChoice>;
     remoteSurface?: boolean;
     enforceControlLease?: boolean;
     commandCodeRegistry?: CommandCodeAcpRuntimeRegistry;
@@ -94,7 +98,9 @@ export class ProtocolGateway {
     this.enforceControlLease = options.enforceControlLease === true;
     this.commandCodeRegistry = options.commandCodeRegistry;
     this.openCodeRegistry = options.openCodeRegistry;
+    this.nativeExecutionPolicy = options.nativeExecutionPolicy && Object.freeze({ ...options.nativeExecutionPolicy });
     this.host = createProtocolHostState({
+      ...(this.nativeExecutionPolicy ? { nativeExecutionPolicy: this.nativeExecutionPolicy } : {}),
       executeWithoutNotifications: true,
       projectRootGuard: (projectRoot) => assertAllowedProjectRoot(projectRoot, allowedRoot),
       remoteSurface: options.remoteSurface !== false,
@@ -151,6 +157,9 @@ export class ProtocolGateway {
     try {
       assertAllowedProjectRoot(descriptor.projectRoot, this.registeredWorkspaceRoot);
       if (resumeRoot !== undefined) assertAllowedProjectRoot(resumeRoot, this.registeredWorkspaceRoot);
+      if (this.nativeExecutionPolicy && (!descriptor.harness_adapter_id || descriptor.harness_adapter_id === 'babel-native')) {
+        nativeThreadExecutionPolicy(descriptor, this.nativeExecutionPolicy, true);
+      }
       return true;
     } catch {
       return false;
@@ -285,6 +294,18 @@ export class ProtocolGateway {
       }
     }
     const threadId = (parsed as { params?: { thread_id?: unknown } }).params?.thread_id;
+    try {
+      if (this.nativeExecutionPolicy && typeof threadId === 'string') {
+        const descriptor = loadSessionDescriptor(threadId) ?? this.host.descriptors.get(threadId);
+        if (descriptor && (!descriptor.harness_adapter_id || descriptor.harness_adapter_id === 'babel-native')) {
+          nativeThreadExecutionPolicy(descriptor, this.nativeExecutionPolicy, true);
+        }
+      }
+    } catch (error) {
+      return { jsonrpc: '2.0', id: parsed.id,
+        error: { code: BabelProtocolErrorCode.INVALID_PARAMS,
+          message: error instanceof Error ? error.message : 'The native execution policy is unavailable.' } };
+    }
     if (typeof threadId === 'string' && parsed.method !== 'thread.create') {
       const resumeRoot = (parsed as { params?: { project_root?: unknown } }).params?.project_root;
       if (!this.savedThreadIsAllowed(threadId,

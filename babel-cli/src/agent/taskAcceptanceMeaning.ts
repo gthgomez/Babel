@@ -20,10 +20,12 @@ export const ACCEPTANCE_MEANING_REF_V6 = 'task-acceptance-meaning:v6'
 export const ACCEPTANCE_MEANING_REF_V7 = 'task-acceptance-meaning:v7'
 /** V8 retains the opening change request alongside explicit verification duties. */
 export const ACCEPTANCE_MEANING_REF_V8 = 'task-acceptance-meaning:v8'
+/** V9 retains every active prose span when an explicit list would displace it. */
+export const ACCEPTANCE_MEANING_REF_V9 = 'task-acceptance-meaning:v9'
 /** @deprecated Use ACCEPTANCE_MEANING_REF_V1; default export alias preserves v1 replay. */
 export const ACCEPTANCE_MEANING_REF = ACCEPTANCE_MEANING_REF_V1
 
-export type TaskAcceptanceMeaningVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
+export type TaskAcceptanceMeaningVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
 const ACCEPTANCE_MEANING_REFS: ReadonlyMap<TaskAcceptanceMeaningVersion, string> = new Map([
   [1, ACCEPTANCE_MEANING_REF_V1],
   [2, ACCEPTANCE_MEANING_REF_V2],
@@ -33,6 +35,7 @@ const ACCEPTANCE_MEANING_REFS: ReadonlyMap<TaskAcceptanceMeaningVersion, string>
   [6, ACCEPTANCE_MEANING_REF_V6],
   [7, ACCEPTANCE_MEANING_REF_V7],
   [8, ACCEPTANCE_MEANING_REF_V8],
+  [9, ACCEPTANCE_MEANING_REF_V9],
 ])
 
 const MAX_INPUT_CHARS = 65_536
@@ -745,7 +748,43 @@ export function inferTaskAcceptanceV4(request: string): TaskAcceptanceMeaning {
 
 /** Live acceptance admission and verifier dependency selection share this policy. */
 export function inferFreshTaskAcceptance(request: string): TaskAcceptanceMeaning {
-  return inferTaskAcceptanceWithBehavioralGoals(request, 8)
+  const previous = inferTaskAcceptanceWithBehavioralGoals(request, 8)
+  const complete = inferCompleteActiveProse(request)
+  // Keep existing records byte-for-byte when no active instruction was lost.
+  const covered = new Set(previous.sources.filter(source => source.status !== 'unresolved')
+    .map(source => `${source.start}:${source.end}`))
+  return complete.sources.some(source => source.status !== 'unresolved' && !covered.has(`${source.start}:${source.end}`))
+    ? complete : previous
+}
+
+function inferCompleteActiveProse(request: string): TaskAcceptanceMeaning {
+  const features = goalFeatures(8)
+  const projection = interpretTaskAcceptance(request, {
+    version: 2, meaningRef: ACCEPTANCE_MEANING_REF_V9,
+    admitActiveProseSpans: true, unresolvedWhenEmpty: true,
+  }, { ...features, opening: openingGoal(request, features) })
+  const old = inferTaskAcceptanceWithBehavioralGoals(request, 8)
+  const existingSpans = new Set(old.sources.filter(source => source.status !== 'unresolved').map(source => `${source.start}:${source.end}`))
+  const allowed = new Set(projection.sources.filter(source => {
+    if (source.status === 'explicit' || existingSpans.has(`${source.start}:${source.end}`)) return true
+    const line = request.slice(source.start, source.end).trim()
+    // Retain instructions, not an attributed quote or a context-only section.
+    // These exclusions affect provisional meaning only, never effect authority.
+    if (/^(?:["'“‘`]|(?:the\s+)?(?:readme|source|issue|log|document)\s+(?:says|said|states|contains|is)\b|(?:context|status|background)\s*:)/i.test(line) ||
+        NON_OPERATIVE_GOAL_QUALIFIER.test(line) ||
+        /^(?:run|execute)\s+(?:the\s+)?tests?[.!]?$/i.test(line) ||
+        /^make\s+(?:sure\s+)?(?:the\s+)?(?:tests?|`[^`]+`)\s+pass[.!]?$/i.test(line)) return false
+    if (GOAL_LABEL.test(line) && !openingGoal(request, features)?.operative) return false
+    const prefix = request.slice(0, source.start)
+    const sections = [...prefix.matchAll(/^\s*(?:#{1,6}\s+)?(context|background|task notes|status|requirements?|acceptance criteria)\s*:?\s*$/gim)]
+    const section = sections.at(-1)?.[1]?.toLowerCase()
+    return !section || /requirements?|acceptance criteria/.test(section)
+  }).map(source => source.criterion_id))
+  return { ...projection, interpretation_version: 9,
+    criteria: projection.criteria.filter(item => allowed.has(item.id)),
+    sources: projection.sources.filter(source => allowed.has(source.criterion_id)),
+    provenance: projection.provenance.filter(record => projection.sources.some(source => allowed.has(source.criterion_id) && record.ref.endsWith(`:${source.criterion_id}`))),
+  }
 }
 
 /** Default export path preserves v1 outputs for existing callers and replay tests. */
@@ -757,6 +796,7 @@ export function inferTaskAcceptanceForVersion(
   request: string,
   version: TaskAcceptanceMeaningVersion,
 ): TaskAcceptanceMeaning {
+  if (version === 9) return inferCompleteActiveProse(request)
   if (version === 8 || version === 7 || version === 6 || version === 5) return inferTaskAcceptanceWithBehavioralGoals(request, version)
   if (version === 4) return inferTaskAcceptanceV4(request)
   if (version === 3) return inferTaskAcceptanceV3(request)

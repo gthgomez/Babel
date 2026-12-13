@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { isUtf8 } from "node:buffer";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { z } from "zod";
 import { isCredentialTargetPath } from "../agent/autonomyEnforcement.js";
+import { runGitCommandBytes } from "../utils/gitExec.js";
 
 export type RevisionScopeV1 =
   | { kind: "files"; paths: string[] }
@@ -135,15 +136,19 @@ function canonicalJsonForHash(value: unknown): string {
     .join(",")}}`;
 }
 
+/** Bounded metadata through the shared protected host Git; never resolve project PATH. */
+function readGitMetadata(projectRoot: string, args: string[], maxBuffer?: number): string {
+  const result = runGitCommandBytes(args, projectRoot, {
+    timeoutMs: 10_000,
+    ...(maxBuffer !== undefined ? { maxBuffer } : {}),
+  });
+  if (result.status !== 0 || !isUtf8(result.stdout)) throw new Error("Git metadata is unavailable.");
+  return result.stdout.toString("utf8");
+}
+
 function readGitHead(projectRoot: string): string | null {
   try {
-    const head = execFileSync("git", ["rev-parse", "HEAD"], {
-      cwd: projectRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 10_000,
-      windowsHide: true,
-    }).trim();
+    const head = readGitMetadata(projectRoot, ["rev-parse", "HEAD"]).trim();
     return gitSha.safeParse(head).success ? head : null;
   } catch {
     return null;
@@ -151,10 +156,7 @@ function readGitHead(projectRoot: string): string | null {
 }
 
 function gitTopLevel(projectRoot: string): string {
-  return fs.realpathSync.native(execFileSync('git', ['rev-parse', '--show-toplevel'], {
-    cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: 10_000, windowsHide: true,
-  }).replace(/\r?\n$/, ''))
+  return fs.realpathSync.native(readGitMetadata(projectRoot, ['rev-parse', '--show-toplevel']).replace(/\r?\n$/, ''))
 }
 
 function gitIndex(gitRoot: string, root: string): string | null {
@@ -163,10 +165,7 @@ function gitIndex(gitRoot: string, root: string): string | null {
   const scopePath = prefix ? `:(top,literal)${prefix.split(path.sep).join("/")}` : ".";
   // -v records skip-worktree / assume-unchanged as metadata; -z preserves
   // literal names, including newlines. Neither status nor flags select bytes.
-  const index = execFileSync("git", ["ls-files", "-s", "-v", "-z", "--", scopePath], {
-    cwd: gitRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    timeout: 10_000, maxBuffer: INPUT_CLOSURE_MAX_BYTES, windowsHide: true,
-  });
+  const index = readGitMetadata(gitRoot, ["ls-files", "-s", "-v", "-z", "--", scopePath], INPUT_CLOSURE_MAX_BYTES);
   if (index && !index.endsWith('\0')) return null
   return index
 }
@@ -256,9 +255,7 @@ function gitMarkerRoot(root: string): string | null {
 }
 
 function workspaceHead(root: string): string | null {
-  const git = (args: string[]): string => execFileSync('git', args, {
-    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, windowsHide: true,
-  }).trim()
+  const git = (args: string[]): string => readGitMetadata(root, args).trim()
   try {
     const head = git(['rev-parse', '--verify', 'HEAD^{commit}'])
     return gitSha.safeParse(head).success ? head : null
@@ -275,37 +272,65 @@ function workspaceHead(root: string): string | null {
  * Separately checked edit targets may omit only their own regular file facts.
  * Git identity, the index and admission of the entire tree remain mandatory.
  */
+export type PhysicalWorkspaceBindingFailure =
+  | 'workspace_unreadable'
+  | 'git_identity_unresolved'
+  | 'input_closure_unavailable'
+  | 'invalid_scope'
+  | 'workspace_changed'
+
+export type PhysicalWorkspaceInspection =
+  | { status: 'bound'; workspace: { kind: 'plain' | 'unborn' | 'committed'; digest: string } }
+  | { status: 'unavailable'; reason: PhysicalWorkspaceBindingFailure }
+
+/** Inspect physical identity without exposing filesystem paths or Git error output. */
+export function inspectPhysicalWorkspace(
+  projectRoot: string,
+  omitTargets: readonly string[] = [],
+): PhysicalWorkspaceInspection {
+  let reason: PhysicalWorkspaceBindingFailure = 'workspace_unreadable'
+  const unavailable = (): PhysicalWorkspaceInspection => ({ status: 'unavailable', reason })
+  try {
+    const root = fs.realpathSync.native(projectRoot)
+    reason = 'git_identity_unresolved'
+    const gitRoot = gitMarkerRoot(root)
+    if (gitRoot && gitTopLevel(root) !== gitRoot) return unavailable()
+    const head = gitRoot ? workspaceHead(root) : null
+    if (gitRoot && !head) return unavailable()
+    const index = gitRoot ? gitIndex(gitRoot, root) : ''
+    if (index === null) return unavailable()
+    const tracked = gitRoot ? trackedInputs(root, gitRoot, index) : { requiredPaths: [], missing: [] }
+    if (!tracked) return unavailable()
+    reason = 'invalid_scope'
+    const omit = new Set(canonicalFiles(root, omitTargets))
+    if ([...omit].some(file => file.split('/').includes('.git') || isCredentialTargetPath(file))) return unavailable()
+    reason = 'input_closure_unavailable'
+    const physical = captureVerifierInputClosure(root, true, tracked.requiredPaths, omit)
+    if (physical.mode !== 'bound') return unavailable()
+    reason = 'workspace_changed'
+    if (gitMarkerRoot(root) !== gitRoot) return unavailable()
+    if (gitRoot && (workspaceHead(root) !== head || gitIndex(gitRoot, root) !== index)) return unavailable()
+    const kind = !gitRoot ? 'plain' : head?.startsWith('unborn:') ? 'unborn' : 'committed'
+    return {
+      status: 'bound',
+      workspace: { kind, digest: hashFileContent(canonicalJsonForHash({
+        method: 'physical-workspace-v1', kind, root, gitRoot, head, index,
+        omitted: [...omit].sort(), digests: physical.digests,
+        missing: tracked.missing.filter(file => !omit.has(file)).sort(),
+      })) },
+    }
+  } catch {
+    return unavailable()
+  }
+}
+
+/** Compatibility projection for callers that need only the bound identity. */
 export function capturePhysicalWorkspace(
   projectRoot: string,
   omitTargets: readonly string[] = [],
 ): { kind: 'plain' | 'unborn' | 'committed'; digest: string } | null {
-  try {
-    const root = fs.realpathSync.native(projectRoot)
-    const gitRoot = gitMarkerRoot(root)
-    if (gitRoot && gitTopLevel(root) !== gitRoot) return null
-    const head = gitRoot ? workspaceHead(root) : null
-    if (gitRoot && !head) return null
-    const index = gitRoot ? gitIndex(gitRoot, root) : ''
-    if (index === null) return null
-    const tracked = gitRoot ? trackedInputs(root, gitRoot, index) : { requiredPaths: [], missing: [] }
-    if (!tracked) return null
-    const omit = new Set(canonicalFiles(root, omitTargets))
-    if ([...omit].some(file => file.split('/').includes('.git') || isCredentialTargetPath(file))) return null
-    const physical = captureVerifierInputClosure(root, true, tracked.requiredPaths, omit)
-    if (physical.mode !== 'bound' || gitMarkerRoot(root) !== gitRoot) return null
-    if (gitRoot && (workspaceHead(root) !== head || gitIndex(gitRoot, root) !== index)) return null
-    const kind = !gitRoot ? 'plain' : head?.startsWith('unborn:') ? 'unborn' : 'committed'
-    return {
-      kind,
-      digest: hashFileContent(canonicalJsonForHash({
-        method: 'physical-workspace-v1', kind, root, gitRoot, head, index,
-        omitted: [...omit].sort(), digests: physical.digests,
-        missing: tracked.missing.filter(file => !omit.has(file)).sort(),
-      })),
-    }
-  } catch {
-    return null
-  }
+  const inspection = inspectPhysicalWorkspace(projectRoot, omitTargets)
+  return inspection.status === 'bound' ? inspection.workspace : null
 }
 
 const INPUT_CLOSURE_SKIP_DIRS = new Set([
@@ -586,10 +611,7 @@ function computeRevision(
   } = {},
 ): WorkspaceRevision {
   const scopeKind = options.scope_kind ?? "files";
-  let gitCommitHash = readGitHead(projectRoot);
   const gitBinding = options.git_binding ?? "optional";
-  if (gitBinding === "required" && !gitCommitHash)
-    throw new Error("Required Git revision cannot be established.");
   const scope: RevisionScopeV1 =
     scopeKind === "repository"
       ? { kind: "repository" }
@@ -598,10 +620,13 @@ function computeRevision(
     throw new Error(
       "Revision-bound file scope must not be empty; use scope_kind=repository explicitly.",
     );
+  if (scope.kind === "files" && scope.paths.some(isCredentialTargetPath))
+    throw new Error("Revision scope includes a credential path.");
+  let gitCommitHash = readGitHead(projectRoot);
+  if (gitBinding === "required" && !gitCommitHash)
+    throw new Error("Required Git revision cannot be established.");
   const fileHashes: Record<string, string> = Object.create(null);
   if (scope.kind === "files") {
-    if (scope.paths.some(isCredentialTargetPath))
-      throw new Error("Revision scope includes a credential path.");
     for (const file of scope.paths) {
       try {
         fileHashes[file] = hashFileContent(

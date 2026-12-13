@@ -153,15 +153,17 @@ test('Pri-3: env_blocked payload forces ENV_BLOCKED + BLOCKED_EXTERNAL not polic
     {
       status: 'blocked',
       outcome: 'BLOCKED_POLICY', // mislabeled upstream — harness must correct
-      answer: 'ENV_BLOCKED: ModuleNotFoundError: No module named x',
+      answer: 'Verification could not start.',
       usage: completedResult('x').usage,
       conversation: [],
       toolCalls: [
         {
           tool: 'run_command',
           target: 'pytest',
-          detail: "ModuleNotFoundError: No module named 'openlibrary'",
-          error: "ModuleNotFoundError: No module named 'openlibrary'",
+          detail: 'Host executable launch failed',
+          error: 'spawn pytest ENOENT',
+          processExecuted: false,
+          processCompleted: false,
         },
       ],
     },

@@ -239,6 +239,12 @@ export function createChatBackgroundExecutor(
       if (context.signal?.aborted || !host.isSubmissionCurrent(ownerGeneration)) {
         return { action: agentAction, terminal: false, results: [notStarted('BACKGROUND_DISPATCH_CANCELLED', 'Background dispatch cancelled before spawn.')] };
       }
+      try {
+        const { authorizeWorkspaceExecution } = await import('../config/workspaceTrust.js');
+        await authorizeWorkspaceExecution(ctx.projectRoot);
+      } catch (error) {
+        return { action: agentAction, terminal: false, results: [notStarted('WORKSPACE_TRUST_REQUIRED', String(error instanceof Error ? error.message : error))] };
+      }
       const startResult = startChatBackgroundCommand(action, ctx, job => { startedJob = job; }, context.signal);
       const job = startedJob;
       // No child ran: preserve denial metadata so the governed caller cannot

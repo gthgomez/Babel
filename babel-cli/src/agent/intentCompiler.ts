@@ -10,6 +10,9 @@
  */
 
 import { isFalsyEnvFlag } from '../utils/envFlags.js';
+import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
+import { splitProse } from '../utils/commandDenialProse.js';
+import { taskProhibitsCommand } from './taskCommandProhibitions.js';
 
 /** Structured intent plan produced by the compiler. */
 export interface IntentPlan {
@@ -71,6 +74,9 @@ export function parseIntentPlanJson(json: string): IntentPlan | null {
  */
 export function heuristicIntentPlan(task: string): IntentPlan {
   const t = task.trim();
+  const meaning = inferFreshTaskAcceptance(t);
+  const clauses = meaning.activeProse.flatMap(line => splitProse(line, /[.!?;](?=\s|$)/));
+  const positive = clauses.filter(clause => !/^(?:please\s+)?(?:you\s+)?(?:do not|don['’]t|must not|never)\b/i.test(clause));
 
   // ── goal ──────────────────────────────────────────────────────────────
   const firstSentence = t.split(/[.!?]\s+/)[0] ?? t;
@@ -94,15 +100,17 @@ export function heuristicIntentPlan(task: string): IntentPlan {
 
   // ── test_command ─────────────────────────────────────────────────────
   let test_command: string | undefined;
-  const testCmdMatch = t.match(
+  const testCmdMatch = positive.filter(clause => /^(?:please\s+)?(?:run|execute)\b/i.test(clause)).join('\n').match(
     /(?:run|execute)\s+(?:tests?\s+(?:with|using)\s+)?[`']?(npx\s+vitest|pytest|npm\s+test|npx\s+tsx\s+--test|go\s+test|cargo\s+test|jest)[`']?\s*([^\s,;]*)?/i,
   );
   if (testCmdMatch) {
-    test_command = testCmdMatch[0].replace(/\s+/g, ' ').trim();
+    const command = testCmdMatch[0].replace(/^(?:run|execute)\s+/i, '').replace(/\s+/g, ' ').replace(/[.!]$/, '').trim();
+    if (!taskProhibitsCommand(meaning.activeProse, command)) test_command = command;
   }
 
   // ── constraints ──────────────────────────────────────────────────────
   const constraints: string[] = [];
+  constraints.push(...clauses.filter(clause => /^(?:please\s+)?(?:you\s+)?(?:do not|don['’]t|must not|never|preserve|keep|retain)\b/i.test(clause)));
   if (
     /\b(only|just|single|one)\s+(file|change|line|function|module)\b/i.test(t)
   ) {
@@ -127,10 +135,10 @@ export function heuristicIntentPlan(task: string): IntentPlan {
   if (test_command) {
     success_criteria.push(`Tests pass: ${test_command}`);
   }
-  if (/\btest(s)?\s+(pass|green|succeed)\b/i.test(t)) {
+  if (/\btest(s)?\s+(pass|green|succeed)\b/i.test(positive.join('\n'))) {
     success_criteria.push('All tests pass');
   }
-  if (/\b(compile|build|typecheck|tsc)\s+(pass|clean|green|succeed)\b/i.test(t)) {
+  if (/\b(compile|build|typecheck|tsc)\s+(pass|clean|green|succeed)\b/i.test(positive.join('\n'))) {
     success_criteria.push('Code compiles without errors');
   }
   if (success_criteria.length === 0) {

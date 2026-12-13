@@ -1,4 +1,4 @@
-import { escapeHtml, contextPercent, normalizeEvent, rememberChange, sessionIdFromResult, absorbFileChange, reviewFromResult, liveModelFromResult, liveRequestTokens, toolsFromResult, verifiedStatus, modeUnavailableReason,isConversationOnlyConnection,hydrateArchivedMessage,setupDockerLabel,runtimeProviderLabel,runtimeDockerLabel,runtimeReadinessLabel,composerSendBlockMessage,executionBoundaryLabel } from './core.mjs';
+import { escapeHtml, contextPercent, normalizeEvent, rememberChange, sessionIdFromResult, absorbFileChange, reviewFromResult, liveModelFromResult, liveRequestTokens, toolsFromResult, verifiedStatus, modeUnavailableReason,isConversationOnlyConnection,hydrateArchivedMessage,setupDockerLabel,runtimeProviderLabel,runtimeDockerLabel,runtimeReadinessLabel,composerSendBlockMessage,executionBoundaryLabel,deliveryStatusLabels } from './core.mjs';
 import { icon } from './icons.mjs';
 import { createConversationDom } from './conversation-dom.mjs';
 const MODE_OPTIONS=[{id:'chat',label:'Chat',description:'Coding tasks'},{id:'plan',label:'Plan',description:'Read-only planning'},{id:'deep',label:'Deep',description:'Governed workflow'}];
@@ -21,11 +21,14 @@ let activeRun = null;
 let toastTimer;
 let focusBeforeDialog = null;
 let nativeInfo = null;
-function modeBlockReason(mode,provider){return modeUnavailableReason(mode,provider,isConversationOnlyConnection(nativeInfo)?'conversation':'project');}
+function modeBlockReason(mode,provider){return mode!=='chat'&&nativeInfo?.remoteBridge?.running&&nativeInfo.remoteBridge.sharedSession?'Shared remote sessions support Chat only. Stop the remote bridge in Settings > Remote access before using Plan or Deep.':modeUnavailableReason(mode,provider,isConversationOnlyConnection(nativeInfo)?'conversation':'project');}
 let connectionError = '';
 let connecting = false;
 let projectSwitching=false;
 let sandboxBusy = false;
+let executionProfileBusy=false;
+let runtimeInfoPending=false;
+let runtimeSelectionGeneration=0;
 let sandboxStatus = '';
 let connectionInitialized = false;
 let connectedProjectRoot;
@@ -43,6 +46,19 @@ let composerDraftPending=null;
 let composerDraftFailure=false;
 const id = () => crypto.randomUUID ? crypto.randomUUID() : `session-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const activeSession = () => state.sessions.find(s => s.id === state.activeId) ?? state.sessions[0];
+const currentChatSessionId=()=>state.mode==='chat'?activeSession()?.babelSessionId:undefined;
+async function refreshExecutionProfile({allowActiveRun=false}={}){
+  if(!native||(activeRun&&!allowActiveRun))return;
+  const generation=++runtimeSelectionGeneration;
+  runtimeInfoPending=true;
+  renderControls();
+  try{
+    const info=await native.getInfo({sessionId:currentChatSessionId()});
+    if(generation!==runtimeSelectionGeneration)return;
+    nativeInfo=info;connectionError='';renderControls();
+  }catch(error){if(generation===runtimeSelectionGeneration){connectionError=String(error?.message??'Runtime profile could not be checked.');if(nativeInfo)nativeInfo={...nativeInfo,ready:false,executionProfileSelection:{...nativeInfo.executionProfileSelection,error:connectionError}};}}
+  finally{if(generation===runtimeSelectionGeneration){runtimeInfoPending=false;renderControls();}}
+}
 
 function captureComposerDraft(){
   const session=activeSession(),input=$('#composer-input');
@@ -80,6 +96,7 @@ async function flushComposerDrafts(){
 function selectSession(session){
   captureComposerDraft();state.activeId=session.id;
   $('#composer-input').value=session.draft??'';resizeComposer();
+  void refreshExecutionProfile();
 }
 function positionToast() {
   const composer=$('.composer');
@@ -100,6 +117,7 @@ function setMode(mode) {
   if (unavailable) { toast(unavailable); return; }
   if (activeRun) { toast('Wait for the active response before changing modes.'); return; }
   state.mode = mode; persist(); renderControls();
+  void refreshExecutionProfile();
   announce(`${mode} mode selected.`);
 }
 function renderTabs() {
@@ -177,7 +195,8 @@ function renderRuntime() {
     runtimeRow('Update', runtimeUpdateText(update), update.state === 'available' ? 'warn' : ''),
     runtimeRow('Effective route', configuredRouteLabel || 'Not configured'),
     nativeInfo?.remoteBridge ? runtimeRow('Remote bridge', nativeInfo.remoteBridge.running ? `Active on ${nativeInfo.remoteBridge.url ?? 'loopback'}` : `Stopped (${nativeInfo.remoteBridge.state})`) : '',
-    nativeInfo?.remoteBridge?.blocksLocalRuns ? '<p class="fine-print">Local Babel runs are paused while the loopback remote bridge is active. Stop the bridge to return to local work.</p>' : '',
+    nativeInfo?.remoteBridge?.blocksLocalRuns ? `<p class="fine-print">${e(nativeInfo.remoteBridge.localRunBlockReason || 'Stop the remote bridge in Settings > Remote access to return to local work.')}</p><button class="button" data-action="stop-remote-bridge">Stop remote bridge</button>` : '',
+    nativeInfo?.remoteBridge?.executionProfile && nativeInfo.remoteBridge.state==='ready' ? runtimeRow('Remote execution', executionBoundaryLabel({executionProfile:nativeInfo.remoteBridge.executionProfile})) : '',
     nativeInfo?.remoteBridge && !nativeInfo.remoteBridge.sharedSession ? '<p class="fine-print">Remote access uses a separate CLI session; Desktop does not share one chat transcript with the phone bridge.</p>' : '',
     nativeInfo?.remoteBridge?.sharedSession ? '<p class="fine-print">Remote access shares this Desktop project session with paired phones on the same loopback protocol host.</p>' : '',
     updatePhase ? `<p class="fine-print">${e(updatePhase)}</p>` : '',
@@ -190,22 +209,23 @@ function renderRuntime() {
 }
 function executionBlocked() {
   // A slow or rejected native handshake cannot admit synthetic preview tasks.
-  if (!native || !nativeInfo || connecting || projectSwitching || sandboxBusy) return true;
+  if (!native || !nativeInfo || connecting || projectSwitching || sandboxBusy || executionProfileBusy || runtimeInfoPending) return true;
   if(native && !nativeInfo.ready)return true;
+  if(nativeInfo.remoteBridge?.blocksLocalRuns)return true;
   if(!configuredRoute)return true;
-  return !isConversationOnlyConnection(nativeInfo) && nativeInfo?.packaged === true && nativeInfo.diagnostics?.ready !== true;
+  return !isConversationOnlyConnection(nativeInfo) && (nativeInfo?.packaged === true || nativeInfo?.engine?.executionProfile==='safe_repo') && nativeInfo.diagnostics?.ready !== true;
 }
 function renderStatus(status) {
   const msg = activeSession().messages.filter(m => m.role === 'assistant').at(-1);
   const s = status ?? (activeRun ? activeRun.terminalReceived ? 'finishing' : 'running' : msg?.status ?? 'ready');
-  const names={running:'Running',finishing:'Finishing',failed:'Failed',blocked:'Blocked',cancelled:'Stopped',complete:'Verified',plan_ready:'Plan ready',no_change:'No change',unverified:'Unverified',ready:'Ready'};
-  $('#main-status').textContent = !activeRun&&executionBlocked() ? (!nativeInfo&&!connectionError&&native?'Connecting':'Setup required') : names[s] ?? 'Ready';
+  const names={running:'Running',finishing:'Finishing',failed:'Failed',blocked:'Blocked',cancelled:'Stopped',complete:'Complete',plan_ready:'Plan ready',no_change:'No change',unverified:'Unverified',ready:'Ready'};
+  $('#main-status').textContent = !activeRun&&executionBlocked() ? (!nativeInfo&&!connectionError&&native?'Connecting':'Setup required') : msg?.historical&&s==='complete'?'Historical result':names[s] ?? 'Ready';
   $('#main-status-dot').className = `status-dot ${['failed','blocked'].includes(s) ? s : ''}`;
   $('.status-main').className = `status-main ${['failed','blocked'].includes(s) ? s : ''}`;
   const changedNote = transport === 'live' && changedFiles.length ? ` ${changedFiles.length} changed file${changedFiles.length === 1 ? '' : 's'}.` : '';
   const liveRunning = activeRun?.stopping ? 'Stopping the Babel CLI.' : (messageHasWork(msg) ? `Babel CLI is working on this task.${changedNote}` : 'Starting the Babel CLI.');
   const detail=s==='finishing'?'Response received; waiting for the CLI to exit.':s==='running'?liveRunning:s==='unverified'?'Run ended; verification not established.':s==='failed'?'See the run details in the conversation.':s==='blocked'?'Babel is waiting for a decision.':`Connected to the Babel CLI.${changedNote}`;
-  $('#status-detail').textContent = executionBlocked() ? !nativeInfo ? connectionError || (native?'Connecting to the Babel harness…':'Open the installed Babel Desktop app to run tasks.') : !nativeInfo.ready ? nativeInfo.projectRoot?'Project access requires verified trust. Open Setup.':nativeInfo.officialCliReady?'Project binding is unavailable or unknown. Open Setup. Saved sessions remain available.':'The Babel CLI is unavailable. Open Setup. Saved sessions remain available.' : !configuredRoute?'Choose a provider and default model to begin.':nativeInfo.diagnostics?.error || 'Runtime setup needs attention. Open Setup to see what is missing.' : isConversationOnlyConnection(nativeInfo)&&!activeRun?'Conversation only · select a project when you need files or commands.':detail;
+  $('#status-detail').textContent = executionBlocked() ? !nativeInfo ? connectionError || (native?'Connecting to the Babel harness…':'Open the installed Babel Desktop app to run tasks.') : nativeInfo.remoteBridge?.blocksLocalRuns ? nativeInfo.remoteBridge.localRunBlockReason || 'Stop the remote bridge in Settings > Remote access before sending a task.' : !nativeInfo.ready ? nativeInfo.executionProfileSelection?.error??(nativeInfo.projectRoot?'Project access requires verified trust. Open Setup.':nativeInfo.officialCliReady?'Project binding is unavailable or unknown. Open Setup. Saved sessions remain available.':'The Babel CLI is unavailable. Open Setup. Saved sessions remain available.') : !configuredRoute?'Choose a provider and default model to begin.':nativeInfo.diagnostics?.error || 'Runtime setup needs attention. Open Setup to see what is missing.' : isConversationOnlyConnection(nativeInfo)&&!activeRun?'Conversation only · select a project when you need files or commands.':detail;
   $('#send-button').disabled = Boolean(activeRun) || executionBlocked();
   $('#composer-input').disabled = projectSwitching||Boolean(activeRun&&!activeRun.admitted);
   $('.stop-button').hidden = !activeRun;
@@ -275,8 +295,10 @@ function messageMarkup(m, index) {
   const canApprove=m.approval&&m.approval.run_id===activeRun?.runId&&Date.parse(m.approval.expires_at)>Date.now()&&!activeRun?.stopping;
   const approval = m.pendingApproval ? `<div class="approval-card"><p>${e(m.pendingApproval)}</p>${m.approvalCommand?`<p>Operation</p><pre class="tool-detail">${e(m.approvalCommand)}</pre>${m.approvalCwd?`<p>Working directory: ${e(m.approvalCwd)}</p>`:''}${m.approvalDetails?`<details><summary>Operation payload</summary><pre class="tool-detail">${e(m.approvalDetails)}</pre></details>`:''}`:'<p class="fine-print">Operation details unavailable. Deny this request and update the runtime before retrying.</p>'}${!canApprove?'<p class="fine-print">Approval identity is missing, expired or superseded. Update an older runtime before retrying this operation.</p>':''}<div class="dialog-actions"><button class="button primary" data-action="approve-run" ${canApprove&&m.approvalCommand?'':'disabled'}>Allow</button><button class="button" data-action="deny-run" ${canApprove?'':'disabled'}>Deny</button></div></div>` : '';
   const review = m.review?.reasons?.length ? `<section class="approval-card"><strong>${e(m.review.title || 'REVIEW')}</strong><ul>${m.review.reasons.map(reason=>`<li>${e(reason)}</li>`).join('')}</ul></section>` : '';
+  const delivery = m.status && m.status !== 'running' && (m.result?.delivery || m.historical) ? deliveryStatusLabels(m.result,{historical:m.historical===true}) : null;
+  const deliveryMarkup = delivery ? `<p class="fine-print">${e(delivery.review)} · ${e(delivery.behavior)}${delivery.historical?' · Historical evidence needs revalidation.':''}</p>` : '';
   const evidence = m.result && ['failed','blocked','unverified'].includes(m.status) ? `<details class="raw-result"><summary>CLI result / evidence</summary><pre class="tool-detail">${e(JSON.stringify(m.result,null,2))}</pre></details>` : '';
-  return `<article class="message assistant-message"${identity}><img class="assistant-avatar" src="${LOGO}" alt=""><div class="message-label">BABEL</div><div class="message-body">${assistantBody(m)}${expansion}${archiveInfo}${m.toolsTruncated?'<p class="fine-print">Tool preview limited to 100 entries. Complete retained details are available in message sections.</p>':''}${m.terminalConflict?'<p class="fine-print">Terminal records disagree. Refresh or inspect the session evidence.</p>':''}${review}${approval}${m.status && m.status !== 'running' ? `<div class="message-status ${e(m.status)}">${''}${e(({complete:'Response complete',plan_ready:'Plan ready · not applied',no_change:'No change required',failed:'Run failed',blocked:'Approval or environment action required',cancelled:'Response stopped',unverified:'Run ended · not verified'})[m.status] ?? m.status)}</div>` : ''}${evidence}</div><div class="message-actions"><button data-action="copy-message" data-index="${index}" ${!m.text || m.status === 'running' ? 'disabled' : ''}>${icon('copy')} Copy</button></div></article>`;
+  return `<article class="message assistant-message"${identity}><img class="assistant-avatar" src="${LOGO}" alt=""><div class="message-label">BABEL</div><div class="message-body">${assistantBody(m)}${expansion}${archiveInfo}${m.toolsTruncated?'<p class="fine-print">Tool preview limited to 100 entries. Complete retained details are available in message sections.</p>':''}${m.terminalConflict?'<p class="fine-print">Terminal records disagree. Refresh or inspect the session evidence.</p>':''}${review}${approval}${m.status && m.status !== 'running' ? `<div class="message-status ${e(m.status)}">${''}${e(({complete:'Response complete',plan_ready:'Plan ready · not applied',no_change:'No change required',failed:'Run failed',blocked:'Approval or environment action required',cancelled:'Response stopped',unverified:'Run ended · not verified'})[m.status] ?? m.status)}</div>` : ''}${deliveryMarkup}${evidence}</div><div class="message-actions"><button data-action="copy-message" data-index="${index}" ${!m.text || m.status === 'running' ? 'disabled' : ''}>${icon('copy')} Copy</button></div></article>`;
 }
 let conversationFrame = null;
 const conversationDom = createConversationDom($('#conversation'));
@@ -320,6 +342,7 @@ function newSession(initializing=false) {
   state.sessions.unshift(session);
   if(state.sessions.length>60){const removable=state.sessions.findLastIndex(item=>item!==session&&!item.draft&&!item.pendingDraft);if(removable>=0)state.sessions.splice(removable,1);}
   state.activeId = session.id;$('#composer-input').value='';
+  if(!initializing)void refreshExecutionProfile();
   persist(); renderAll(true); resizeComposer(); $('#composer-input').focus();
   $('.workspace').classList.remove('show-left');
 }
@@ -373,6 +396,9 @@ function connectionDialog() {
     ${runtimeRow('Branch',nativeInfo?.projectAuthority?.identity?.branch??'Unknown or not a Git project')}
     ${runtimeRow('Project access',isConversationOnlyConnection(nativeInfo)?'Conversation only':nativeInfo?.projectAuthority?.trusted?'Trusted':nativeInfo?.projectAuthority?.reason??'Unknown or not trusted')}
     ${nativeInfo?.projectRoot?`<div class="dialog-actions"><button class="button" data-action="${nativeInfo.projectAuthority?.trusted?'revoke-trust':'trust-project'}">${nativeInfo.projectAuthority?.trusted?'Revoke project trust':'Trust selected project'}</button></div>`:''}
+    ${nativeInfo?.projectRoot?`<label class="credential-label" for="execution-profile">Execution for new sessions in this project</label><select class="credential-control" id="execution-profile" ${executionProfileBusy?'disabled':''}><option value="">Choose Host or Docker</option><option value="host_native" ${nativeInfo.executionProfileSelection?.profile==='host_native'?'selected':''}>Host — commands use your OS user authority</option><option value="safe_repo" ${nativeInfo.executionProfileSelection?.profile==='safe_repo'?'selected':''}>Docker — isolated project commands, Docker required</option></select><div class="dialog-actions"><button class="button" data-action="save-execution-profile" ${executionProfileBusy?'disabled':''}>Save project execution choice</button></div><p class="fine-print">Host has no OS sandbox. Docker requires a working engine and verified image and never falls back to Host. Project trust remains a separate choice. Saved chats keep their recorded profile when resumed.</p>`:''}
+    ${runtimeRow('Current session profile',nativeInfo?.engine?.executionProfile??'Choose an execution profile')}
+    ${nativeInfo?.executionProfileSelection?.error?`<p class="provider-error">${e(nativeInfo.executionProfileSelection.error)}</p>`:''}
     ${runtimeRow('Provider',configuredRouteLabel||'Not selected')}
     ${runtimeRow('Docker',setupDockerLabel({platform:nativeInfo?.platform,conversationOnly:isConversationOnlyConnection(nativeInfo),docker:d?.docker,dockerInstallation:nativeInfo?.dockerInstallation,executionProfile:nativeInfo?.engine?.executionProfile}))}
     ${runtimeRow('Sandbox image',executionBoundaryLabel({executionProfile:nativeInfo?.engine?.executionProfile})==='Host · no OS sandbox'?'Not used · commands run with your OS user authority':isConversationOnlyConnection(nativeInfo)?'Not required for conversation':d?.sandboxImage==='available'?'Verified':'Prepare an image for project tools')}
@@ -383,7 +409,20 @@ function connectionDialog() {
     ${d?.error||connectionError?`<p class="provider-error">${e(d?.error||connectionError)}</p>`:''}
     <div class="dialog-actions"><button class="button" data-action="open-project">Open project</button><button class="button" data-action="configure-provider">Choose provider and models</button><button class="button" data-action="refresh-diagnostics">Recheck setup</button><button class="button primary" data-action="use-live">Done</button></div>
     <details><summary>Runtime details</summary><p>File changes and commands follow Babel’s approval rules. Stop cancels the active run. Credential presence does not establish authentication.</p><pre>${e(nativeInfo?.configDirectory??'')}</pre></details>`);
-  if(sandboxBusy)$('#dialog-content').querySelectorAll('button').forEach(button=>button.disabled=true);
+  if(sandboxBusy||executionProfileBusy)$('#dialog-content').querySelectorAll('button').forEach(button=>button.disabled=true);
+}
+async function saveExecutionProfileFromDialog(){
+  if(!native||executionProfileBusy||sandboxBusy||activeRun||connecting)return;
+  const profile=$('#execution-profile')?.value;
+  if(!['host_native','safe_repo'].includes(profile)){toast('Choose Host or Docker.');return;}
+  const request={profile,projectRoot:nativeInfo?.projectRoot,sessionId:currentChatSessionId()};
+  const generation=++runtimeSelectionGeneration;
+  executionProfileBusy=true;runtimeInfoPending=false;renderControls();connectionDialog();
+  try{
+    const info=await native.setExecutionProfile(request);
+    if(generation===runtimeSelectionGeneration){nativeInfo=info;connectionError='';}
+  }catch(error){connectionError=String(error?.message??'Execution choice could not be saved.');}
+  finally{executionProfileBusy=false;renderControls();connectionDialog();}
 }
 async function configureSandboxFromDialog(prepareRecommended){
   if(!native||sandboxBusy||activeRun||connecting)return;
@@ -393,7 +432,7 @@ async function configureSandboxFromDialog(prepareRecommended){
   try{
     const result=await native.configureSandbox(options);
     if(result?.sandboxError){sandboxStatus=result.sandboxError;}
-    else{nativeInfo=result;connectionError='';sandboxStatus='Sandbox verified and saved. Desktop and the installed CLI use the same image.';}
+    else{nativeInfo=result;await refreshExecutionProfile();connectionError='';sandboxStatus='Sandbox verified and saved. Desktop and the installed CLI use the same image.';}
   }catch(error){sandboxStatus=String(error?.message??(nativeInfo?.platform==='linux'?'Sandbox setup failed. Install Docker Engine, start it, and try again.':'Sandbox setup failed. Start Docker Desktop and try again.'));}
   finally{sandboxBusy=false;renderControls();connectionDialog();}
 }
@@ -556,7 +595,7 @@ async function saveProviderFromDialog(button) {
     if(modeBlockReason(state.mode,route.provider)) {state.mode='chat';announce('Chat selected. Plan and Deep need an authorized project and a supported provider.');}
     configuredRouteLabel=`${route.provider} · ${route.model}`;
     try { providerCatalog=await native.listQualifiedProviders(); } catch {}
-    nativeInfo=await native.refreshDiagnostics();
+    nativeInfo=await native.refreshDiagnostics({sessionId:currentChatSessionId()});
     closeDialog();
     toast(result?.authState==='legacy_unverified'?'Provider route saved. The legacy key remains unverified — test the connection.':
       result?.credentialChanged?'Credential and route saved. Authentication was not checked.':'Provider route saved.');
@@ -573,7 +612,7 @@ function settingsDialog() {
     <div class="settings-row"><span>Runtime setup</span><button class="button" data-action="connection">Open setup</button></div>
     <div class="settings-row"><label><input id="reduce-motion" type="checkbox" ${document.body.classList.contains('reduce-motion')?'checked':''}> Reduce motion</label></div>
     <h3>KEYBOARD</h3><div class="settings-row"><span>Send message</span><code>Enter · Shift + Enter for newline</code></div><div class="settings-row"><span>Search sessions and files</span><code>Ctrl + K</code></div><div class="settings-row"><span>New session</span><code>Ctrl + Alt + N</code></div><div class="settings-row"><span>Switch Chat / Plan / Deep</span><code>Alt + 1 / 2 / 3</code></div>${nativeInfo?.platform==='linux'?'<p class="fine-print">Some Linux desktops reserve Alt+1, Alt+2, and Alt+3. Ctrl+K and the mode buttons still work.</p>':''}
-    ${nativeInfo?.remoteBridge?`<details><summary>Remote access</summary><p>Loopback access uses a separate CLI session.</p><div class="dialog-actions"><button class="button" data-action="${nativeInfo.remoteBridge.running?'stop':'start'}-remote-bridge">${nativeInfo.remoteBridge.running?'Stop':'Start'} remote bridge</button></div></details>`:''}`);
+    ${nativeInfo?.remoteBridge?`<details><summary>Remote access</summary><p>The bridge keeps this project's explicit execution choice. An opened saved session and shared Chat turns must use that same profile. Stop the bridge before changing its profile or using Plan or Deep.</p><div class="dialog-actions"><button class="button" data-action="${nativeInfo.remoteBridge.running||nativeInfo.remoteBridge.state==='stopping'?'stop':'start'}-remote-bridge">${nativeInfo.remoteBridge.running||nativeInfo.remoteBridge.state==='stopping'?'Stop':'Start'} remote bridge</button></div></details>`:''}`);
   $('#reduce-motion').addEventListener('change',ev=>{document.body.classList.toggle('reduce-motion',ev.target.checked);try{localStorage.setItem('babel-motion',ev.target.checked?'reduce':'normal');}catch{}});
 }
 function modelsDialog(){providerCredentialsDialog();}
@@ -775,7 +814,7 @@ async function sendMessage() {
   if(transport==='live') {
     try {
       const result=await native.run({runId,task:text,mode:state.mode,...((state.model||configuredRoute?.model)?{model:state.model||configuredRoute.model}:{}),...(state.mode==='chat'&&session.babelSessionId?{sessionId:session.babelSessionId}:{})});
-      if(result.started&&activeRun?.runId===runId)activeRun.admitted=true;
+      if(result.started&&activeRun?.runId===runId){activeRun.admitted=true;activeRun.executionProfile=result.executionProfile;if(nativeInfo?.engine)nativeInfo.engine.executionProfile=result.executionProfile;}
       if(!result.started && activeRun?.runId===runId){message.status='cancelled';message.text=result.reason==='run_already_admitted'?'This submission was already admitted. Review its session before sending a new task.':'Run was not started. No model call was made.';if(!input.value)input.value=text;resizeComposer();activeRun=null;renderConversation();renderControls();}
     } catch(err){if(activeRun?.runId===runId){message.status='failed';message.text=err.message;if(!input.value)input.value=text;resizeComposer();activeRun=null;renderConversation();renderControls();}}
     finally{delete session.pendingDraft;persist();renderControls();}
@@ -892,7 +931,7 @@ async function checkForUpdates() {
   if (!native) { toast('Update checks require the desktop application.'); return; }
   const button = $('#check-update'); const label = button.textContent;
   button.disabled = true; button.textContent = 'Checking…';
-  try { await native.checkCliUpdate(); nativeInfo = await native.getInfo(); }
+  try { await native.checkCliUpdate(); nativeInfo = await native.getInfo({sessionId:currentChatSessionId()}); }
   catch (err) { toast(`Update check failed: ${err.message}`); }
   finally { button.disabled = false; button.textContent = label; }
   renderRuntime();
@@ -907,7 +946,7 @@ async function runUpdateCli() {
     else if (result?.started === false) toast('Update cancelled.');
     else if (result?.ok) toast(`CLI updated to ${shortSha(result.sourceSha)} (${result.version}).`);
     else toast(`Update stopped at ${result?.phase ?? 'update'}: ${result?.reason ?? 'unknown'}.`);
-    nativeInfo = await native.getInfo();
+    nativeInfo = await native.getInfo({sessionId:currentChatSessionId()});
   } catch (err) { toast(`Update failed: ${err.message}`); }
   finally { button.disabled = false; updatePhase = ''; renderRuntime(); }
 }
@@ -948,7 +987,7 @@ async function enableLive() {
       }
     }
   }catch{composerDraftFailure=true;toast('Saved drafts could not be loaded. Existing data was preserved.');}
-  files=nativeInfo.projectName&&nativeInfo.projectAuthority?.trusted!==false ? await native.listDirectory('.') : [];
+  files=nativeInfo.projectName ? await native.listDirectory('.') : [];
   renderTree();
   try {
     const saved = await native.listSessions({limit: savedSessionList.limit, offset: 0});
@@ -1049,8 +1088,8 @@ document.addEventListener('click',async event=>{
   else if(a==='show-more'){try{await loadMoreSavedSessions();}catch(err){toast(err.message);}}
   else if(a==='load-older-messages'){const session=activeSession(); if(!session?.babelSessionId || session.history?.tailOnly){toast('Earlier messages are not available for this large transcript tail window.');return;} const step=session.history?.messageLimit ?? 150; const next=(session.history?.olderOffset ?? 0)+step; try{await openSavedSession(session,{olderOffset:next, forceReload:true}); persist(); renderAll(true);}catch(err){toast(err.message);}}
   else if(a==='load-latest-messages'){const session=activeSession(); if(!session?.babelSessionId){return;} try{await openSavedSession(session,{olderOffset:0, forceReload:true}); persist(); renderAll(true);}catch(err){toast(err.message);}}
-  else if(a==='start-remote-bridge'){try{if(activeRun){toast('Stop the active run before starting the remote bridge.');return;} await native.startRemoteBridge({port:4545}); nativeInfo=await native.getInfo(); settingsDialog(); toast('Remote bridge starting on loopback.');}catch(err){toast(err.message);}}
-  else if(a==='stop-remote-bridge'){try{await native.stopRemoteBridge(); nativeInfo=await native.getInfo(); settingsDialog(); toast('Remote bridge stopped. Local runs are available again.');}catch(err){toast(err.message);}}
+  else if(a==='start-remote-bridge'){try{if(activeRun){toast('Stop the active run before starting the remote bridge.');return;} await native.startRemoteBridge({port:4545,sessionId:currentChatSessionId()}); await refreshExecutionProfile(); settingsDialog(); toast('Remote bridge ready on loopback.');}catch(err){toast(err.message);}}
+  else if(a==='stop-remote-bridge'){try{await native.stopRemoteBridge(); await refreshExecutionProfile({allowActiveRun:true}); settingsDialog(); toast('Remote bridge stopped. Local runs are available again.');}catch(err){toast(err.message);}}
   else if(a==='folder')await toggleFolder(button.dataset.path);
   else if(a==='file'||a==='search-file')await openFile(button.dataset.path);
   else if(a==='diff')await openDiff(button.dataset.path);
@@ -1065,13 +1104,15 @@ document.addEventListener('click',async event=>{
   else if(a==='prepare-sandbox')await configureSandboxFromDialog(true);
   else if(a==='save-sandbox')await configureSandboxFromDialog(false);
   else if(a==='save-provider-credential')await saveProviderFromDialog(button);
-  else if(a==='refresh-diagnostics'){try{nativeInfo=await native.refreshDiagnostics();connectionError='';await enableLive();renderControls();connectionDialog();}catch(err){connectionError='Connection failed. Recheck setup after repairing the installation.';renderControls();connectionDialog();}}
+  else if(a==='save-execution-profile')await saveExecutionProfileFromDialog();
+  else if(a==='refresh-diagnostics'){try{nativeInfo=await native.refreshDiagnostics({sessionId:currentChatSessionId()});connectionError='';await enableLive();renderControls();connectionDialog();}catch(err){connectionError='Connection failed. Recheck setup after repairing the installation.';renderControls();connectionDialog();}}
   else if(a==='check-update')await checkForUpdates();
   else if(a==='update-cli')await runUpdateCli();
   else if(a==='open-project')await chooseProject();
   else if(a==='trust-project'||a==='revoke-trust'){
     try{
       nativeInfo=await (a==='trust-project'?native.trustProject():native.revokeProjectTrust());
+      await refreshExecutionProfile();
       if(a==='revoke-trust'){
         files=[];renderTree();
         if(activeRun){activeRun.stopping=true;activeRun.message.pendingApproval='';activeRun.message.approval=null;renderConversation();}
@@ -1079,7 +1120,7 @@ document.addEventListener('click',async event=>{
       renderControls();connectionDialog();
     }catch(err){toast(err.message);}
   }
-  else if(a==='choose-cli'){try{const info=await native.chooseCli();if(info)nativeInfo=info;connectionDialog();}catch(err){toast(err.message);}}
+  else if(a==='choose-cli'){try{const info=await native.chooseCli();if(info)nativeInfo=info;await refreshExecutionProfile();connectionDialog();}catch(err){toast(err.message);}}
   else if(a==='use-live'){try{await enableLive();}catch(err){toast(err.message);}}
   else if(a==='close-dialog')closeDialog();
   else if(a==='approve-run'||a==='deny-run'){

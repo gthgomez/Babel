@@ -68,7 +68,26 @@ Read-only help, context preview, and stack resolution need no provider. The
 the current OS user's authority**; it is not an OS sandbox. File tools and
 decoded commands deny credential-class paths, but host-native code you authorize
 can still read files your OS user can read, including credential stores. An
-explicit `safe_repo` selection requires Docker and fails closed when it is
+admitted implementation task in a trusted physical workspace may choose local
+helper scripts and inline code without a separate per-command lease. Trust is
+revocable and checked again at actual process dispatch. Task limits, Plan and
+read-only modes, restricted child scopes, and explicit restrictive leases still
+apply; trust does not grant publication, merge, deployment or credential actions.
+Execution permission expires when that invocation settles, including for detached
+callbacks. A behavioral verification request may run local checks and create new
+verification files. It may correct its own unchanged check files while retaining
+their prior versions; pre-existing project files and explicit no-edit or no-run
+restrictions remain protected. An accepted continuation retains that task's file
+custody without reviving operations from its previous submission. A passing
+diagnostic check does not by itself establish the entire requested behavior.
+Safe check replacement and Undo retain the previous physical file in the run
+directory. Keep `BABEL_RUNS_DIR` on the same filesystem volume as the project;
+for example, use a private run directory on `D:` for a project on `D:`. When that
+atomic capture is unavailable, Babel preserves the target and reports how to
+select a suitable run directory. Undo also refuses to overwrite a file changed
+or replaced since the recorded mutation; retained evidence remains available for
+reconciliation.
+An explicit `safe_repo` selection requires Docker and fails closed when it is
 unavailable; doctor reports the effective boundary and never enables host
 fallback. Contributor
 `learn`, `skill`, `benchmark`, `smoke`, `test`, and `audit` utilities require a source
@@ -134,13 +153,14 @@ node .\babel-cli\dist\index.js doctor --json
 npm --prefix ./babel-cli ci && npm --prefix ./babel-cli run build && node ./babel-cli/dist/index.js doctor --json
 ```
 
-`dev_local` executes approved tools directly on your host with no container
-isolation. Use it only for repositories you own and code you have reviewed.
-For untrusted repositories or unreviewed code, stay on the isolated
-`safe_repo` profile.
+`host_native` permits eligible project commands on your host with your OS user's
+authority and no OS sandbox. Review and trust the physical project before
+executing its code. Select `safe_repo` when project commands require the Docker
+boundary. `dev_local` restricts command execution to intrinsic inspection and
+does not enable project tests, builds or interpreters.
 
 ```powershell
-$env:BABEL_EXECUTION_PROFILE = 'dev_local'
+$env:BABEL_EXECUTION_PROFILE = 'host_native'
 node .\babel-cli\dist\index.js interactive
 ```
 
@@ -466,18 +486,20 @@ verification evidence before changing source or making release decisions.
 `babel run` supports opt-in execution profiles:
 
 ```bash
-node dist/index.js run "Fix failing tests" --execution-profile dev_local
+node dist/index.js run "Fix failing tests" --execution-profile host_native
 node dist/index.js run "Solve benchmark task" --execution-profile benchmark_container --mode deep
 node dist/index.js run "Audit this repo" --execution-profile read_only_audit
 ```
 
 - `host_native` is the implicit default (`dockerSandbox: false`): eligible project commands run with the current OS user's authority, which is not an OS sandbox. Credential-path effects are denied by file tools and by decoded shell commands, but arbitrary code the agent runs can still read what your OS user can read. Select `safe_repo` when an enforced file boundary matters.
-- `safe_repo` is the explicit guarded profile (`dockerSandbox: true`). It **fail-closes** without Docker daemon + image (`BABEL_BENCHMARK_DOCKER_IMAGE`) unless you escalate with `BABEL_ALLOW_HOST_FALLBACK=1` or `BABEL_DOCKER_DISABLE=true`.
-- `dev_local` is host-friendly (`dockerSandbox: false`); permits common local build tools such as pnpm, yarn, cargo, go, gcc, make, uv, and dotnet while keeping shell wrappers and destructive commands rejected. Prefer this for host-only day-to-day work. It runs tools directly on your host — do not point it at untrusted repositories or unreviewed code.
-- You can also set `BABEL_EXECUTION_PROFILE=dev_local` instead of the CLI flag.
+- `safe_repo` is the explicit guarded profile (`dockerSandbox: true`) and requires a Docker daemon plus a usable image (`BABEL_BENCHMARK_DOCKER_IMAGE`). Desktop removes host-fallback environment overrides when this profile is selected. Choose `host_native` explicitly when host execution is intended.
+- `dev_local` restricts host command execution to intrinsic inspection, such as guarded searches and Git status. Project tests, builds, interpreters and container-only commands are denied. It is not a complete read-only task policy: separately guarded file tools can still edit files.
+- You can also set `BABEL_EXECUTION_PROFILE` to the intended profile instead of using the CLI flag.
 - `benchmark_container` is for Terminal-Bench style isolated tasks and relaxes benchmark-fixture QA posture without enabling host shell operators.
 - `scaffold` is for new project creation.
 - `read_only_audit` blocks writes and command execution.
+
+Use `doctor --execution-profile host_native --json` or `doctor --execution-profile safe_repo --json` to check the chosen runtime's prerequisites without a provider call. An explicit profile works in both an installed CLI and a source checkout; `doctor --contributor` remains the separate repository contributor check.
 
 Normative isolation (H13): `docs/architecture/HARNESS_ARCHITECTURE_V1.md` §6.9. Operator-facing chat notes: `docs/CHAT_MODE.md`.
 
@@ -524,11 +546,17 @@ Chat/Plan transitions in the shared ChatEngine retain one task identity and the 
 
 Independent Chat submissions receive separate task identities, including repeated requests with identical text. Status, continuation and amendments retain the current objective. Admission commits the frozen authority, retained earlier objectives, canonical turn/attempt binding and task allowance together before provider or tool execution. Prior verification remains historical; uncertain earlier tool effects still require reconciliation. A continuation retains its objective allowance, and an incompatible or missing budget cannot silently reset it.
 
-Initial acceptance capture distinguishes explicit requirements, proposed inferred meaning and unresolved meaning. Additive amendments create frozen revisions linked to their canonical accepted input, preserving the original goal, required checks and execution ceiling. Exact legacy placeholders can be initialized from the original canonical request and accepted additions; missing sources cannot authorize migration. Acceptance changes retire previous completion receipts while retaining the archive. Version 2 mode history and canonical acceptance-amendment events require a compatible runtime; older readers reject them. Capture does not itself verify a requirement. Shared completion requires current, authority-owned criterion evidence; supported verifier binding/execution, full Deep handoff and Desktop task/queue presentation remain separate implementation work.
+When a verification task is waiting for approval, selecting its offered approval
+option can continue that same task. Babel binds the selection to the pending
+decision, original scope and current task before admitting checks. Resume validates
+that binding from the canonical journal; a cached approval or an unrelated
+"I approve" message grants no authority. Other restrictions remain in force.
+
+Initial acceptance capture distinguishes explicit requirements, proposed inferred meaning and unresolved meaning. Additive amendments create frozen revisions linked to their canonical accepted input, preserving the original goal, required checks and execution ceiling. Exact legacy placeholders can be initialized from the original canonical request and accepted additions; missing sources cannot authorize migration. Acceptance changes retire previous completion receipts while retaining the archive. Version 2 mode history and canonical acceptance-amendment events require a compatible runtime; older readers reject them. Capture does not itself verify a requirement. Shared completion requires current, authority-owned criterion evidence. Supported Chat checks publish that evidence through the existing kernel, while Deep binds supported host checks to the physical workspace before final completion. Unsupported criterion kinds and missing evidence remain unverified.
 
 Within an `Also`, `Additionally` or `And` continuation, only standalone supported status forms are exempt from acceptance capture. Unsupported or mixed prose requires clarification; a question mark alone cannot discard a potential requirement.
 
-A response can finish while its task remains unverified. Historical or generic test receipts do not establish criterion coverage, and missing trusted evidence cannot be bypassed by a permissive verification policy. The current criterion service has no execution evidence until the supported binding and dispatch path is implemented.
+A response can finish while its task remains unverified. Historical or generic test receipts do not establish criterion coverage, and missing trusted evidence cannot be bypassed by a permissive verification policy. A patch may be Ready for review while Behavior verified remains false. Exact command completion is narrower than verification of the broader behavior requested by the user.
 
 - `babel checkpoint list|inspect|restore` works against run-local checkpoints.
 - `file_write` checkpoints restore captured target files; `shell_exec` and `test_run` checkpoints restore bounded filesystem diffs while skipping cache/dependency/secret paths.

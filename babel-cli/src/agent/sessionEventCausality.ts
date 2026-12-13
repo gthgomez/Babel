@@ -27,8 +27,7 @@ import {
   type ToolLifecycleEvent,
 } from './sessionEventSchema.js';
 
-/** Stable, content-free identity for matching a resumed tool request to durable evidence. */
-export function operationFingerprint(toolName: string, args: unknown): string {
+function rawOperationFingerprint(toolName: string, args: unknown): string {
   const stable = (value: unknown): string => {
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
     if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
@@ -36,6 +35,41 @@ export function operationFingerprint(toolName: string, args: unknown): string {
     return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stable(record[key])}`).join(',')}}`;
   };
   return createHash('sha256').update(`${toolName}\n${stable(args)}`).digest('hex');
+}
+
+function normalizedOperationArguments(toolName: string, args: unknown): unknown {
+  if (!args || typeof args !== 'object' || Array.isArray(args) ||
+      (toolName !== 'run_command' && toolName !== 'test_run')) return args;
+  const normalized = { ...(args as Record<string, unknown>) };
+  // These values are executor defaults. Do not normalize arbitrary paths:
+  // e.g. link/.. can name a different physical directory through a symlink.
+  if (normalized.cwd === '.') delete normalized.cwd;
+  if (toolName === 'run_command') {
+    if (normalized.background === false) delete normalized.background;
+    if (normalized.detached === false) delete normalized.detached;
+  }
+  return normalized;
+}
+
+/** Stable, content-free identity for matching a resumed tool request to durable evidence. */
+export function operationFingerprint(toolName: string, args: unknown): string {
+  return rawOperationFingerprint(toolName, normalizedOperationArguments(toolName, args));
+}
+
+/** Match durable pre-normalization records without rewriting their evidence or authorization. */
+export function operationFingerprintCandidates(toolName: string, args: unknown): readonly string[] {
+  const normalized = normalizedOperationArguments(toolName, args);
+  if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized) ||
+      (toolName !== 'run_command' && toolName !== 'test_run')) return [operationFingerprint(toolName, args)];
+  let variants = [normalized as Record<string, unknown>];
+  const defaults: ReadonlyArray<readonly [string, unknown]> = toolName === 'run_command'
+    ? [['cwd', '.'], ['background', false], ['detached', false]] : [['cwd', '.']];
+  for (const [key, value] of defaults) {
+    if ((normalized as Record<string, unknown>)[key] !== undefined) continue;
+    variants = [...variants, ...variants.map(variant => ({ ...variant, [key]: value }))];
+  }
+  return [...new Set([rawOperationFingerprint(toolName, args),
+    ...variants.map(variant => rawOperationFingerprint(toolName, variant))])];
 }
 
 const RECOVERY_OPERATION_FINGERPRINT = /^[a-f0-9]{64}$/;

@@ -17,7 +17,10 @@ function canonicalRoot(value) {
  * every older Desktop build used; it must not silently acquire host authority.
  */
 export function resolveSessionExecutionProfile(sessionId, { sessionsDir, defaultProfile = 'host_native' } = {}) {
-  if (typeof sessionId !== 'string' || !sessionId) return { profile: defaultProfile, recorded: false }
+  if (typeof sessionId !== 'string' || !sessionId) {
+    if(!['host_native','safe_repo'].includes(defaultProfile))throw new Error('Choose Host or Docker for this project in Setup before starting a new session.')
+    return { profile: defaultProfile, recorded: false }
+  }
   if (!/^[\w-]{1,80}$/.test(sessionId)) throw new Error('Invalid chat session id.')
   if (typeof sessionsDir !== 'string' || !sessionsDir) throw new Error('Session storage is unavailable.')
   const file = join(sessionsDir, sessionId, SESSION_POLICY_FILE)

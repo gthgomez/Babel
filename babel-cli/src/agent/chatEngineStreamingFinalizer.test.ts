@@ -128,3 +128,29 @@ test('regression: early pre-synthesis gate syncs host.gatePolicy from frozen ver
   assert.equal(failed.meta.cause_class, 'harness')
   assert.match(failed.presentationError ?? '', /EARLY_GATE_RETAIN/)
 })
+
+
+for (const execute of [false, true]) test(`exhausted turns emit local evidence without another provider request (execute=${execute})`, async () => {
+  let auxiliary = 0
+  const host = {
+    terminatingLimiter: undefined, terminalLimiterReason: undefined,
+    taskAllowance: { consumed: { turns: 2 }, grant: { turnCap: 2 } },
+    taskClass: 'ordinary_delivery', options: { task: 'Inspect the existing records.' },
+    conversation: [], toolCallLog: [], lastCriticReceipt: null,
+    getResolvedRequiredVerifiers: () => [], evaluateCompletionGate: () => 'allow',
+    hasAnyWrites: () => false, isSubmissionCurrent: () => true,
+    async synthesizeAnswer() { auxiliary++; return 'model answer' },
+    async runAsymmetricDiffCritic() { auxiliary++; return 'allow' },
+    streamDone(answer: string) { return { type: 'done', answer } },
+  } as unknown as ChatEngineStreamingLoopHost
+  for (let continuation = 0; continuation < 3; continuation++) {
+    const events = []
+    for await (const event of finalizeStreamingTurnLimit({ host, submissionGeneration: 1,
+      allToolObservations: 'Retained inspection evidence', effectiveExecutePolicy: execute,
+      effectiveIntent: execute ? 'execute' : 'explain', maxTurns: 2 })) events.push(event)
+    assert.equal(events.length, 1)
+    assert.equal(events[0]?.type, 'done')
+    assert.match((events[0] as { answer: string }).answer, /turn limit|turns|allowance/i)
+  }
+  assert.equal(auxiliary, 0)
+})

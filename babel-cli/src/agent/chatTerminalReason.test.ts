@@ -18,6 +18,13 @@ import {
 } from './chatTerminalReason.js';
 import { classifyFailureText } from './chatFailureClassification.js';
 
+test('missing retained task allowance is a typed harness preparation failure', () => {
+  const reason = terminalReasonFromFailureText('OBJECTIVE_BUDGET_UNAVAILABLE: retained allowance is missing')
+  assert.equal(reason?.code, 'context_preparation_failed')
+  assert.equal(reason?.cause_class, 'harness')
+  assert.equal(reason?.detail, 'retained_task_allowance_unavailable')
+})
+
 describe('D03 classifyPolicySource', () => {
   test('progress_terminal after recovery is recovery_exhausted', () => {
     const reason = classifyPolicySource('progress_terminal', {

@@ -46,6 +46,7 @@ export function logPlatformUnusableResult(input: {
     error?: string;
     index: number;
     exit_code?: number;
+    preDispatchNoEffect?: true;
   }>;
   tool: string;
   target: string;
@@ -61,6 +62,7 @@ export function logPlatformUnusableResult(input: {
     error: 'platform_unusable',
     index: input.meta.index,
     exit_code: input.exitCode,
+    preDispatchNoEffect: true,
   });
   input.callbacks.onToolComplete?.(input.toolId, 'platform_unusable', 'platform_unusable', input.exitCode);
   return {

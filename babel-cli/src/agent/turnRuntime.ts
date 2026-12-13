@@ -26,6 +26,7 @@ import {
   type RequestedTaskOperation,
 } from '../config/chatTaskClass.js';
 import { resolveCompletionVerificationContext } from './completionGatePolicy.js';
+import { verificationRestrictionSources, type VerificationApprovalProjection, type VerificationDecisionReplyV1 } from './verificationDecisionApproval.js';
 
 export type TurnTaskIntent = 'execute' | 'explain';
 
@@ -79,6 +80,8 @@ export interface TurnRuntimeSnapshot extends TurnRuntimeCounters {
   durableObjective?: string;
   /** Ordered amendments applied after the objective. */
   amendments?: string[];
+  /** Projection of fulfilled, canonically bound verification conditions. */
+  verificationApproval?: VerificationApprovalProjection;
 }
 
 export interface BeginUserSubmissionInput {
@@ -101,6 +104,8 @@ export interface BeginUserSubmissionInput {
   /** @deprecated The accepted operation now supplies intent. Kept for older callers. */
   classifyIntent?: (text: string) => TurnTaskIntent
   previous?: TurnRuntimeSnapshot | null;
+  /** Host-derived from a current structured decision; never a submission option. */
+  verificationApproval?: VerificationApprovalProjection;
 }
 
 export type UserSubmissionInput = Pick<BeginUserSubmissionInput,'userInput'|'taskIntent'|'continueTask'|'operation'>;
@@ -109,6 +114,7 @@ export interface PreparedUserSubmission {
   runtime: TurnRuntimeSnapshot;
   objectiveDisposition: 'initial'|'preserve'|'replace';
   decisionContinuation?: true;
+  verificationDecisionReply?: VerificationDecisionReplyV1;
 }
 
 export function emptyTurnCounters(): TurnRuntimeCounters {
@@ -143,14 +149,19 @@ export function isContinuationPrompt(taskText: string): boolean {
 }
 
 const STATUS_PROMPT_RE = /^(?:(?:also|and|additionally)[,:]?\s+)?(?:(?:current\s+)?status|what(?:['’]s| is) (?:the )?(?:current )?status|where are we|how(?:['’]s| is) it going|any updates?)\??$/i
-const AMENDMENT_PROMPT_RE = /^(?:also|additionally|and)\b/i;
+const AMENDMENT_PROMPT_RE = /^(?:please\s+)?(?:also|additionally|and)\b/i;
+
+/** A correction retaining the task cannot silently replace its objective. */
+export function isRetainedCorrection(taskText: string): boolean {
+  return /\b(?:keep|retain|preserve)\s+(?:all\s+)?(?:the\s+)?(?:other|remaining|previous|existing)\s+(?:requirements|constraints|instructions)\b/i.test(taskText)
+}
 
 export function isStatusPrompt(taskText: string): boolean {
   return STATUS_PROMPT_RE.test(taskText.trim());
 }
 
 export function isAmendmentPrompt(taskText: string): boolean {
-  return AMENDMENT_PROMPT_RE.test(taskText.trim());
+  return AMENDMENT_PROMPT_RE.test(taskText.trim()) || isRetainedCorrection(taskText);
 }
 
 /**
@@ -174,6 +185,10 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
     input.userInput.trim().length > 0 && input.userInput !== prev?.taskText && input.userInput !== durableObjective
   if (amendment || supplemental) amendments.push(input.userInput.trim())
   const taskText = amendments.length > 0 ? [durableObjective, ...amendments].join('\n') : durableObjective
+  const verificationApproval = linked ? input.verificationApproval ?? prev?.verificationApproval : undefined
+  const restrictionText = verificationApproval ? verificationRestrictionSources({
+    durableObjective, amendments, taskText, verificationApproval,
+  }).join('\n') : taskText
   const submissionIndex = (prev?.submissionIndex ?? 0) + 1
 
   // The current question cannot change the operation recorded for the
@@ -184,15 +199,23 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
     : resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy', replayOperation)
-  const classifiedShape = amendment && prev?.taskShape?.verificationOnly
+  let classifiedShape = amendment && prev?.taskShape?.verificationOnly
     ? { ...proposedShape, verificationOnly: prev.taskShape.verificationOnly }
     : proposedShape
+  if (linked && prev?.taskShape?.operation === 'READ_ONLY') {
+    const { verification: _newVerification, ...retained } = classifiedShape
+    classifiedShape = { ...retained, ...(prev.taskShape.verification
+      ? { verification: { allowNewFiles: (input.verificationApproval?.allowNewFiles ?? prev.taskShape.verification.allowNewFiles) &&
+        !hasExplicitEditDenial(restrictionText) } } : {}) }
+  }
   // An amendment can narrow a retained objective. A new, independent
   // submission is required to replace a read-only grant.
   const preserveReadOnly = input.replayOperation !== 'legacy' &&
     linked && prev?.taskShape?.operation === 'READ_ONLY'
   const taskShape: TaskShape = preserveReadOnly || newDenial || input.operation === 'READ_ONLY' || replayOperation === 'READ_ONLY'
-    ? { ...classifiedShape, operation: 'READ_ONLY' }
+    ? { ...classifiedShape, operation: 'READ_ONLY',
+      ...((newDenial || input.operation === 'READ_ONLY') && classifiedShape.verification
+        ? { verification: { allowNewFiles: false } } : {}) }
     : classifiedShape
   const effectiveOperation: TaskOperation = statusPresentation ? 'READ_ONLY' : taskShape.operation
 
@@ -241,6 +264,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
     taskText,
     durableObjective,
     amendments,
+    ...(verificationApproval ? { verificationApproval } : {}),
     taskIntent,
     taskClass,
     taskShape,

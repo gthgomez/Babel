@@ -134,13 +134,15 @@ describe('runUndoLane', () => {
         const result = runUndoLane({ task: 'Restore last checkpoint', projectRoot: repo });
         assert.equal(result.exitCode, 0);
         assert.equal(result.payload.status, 'UNDO_COMPLETE');
-        assert.equal(result.payload.checkpoint.restore_command, 'babel undo');
+        assert.equal(result.payload.checkpoint.restore_command, null);
+        assert.match(result.payload.checkpoint.inspect_command ?? '', /checkpoint list --run/);
         assert.ok(result.payload.run_dir?.replace(/\\/g, '/').includes('runs/babel-lite'));
         assert.equal(
           readFileSync(join(repo, 'src', 'math.js'), 'utf-8'),
           'export const add = () => 0;\n',
         );
-        assert.match(result.humanText, /Rollback: babel undo/);
+        assert.match(result.humanText, /Inspect checkpoint: babel checkpoint list --run/);
+        assert.doesNotMatch(result.humanText, /Rollback: babel undo/);
       } finally {
         globalThis.fetch = originalFetch;
         delete process.env['BABEL_PROJECT_ROOT'];

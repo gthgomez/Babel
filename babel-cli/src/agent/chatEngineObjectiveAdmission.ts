@@ -247,6 +247,7 @@ export function admitObjectiveSubmission(
     requestedOperation,
     ...(input.taskIntent !== undefined ? { requestedTaskIntent: input.taskIntent } : {}),
     requestedContinueTask: input.continueTask === true || prepared.decisionContinuation === true,
+    ...(prepared.verificationDecisionReply ? { verificationDecisionReply: prepared.verificationDecisionReply } : {}),
     ...(objectiveOperation ? { objectiveOperation } : {}),
   }
   const inputDigest = acceptedObjectiveInputDigest({ task: input.userInput, ...acceptedOperation })

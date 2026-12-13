@@ -125,3 +125,57 @@ for (const scenario of ['process', 'file', 'missing', 'failed', 'stale', 'empty'
     }
   })
 }
+
+for (const [task, requestedCommand] of [
+  ['Run npm run tally once to create "counts.csv".', command],
+  ["Run npm run tally once to create 'counts.csv'.", command],
+  ['Run `npm run tally` exactly once to create `counts.csv`.', command],
+  ['Run npm run tally to create counts.csv exactly once.', command],
+  ['Run npm run tally only once to create counts.csv.', command],
+  ['Run node tally.mjs only once to create counts.csv.', 'node tally.mjs'],
+] as const) {
+  test(`one physical start for ${task}`, { timeout: 45000 }, async t => {
+    const projectRoot = fixture(t)
+    Object.assign(process.env, {
+      BABEL_BENCHMARK_MODE: '1', BABEL_BENCHMARK_AUTO_APPROVE: '1', BABEL_TOOL_PROFILE: 'native',
+      npm_config_offline: 'true', npm_config_update_notifier: 'false', npm_config_audit: 'false',
+      BABEL_AUTONOMY_LEASE: JSON.stringify({
+        version: 2, leaseId: 'synthetic-once-grammar', scope: { repository: 'fixture', objective: task },
+        allowedCapabilities: ['run_arbitrary_code', 'run_local_command', 'edit_task_files', 'inspect_repository'],
+      }),
+    })
+    writeFileSync(join(projectRoot, 'user.txt'), 'preexisting user work\n')
+    writeFileSync(join(projectRoot, 'tally.mjs'), [
+      "import { appendFileSync, writeFileSync } from 'node:fs'",
+      "appendFileSync('starts.txt', '1')",
+      "writeFileSync('counts.csv', 'qty\\n3\\n')",
+    ].join('\n'))
+    let calls = 0
+    const runner = {
+      async *executeWithToolsStream() {
+        if (++calls <= 2) {
+          yield { type: 'tool_use', id: 'once-' + calls, name: 'run_command', input: { command: requestedCommand } }
+          yield { type: 'done', finishReason: 'tool_calls' }
+        } else {
+          yield { type: 'text_delta', text: 'The command finished.' }
+          yield { type: 'done', finishReason: 'stop' }
+        }
+      },
+      async executeRaw() { return JSON.stringify({ verdict: 'pass', confidence: 1, reasons: [] }) },
+      getLastInvocationMetadata: () => null,
+    }
+    const engine = withExecutionPolicyChoice(choice, () => new ChatEngine({
+      projectRoot, task, model: 'fixture-model', providerRunner: runner as never, providerPolicy, executionPolicy: choice,
+    }))
+    attachSessionAdmissionStore(engine)
+    t.after(() => engine.closeAdmissionStore())
+    const events = []
+    for await (const event of engine.submitMessageStream(task)) events.push(event)
+    const final = events.at(-1) as { outcome?: string; reason_code?: string }
+    assert.equal(readFileSync(join(projectRoot, 'starts.txt'), 'utf8'), '1', JSON.stringify(final))
+    assert.equal(engine.getParityRuntime().sessionEvents.events.filter(event =>
+      event.kind === 'tool_started' && event.target_summary === requestedCommand).length, 1)
+    assert.equal(readFileSync(join(projectRoot, 'counts.csv'), 'utf8'), 'qty\n3\n')
+    assert.equal(readFileSync(join(projectRoot, 'user.txt'), 'utf8'), 'preexisting user work\n')
+  })
+}

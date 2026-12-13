@@ -8,6 +8,9 @@ import type { ToolDefinition } from '../runners/base.js';
 import type { TaskOperation } from '../config/chatTaskClass.js';
 import type { ChatToolAction } from './chatToolDefinitions.js';
 import { getScopedExecutionProfile } from '../config/executionPolicySelection.js';
+import { isLocalVerificationCommand } from './verificationTask.js';
+
+export interface VerificationTaskScope { readonly allowNewFiles: boolean }
 
 /** Read-only is orthogonal to Chat/Plan/Deep and applies before fast paths. */
 export function isReadOnlyChat(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -39,6 +42,7 @@ export function readOnlyTaskShellCommands(
 
 function allowsReadOnlyTaskTool(
   tool: string, requiredVerifiers: readonly string[], foregroundCommands: readonly string[] = [],
+  verification?: VerificationTaskScope,
 ): boolean {
   // A decision request only pauses the turn and cannot broaden its scope.
   if (tool === 'request_user_decision') return true;
@@ -46,6 +50,8 @@ function allowsReadOnlyTaskTool(
   // effects stay denied. A read-only child cannot widen this set.
   if (tool === 'web_search' || tool === 'web_fetch') return !isOfflineChatMode();
   if (tool === 'sub_agent') return true;
+  if (verification && (tool === 'run_command' || tool === 'test_run' ||
+    (tool === 'write_file' && verification.allowNewFiles))) return true;
   return classifyToolEffect(tool) === 'read_only'
     || tool === 'finish' || tool === 'todo_write'
     || readOnlyTaskShellCommands(tool, requiredVerifiers, foregroundCommands).length > 0;
@@ -56,9 +62,10 @@ export function filterChatToolNamesForTask(
   names: readonly string[], operation: TaskOperation | undefined, requiredVerifiers: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
   foregroundCommands: readonly string[] = [],
+  verification?: VerificationTaskScope,
 ): string[] {
   return names.filter(name => !deniesReadOnlyChatAction(name, env)
-    && (operation !== 'READ_ONLY' || allowsReadOnlyTaskTool(name, requiredVerifiers, foregroundCommands)));
+    && (operation !== 'READ_ONLY' || allowsReadOnlyTaskTool(name, requiredVerifiers, foregroundCommands, verification)));
 }
 
 /** Accepted task scope narrows ordinary Chat; it never broadens profile grants. */
@@ -67,6 +74,8 @@ export function deniesReadOnlyTaskAction(
   operation: TaskOperation | undefined,
   requiredVerifiers: readonly string[],
   matchesForegroundEffect = false,
+  verification?: VerificationTaskScope,
+  createsVerificationAsset = false,
 ): boolean {
   if (operation !== 'READ_ONLY') return false;
   if (action.type === 'run_command' || action.type === 'test_run') {
@@ -74,8 +83,10 @@ export function deniesReadOnlyTaskAction(
     // Checker coverage/family matching is evidence logic, not authority to run
     // extra commands. The existing executor still applies profile/grant policy.
     if (action.type === 'run_command' && matchesForegroundEffect) return false;
+    if (verification && isLocalVerificationCommand(action.command)) return false;
     return !requiredVerifiers.some(command => command.trim() === action.command.trim());
   }
+  if (action.type === 'write_file' && verification?.allowNewFiles && createsVerificationAsset) return false;
   return !allowsReadOnlyTaskTool(action.type, requiredVerifiers);
 }
 

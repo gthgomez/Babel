@@ -1,3 +1,4 @@
+import { withSessionRecoveryGuidance } from './chatRecoveryGuidance.js';
 import { computeCriticRepairCostBudget, computePostWriteRepairBudget } from './chatEngineBudgetPolicy.js';
 import { durableAdmissionState, reconcileChatSubmissions } from './chatEngineAdmissionState.js';
 import { recoverCurrentTaskMutationPaths } from './recoveredMutationWitness.js';
@@ -266,6 +267,8 @@ import {
   flushSessionEventLogStrict,
   resumedToolRecoveryGuidance,
   operationFingerprint,
+  operationFingerprintCandidates,
+  recoveredOutcomeReconciliationFingerprint,
   requiresRecoveredOutcomeReconciliation,
   type SessionEventLog,
 } from "./sessionEvents.js";
@@ -446,12 +449,14 @@ import {restoreTurnRuntime} from './restoreTurnRuntime.js';
 import {admitObjectiveSubmission,prepareObjectiveSubmission,type PreparedObjectiveSubmission,type ObjectiveAdmissionHost,type ObjectiveAdmissionResult} from './chatEngineObjectiveAdmission.js';
 import { evaluateCriterionCompletionV1, isForegroundOnlyAcceptance, type CriterionCompletionServiceV1 } from '../authority/criterionCompletion.js';
 import { retainCurrentPointReceipts } from './pointVerifierWitness.js';
-import { isOneTimeNpmForegroundRequest, isReadOnlyForegroundQuery, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
+import { isOneTimeNpmForegroundRequest, REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
 import { isVerifierCommand } from '../services/terminalStatus.js'
-import { currentForegroundEffects, foregroundStarted } from './foregroundEffectReceipt.js'
+import { currentForegroundOutputs, foregroundStarted } from './foregroundEffectReceipt.js'
 import { loadEffectLedgerWithDiagnostics } from '../executor/effectLedger.js'
 import { captureForegroundCommitments, chatProcessRestrictions, foregroundRestrictionProse } from './chatForegroundCommitment.js';
+import { isLocalVerificationCommand } from './verificationTask.js';
 import { decisionHasExecutionLimits, matchesDecisionChoice } from './chatDecisionRequest.js';
+import { prepareVerificationDecisionApproval, verificationRestrictionSources } from './verificationDecisionApproval.js';
 import { frozenForegroundAmendmentSources } from './taskAcceptanceSource.js';
 import { sha256Canonical } from '../acceptance/canonical.js';
 import { formatArgvAsCommand, parseSingleProcessArgv } from '../utils/commandArgv.js';
@@ -1170,6 +1175,20 @@ export class ChatEngine {
       // Recheck the same owner-bound evidence at publication.
       if (turnResult.type === 'completion' && soleConditionalRepairCommand(this.getForegroundRestrictionProse()) &&
           normalizeInspectedNoChange(this.terminalRuntimeInput().snapshot, 'VERIFIED_COMPLETE') === 'NO_CHANGE_REQUIRED') return 'allow'
+      const restrictions = this.getForegroundToolPolicy().processRestrictions
+      if (turnResult.type === 'completion' && restrictions.verification &&
+          !this.lastTurnRuntime?.presentationOnly && this.executionProfile !== 'plan' &&
+          !this.hardPlanMode && !isReadOnlyChat() && this.options.executionScope?.kind !== 'conversation') {
+        // This is an opportunity to perform the requested check, not proof of
+        // coverage. A real diagnostic (including a red one) may be reported
+        // honestly without forcing an unauthorized implementation repair.
+        // Fresh-submission isolation clears this host log; a model action
+        // batch boundary must not hide the preceding executed check.
+        const attempted = this.toolCallLog.some(entry => entry.processExecuted === true &&
+          entry.processCompleted === true && entry.simulated !== true &&
+          !entry.preDispatchNoEffect && isLocalVerificationCommand(entry.target))
+        return restrictions.commands || restrictions.tests || attempted ? 'allow' : 'reject'
+      }
       return evaluateCompletionGateForEngine({
         turnType: turnResult.type,
         taskIntent,
@@ -1217,6 +1236,11 @@ export class ChatEngine {
     }
     if (this.verifierTampered || this.verifierInputsUnfrozen) {
       return { message: 'Original test inputs could not be verified. Inspect the input history and report the gap. Do not change the tests to claim completion.' }
+    }
+    if (this.getForegroundToolPolicy().processRestrictions.verification) {
+      return { message: 'The user requested an executed behavioral check. Inspect the available checks and run a relevant local verifier. ' +
+        'You may create a new verification file only when the offered tools and task restrictions permit it. ' +
+        'Keep the implementation and pre-existing tests unchanged; you may correct an unchanged verification asset this task created. Report the actual result and the limits of its coverage; a failing check does not authorize an implementation repair.' }
     }
     const testCommands = formatTestCommandsForGate(this.discoveredTestCommands);
     const verifierInput = this.buildVerifierInput();
@@ -1717,6 +1741,9 @@ export class ChatEngine {
     if (!this.isSubmissionCurrent(ownerGeneration)) throw new Error('Auxiliary request owner was superseded before dispatch.');
     if (!this.taskAllowance || this.taskCostScopeUnavailable) {
       throw new Error('COST_ACCOUNTING_INCOMPLETE: The task allowance for the auxiliary request is unavailable.');
+    }
+    if (this.taskAllowance.consumed.turns >= this.taskAllowance.grant.turnCap) {
+      throw new Error(`Task turn allowance exhausted (${this.taskAllowance.consumed.turns} of ${this.taskAllowance.grant.turnCap}). Auxiliary dispatch requires remaining admitted turns.`);
     }
     if (!this.hasFiniteOnlineAllowance()) return;
     if (!this.modelPolicy || runner !== this.resolveDeliberationRunner()) {
@@ -2417,7 +2444,7 @@ export class ChatEngine {
     systemPrompt: string,
     systemPromptOverride: string | undefined,
   ): void {
-    const reconstructed = this.services.conversation.rebuildProviderMessages(
+    const reconstructed = withSessionRecoveryGuidance(this.services.conversation.rebuildProviderMessages(
       this.parity.eventLog,
       {
         systemPrompt,
@@ -2425,7 +2452,7 @@ export class ChatEngine {
           ? { installedContextCheckpoint: this.parity.contextCheckpoint ?? null }
           : {}),
       },
-    );
+    ), this.parity.sessionEvents);
     // Native runners share this deterministic final serializer. Compare its
     // exact output rather than neutral messages so committed capsules cannot
     // disappear between C1 and the provider POST body.
@@ -2838,7 +2865,7 @@ export class ChatEngine {
     // A prior examples section, quote or code fence ends with that user
     // submission. It must not consume a subsequent instruction on replay.
     return runtime?.durableObjective !== undefined
-      ? [runtime.durableObjective, ...(runtime.amendments ?? [])].flatMap(foregroundRestrictionProse)
+      ? verificationRestrictionSources(runtime).flatMap(foregroundRestrictionProse)
       : foregroundRestrictionProse(runtime?.taskText ?? this.options.task)
   }
 
@@ -2872,7 +2899,7 @@ export class ChatEngine {
         this.executionProfile === 'plan' || this.hardPlanMode) return [];
     return [...this.foregroundCommitments?.committed.keys() ?? []].flatMap(command => {
       const commitment = this.getForegroundBinding(command)?.commitment;
-      return commitment && (runtime.effectiveOperation !== 'READ_ONLY' || isReadOnlyForegroundQuery(commitment.argv))
+      return commitment && (!runtime.taskShape?.verificationOnly || runtime.taskShape.verificationOnly.includes(commitment.command))
         ? [commitment] : [];
     });
   }
@@ -2893,7 +2920,9 @@ export class ChatEngine {
       }
     }
     return {
-      processRestrictions: chatProcessRestrictions(this.getForegroundRestrictionProse()),
+      processRestrictions: { ...chatProcessRestrictions(this.getForegroundRestrictionProse()),
+        ...(!this.lastTurnRuntime?.presentationOnly && this.lastTurnRuntime?.taskShape?.verification
+          ? { verification: this.lastTurnRuntime.taskShape.verification } : {}) },
       foregroundCommands: this.getReadOnlyForegroundCommands(),
     };
   }
@@ -2924,16 +2953,15 @@ export class ChatEngine {
     // A new in-place file can be delivered as unverified. The receipt must
     // still match the active workspace and the one authorized process.
     const root = this.options.projectRoot
-    const command = this.implicitForegroundCommand()
-    if (!root || !command || !this.hasAnyWrites() || this.gatePolicy === 'strict' ||
+    if (!root || !this.hasAnyWrites() || this.gatePolicy === 'strict' ||
         this.parity.sessionEvents.session_id !== this.engineRunId) return
     try {
       const ledger = loadEffectLedgerWithDiagnostics(this.engineRunDir)
       if (ledger.malformedLines) return
-      const effects = currentForegroundEffects(root, request.contract, this.parity.sessionEvents, ledger.records)
+      const effects = currentForegroundOutputs(root, request.contract, this.parity.sessionEvents, ledger.records)
       const effect = effects[0]
       if (effects.length === 1 && effect?.output && effect.output.before === null &&
-          effect.output.source === undefined && formatArgvAsCommand(effect.argv) === command) return 'observed'
+          effect.output.identity) return 'observed'
     } catch {
       // A missing or unsafe ledger cannot establish an observed delivery.
       return
@@ -3004,6 +3032,23 @@ export class ChatEngine {
         // presentation only; buildCompletionProof still uses selectedChatReceipts.
         ? { selectedVerifierReceipts: verifierInput.criterionChatReceipts } : {}),
     } : decision
+  }
+  /** Preview the same private criterion settlement used by terminal publication.
+   * This supplies missing evidence to the model; it never dispatches a check. */
+  private missingCriterionVerifierCommands(): string[] {
+    if (this.executionProfile === 'plan' || this.verifierTampered || this.verifierInputsUnfrozen) return [];
+    const decision = this.decideCompletion('VERIFIED_COMPLETE', this.hasTaskMutationForCompletion());
+    if (decision.finalOutcome === 'VERIFIED_COMPLETE') return [];
+    const contract = this.parity.liveAuthority?.taskContract;
+    const missing = new Set((decision.acceptanceEvidence ?? [])
+      .filter(item => item.status === 'missing' || item.status === 'unknown')
+      .map(item => item.requirement_id));
+    return [...new Set((contract?.acceptance ?? []).flatMap(item => {
+      const check = item.verification;
+      return item.required && missing.has(item.id) && check.executable_id && check.argv &&
+          check.kind !== REQUESTED_LOCAL_EXECUTION_KIND
+        ? [formatArgvAsCommand([check.executable_id, ...check.argv])] : [];
+    }))];
   }
   private streamDone(answer: string, extra?: ChatStreamDoneExtra): ChatEvent {
     const prior = this.runControl?.stop();
@@ -3161,7 +3206,7 @@ export class ChatEngine {
   }
 
   getProviderConversation(systemPrompt?: string): ProviderMessage[] {
-    return this.services.conversation.rebuildProviderMessages(
+    return withSessionRecoveryGuidance(this.services.conversation.rebuildProviderMessages(
       this.parity.eventLog,
       {
         ...(systemPrompt === undefined ? {} : { systemPrompt }),
@@ -3169,7 +3214,7 @@ export class ChatEngine {
           ? { installedContextCheckpoint: this.parity.contextCheckpoint ?? null }
           : {}),
       },
-    );
+    ), this.parity.sessionEvents);
   }
 
   resyncTurnStateAfterBranch(): void {
@@ -3248,6 +3293,11 @@ export class ChatEngine {
     }
     const decisionContinuation = input.continueTask === undefined && decision === 'continue';
     const continueTask = input.continueTask ?? (decisionContinuation ? true : undefined);
+    const contract = this.parity.liveAuthority?.taskContract;
+    const verificationDecision = decision === 'continue' && continueTask === true && previous && contract
+      ? prepareVerificationDecisionApproval({ events: this.parity.eventLog.events,
+        binding: { task_id: contract.task_id, contract_id: contract.contract_id, contract_hash: contract.contract_hash,
+          projectRoot: this.options.projectRoot }, reply: input.userInput, previous }) : null;
     const runtime = beginUserSubmission({
       userInput: input.userInput,
       projectRoot: this.options.projectRoot,
@@ -3264,9 +3314,11 @@ export class ChatEngine {
         ? { continueTask }
         : {}),
       previous,
+      ...(verificationDecision ? { verificationApproval: verificationDecision.projection } : {}),
     });
     return {input:{...input},runtime,objectiveDisposition:previous===null?'initial':runtime.objectiveContinuation?'preserve':'replace',
-      ...(decisionContinuation ? { decisionContinuation: true } : {})};
+      ...(decisionContinuation ? { decisionContinuation: true } : {}),
+      ...(verificationDecision ? { verificationDecisionReply: verificationDecision.reply } : {})};
   }
 
   private resolveSubmissionLimits(runtime:TurnRuntimeSnapshot):ChatEngineLimits {
@@ -4030,7 +4082,7 @@ export class ChatEngine {
     allowed: boolean;
     message?: string;
   } {
-    const fingerprint = operationFingerprint(
+    const fingerprint = operationFingerprintCandidates(
       chatActionToolName(action),
       action,
     );
@@ -4057,17 +4109,12 @@ export class ChatEngine {
     recoveredIdempotencyKey: string,
     reconciliationRef: string,
   ): void {
-    const fingerprint = operationFingerprint(
-      chatActionToolName(action),
-      action,
+    const fingerprint = recoveredOutcomeReconciliationFingerprint(
+      this.parity.sessionEvents,
+      operationFingerprintCandidates(chatActionToolName(action), action),
+      recoveredIdempotencyKey,
     );
-    if (
-      !requiresRecoveredOutcomeReconciliation(
-        this.parity.sessionEvents,
-        fingerprint,
-        recoveredIdempotencyKey,
-      )
-    ) {
+    if (!fingerprint) {
       throw new Error(
         "No matching unreconciled TOOL_OUTCOME_UNKNOWN effect exists for this authorization.",
       );
@@ -4212,8 +4259,8 @@ export class ChatEngine {
    * Returns simple [OK]/[RESULT]/[ERROR] text that the model can parse on
    * the next turn instead of a role:tool message it does not understand.
    */
-  private buildTextToolResults(startIndex: number): string {
-    return formatTextToolResults(this.toolCallLog.slice(startIndex));
+  private buildTextToolResults(startIndex: number, observationsByActionIndex?: readonly string[]): string {
+    return formatTextToolResults(this.toolCallLog.slice(startIndex), observationsByActionIndex);
   }
 
   /** Expire model-facing derived context after observed or uncertain parent effects. */
@@ -4695,6 +4742,14 @@ export class ChatEngine {
     if (isReadOnlyChat()) {
       systemContent +=
         "\n\nRead-only capability boundary: only read_file, read_range, list_dir, grep and glob are available. Do not request shell commands, writes, subagents or shared memory. If a read/search fails, use another available reading tool or report the missing evidence; unavailable tools cannot work around this boundary.";
+    }
+    if (foregroundPolicy.processRestrictions.verification) {
+      systemContent += '\n\nThe task requests behavioral verification, not implementation changes. ' +
+        'Inspect the behavior and develop discriminating checks. Propose a single foreground local verifier command; existing execution permission, trust and task limits still apply. ' +
+        (foregroundPolicy.processRestrictions.verification.allowNewFiles
+          ? 'write_file may create verification assets in test/spec/verification paths, *.test.* or *.spec.* files, test_*.py files, or check/verify scripts, and correct unchanged assets this task created. Pre-existing files and externally changed assets stay protected. Use an approved test runner for those checks. '
+          : 'Do not create or modify files; use permitted existing checks. ') +
+        'Report which checks actually ran and their limits. Source inspection alone does not satisfy requested behavioral verification. A trusted host process is not a filesystem immutability sandbox.';
     }
     const { onlyCommand } = foregroundPolicy.processRestrictions;
     if (onlyCommand !== undefined) {

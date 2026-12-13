@@ -298,12 +298,12 @@ export function isAgentOwnedAdHocVerifier(command: string | null | undefined): b
   // Basename with leading underscore used as a throwaway harness script.
   // Examples: _verify_fix.py, _test_qdp_fix.py, ./_check_foo.js
   const agentScriptRe =
-    /(?:^|[\s"'`/\\])(_(?:verify|test|check)[^/\\s"'`]*\.(?:py|js|mjs|cjs|ts|tsx|sh|ps1|bat|cmd))\b/i;
+    /(?:^|[\s"'`/\\])(_(?:verify|test|check)[^/\\\s"'`]*\.(?:py|js|mjs|cjs|ts|tsx|sh|ps1|bat|cmd))\b/i;
   if (agentScriptRe.test(trimmed)) return true;
 
   // `python path/to/_verify_fix.py` without quotes still matched above via / or \
   // Also catch bare underscore scripts as the sole token.
-  if (/^[_./\\-]*(?:_verify|_test_|_check_)[^/\\s]*\.(?:py|js|mjs|cjs|ts|sh)\b/i.test(trimmed)) {
+  if (/^[_./\\-]*(?:_verify|_test_|_check_)[^/\\\s]*\.(?:py|js|mjs|cjs|ts|sh)\b/i.test(trimmed)) {
     return true;
   }
 

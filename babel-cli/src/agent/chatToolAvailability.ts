@@ -18,7 +18,11 @@ export interface ChatToolAvailability {
 
 function scopeVerification(policy: ChatToolAvailability): ChatToolAvailability {
   const checks = policy.processRestrictions?.verificationOnly
-  return checks ? { ...policy, operation: 'READ_ONLY', requiredVerifiers: checks } : policy
+  if (checks) {
+    const { verification: _generic, ...processRestrictions } = policy.processRestrictions!
+    return { ...policy, operation: 'READ_ONLY', requiredVerifiers: checks, processRestrictions }
+  }
+  return policy.processRestrictions?.verification ? { ...policy, operation: 'READ_ONLY' } : policy
 }
 
 /** Project task scope and host-process authority into every model protocol. */
@@ -33,6 +37,7 @@ export function availableChatToolNames(names: readonly string[], policy: ChatToo
     ? verifiers.filter(command => canonicalScopedCommand(command) === onlyCommand) : verifiers
   const taskNames = filterChatToolNamesForTask(
     names, policy.operation, offeredVerifiers, env, policy.foregroundCommands,
+    policy.processRestrictions?.verification,
   )
   const allowLsp = canUseChatLsp({ hostFallbackAllowed: policy.hostFallbackAllowed === true,
     ...(policy.operation ? { operation: policy.operation } : {}), env })
@@ -51,8 +56,14 @@ export function availableChatTools(tools: ToolDefinition[], policy: ChatToolAvai
   return tools.filter(tool => names.has(tool.function.name)).map(tool => {
     const { name, parameters } = tool.function
     const restrictions = policy.processRestrictions
+    const verification = restrictions?.verification
     const onlyCommand = restrictions?.onlyCommand
     const fields = (parameters as { properties?: Record<string, unknown> }).properties
+    if (name === 'write_file' && verification?.allowNewFiles) {
+      return { ...tool, function: { ...tool.function,
+        description: 'Create a verification asset in a test/spec/verification path or a check/verify script, or correct an unchanged asset this task created. Pre-existing files and externally changed assets cannot be overwritten; implementation edits are outside this task.',
+      } }
+    }
     if (name === 'sub_agent' && (policy.operation === 'READ_ONLY' || restrictions?.commands || onlyCommand !== undefined)) {
       return { ...tool, function: { ...tool.function,
         description: 'Delegate a read-only investigation. The child cannot edit the project.',
@@ -64,12 +75,16 @@ export function availableChatTools(tools: ToolDefinition[], policy: ChatToolAvai
       .filter(([key]) => key !== 'background' && key !== 'detached'))
     const commands = onlyCommand
       ? [onlyCommand] : readOnlyTaskShellCommands(name, policy.requiredVerifiers ?? [], policy.foregroundCommands)
-    properties['command'] = { type: 'string', enum: [...new Set(commands.map(command => command.trim()))] }
+    properties['command'] = verification && onlyCommand === undefined
+      ? { type: 'string', description: 'A single foreground local verifier command. Existing execution permission and task restrictions still apply.' }
+      : { type: 'string', enum: [...new Set(commands.map(command => command.trim()))] }
     if (onlyCommand && properties['cwd']) properties['cwd'] = { type: 'string', enum: ['.'] }
     return { ...tool, function: { ...tool.function,
       description: onlyCommand
         ? 'Propose the exact foreground command within the current task limit. Execution requires existing permission.'
-        : 'Run an exact command required by the task in the foreground within the governed project scope.',
+        : verification
+          ? 'Run a foreground local verification command. This does not authorize implementation changes, arbitrary scripts or external effects.'
+          : 'Run an exact command required by the task in the foreground within the governed project scope.',
       parameters: { ...parameters, properties, additionalProperties: false },
     } }
   })

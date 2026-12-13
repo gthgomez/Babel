@@ -1,7 +1,41 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { ChatEngine } from './chatEngine.js';
+
+test('verification-only completion requests a real check without demanding a green or implementation repair', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-verification-opportunity-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const task = 'Verify that the formatter satisfies its documented behavior. Keep a correct implementation unchanged.';
+  const engine = new ChatEngine({ task, projectRoot: root, model: 'deepseek-v4-flash' });
+  engine.applyUserSubmission({ userInput: task });
+  const host = engine as unknown as {
+    toolCallLog: Array<{ index: number; tool: string; target: string; exit_code?: number;
+      processExecuted?: boolean; processCompleted?: boolean; simulated?: boolean; preDispatchNoEffect?: true }>;
+    evaluateCompletionGate(turn: { type: 'completion'; answer: string }, intent: 'explain'): 'allow' | 'reject';
+    buildGateFeedback(): { message: string };
+  };
+  const completion = { type: 'completion' as const, answer: 'Assessment recorded.' };
+  assert.equal(host.evaluateCompletionGate(completion, 'explain'), 'reject');
+  assert.match(host.buildGateFeedback().message, /executed behavioral check/);
+  for (const [name, entry, expected] of [
+    ['prose only', { tool: 'read_file', target: 'formatter.js', exit_code: 0 }, 'reject'],
+    ['denied', { tool: 'test_run', target: 'node --test formatter.test.mjs', processExecuted: false, preDispatchNoEffect: true }, 'reject'],
+    ['interrupted', { tool: 'test_run', target: 'node --test formatter.test.mjs', processExecuted: true, processCompleted: false }, 'reject'],
+    ['simulated', { tool: 'test_run', target: 'node --test formatter.test.mjs', processExecuted: true, processCompleted: true, simulated: true }, 'reject'],
+    ['unrelated process', { tool: 'run_command', target: 'node --version', processExecuted: true, processCompleted: true }, 'reject'],
+    ['red diagnostic', { tool: 'test_run', target: 'node --test _verify-format.test.mjs', processExecuted: true, processCompleted: true, exit_code: 1 }, 'allow'],
+    ['green diagnostic', { tool: 'test_run', target: 'node --test formatter.test.mjs', processExecuted: true, processCompleted: true, exit_code: 0 }, 'allow'],
+  ] as const) {
+    host.toolCallLog = [{ index: 0, ...entry }];
+    assert.equal(host.evaluateCompletionGate(completion, 'explain'), expected, name);
+  }
+  engine.applyUserSubmission({ userInput: `${task} Do not run commands.` });
+  assert.equal(host.evaluateCompletionGate(completion, 'explain'), 'allow', 'do not prompt for prohibited execution');
+});
 
 test('live ChatEngine rejects legacy provider model before runner/network creation', () => {
   const previousOffline = process.env['BABEL_OFFLINE'];

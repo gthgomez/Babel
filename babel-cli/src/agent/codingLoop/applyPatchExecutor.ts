@@ -229,18 +229,12 @@ export async function executeGovernedApplyPatchAction(
     gov.exit_code,
   );
   if (gov.exit_code === 0) {
-    const staticResult = await host.runPostEditStaticCheck(primaryPath);
-    if (staticResult) patchObs += `\n\n### static_check ${target}\n${staticResult}`;
-    if (!host.isSubmissionCurrent(ctx.ownerGeneration)) {
-      return host.settleStaleActionResult(
-        tool,
-        target,
-        meta.index,
-        "parent submission superseded before the action settled",
-      );
+    // No implicit execution against a partially assembled candidate. Preserve
+    // integrity notices for every changed path; checks are explicit tool actions.
+    for (const path of effectPaths) {
+      const tamperWarning = host.checkVerifierTamper(path);
+      if (tamperWarning) patchObs += `\n\n### verifier_integrity\n${tamperWarning}`;
     }
-    const tamperWarning = host.checkVerifierTamper(primaryPath);
-    if (tamperWarning) patchObs += `\n\n### verifier_integrity\n${tamperWarning}`;
     // C2: a successful patch clears the file's reflection counter.
     ctx.editReflection.recordSuccess(ctx.ownerGeneration, primaryPath);
   }

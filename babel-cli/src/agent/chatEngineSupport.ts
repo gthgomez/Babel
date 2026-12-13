@@ -1,3 +1,4 @@
+import { authorizeWorkspaceExecution, assertWorkspaceExecutionTrust } from '../config/workspaceTrust.js';
 /**
  * Session helpers extracted from ChatEngine (architectural file-size ratchet).
  */
@@ -5,7 +6,7 @@
 import { resolvePythonInterpreter } from '../services/pythonInterpreter.js';
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type {
   BlockedReport,
   TerminalReasonCauseClass,
@@ -257,7 +258,15 @@ export async function runPostEditStaticCheck(
   projectRoot: string,
 ): Promise<string | null> {
   const ext = filePath.split('.').pop()?.toLowerCase();
-  if (!ext) return null;
+  if (!ext || !['ts', 'tsx', 'js', 'py'].includes(ext)) return null;
+  projectRoot = resolve(projectRoot);
+
+  try {
+    await authorizeWorkspaceExecution(projectRoot);
+    assertWorkspaceExecutionTrust(projectRoot);
+  } catch {
+    return 'static_check_unavailable: workspace execution trust is required; no process started';
+  }
 
   try {
     const tscTimeout = 5_000;
@@ -366,6 +375,7 @@ export type BlockedToolLogEntry = {
 
 /** Host-recorded tool evidence retained by ChatEngine across turns. */
 export type ChatEngineToolCallLogEntry = BlockedToolLogEntry & {
+  simulated?: boolean;
   toolCallId?: string;
   detail?: string;
   index: number;

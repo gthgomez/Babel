@@ -293,3 +293,36 @@ test('approval still gates edits in a shared clause, an unqualified request or a
     assert.equal(submit(task, { operation: 'CHANGE' }).effectiveOperation, 'READ_ONLY', task)
   }
 })
+
+
+test('positive intent uses active owner sections consistently with acceptance', () => {
+  for (const task of [
+    '# Non-goals\n- Update fixture.txt.\n# Task\nDescribe code.',
+    '# Examples\nFix fixture.txt.\n# Task\nDescribe code.',
+    'Non-goals:\n- Create output.json.\nRequirements:\n- Explain the existing format.',
+  ]) {
+    assert.equal(taskClass.analyzeTaskShape(task).operation, 'READ_ONLY', task)
+    assert.equal(submit(task).effectiveOperation, 'READ_ONLY', task)
+  }
+  for (const task of [
+    'Port parser.js to TypeScript.',
+    'Please port parser.js to TypeScript.',
+    '# Non-goals\n- Update fixture.txt.\n# Task\nFix parser.js.',
+    'Fix fixture.txt. Do not edit anything else.',
+    'Update fixture.txt. Do not modify any other files.',
+    'Fix fixture.txt, but do not change anything else.',
+  ]) {
+    assert.equal(taskClass.hasExplicitEditDenial(task), false, task)
+    assert.notEqual(submit(task).effectiveOperation, 'READ_ONLY', task)
+    assert.equal(submit(task, { operation: 'READ_ONLY' }).effectiveOperation, 'READ_ONLY', task)
+  }
+  for (const task of [
+    'Explain how to port parser.js to TypeScript.',
+    'Review the network port.',
+    'Do not port parser.js.',
+    'Port parser.js to TypeScript. Do not edit any files.',
+    'Fix the bug. Do not edit anything else.',
+    'Do not edit anything else. Fix fixture.txt.',
+    '# Examples\nFix fixture.txt.\n# Task\nDo not edit anything else.',
+  ]) assert.equal(submit(task, { operation: 'CHANGE' }).effectiveOperation, 'READ_ONLY', task)
+})

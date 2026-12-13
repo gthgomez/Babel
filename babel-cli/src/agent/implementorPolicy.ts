@@ -164,16 +164,12 @@ export type EnvBlockedDetectOptions = {
 };
 
 /**
- * Host-authoritative toolchain signals: missing binaries / explicit env block.
- * Always count as env_blocked whether or not the agent has written a patch.
+ * Diagnostic patterns for missing toolchains. Text alone is not authority;
+ * callers deciding a terminal must bind these to a host launch error.
  */
 export function detectHostToolchainEnvBlockedFromText(text: string): boolean {
   const t = text.toLowerCase();
   if (/\bdocker:\s*error response from daemon:\s*no space left on device\b/.test(t)) return true;
-  if (/\benv_blocked\b/.test(t)) return true;
-  if (/\benvironment (is )?(not |un)(available|ready|configured)\b/.test(t)) {
-    return true;
-  }
 
   // Require a shell or spawn diagnostic line. Package-resolution stacks and
   // quoted assertions are ordinary verifier data, not host launch failures.
@@ -241,15 +237,23 @@ export function extractEnvBlockedReason(
   return slice.length < compact.length ? `${slice}…` : slice;
 }
 
-/** Scan tool log detail/error/stdout/stderr for env-red signals. */
-type EnvToolObservation = { tool?: string; exit_code?: number; detail?: string; error?: string; stdout?: string; stderr?: string };
+type EnvToolObservation = {
+  tool?: string; exit_code?: number; detail?: string; error?: string; stdout?: string; stderr?: string;
+  processExecuted?: boolean; processCompleted?: boolean; processUnsettled?: true;
+};
 
 /** Source text and successful command output are data, not failed execution receipts. */
-export function extractToolEnvBlockedSignal(t: EnvToolObservation, options?: EnvBlockedDetectOptions): string | null {
+export function extractToolEnvBlockedSignal(t: EnvToolObservation, _options?: EnvBlockedDetectOptions): string | null {
   if (!t.tool || !isShellTool(t.tool) || t.exit_code === 0) return null;
-  if (!t.error && !t.stderr && !(typeof t.exit_code === 'number' && t.exit_code !== 0)) return null;
-  const blob = [t.detail, t.error, t.stdout, t.stderr].filter(Boolean).join('\n');
-  return blob && detectEnvBlockedFromText(blob, options) ? blob.replace(/\s+/g, ' ').trim().slice(0, 220) : null;
+  // Programs can print any words, including host-looking errors. Their output
+  // guides the next diagnosis; it does not terminate the task. Host-origin
+  // launch errors remain distinct from a completed process's diagnostics.
+  if (t.processExecuted !== false || t.processCompleted === true || t.processUnsettled === true) return null;
+  const error = t.error ?? '';
+  if (error === 'env_blocked' || detectHostToolchainEnvBlockedFromText(error)) return error.slice(0, 220);
+  const launchError = t.stderr ?? '';
+  return detectHostToolchainEnvBlockedFromText(launchError)
+    ? launchError.replace(/\s+/g, ' ').trim().slice(0, 220) : null;
 }
 
 export function detectEnvBlockedFromToolLog(
@@ -288,13 +292,7 @@ export function classifyEmptyPatchHonesty(input: {
  */
 export function resolveImplementorHarnessFields(input: {
   answer?: string;
-  toolCalls?: Array<{
-    tool: string;
-    detail?: string;
-    error?: string;
-    stdout?: string;
-    stderr?: string;
-  }>;
+  toolCalls?: Array<EnvToolObservation & { tool: string }>;
   hasAnyWrites: boolean;
   emptyPatch: boolean;
   legacyAnswerStatus: string;
@@ -308,9 +306,7 @@ export function resolveImplementorHarnessFields(input: {
   operator_card: string | null;
 } {
   const envOpts: EnvBlockedDetectOptions = { hasAnyWrites: input.hasAnyWrites };
-  const envBlocked =
-    (!input.readOnly && detectEnvBlockedFromText(input.answer ?? '', envOpts)) ||
-    detectEnvBlockedFromToolLog(input.toolCalls ?? [], envOpts);
+  const envBlocked = detectEnvBlockedFromToolLog(input.toolCalls ?? [], envOpts);
   const honesty = classifyEmptyPatchHonesty({
     emptyPatch: input.emptyPatch,
     envBlocked,
@@ -335,7 +331,6 @@ export function resolveImplementorHarnessFields(input: {
       ? formatEnvBlockedOperatorCard({
           hasAnyWrites: input.hasAnyWrites,
           signal: extractEnvBlockedSignal(
-            input.answer ?? '',
             input.toolCalls ?? [],
             envOpts,
           ),
@@ -345,18 +340,12 @@ export function resolveImplementorHarnessFields(input: {
 }
 
 function extractEnvBlockedSignal(
-  answer: string,
-  toolCalls: Array<{ detail?: string; error?: string; stdout?: string; stderr?: string }>,
+  toolCalls: EnvToolObservation[],
   options?: EnvBlockedDetectOptions,
 ): string {
-  if (detectEnvBlockedFromText(answer, options)) {
-    return answer.slice(0, 160).replace(/\s+/g, ' ').trim();
-  }
   for (const t of toolCalls) {
-    const blob = [t.detail, t.error, t.stdout, t.stderr].filter(Boolean).join(' ');
-    if (blob && detectEnvBlockedFromText(blob, options)) {
-      return blob.slice(0, 160).replace(/\s+/g, ' ').trim();
-    }
+    const signal = extractToolEnvBlockedSignal(t, options);
+    if (signal) return signal;
   }
   return 'environment toolchain unavailable';
 }
@@ -400,11 +389,7 @@ export function classifyImplementorTerminal(input: {
 }): ImplementorTerminalStatus {
   if (input.status === 'cancelled') return 'CANCELLED';
   if (input.budgetExceeded) return 'BUDGET_EXCEEDED';
-  if (
-    input.envBlocked ||
-    (input.answer &&
-      detectEnvBlockedFromText(input.answer, { hasAnyWrites: input.hasAnyWrites }))
-  ) {
+  if (input.envBlocked) {
     return 'ENV_BLOCKED';
   }
   if (input.status === 'completed') return 'ANSWER_READY';

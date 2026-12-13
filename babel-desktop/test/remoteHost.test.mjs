@@ -17,8 +17,8 @@ const projectRoot = tmpdir();
 const NOT_OURS = /did not report readiness for this launch/;
 
 /**
- * Capture the spawned child's process end; do not rely on bridge.#child after failed start
- * (failed-start clears #child before close). Prefer exit for cleanup: close can lag on piped stdio.
+ * Capture the spawned child's process end independently of bridge cleanup.
+ * Prefer exit for fixture cleanup: close can lag on piped stdio.
  */
 function bridgeSpawnWithOwnedExitBarrier(spawnImpl = spawn) {
   let ownedChildExit = null;

@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import { tmpdir } from 'node:os'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { chatVerifierOwner, chatVerifierRequirements, freezeChatVerifierCandidate, chatVerifierCandidateCurrent } from './chatVerifierContext.js'
+import { chatVerifierOwner, chatVerifierRequirements, freezeChatVerifierCandidate, chatVerifierCandidateCurrent, inspectChatVerifierCandidate, describeChatVerifierBindingFailure } from './chatVerifierContext.js'
+import { inspectPhysicalWorkspace, capturePhysicalWorkspace } from '../evidence/revisionBoundReceipt.js'
 
 test('requirements bind host owner, exact targeted selectors and current environment independently from receipts', () => {
   const owner = chatVerifierOwner({ projectRoot: tmpdir(), sessionId: 'session', taskId: 'task', contractHash: 'contract' })!
@@ -71,4 +72,24 @@ test('the dispatch fence detects a changed dependency, file mode and unavailable
   writeFileSync(join(root, '.env'), '')
   assert.equal(freezeChatVerifierCandidate(root), null)
   assert.equal(chatVerifierCandidateCurrent(root, null), false)
+})
+
+test('unresolved ancestor Git metadata has a safe diagnostic and never becomes plain evidence', t => {
+  const parent = mkdtempSync(join(tmpdir(), 'babel-binding-ancestor-'))
+  t.after(() => rmSync(parent, { recursive: true, force: true }))
+  const root = join(parent, 'project')
+  mkdirSync(root)
+  writeFileSync(join(root, 'source.js'), 'export const value = 1\n')
+  const bound = inspectPhysicalWorkspace(root)
+  assert.equal(bound.status, 'bound')
+  assert.deepEqual(capturePhysicalWorkspace(root), bound.status === 'bound' ? bound.workspace : null)
+  mkdirSync(join(parent, '.git'))
+  assert.deepEqual(inspectPhysicalWorkspace(root), { status: 'unavailable', reason: 'git_identity_unresolved' })
+  assert.equal(capturePhysicalWorkspace(root), null)
+  assert.deepEqual(inspectChatVerifierCandidate(root), { candidate: null, reason: 'git_identity_unresolved' })
+  const message = describeChatVerifierBindingFailure('git_identity_unresolved')
+  assert.match(message, /ancestor.*consistent repository identity/)
+  assert.equal(message.includes(parent), false)
+  rmSync(join(parent, '.git'), { recursive: true })
+  assert.equal(inspectChatVerifierCandidate(root).candidate !== null, true)
 })

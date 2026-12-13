@@ -61,6 +61,9 @@ test('container removal waits for the cancelled launch client physical closure',
   const controller = new AbortController()
   const owner = 'container-launch-order'
   let child: ReturnType<typeof childProcess.spawn> | undefined
+  let launched!: () => void
+  let launchFailed!: (error: Error) => void
+  const launch = new Promise<void>((resolve, reject) => { launched = resolve; launchFailed = reject })
   let cleanupAfterClose = false
   const spawn = childProcess.spawn
   t.mock.method(executor as unknown as { prepareShellExecution: () => unknown }, 'prepareShellExecution', () => ({
@@ -71,7 +74,11 @@ test('container removal waits for the cancelled launch client physical closure',
   t.mock.method(childProcess, 'spawn', (...args: Parameters<typeof spawn>) => {
     const real = spawn(...args)
     // On Windows the launch-client stream is owned by its Job Object host.
-    if (!child) child = real
+    if (!child) {
+      child = real
+      real.once('spawn', launched)
+      real.once('error', launchFailed)
+    }
     return real
   })
   t.mock.method(childProcess, 'execFile', (...args: unknown[]) => {
@@ -84,6 +91,7 @@ test('container removal waits for the cancelled launch client physical closure',
   syncBuiltinESMExports()
   try {
     const pending = executor.shellExecAsync('node hold.mjs', '.', 15_000, 'test_run', controller.signal, { sessionId: owner })
+    await Promise.race([launch, pending.then(() => { throw new Error('Launch client settled before its spawn event') })])
     controller.abort()
     assert.notEqual((await pending).exit_code, 0)
     await sandbox.awaitPendingProcessTerminations(owner)
@@ -91,6 +99,35 @@ test('container removal waits for the cancelled launch client physical closure',
   } finally {
     controller.abort()
     await sandbox.awaitPendingProcessTerminations(owner)
+    t.mock.restoreAll(); syncBuiltinESMExports()
+  }
+})
+
+test('cancellation during execution admission starts no child and requires no container cleanup', async t => {
+  const executor = new sandbox.SafeExecutor(process.cwd())
+  const controller = new AbortController()
+  const owner = 'container-cancel-before-launch'
+  let spawns = 0
+  let cleanups = 0
+  t.mock.method(executor as unknown as { prepareShellExecution: () => unknown }, 'prepareShellExecution', () => ({
+    executable: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'],
+    cwd: process.cwd(), env: process.env,
+    ownedContainerName: 'babel-run-00000000-0000-0000-0000-000000000000',
+  }))
+  t.mock.method(childProcess, 'spawn', () => { spawns++; throw new Error('Cancelled admission must not spawn') })
+  t.mock.method(childProcess, 'execFile', () => { cleanups++; throw new Error('No container was launched') })
+  syncBuiltinESMExports()
+  try {
+    const pending = executor.shellExecAsync('node hold.mjs', '.', 15_000, 'test_run', controller.signal, { sessionId: owner })
+    controller.abort()
+    const result = await pending
+    assert.notEqual(result.exit_code, 0)
+    assert.equal(result.process_started, false)
+    await sandbox.awaitPendingProcessTerminations(owner)
+    assert.equal(spawns, 0)
+    assert.equal(cleanups, 0)
+  } finally {
+    controller.abort()
     t.mock.restoreAll(); syncBuiltinESMExports()
   }
 })
@@ -533,11 +570,25 @@ test('failed owned-container cleanup is surfaced as unsettled work', async t => 
   const executor = new sandbox.SafeExecutor(process.cwd());
   const controller = new AbortController();
   const owner = 'container-cleanup-failure-control';
+  let launched!: () => void;
+  let launchFailed!: (error: Error) => void;
+  const launch = new Promise<void>((resolve, reject) => { launched = resolve; launchFailed = reject });
+  const spawn = childProcess.spawn;
+  let childObserved = false;
   t.mock.method(executor as unknown as { prepareShellExecution: () => unknown }, 'prepareShellExecution', () => ({
     executable: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'],
     cwd: process.cwd(), env: process.env,
     ownedContainerName: 'babel-run-00000000-0000-0000-0000-000000000000',
   }));
+  t.mock.method(childProcess, 'spawn', (...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args);
+    if (!childObserved) {
+      childObserved = true;
+      child.once('spawn', launched);
+      child.once('error', launchFailed);
+    }
+    return child;
+  });
   t.mock.method(childProcess, 'execFile', (...args: unknown[]) => {
     const callback = args.at(-1);
     if (typeof callback === 'function') queueMicrotask(() => callback(new Error('synthetic daemon failure'), '', ''));
@@ -546,6 +597,7 @@ test('failed owned-container cleanup is surfaced as unsettled work', async t => 
   syncBuiltinESMExports();
   try {
     const pending = executor.shellExecAsync('synthetic', '.', 15000, 'test_run', controller.signal, { sessionId: owner });
+    await Promise.race([launch, pending.then(() => { throw new Error('Launch client settled before its spawn event'); })]);
     controller.abort();
     await assert.rejects(pending, /did not terminate cleanly/);
   } finally {

@@ -1,4 +1,4 @@
-import { capturePhysicalWorkspace, discoverVerifierInputClosure } from '../evidence/revisionBoundReceipt.js'
+import { inspectPhysicalWorkspace, discoverVerifierInputClosure, type PhysicalWorkspaceBindingFailure } from '../evidence/revisionBoundReceipt.js'
 import { canonicalizeContained } from '../bridge/workspaceBound.js'
 import type { RequiredVerifierRecord, VerifierEvidenceOwner } from '../executor/contracts.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
@@ -35,14 +35,43 @@ export function chatVerifierRequirements(owner: VerifierEvidenceOwner | undefine
  * Keep verifier-specific input limits and bind the same physical project as
  * recovery, including the Git index, modes and installed dependency bytes.
  */
-export function freezeChatVerifierCandidate(root: string): string | null {
+export type ChatVerifierBindingFailure = PhysicalWorkspaceBindingFailure | 'verifier_inputs_unavailable' | 'no_verifier_inputs'
+export type ChatVerifierCandidateInspection =
+  | { candidate: string; reason?: never }
+  | { candidate: null; reason: ChatVerifierBindingFailure }
+
+/** Preserve why a host cannot bind evidence, separately from the process result. */
+export function inspectChatVerifierCandidate(root: string): ChatVerifierCandidateInspection {
   try {
     let closure = discoverVerifierInputClosure(root)
     if (closure.mode === 'unsupported' && closure.reason === 'Input closure exceeds the file cap')
       closure = discoverVerifierInputClosure(root, true)
-    if (closure.mode !== 'bound' || closure.paths.length === 0) return null
-    return capturePhysicalWorkspace(root)?.digest ?? null
-  } catch { return null }
+    if (closure.mode !== 'bound') return { candidate: null, reason: 'verifier_inputs_unavailable' }
+    if (closure.paths.length === 0) return { candidate: null, reason: 'no_verifier_inputs' }
+    const physical = inspectPhysicalWorkspace(root)
+    return physical.status === 'bound'
+      ? { candidate: physical.workspace.digest }
+      : { candidate: null, reason: physical.reason }
+  } catch { return { candidate: null, reason: 'workspace_unreadable' } }
+}
+
+/** Freeze the existing nullable candidate API for currency callers. */
+export function freezeChatVerifierCandidate(root: string): string | null {
+  return inspectChatVerifierCandidate(root).candidate
+}
+
+/** Safe, actionable host diagnostic; contains no project filenames or stderr. */
+export function describeChatVerifierBindingFailure(reason: ChatVerifierBindingFailure): string {
+  const detail: Record<ChatVerifierBindingFailure, string> = {
+    workspace_unreadable: 'The physical project directory cannot be read. Restore project access before requesting a verification receipt.',
+    git_identity_unresolved: 'Git metadata in the project or an ancestor cannot establish a consistent repository identity. Repair that metadata, or reopen an independent project outside the unresolved repository.',
+    input_closure_unavailable: 'The complete physical workspace inputs cannot be safely measured. Resolve unsupported, inaccessible or changing inputs before requesting a verification receipt.',
+    invalid_scope: 'The requested measurement scope cannot be safely bound to the project. Reopen the task with a valid project scope.',
+    workspace_changed: 'The workspace changed while its identity was being measured. Wait for those changes to settle before retrying verification.',
+    verifier_inputs_unavailable: 'The verifier input set cannot be safely measured. Resolve unsupported or inaccessible inputs before requesting a verification receipt.',
+    no_verifier_inputs: 'No verifier input files can be bound in this project. Inspect the selected project directory and its test setup.',
+  }
+  return `Verifier evidence is unavailable (${reason}). ${detail[reason]} Repeating the same command while this condition persists cannot produce accepted proof.`
 }
 
 /** Both dispatch and settlement must have a complete matching measurement. */

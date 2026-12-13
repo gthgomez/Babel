@@ -204,6 +204,12 @@ export class TerminalTransport {
     return flushed
   }
 
+  /** Owned UI output bypasses log buffering but retains actual visible-byte observation. */
+  writeVisible(bytes: string): void {
+    this.originalStdout(bytes)
+    this.observeVisibleSafely(bytes, 'stdout', 'idle_flush')
+  }
+
   install(): void {
     if (installed && installed !== this) installed.uninstall()
     this.originalStdout = process.stdout.write.bind(process.stdout)

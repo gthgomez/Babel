@@ -48,6 +48,7 @@ test('matching no-late-write Deep control preserves verified completion', async 
   try {
     const result = decidePipelineFinalCompletion({
       mode: 'deep',
+      task: 'Run npm test without modifying any files.',
       status: 'COMPLETE',
       projectRoot: root,
       requiredVerifierCommands: ['npm test'],

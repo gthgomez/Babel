@@ -18,6 +18,7 @@ import { writeCheckpointFileSync } from '../utils/atomicCheckpointFile.js';
 import {assertTaskAttemptBinding,type TaskAttemptBinding} from './taskObjectiveLifecycle.js';
 import {isTaskAcceptanceDescriptor,type TaskAcceptanceDescriptorV1} from './taskAcceptanceRevision.js';
 import {sha256Canonical} from '../acceptance/canonical.js';
+import {isVerificationDecisionReply,type VerificationDecisionReplyV1} from './verificationDecisionApproval.js';
 
 export const THREAD_EVENT_LOG_VERSION = 1 as const;
 
@@ -97,6 +98,7 @@ export type ThreadEvent =
       objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
       requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;
       requestedContinueTask?: boolean;
+      verificationDecisionReply?: VerificationDecisionReplyV1;
       task_id?:string;
       contract_id?:string;
       contract_hash?:string;
@@ -263,6 +265,7 @@ export function startTurn(
     objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
     requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;
     requestedContinueTask?: boolean;
+    verificationDecisionReply?: VerificationDecisionReplyV1;
     task_id?:string;
     contract_id?:string;
     contract_hash?:string;
@@ -294,6 +297,7 @@ export function startTurn(
     ...(input.objectiveOperation !== undefined ? { objectiveOperation: input.objectiveOperation } : {}),
     ...(input.requestedTaskIntent !== undefined ? { requestedTaskIntent: input.requestedTaskIntent } : {}),
     ...(input.requestedContinueTask !== undefined ? { requestedContinueTask: input.requestedContinueTask } : {}),
+    ...(input.verificationDecisionReply ? { verificationDecisionReply: input.verificationDecisionReply } : {}),
     ...(input.task_id!==undefined?{task_id:input.task_id,contract_id:input.contract_id!,contract_hash:input.contract_hash!,attempt_id:input.attempt_id!}:{}),
     ownership_generation: ownershipGeneration,
   });
@@ -601,7 +605,11 @@ export function rebuildProviderMessagesFromEvents(
     const e = events[i]!;
     switch (e.kind) {
       case 'user_message':
-        messages.push({ role: 'user', content: e.content });
+        messages.push({ role: 'user', content: e.content,
+          ...(e.name !== undefined ? { name: e.name } : {}),
+          ...(e.provenance !== undefined ? { provenance: e.provenance } : {}),
+          ...(e.authoritative !== undefined ? { authoritative: e.authoritative } : {}),
+        });
         break;
       case 'assistant_message':
         if (e.name === 'working_state' && i !== latestWorkingStateIndex) break;
@@ -998,6 +1006,7 @@ function assertThreadEventPayload(event: Record<string, unknown>, kind: string, 
       if(event['objectiveOperation']!==undefined&&!['READ_ONLY','MUTATING','HYBRID'].includes(event['objectiveOperation'] as string))throw new Error(`${context} has invalid objectiveOperation`);
       if(event['requestedTaskIntent']!==undefined&&!['execute','explain'].includes(event['requestedTaskIntent'] as string))throw new Error(`${context} has invalid requestedTaskIntent`);
       requireOptionalBoolean(event, 'requestedContinueTask', context);
+      if(event['verificationDecisionReply']!==undefined&&!isVerificationDecisionReply(event['verificationDecisionReply']))throw new Error(`${context} has invalid verification decision reply`);
       requireOptionalInteger(event, 'ownership_generation', context);
       return;
     case 'user_message':

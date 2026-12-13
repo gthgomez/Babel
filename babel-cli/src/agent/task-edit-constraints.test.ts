@@ -118,3 +118,35 @@ test('a passing prerequisite cannot discharge an independent deliverable', () =>
   assert.equal(soleConditionalRepairCommand(['If npm test fails, fix it and update the docs.']), undefined)
   assert.equal(soleConditionalRepairCommand(['Run npm test. If it fails, fix it. If it passes, add a test.']), undefined)
 })
+
+
+test('relative exclusions bind prior explicit targets and constrain all effect routes', t => {
+  const root = workspace(t)
+  for (const request of [
+    'Fix src/code.ts. Do not edit anything else.',
+    'Update `src/code.ts`. Do not modify any other files.',
+    'Fix src/code.ts, but do not change anything else.',
+  ]) {
+    const prose = foregroundRestrictionProse(request)
+    assert.equal(taskEditDenial(prose, write('src/code.ts'), root, () => false), undefined, request)
+    assert.equal(taskEditDenial(prose, { type: 'read_file', path: 'src/other.ts' }, root, () => false), undefined)
+    for (const action of [write('src/other.ts'), write('src/code.ts.bak'),
+      { type: 'run_command', command: 'node alter.mjs' },
+      { type: 'sub_agent', task: 'edit the project', mutation: true },
+      { type: 'apply_patch', patch: '--- a/src/code.ts\n+++ b/src/code.ts\n@@ -1 +1 @@\n-a\n+c\n--- a/src/other.ts\n+++ b/src/other.ts\n@@ -1 +1 @@\n-b\n+d\n' },
+    ] as ChatToolAction[]) assert.equal(taskEditDenial(prose, action, root, () => false)?.detail, 'task-path-limit', request)
+  }
+  const both = foregroundRestrictionProse('Fix src/code.ts and src/other.ts. Do not edit anything else.')
+  for (const path of ['src/code.ts', 'src/other.ts']) assert.equal(taskEditDenial(both, write(path), root, () => false), undefined)
+  assert.ok(taskEditDenial(both, write('src/third.ts'), root, () => false))
+  const intersect = foregroundRestrictionProse('Fix src/code.ts. Do not edit anything else. Update src/other.ts. Do not edit anything else.')
+  assert.equal(taskEditDenial(intersect, write('src/code.ts'), root, () => false), undefined)
+  assert.ok(taskEditDenial(intersect, write('src/other.ts'), root, () => false), 'later prose cannot widen an earlier exclusivity limit')
+  for (const request of [
+    'Fix the bug. Do not edit anything else.',
+    'Do not edit anything else. Fix src/code.ts.',
+    'Fix src/code.ts or src/other.ts. Do not edit anything else.',
+    'Fix ../outside.ts. Do not edit anything else.',
+    'The note says "Fix src/code.ts." Do not edit anything else.',
+  ]) assert.ok(taskEditDenial(foregroundRestrictionProse(request), write('src/code.ts'), root, () => false), request)
+})

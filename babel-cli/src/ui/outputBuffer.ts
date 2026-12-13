@@ -103,6 +103,12 @@ export class OutputBuffer {
 
   /** True after a broken-stdout error (EPIPE etc.) is caught. */
   private _broken = false;
+  private visibleWriter: ((text: string) => void) | null = null;
+
+  /** Keep owned modal rendering visible while the coordinator buffers background logs. */
+  setVisibleWriter(writer: ((text: string) => void) | null): void {
+    this.visibleWriter = writer;
+  }
 
   /** Whether we are inside a beginFrame() / endFrame() pair. */
   private _inFrame = false;
@@ -607,7 +613,8 @@ export class OutputBuffer {
     }
     try {
       getTerminalTransport()?.noteIntent(text, 'stdout');
-      process.stdout.write(output);
+      if (this.visibleWriter) this.visibleWriter(output);
+      else process.stdout.write(output);
     } catch (error: unknown) {
       if (isBrokenStdoutError(error)) {
         this._broken = true;
@@ -634,7 +641,8 @@ export class OutputBuffer {
     }
     try {
       getTerminalTransport()?.noteIntent(text, 'stdout');
-      process.stdout.write(output);
+      if (this.visibleWriter) this.visibleWriter(output);
+      else process.stdout.write(output);
     } catch (error: unknown) {
       if (isBrokenStdoutError(error)) {
         this._broken = true;

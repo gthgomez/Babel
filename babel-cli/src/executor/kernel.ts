@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { deriveDeliveryStatus } from './deliveryStatus.js'
+import { assessMutationEffect, hasUnresolvedOperationEffect, type MutationEffectStatus } from '../agent/mutationTools.js'
 import { evaluateCriterionCompletionV1, isForegroundOnlyAcceptance } from '../authority/criterionCompletion.js';
 import { verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import type {
@@ -9,6 +11,7 @@ import type {
 import { executeActionWithPolicy } from "../agent/toolExecutor.js";
 import { evaluateGovernedIsolation } from '../config/benchmarkContainer.js';
 import { getScopedExecutionProfile } from '../config/executionPolicySelection.js';
+import type { WorkspaceExecutionOwner } from '../config/workspaceTrust.js';
 import type { AgentAction } from "../agent/actions.js";
 
 import {
@@ -45,6 +48,21 @@ import {
 } from "../authority/finalRevision.js";
 
 export type { ExecutorCompletionInput };
+
+interface KernelToolMutationEvidence {
+  status: MutationEffectStatus;
+  paths: readonly string[];
+  /** A real receipt/transaction must not be replaced by weaker inference. */
+  hasEffectReceipt: boolean;
+  /** Host-confirmed file transaction; never inferred from successful output. */
+  writeCommitted: boolean;
+}
+const kernelToolMutationEvidence = new WeakMap<object, KernelToolMutationEvidence>();
+
+/** Host transaction evidence survives ToolResult projection without trusting tool-supplied fields. */
+export function getKernelToolMutationEvidence(result: ToolResult): KernelToolMutationEvidence | undefined {
+  return kernelToolMutationEvidence.get(result);
+}
 
 /** Kernel input for the shared final-revision (`final-revision-v1`) decision. */
 export interface FinalRevisionCompletionInput {
@@ -113,6 +131,7 @@ function requestToAgentAction(request: ToolCallRequest): AgentAction {
         type: "write_file",
         path: String(request.path ?? ""),
         content: String(request.content ?? ""),
+        ...(request.createOnly ? { createOnly: true as const } : {}),
       };
     case "shell_exec":
       return {
@@ -230,7 +249,7 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
   // A missing pass can demote a check to unverified before it reaches the
   // kernel. A current, ordered failure still explains what actually happened.
   const unverifiedCheck = input.mode === 'chat' && !input.hasWrite && input.requestedOutcome === 'UNVERIFIED_PATCH'
-  const noChangeSelection = (requireNoChangeAcceptance || unverifiedCheck) && input.verifierOwner && input.requiredVerifiers?.length
+  const ownedRequiredSelection = input.verifierOwner && input.requiredVerifiers?.length
     ? selectCompletionProof({
         owner: input.verifierOwner,
         requiredVerifiers: input.requiredVerifiers,
@@ -240,7 +259,7 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
       })
     : undefined
   const gate = evaluateExecuteCompletionHonesty({
-    ...(noChangeSelection ? { proofSelection: noChangeSelection } : {}),
+    ...(ownedRequiredSelection ? { proofSelection: ownedRequiredSelection } : {}),
     hasWrite: input.hasWrite,
     // A checked no-change conclusion is valid evidence only when it is not
     // claiming a patch; inspectable completion never certifies a mutation.
@@ -261,13 +280,15 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     ? evaluateCriterionCompletionV1(input.acceptance) : undefined;
   const finalRevisionStale = finalRevision?.status === 'stale';
   const effectUnproven = finalRevision?.reason?.startsWith('effect_unproven') === true;
+  const unresolvedEffects = input.toolCallLog.some(hasUnresolvedOperationEffect);
   const noChangeProofRequired = noChangeRequested && (requireNoChangeAcceptance || input.finalRevisionRequired !== false)
   const noChangeUnproven = noChangeProofRequired && finalRevision?.status !== 'verified';
   // A current required red check vetoes no-change too: the task's own
   // acceptance is not satisfied even though no bytes were edited.
-  const currentCheck = unverifiedCheck && noChangeSelection && !input.verifierEvidenceErrors?.length &&
-    !noChangeSelection.evidenceErrors.length && !noChangeSelection.integrityFindings.length
-  const redRequiredVerifier = noChangeRequested || currentCheck ? knownRedRequiredVerifier(input, noChangeSelection) : undefined
+  const currentCheck = unverifiedCheck && ownedRequiredSelection && !input.verifierEvidenceErrors?.length &&
+    !ownedRequiredSelection.evidenceErrors.length && !ownedRequiredSelection.integrityFindings.length
+  const requiredFailure = knownRedRequiredVerifier(input, ownedRequiredSelection)
+  const redRequiredVerifier = noChangeRequested || currentCheck ? requiredFailure : undefined
   const noChangeRedVeto = redRequiredVerifier !== undefined
   const requiredVerifierFailure = !input.hasWrite && redRequiredVerifier?.authority === true &&
     redRequiredVerifier.stale === false
@@ -276,7 +297,7 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
   // Inspecting stable bytes proves currency. A repair already satisfied by those
   // bytes also needs the same current verifier and criterion evidence as a patch.
   const noChangeAcceptanceFailure = requireNoChangeAcceptance && (input.hasWrite || !gate.allow || !acceptance?.verified)
-  const noChangeRejected = noChangeUnproven || noChangeRedVeto || noChangeAcceptanceFailure
+  const noChangeRejected = noChangeUnproven || noChangeRedVeto || noChangeAcceptanceFailure || (noChangeRequested && unresolvedEffects)
   const directForegroundProof = acceptance?.verified === true && isForegroundOnlyAcceptance(input.acceptance?.contract) &&
     (input.requiredVerifierCommands?.length ?? 0) === 0 && (input.requiredVerifiers?.length ?? 0) === 0 &&
     (input.verifierEvidenceErrors?.length ?? 0) === 0 && !input.lastVerifierReceipt &&
@@ -284,7 +305,7 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     (gate.reason === 'no_writes' || gate.reason === 'verifier_missing' || gate.reason === 'verifier_receipt_invalid');
   const verified = input.requestedOutcome === 'VERIFIED_COMPLETE' &&
     input.proof?.compliant === true && (gate.allow || directForegroundProof) && acceptance?.verified === true &&
-    !finalRevisionStale && !effectUnproven && !noChangeRejected;
+    !finalRevisionStale && !effectUnproven && !unresolvedEffects && !noChangeRejected;
   const finalOutcome: TerminalOutcome =
     input.requestedOutcome === "VERIFIED_COMPLETE" && verified
       ? "VERIFIED_COMPLETE"
@@ -299,7 +320,7 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     ? `final_revision_${finalRevision?.status ?? 'unavailable'}:${finalRevision?.reason ?? 'no_current_bytes_proof'}`
     : "final_revision_stale";
 
-  return {
+  const decision: CompletionDecision = {
     requestedOutcome: input.requestedOutcome,
     finalOutcome,
     allowed: noChangeRejected || finalRevisionStale
@@ -307,6 +328,8 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
       : input.requestedOutcome !== "VERIFIED_COMPLETE" || verified,
     reason: verified
       ? "proof_carrying_completion_accepted"
+      : unresolvedEffects
+        ? 'completion_downgraded:unresolved_operation_effect'
       : effectUnproven
         ? finalRevision?.reason ?? 'effect_unproven:config_capable_git'
       : noChangeRedVeto
@@ -329,6 +352,14 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
       ? `${EXECUTOR_CONTRACT_VERSION}+${FINAL_REVISION_CONTRACT_VERSION}`
       : EXECUTOR_CONTRACT_VERSION,
   };
+  decision.delivery = deriveDeliveryStatus({
+    outcome: finalOutcome, hasChanges: input.hasWrite, finalRevision,
+    reason: decision.reason,
+    integrityErrors: Boolean(input.verifierEvidenceErrors?.length),
+    failedRequiredCheck: requiredFailure !== undefined,
+    unresolvedEffects,
+  })
+  return decision
 }
 
 /**
@@ -379,6 +410,7 @@ const KERNEL_MUTATION_TOOLS = new Set([
 export function createExecutorKernel(
   mode: BabelMode = "chat",
   services: ChatEngineServices = createChatEngineServices(),
+  localCodeTask?: WorkspaceExecutionOwner,
 ): ExecutorKernel {
   const policy = modePolicyFor(mode);
   return {
@@ -413,9 +445,10 @@ export function createExecutorKernel(
         const result = await executeActionWithPolicy(
           requestToAgentAction(request),
           "workspace_write",
-          context,
+          localCodeTask && !context.projectRoot ? { ...context, projectRoot: localCodeTask.root } : context,
           {
             mode,
+            ...(localCodeTask && mode === 'deep' ? { localCodeTask } : {}),
             isolationRequired: isolation.kind !== 'host_profile',
             isolationAvailable: isolation.kind === 'docker',
             hostFallbackAllowed: isolation.kind === 'host_escalated' || isolation.kind === 'host_profile',
@@ -424,9 +457,9 @@ export function createExecutorKernel(
         const last = result.results[result.results.length - 1];
         // Aggregating a single Deep command discards supervisor outcomes and
         // the sandbox's private record of the argv and cwd actually started.
-        if (mode === 'deep' && (request.tool === 'shell_exec' || request.tool === 'test_run') &&
-            result.results.length === 1 && last) return last
-        return {
+        const projected = (request.tool === 'file_write' ||
+            (mode === 'deep' && (request.tool === 'shell_exec' || request.tool === 'test_run'))) &&
+            result.results.length === 1 && last ? last : {
           exit_code: last?.exit_code ?? 1,
           stdout: result.results.map((entry) => entry.stdout).join("\n"),
           stderr: result.results
@@ -435,6 +468,15 @@ export function createExecutorKernel(
             .join("\n"),
           ...(last?.directory_page ? { directory_page: last.directory_page } : {}),
         };
+        const effect = assessMutationEffect({ tool: request.tool, exitCode: projected.exit_code,
+          policyBlocked: result.policyBlocked, preDispatchNoEffect: result.preDispatchNoEffect,
+          mutationPaths: result.mutationPaths, mutationReceipt: result.mutationReceipt,
+          effectTransaction: result.effectTransaction });
+        kernelToolMutationEvidence.set(projected, Object.freeze({ status: effect.status,
+          hasEffectReceipt: Boolean(result.mutationReceipt || result.effectTransaction),
+          writeCommitted: !result.policyBlocked && result.mutationReceipt?.status === 'committed',
+          paths: Object.freeze([...(result.mutationPaths ?? [])]) }));
+        return projected;
       },
     },
     ids: {

@@ -22,6 +22,8 @@ import { settleStreamingCompletion, type CompletionRecovery } from "./chatEngine
 import { requiredLocalExecutionBlock } from './requestedLocalExecution.js';
 import { normalizeChatAnswer, requestedChatJsonKind } from './chatResponseContract.js';
 import { recordChatHarnessFeedback } from "./chatHarnessFeedback.js";
+import { withSessionRecoveryGuidance } from "./chatRecoveryGuidance.js";
+import { retainInterruptedModelOutput } from "./chatInterruptedOutput.js";
 import { writeFileSync } from "node:fs";
 import { join } from 'node:path';
 import { describeNativeToolRejection, nativeSchemaRepairFeedback } from './nativeToolRejection.js';
@@ -83,7 +85,7 @@ import {
 } from "./sessionEvents.js";
 import { projectDurableToolBatch } from "./toolExecutionIdentity.js";
 import { captureSessionEventAppendFailure } from "./sessionEventDiagnostics.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   updateStallState,
 } from "./stallDetector.js";
@@ -167,6 +169,7 @@ export class ChatEngineStreamingLoop {
     const responseEvidenceRetry = beginResponseEvidenceSession(this.host);
     let nativeProtocolRepairUsed = false;
     const bufferContractAnswer = requestedChatJsonKind(userInput) !== null;
+    try {
     for (let turn = 0; turn < maxTurns; turn++) {
       // R0-8: a superseded generator must stop before it executes another
       // turn, settles execution, or emits a terminal for the new owner.
@@ -257,7 +260,7 @@ export class ChatEngineStreamingLoop {
 
       // ── OTel chat turn span ──
       const _tracer = trace.getTracer("babel-cli", "1.0.0");
-      let _turnSpan: Span | null = _tracer.startSpan("babel.chat.turn");
+      _turnSpan = _tracer.startSpan("babel.chat.turn");
 
       // Compact if needed; user-visible notice via stream event
       const compactionSpan =
@@ -381,7 +384,7 @@ export class ChatEngineStreamingLoop {
           ? turnCheckpointCandidate.checkpoint
           : this.host.parity.contextCheckpoint;
       let providerMessages = useNativeTools
-        ? this.host.services.conversation.rebuildProviderMessages(
+        ? withSessionRecoveryGuidance(this.host.services.conversation.rebuildProviderMessages(
             this.host.parity.eventLog,
             {
               systemPrompt: activeSystemPrompt,
@@ -389,7 +392,7 @@ export class ChatEngineStreamingLoop {
                  ? { installedContextCheckpoint: rebuildRoot ?? null }
                 : {}),
             },
-          )
+          ), this.host.parity.sessionEvents)
         : [];
       const preparedRoute = {
         compiled_request_identity: createHash("sha256")
@@ -437,13 +440,13 @@ export class ChatEngineStreamingLoop {
         this.host.parity.contextCheckpoint
       ) {
         providerMessages =
-          this.host.services.conversation.rebuildProviderMessages(
+          withSessionRecoveryGuidance(this.host.services.conversation.rebuildProviderMessages(
             this.host.parity.eventLog,
             {
               systemPrompt: activeSystemPrompt,
               installedContextCheckpoint: this.host.parity.contextCheckpoint,
             },
-          );
+          ), this.host.parity.sessionEvents);
       }
       if (
         useNativeTools &&
@@ -562,6 +565,7 @@ export class ChatEngineStreamingLoop {
             settleRetiredUsage(runner);
             return;
           }
+          retainInterruptedModelOutput(this.host, rawText);
           const providerEnd = performance.now();
           this.host.currentTurnTelemetry?.recordProviderSpan(
             Math.max(0, providerEnd - providerStart),
@@ -597,7 +601,11 @@ export class ChatEngineStreamingLoop {
       } else if (useNativeTools) {
         const nativeActions: ChatToolAction[] = [];
         const nativeToolCallIds: string[] = [];
-        const seenToolCallIds = new Set<string>();
+        // Provider IDs are scoped to a response, while execution IDs survive
+        // submissions and resume. Reuse wire IDs only when they are unused in
+        // this session; canonicalization keeps assistant/results paired.
+        const seenToolCallIds = new Set(this.host.parity.sessionEvents.events.flatMap(event =>
+          'tool_call_id' in event && typeof event.tool_call_id === 'string' ? [event.tool_call_id] : []));
         const receivedToolCallIds = new Set<string>();
         let nativeProtocolInvalid = false;
         let nativeRejectionCode = 'unknown';
@@ -796,6 +804,7 @@ export class ChatEngineStreamingLoop {
             settleRetiredUsage(runner);
             return;
           }
+          if (!isNativeControllerCompletion(answerText)) retainInterruptedModelOutput(this.host, answerText);
           const providerEnd = performance.now();
           this.host.currentTurnTelemetry?.recordProviderSpan(
             Math.max(0, providerEnd - providerStart),
@@ -1002,6 +1011,7 @@ export class ChatEngineStreamingLoop {
               settleRetiredUsage(fb);
               return;
             }
+            if (!isNativeControllerCompletion(answerText)) retainInterruptedModelOutput(this.host, answerText);
             const fbEnd = performance.now();
             this.host.currentTurnTelemetry?.recordProviderSpan(
               Math.max(0, fbEnd - fbStart),
@@ -1089,6 +1099,7 @@ export class ChatEngineStreamingLoop {
                 settleRetiredUsage(fb);
                 return;
               }
+              retainInterruptedModelOutput(this.host, rawText);
               const rawFbEnd = performance.now();
               this.host.currentTurnTelemetry?.recordProviderSpan(
                 Math.max(0, rawFbEnd - rawFbStart),
@@ -1153,6 +1164,7 @@ export class ChatEngineStreamingLoop {
             settleRetiredUsage(runner);
             return;
           }
+          retainInterruptedModelOutput(this.host, rawText);
           const legacyEnd = performance.now();
           this.host.currentTurnTelemetry?.recordProviderSpan(
             Math.max(0, legacyEnd - legacyStart),
@@ -1216,6 +1228,7 @@ export class ChatEngineStreamingLoop {
               settleRetiredUsage(fb);
               return;
             }
+            retainInterruptedModelOutput(this.host, rawText);
             endSpan(_turnSpan, SpanStatusCode.ERROR);
             _turnSpan = null;
             if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
@@ -1297,14 +1310,14 @@ export class ChatEngineStreamingLoop {
         // Capture toolCallLog start index BEFORE execution so the
         // per-turn slice is correct even as the log grows across turns.
         this.host._turnToolCallLogStart = this.host.toolCallLog.length;
-        this.host._activeToolBatchId = `batch_${turn}_${this.host._turnToolCallLogStart}`;
+        this.host._activeToolBatchId = `batch_${randomUUID()}`;
 
         // W2.2 settle: assign stable call ids, persist tool_proposed+tool_started
         // to session-events.jsonl BEFORE any side effects (kill/resume safety).
         const settleCallIds = turnResult.actions.map((_, idx) => {
           if (this.host._streamNativeToolCallIds[idx])
             return this.host._streamNativeToolCallIds[idx]!;
-          return `tool_call_${turn}_${idx}`;
+          return `tool_call_${this.host._activeToolBatchId}_${idx}`;
         });
         if (
           this.host._streamNativeToolCallIds.length === 0 &&
@@ -1472,6 +1485,7 @@ export class ChatEngineStreamingLoop {
               role: "user",
               content: this.host.buildTextToolResults(
                 this.host._turnToolCallLogStart,
+                observationList,
               ),
             });
           } else {
@@ -1488,7 +1502,7 @@ export class ChatEngineStreamingLoop {
             ) {
               return this.host._streamNativeToolCallIds[idx]!;
             }
-            return `tool_call_${this.host._turnIndex}_${idx}`;
+            return settleCallIds[idx]!;
           });
         }
 
@@ -1787,7 +1801,7 @@ export class ChatEngineStreamingLoop {
             intervention: pcResult.intervention,
             score: pcResult.score,
             signals: progressSignals,
-            reason: "turn_scored",
+            reason: "turn_scored_advisory",
           },
         );
         if (pcResult.transitioned) {
@@ -1797,7 +1811,7 @@ export class ChatEngineStreamingLoop {
             intervention: pcResult.intervention,
             source: "progress_controller",
             score: pcResult.score,
-            message: `Transitioned to ${pcResult.intervention}`,
+            message: `Progress assessment: ${pcResult.intervention}; dispatch remains governed by the active task and execution policy`,
           };
           if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
         }
@@ -2112,5 +2126,10 @@ export class ChatEngineStreamingLoop {
       effectiveIntent,
       maxTurns,
     });
+    } finally {
+      // Generator return, cancellation and a thrown provider/consumer error
+      // all retire the same owned span. Normal settlement already ended it.
+      endSpan(_turnSpan, SpanStatusCode.UNSET);
+    }
   }
 }

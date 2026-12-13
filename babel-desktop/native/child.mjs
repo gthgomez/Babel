@@ -5,8 +5,20 @@ import {scopedApproval,scopedApprovalReply} from '../src/core.mjs';
 import {applyExecutionScopeEnvironment} from './childEnv.mjs';
 import {productionNodeCliArgv} from './cli-launch.mjs';
 
-/** The effective execution profile the Desktop launches the CLI with. */
+/** Compatibility default; new project sessions require an explicit Desktop choice. */
 export const EXECUTION_PROFILE = 'host_native';
+
+/** An explicit Desktop Docker choice never inherits an ambient host waiver. */
+export function environmentForExecutionProfile(base, executionProfile) {
+  if(!['host_native','safe_repo'].includes(executionProfile))throw new TypeError('Invalid execution profile');
+  const env={...base};
+  delete env.BABEL_EXECUTION_PROFILE;
+  if(executionProfile==='safe_repo'){
+    delete env.BABEL_ALLOW_HOST_FALLBACK;
+    delete env.BABEL_DOCKER_DISABLE;
+  }
+  return env;
+}
 
 // Even when display output is capped, the owned child can still ask for
 // approval, acknowledge control, or report a terminal outcome. The renderer
@@ -30,8 +42,8 @@ function terminateChildTree(child) {
 }
 
 /** Build the exact child environment; a legacy resume is a deliberate migration. */
-export function buildChildEnvironment(base, {runId, executionScope, resumeProfileSelection}) {
-  const env=applyExecutionScopeEnvironment({...base,
+export function buildChildEnvironment(base, {runId, executionScope, resumeProfileSelection, executionProfile=EXECUTION_PROFILE}) {
+  const env=applyExecutionScopeEnvironment({...environmentForExecutionProfile(base,executionProfile),
     BABEL_DESKTOP_IPC:'1', BABEL_DESKTOP_RUN_ID:runId, BABEL_DAEMON_ENABLED:'false',
   },executionScope);
   // Desktop always passes the effective profile explicitly; an ambient value
@@ -95,7 +107,7 @@ export class BabelChild {
     }, report);
     const childEnvironment=buildChildEnvironment({
       ...(this.inheritEnv ? process.env : {}), ...this.env,
-    },{runId:request.runId,executionScope:request.executionScope,resumeProfileSelection:request.resumeProfileSelection});
+    },{runId:request.runId,executionScope:request.executionScope,resumeProfileSelection:request.resumeProfileSelection,executionProfile:request.executionProfile});
     const child = spawn(this.executable, productionNodeCliArgv(this.entry, args.slice(1)), {
       cwd: this.launchDirectory, shell: false, windowsHide: true,
       stdio: ['pipe','pipe','pipe'], env: childEnvironment

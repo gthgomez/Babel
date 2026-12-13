@@ -516,6 +516,27 @@ describe('buildGateRejectUserMessageForEngine (P2.3 gate feedback)', () => {
 });
 
 describe('isAgentOwnedAdHocVerifier / isAuthoritativeVerifierCommand (B2)', () => {
+  test('diagnostic names containing s remain non-authoritative without consuming another argument', () => {
+    for (const command of [
+      'node --test _verify_formatter.test.mjs',
+      'node --test checks/_check_cases.spec.js',
+      'python -m pytest _verify_cases.py',
+      'node --test "_test_cases.test.mjs"',
+    ]) {
+      assert.equal(isAgentOwnedAdHocVerifier(command), true, command)
+      assert.equal(isAuthoritativeVerifierCommand(command), false, command)
+    }
+    for (const command of [
+      'node --test formatter.test.mjs',
+      'pytest tests/test_cases.py',
+      'node --test _verify unrelated.test.mjs',
+    ]) {
+      assert.equal(isAgentOwnedAdHocVerifier(command), false, command)
+    }
+    assert.equal(isAuthoritativeVerifierCommand('node --test formatter.test.mjs'), true)
+    assert.equal(isAuthoritativeVerifierCommand('pytest tests/test_cases.py'), true)
+  })
+
   test('flags A03-class agent scripts', () => {
     assert.equal(isAgentOwnedAdHocVerifier('python _verify_fix.py'), true);
     assert.equal(isAgentOwnedAdHocVerifier('python3 ./_verify_fix.py'), true);

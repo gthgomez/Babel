@@ -1,6 +1,8 @@
+import { deliveryForOutcome } from '../executor/deliveryStatus.js'
 /** Terminal projection, result assembly, and durable evidence settlement. */
 import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
 import { formatArgvAsCommand } from '../utils/commandArgv.js'
 import { classifyVerifierScope, verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import {
@@ -100,7 +102,7 @@ import {
   stripTaskRequestPrefix,
 } from '../config/chatTaskClass.js'
 import { isSessionEventPersistenceFailure } from './sessionEventDiagnostics.js'
-import { mandatoryVerifierProse, requestsProjectTests } from '../config/verifierIntent.js'
+import { mandatoryVerifierProse, requestsBehaviorVerification, requestsProjectTests } from '../config/verifierIntent.js'
 import { areAllRequiredVerifiersSatisfied, hasInspectedNoChangeEvidence, isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import { refreshChatVerifierReceiptStalenessSync } from '../evidence/chatRevisionBinding.js'
 import {
@@ -294,7 +296,8 @@ type TerminalAnswerInput = {
 
 function formatTerminalDelivery(input: TerminalAnswerInput): { answer: string; focusedVerificationNeeded?: true } {
   const guidance = input.status === 'completed' && input.outcome === 'UNVERIFIED_PATCH' &&
-    (input.hasMutation || input.implementation) && input.finalRevision?.status !== 'stale' && input.answer.trim() &&
+    (input.hasMutation || input.implementation || requestsBehaviorVerification(input.task)) &&
+    input.finalRevision?.status !== 'stale' && input.answer.trim() &&
     !satisfiesRequestedBareJsonAnswer(input.answer, input.task)
     ? describeSelectedVerifierResults(input.selectedVerifierReceipts ?? [], input.acceptanceEvidence ?? [], input.hasMutation)
     : undefined
@@ -432,9 +435,14 @@ function formatTerminalAnswerForOutcome(
   }
   if (unverifiedTerminal && !input.hasMutation && requestedReadOnlyCheck(input.task) &&
       !input.answer.startsWith(UNVERIFIED_COMPLETION_MARKER)) {
-    return [
+    const facts = [
       UNVERIFIED_COMPLETION_MARKER,
-      'Requested verification remains unconfirmed. Run the requested check on the current workspace and review its result.',
+      'Requested verification remains unconfirmed. Review the observed checks and their coverage; obtain any missing evidence within the task\'s permissions.',
+      guidance?.status ?? describeUnverifiedVerifierStatus(input.toolCallLog),
+    ].join('\n')
+    return [
+      appendCriterionEvidenceSummary(facts, input.acceptanceEvidence, input.acceptanceEvidenceOmitted,
+        input.contract, guidance?.focusedVerificationNeeded),
       '',
       'Unverified model response:',
       '---',
@@ -629,13 +637,28 @@ export type ChatStreamDoneExtra = {
 /** A recorded, successful source read (detail text is not required here). */
 function hasSuccessfulSourceRead(
   log: ChatTerminalSnapshot['evidence']['observability']['toolCallLog'],
+  task?: string,
+  projectRoot?: string,
 ): boolean {
-  return log.some(
+  const reads = log.filter(
     (entry) =>
       (entry.tool === 'read_file' || entry.tool === 'read_range') &&
       !entry.error &&
       (entry.exit_code === undefined || entry.exit_code === 0),
   )
+  const targets = namedInspectionPaths(task ?? '')
+  if (!targets.length || !projectRoot) return reads.length > 0
+  const physicalName = (target: string) => {
+    const normalized = resolve(projectRoot, target.replace(/\\/g, '/'))
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+  }
+  return targets.every(target => reads.some(entry => physicalName(entry.target) === physicalName(target)))
+}
+
+function namedInspectionPaths(task: string): string[] {
+  const prose = inferFreshTaskAcceptance(task).activeProse.join('\n').replace(/https?:\/\/\S+/gi, '')
+  return [...new Set([...prose.matchAll(/(?:^|[\s`"'(])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,11})(?=[\s`"'),:;!?]|\.$|$)/g)]
+    .map(match => match[1]!.replace(/\.$/, '')))]
 }
 
 /**
@@ -657,6 +680,7 @@ function hasSuccessfulSourceRead(
  */
 function taskRequiresRepositoryInspection(task: string): boolean {
   if (isConversationalTurnText(task)) return false
+  if (namedInspectionPaths(task).length > 0) return true
   // Only explanatory/informational requests claim repository understanding.
   // A raw read attempt that failed is handled by the completion gate, not
   // turned into a second, text-only success claim.
@@ -687,7 +711,7 @@ function requestedReadOnlyCheck(task: string): { commands: string[], fullSuite: 
     }
   }
   const fullSuite = requestsProjectTests(prose)
-  return commands.length || fullSuite ? { commands, fullSuite } : undefined
+  return commands.length || fullSuite || requestsBehaviorVerification(task) ? { commands, fullSuite } : undefined
 }
 
 function implementationRequested(snapshot: ChatTerminalSnapshot): boolean {
@@ -740,7 +764,8 @@ export function normalizeInspectedNoChange(
       return 'UNVERIFIED_PATCH'
     }
     const commands = passed.map(receipt => receipt.command)
-    if ((requestedCheck?.fullSuite && !commands.some(command => classifyVerifierScope(command) === 'full')) ||
+    if (passed.length === 0 ||
+        (requestedCheck?.fullSuite && !commands.some(command => classifyVerifierScope(command) === 'full')) ||
         !areAllRequiredVerifiersSatisfied(requestedCheck?.commands, commands)) return 'UNVERIFIED_PATCH'
     if (conditional) return 'NO_CHANGE_REQUIRED'
   }
@@ -751,8 +776,8 @@ export function normalizeInspectedNoChange(
     if (!snapshot.context.taskContract?.frozen || snapshot.outcome.verifierTampered) return 'UNVERIFIED_PATCH'
     return outcome
   }
-  if (projectRoot && taskRequiresRepositoryInspection(task) && !hasSuccessfulSourceRead(log) &&
-      !greenCurrentVerifier) return 'UNVERIFIED_PATCH'
+  if (projectRoot && taskRequiresRepositoryInspection(task) && !hasSuccessfulSourceRead(log, task, projectRoot) &&
+      !(greenCurrentVerifier && namedInspectionPaths(task).length === 0)) return 'UNVERIFIED_PATCH'
   return outcome
 }
 
@@ -820,7 +845,7 @@ export function completeChatStream(
     planCompletion ? 'PLAN_COMPLETE' : requestedOutcome,
     hasMutation,
     publicationRevisionWitness(snapshot, planCompletion ? 'PLAN_COMPLETE' : requestedOutcome),
-    implementation && snapshot.context.conditionalRepairCommand === undefined,
+    (implementation || requestsBehaviorVerification(snapshot.context.options.task)) && snapshot.context.conditionalRepairCommand === undefined,
   )
   const decisionOutcome =
     decision.finalOutcome === 'PLAN_COMPLETE'
@@ -857,6 +882,7 @@ export function completeChatStream(
       ? outcomeFromReasonCode(terminalReason.code)
       : undefined
   const outcome = reasonOutcome ?? decisionOutcome
+  const deliveryStatus = deliveryForOutcome(decision.delivery, outcome)
   const completionDecisionPayload = {
     requestedOutcome: decision.requestedOutcome,
     finalOutcome: outcome,
@@ -864,6 +890,7 @@ export function completeChatStream(
     reason: decision.reason,
     evidenceRefs: decision.evidenceRefs,
     policyVersion: decision.policyVersion,
+    ...(deliveryStatus ? { delivery: deliveryStatus } : {}),
     ...(decision.finalRevision ? { finalRevision: decision.finalRevision } : {}),
     ...(decision.stalePaths?.length ? { stalePaths: [...decision.stalePaths] } : {}),
     ...(decision.acceptanceEvidence ? { acceptanceEvidence: decision.acceptanceEvidence } : {}),
@@ -972,6 +999,7 @@ export function completeChatStream(
     event.command_digest === event.foreground_effect.command_digest)
   const event = buildStreamDone(snapshot.evidence.observability, deliveredAnswer, {
     outcome: terminal.outcome!,
+    dedupeHitCount: snapshot.presentation.dedupeHitCount,
     status: terminal.status,
     ...(foregroundExecutionObserved ? { foregroundExecutionObserved: true } : {}),
     ...(decision.finalOutcome === 'PLAN_COMPLETE'
@@ -992,7 +1020,8 @@ export function completeChatStream(
       ? { gatePolicy: snapshot.outcome.gatePolicy }
       : {}),
   })
-  return delivery.focusedVerificationNeeded ? { ...event, focusedVerificationNeeded: true } : event
+  return { ...event, ...(deliveryStatus ? { delivery: deliveryStatus } : {}),
+    ...(delivery.focusedVerificationNeeded ? { focusedVerificationNeeded: true } : {}) }
 }
 
 /** Project failed streams without inventing unknown terminal causes. */
@@ -1383,7 +1412,7 @@ export function assembleChatResult(
           planCompletion ? 'PLAN_COMPLETE' : outcome,
           hasMutation,
           publicationRevisionWitness(snapshot, planCompletion ? 'PLAN_COMPLETE' : outcome),
-          implementation && snapshot.context.conditionalRepairCommand === undefined,
+          (implementation || requestsBehaviorVerification(snapshot.context.options.task)) && snapshot.context.conditionalRepairCommand === undefined,
         )
       : null
   const authoritativeOutcome: TerminalOutcome | undefined =
@@ -1421,15 +1450,17 @@ export function assembleChatResult(
     (terminalReason?.code && terminalReason.code !== 'verification_failed'
       ? outcomeFromReasonCode(terminalReason.code)
       : undefined) ?? authoritativeOutcome
+  const deliveryStatus = deliveryForOutcome(kernelDecision?.delivery, projectedOutcome)
   const completionDecisionPayload =
     kernelDecision && !superseded
       ? {
           requestedOutcome: kernelDecision.requestedOutcome,
-          finalOutcome: authoritativeOutcome ?? kernelDecision.finalOutcome,
+          finalOutcome: projectedOutcome ?? kernelDecision.finalOutcome,
           allowed: kernelDecision.allowed,
           reason: kernelDecision.reason,
           evidenceRefs: kernelDecision.evidenceRefs,
           policyVersion: kernelDecision.policyVersion,
+          ...(deliveryStatus ? { delivery: deliveryStatus } : {}),
           ...(kernelDecision.finalRevision ? { finalRevision: kernelDecision.finalRevision } : {}),
           ...(kernelDecision.stalePaths?.length ? { stalePaths: [...kernelDecision.stalePaths] } : {}),
           ...(kernelDecision.acceptanceEvidence
@@ -1542,6 +1573,7 @@ export function assembleChatResult(
       ? { planOutcome: 'PLAN_COMPLETE' as const }
       : {}),
     ...(finalizeResult.committed && delivery?.focusedVerificationNeeded ? { focusedVerificationNeeded: true } : {}),
+    ...(finalizeResult.committed && deliveryStatus ? { delivery: deliveryStatus } : {}),
     answer: deliveredAnswer ?? '',
     usage: globalCostTracker.getSessionSummary(),
     lastRequestPromptTokens: snapshot.presentation.lastRequestPromptTokens,

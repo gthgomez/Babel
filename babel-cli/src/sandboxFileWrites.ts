@@ -114,9 +114,34 @@ export function writeUtf8FileSafely(
   assertSafeTarget: (inputPath: string, targetPath: string, enforceProjectRoot: boolean) => void,
   options?: { createOnly?: true; sandboxReadableTest?: true; onCreated?: (evidence: TrustedFileCreationEvidence) => void },
 ): void {
-  assertSafeTarget(inputPath, targetPath, enforceProjectRoot);
   const error = workbookTextWriteError(targetPath)
   if (error) throw new Error(error)
+  writeFileSafely(inputPath, targetPath, content, enforceProjectRoot, assertSafeTarget, options);
+}
+
+/** Publish exact bytes captured from a settled, authorized process. The host
+ * can only create a new destination; this is not a binary editing tool. */
+export function createCapturedFileSafely(
+  inputPath: string,
+  targetPath: string,
+  content: Buffer,
+  enforceProjectRoot: boolean,
+  assertSafeTarget: (inputPath: string, targetPath: string, enforceProjectRoot: boolean) => void,
+  onCreated?: (evidence: TrustedFileCreationEvidence) => void,
+): void {
+  writeFileSafely(inputPath, targetPath, content, enforceProjectRoot, assertSafeTarget,
+    { createOnly: true, ...(onCreated ? { onCreated } : {}) });
+}
+
+function writeFileSafely(
+  inputPath: string,
+  targetPath: string,
+  content: string | Buffer,
+  enforceProjectRoot: boolean,
+  assertSafeTarget: (inputPath: string, targetPath: string, enforceProjectRoot: boolean) => void,
+  options?: { createOnly?: true; sandboxReadableTest?: true; onCreated?: (evidence: TrustedFileCreationEvidence) => void },
+): void {
+  assertSafeTarget(inputPath, targetPath, enforceProjectRoot);
 
   const noFollowFlag = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
   const createFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL;
@@ -163,7 +188,8 @@ export function writeUtf8FileSafely(
   try {
     assertSafeTarget(inputPath, targetPath, enforceProjectRoot);
     try {
-      writeUtf8ToFd(fd, content);
+      if (Buffer.isBuffer(content)) writeFileSync(fd, content);
+      else writeUtf8ToFd(fd, content);
       if (created && options?.sandboxReadableTest && process.platform !== 'win32') {
         // Recheck containment and bind the chmod to the newly-created inode.
         // Existing files retain their original mode.

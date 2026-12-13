@@ -1,3 +1,5 @@
+import { classifyChatTaskIntent } from '../agent/chatEngineTaskIntent.js';
+import { exitCodeForPipelineResult } from '../cli/userFacingStatus.js';
 import { selectedConnectionModel } from '../services/connectionSettings.js'
 import {runDesktopPlan,type DesktopPlanOptions} from './desktopPlan.js';
 import { shouldAutoApplyPlan, withSavedPlanApplication, savePlanGuarded, type SavedPlan } from '../services/savedPlan.js'
@@ -25,7 +27,6 @@ import { acquireSessionPolicyLease, type SessionPolicyLease } from '../config/se
 import { buildSmokeFixtures } from '../services/smokeFixtures.js';
 import {
   resolveApprovedWorkspacePath,
-  verifyWorkspaceProject,
 } from '../services/workspaceManager.js';
 import {
   isModelEscalationApproved,
@@ -45,7 +46,6 @@ import {
   type ValidMode,
   type ValidOrchestrator,
 } from '../cli/constants.js';
-import { maybePromptForMissingProviderCredential } from '../config/interactiveCredential.js';
 import {
   copyFileToClipboard,
   detectProjectFromCwd,
@@ -348,7 +348,7 @@ async function runDeepCommand(taskParts: string[], options: DeepCommandOptions):
     );
     liveRenderer?.stop();
 
-    const completionVerification = buildCompletionVerificationForRun({
+    const completionVerification = result.completionVerification ?? evaluateCompletionVerification({
       pipelineStatus: result.status,
       executionProfile,
       ...(resolvedProjectRoot !== undefined ? { projectRoot: resolvedProjectRoot } : {}),
@@ -356,9 +356,6 @@ async function runDeepCommand(taskParts: string[], options: DeepCommandOptions):
     const payload = buildRunResultPayload(result, runOutputContext);
     payload['command'] = 'deep';
     payload['completion_verification'] = completionVerification;
-    if (completionVerification.status === 'fail') {
-      payload['status'] = 'VERIFIER_FAILED';
-    }
 
     if (options.json === true) {
       writeJson(payload);
@@ -381,10 +378,9 @@ async function runDeepCommand(taskParts: string[], options: DeepCommandOptions):
       }
     }
 
-    if (!isSuccessfulRunStatus(result.status) || completionVerification.status === 'fail') {
-      process.exitCode = 1;
-    }
-    return completionVerification.status === 'fail' ? { ...result, status: 'VERIFIER_FAILED' } : result;
+    const terminalExitCode = completionVerification.status === 'fail' ? 1 : exitCodeForPipelineResult(result);
+    if (terminalExitCode !== 0) process.exitCode = terminalExitCode;
+    return result;
   } catch (err: unknown) {
     liveRenderer?.fail(err);
     const message = err instanceof Error ? err.message : String(err);
@@ -507,26 +503,6 @@ function resolveEffectiveAllowExpensive(options: {
 
   return false;
 }
-function buildCompletionVerificationForRun(input: {
-  pipelineStatus: string;
-  executionProfile: ExecutionProfileName;
-  projectRoot?: string;
-}) {
-  const verification =
-    input.pipelineStatus === 'COMPLETE' &&
-    input.executionProfile === 'workspace_manager' &&
-    input.projectRoot
-      ? verifyWorkspaceProject(input.projectRoot)
-      : null;
-
-  return evaluateCompletionVerification({
-    pipelineStatus: input.pipelineStatus,
-    executionProfile: input.executionProfile,
-    ...(input.projectRoot !== undefined ? { projectRoot: input.projectRoot } : {}),
-    verification,
-  });
-}
-
 function buildRunCommandFailurePayload(input: {
   status: TerminalStatus;
   message: string;
@@ -1022,10 +998,7 @@ function getRecoverableErrorFields(error: unknown): Record<string, unknown> {
 
 export function classifyDoTask(task: string): Exclude<LiteVerb, 'do'> {
   const normalized = task.toLowerCase();
-  const hasMutationIntent =
-    /\b(fix|repair|apply|update|edit|modify|change|implement|write|create|delete|remove)\b/.test(
-      normalized,
-    );
+  const hasMutationIntent = classifyChatTaskIntent(task) === 'execute';
   const startsWithPlanningIntent =
     /^\s*(plan|design|approach|compare|outline)\b/.test(normalized) ||
     /\b(implementation path|migration plan)\b/.test(normalized);
@@ -2093,7 +2066,6 @@ Notes:
         }
 
         applyRunCommandEnvFlags(options);
-        await maybePromptForMissingProviderCredential();
         assertEnvFileActiveForPipelineCommand();
         const isManualMode = options.mode === 'manual';
         const requestedMode = options.mode ?? 'chat';
@@ -2542,7 +2514,7 @@ Notes:
                 throw new Error('Session execution policy changed while opening; retry after reviewing the selection.');
               }
             }
-            const { payload, exitCode } = await withExecutionProfileEnv(
+            const { payload, exitCode, answerRendered } = await withExecutionProfileEnv(
               executionProfile,
               allowedTools,
               disallowedTools,
@@ -2583,12 +2555,8 @@ Notes:
             } else if (outputFormat === 'json') {
               writeJson(payload);
             } else {
-              const usedConversational =
-                process.stdout.isTTY && !process.env['CI'] && !process.env['NO_COLOR'] && currentInvocationSettings()?.['presentation'] !== 'plain';
-              if (!usedConversational) {
-                const human = formatRunResultHuman(payload);
-                process.stdout.write(`${human}\n`);
-              }
+              const human = formatRunResultHuman(payload, { answerAlreadyRendered: answerRendered });
+              process.stdout.write(`${human}\n`);
             }
             process.exitCode = exitCode;
             return;
@@ -2688,25 +2656,21 @@ Notes:
                 ),
             );
 
-            const completionVerification = buildCompletionVerificationForRun({
+            const completionVerification = result.completionVerification ?? evaluateCompletionVerification({
               pipelineStatus: result.status,
               executionProfile,
               ...(resolvedProjectRoot !== undefined ? { projectRoot: resolvedProjectRoot } : {}),
             });
             const payload = buildRunResultPayload(result, runOutputContext);
             payload['completion_verification'] = completionVerification;
-            if (completionVerification.status === 'fail') {
-              payload['status'] = 'VERIFIER_FAILED';
-            }
             if (outputFormat === 'stream-json') {
               writeNdjson(makeRunStreamEvent('run_complete', { result: payload }));
             } else {
               writeJson(payload);
             }
 
-            if (!isSuccessfulRunStatus(result.status) || completionVerification.status === 'fail') {
-              process.exitCode = 1;
-            }
+            const terminalExitCode = completionVerification.status === 'fail' ? 1 : exitCodeForPipelineResult(result);
+            if (terminalExitCode !== 0) process.exitCode = terminalExitCode;
             return;
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
@@ -2777,16 +2741,13 @@ Notes:
           );
 
           liveRenderer.stop();
-          const completionVerification = buildCompletionVerificationForRun({
+          const completionVerification = result.completionVerification ?? evaluateCompletionVerification({
             pipelineStatus: result.status,
             executionProfile,
             ...(resolvedProjectRoot !== undefined ? { projectRoot: resolvedProjectRoot } : {}),
           });
           const payload = buildRunResultPayload(result, runOutputContext);
           payload['completion_verification'] = completionVerification;
-          if (completionVerification.status === 'fail') {
-            payload['status'] = 'VERIFIER_FAILED';
-          }
           const human = formatRunResultHuman(payload);
           const review = writeHumanSummaryArtifact(
             result.runDir,
@@ -2809,9 +2770,8 @@ Notes:
             );
           }
 
-          if (!isSuccessfulRunStatus(result.status) || completionVerification.status === 'fail') {
-            process.exitCode = 1;
-          }
+          const terminalExitCode = completionVerification.status === 'fail' ? 1 : exitCodeForPipelineResult(result);
+          if (terminalExitCode !== 0) process.exitCode = terminalExitCode;
         } catch (err: unknown) {
           liveRenderer.fail(err);
           const message = err instanceof Error ? err.message : String(err);

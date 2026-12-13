@@ -39,6 +39,8 @@ interface FileSnapshot {
   path: string
   digest: string | null
   identity?: string
+  /** A file observation proves bytes, not that a named JSON artifact is valid. */
+  validNamedFormat?: boolean | 'unsupported'
 }
 
 function snapshotFile(root: string, file: string): FileSnapshot | undefined {
@@ -49,8 +51,18 @@ function snapshotFile(root: string, file: string): FileSnapshot | undefined {
     const stat = lstatSync(absolute)
     const exact = lstatSync(absolute, { bigint: true })
     const bytes = checkedFileBytes(absolute, MAX_BYTES, () => relative(absolute, realpathSync.native(absolute)) === '', stat, exact)
-    if (bytes !== null) return { path, digest: createHash('sha256').update(bytes).digest('hex'),
-      identity: foregroundFileIdentity(exact.dev, exact.ino) }
+    if (bytes !== null) {
+      let validNamedFormat: boolean | 'unsupported' = true
+      if (/\.json$/i.test(path)) {
+        try { JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+        catch { validNamedFormat = false }
+      }
+      // File presence cannot establish a workbook's container or cell semantics.
+      // A separate verifier can prove those; this process-only receipt cannot.
+      if (/\.(?:xlsx|xlsm|xlsb|xltx|xltm|xls|ods)$/i.test(path)) validNamedFormat = 'unsupported'
+      return { path, digest: createHash('sha256').update(bytes).digest('hex'),
+        identity: foregroundFileIdentity(exact.dev, exact.ino), validNamedFormat }
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
     try {
@@ -118,6 +130,7 @@ export function settleForegroundEffect(input: {
   if (Object.entries(prepared.inputs).some(([path, hash]) => snapshotFile(root, path)?.digest !== hash)) return
   const output = prepared.output && snapshotFile(root, prepared.output.path)
   if (prepared.output && (!output?.digest || output.digest === prepared.output.digest)) return
+  if (output?.validNamedFormat === false) return
   if (effect.observedOutputPath !== undefined &&
       (!effect.observedOutputPath || prepared.output?.digest !== null || output?.path !== effect.observedOutputPath ||
         !output.identity || output.digest === EMPTY_DIGEST || before.compositeTreeHash === after.compositeTreeHash)) return
@@ -142,6 +155,27 @@ export function currentForegroundEffects(
   ledger: readonly import('../executor/effectLedger.js').EffectLedgerRecord[],
   history?: TaskModeHistoryV2,
   amendments?: readonly string[],
+): ForegroundEffectReceipt[] {
+  return selectForegroundEffects(root, contract, log, ledger, history, amendments, false)
+}
+
+/** Current physical output settlements for review only. Unsupported format
+ * checks may withhold verification without losing a safely produced artifact. */
+export function currentForegroundOutputs(
+  root: string, contract: TaskContractV1, log: SessionEventLog,
+  ledger: readonly import('../executor/effectLedger.js').EffectLedgerRecord[],
+  history?: TaskModeHistoryV2,
+  amendments?: readonly string[],
+): ForegroundEffectReceipt[] {
+  return selectForegroundEffects(root, contract, log, ledger, history, amendments, true)
+}
+
+function selectForegroundEffects(
+  root: string, contract: TaskContractV1, log: SessionEventLog,
+  ledger: readonly import('../executor/effectLedger.js').EffectLedgerRecord[],
+  history: TaskModeHistoryV2 | undefined,
+  amendments: readonly string[] | undefined,
+  allowUnsupportedFormat: boolean,
 ): ForegroundEffectReceipt[] {
   root = realpathSync.native(root)
   const accepted = new Map<string, ForegroundEffectReceipt>()
@@ -216,7 +250,8 @@ export function currentForegroundEffects(
     if (path) {
       const output = snapshotFile(root, path)
       if (!output?.digest || !receipt.output || output.path !== receipt.output.path ||
-          output.digest !== receipt.output.after || receipt.output.before === receipt.output.after) continue
+          output.digest !== receipt.output.after || receipt.output.before === receipt.output.after ||
+          output.validNamedFormat === false || (!allowUnsupportedFormat && output.validNamedFormat === 'unsupported')) continue
       if (receipt.output.source !== undefined && (receipt.output.before !== null ||
           completed.postImageHashes?.[`output:${output.path}`] !== receipt.output.after)) continue
       const publishedIdentity = completed.postImageHashes?.[`output-identity:${output.path}`]

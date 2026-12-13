@@ -233,11 +233,13 @@ test('an omitted Git enumeration path still cannot hide physical tracked bytes',
 
 test('malformed Git enumeration refuses complete physical proof', () => fixture((root) => {
   const mutableProcess = (childProcess as unknown as { default: typeof childProcess }).default
-  const original = mutableProcess.execFileSync
-  mock.method(mutableProcess, 'execFileSync', ((...args: Parameters<typeof execFileSync>) => {
-    if (Array.isArray(args[1]) && args[1][0] === 'ls-files') return 'incomplete index'
+  const original = mutableProcess.spawnSync
+  mock.method(mutableProcess, 'spawnSync', ((...args: Parameters<typeof childProcess.spawnSync>) => {
+    if (Array.isArray(args[1]) && args[1].includes('ls-files')) return {
+      status: 0, stdout: Buffer.from('incomplete index'), stderr: Buffer.alloc(0),
+    }
     return original(...args)
-  }) as typeof execFileSync)
+  }) as typeof childProcess.spawnSync)
   syncBuiltinESMExports()
   assert.throws(() => repositoryRevision(root), /tree cannot be established/)
 }))

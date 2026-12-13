@@ -1,5 +1,9 @@
 import { inlinePointCheck } from './taskBehaviorPoint.js'
 import { mandatoryVerifierProse } from '../config/verifierIntent.js';
+import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js';
+import { splitProse } from '../utils/commandDenialProse.js';
+import { formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
+import { oneTimeOperationParts } from '../utils/oneTimeProcess.js';
 /**
  * Verifier command extraction + R9 tamper guard helpers (from ChatEngine).
  */
@@ -15,25 +19,19 @@ export function extractVerifierCommand(task: string | undefined): string | null 
   if (!task) return null;
   const pointCheck = inlinePointCheck(task.trim())
   if (pointCheck) return pointCheck.command
-  task = mandatoryVerifierProse(task);
-
-  const patterns = [
-    /run\s+(npm test|pytest|go test\s+\S+|cargo test|make test|npx jest|npx mocha)/i,
-    /execute\s+(npm test|pytest|go test\s+\S+|cargo test|make test)/i,
-    /\b(go test(?:\s+\S+)*)\b/,
-    /\b(npm run \S+)\b/,
-    /\b(npm test)\b/,
-    /\b(pytest)\b/,
-    /\b(cargo test)\b/,
-    /\b(make test)\b/,
-    /\b(npx \S+)\b/,
-  ];
-
-  for (const pattern of patterns) {
-    const match = task.match(pattern);
-    if (match) {
-      return match[1] ?? match[0];
-    }
+  const declared = extractRequiredVerifierCommandsFromTask(task);
+  if (declared.length) return declared[0]!;
+  const active = mandatoryVerifierProse(task, 'active_commands');
+  // A command mentioned in documentation is not an execution requirement.
+  // Only a direct imperative can supply the legacy single-command fallback.
+  for (const clause of splitProse(active, /(?<!\.)[.!?;](?=\s|$)|\s+(?:and(?:\s+then)?|then)\s+/)) {
+    const instruction = /^(?:please\s+)?(?:run|execute)\s+(.+)$/i.exec(clause)?.[1];
+    if (!instruction) continue;
+    const operand = instruction.replace(/\s+(?:to verify|to check|after making changes|before completing)\b.*$/i, '').trim();
+    const argv = oneTimeOperationParts(clause)?.argv ?? parseForegroundCommandClause('Run ' + operand);
+    if (!argv) continue;
+    const command = formatArgvAsCommand(argv);
+    if (/^(?:npm (?:test|run [\w:.-]+)|pytest|go test(?:\s+\S+)*|cargo test|make test|npx (?:jest|mocha))(?:\s+[^;]+)?$/i.test(command)) return command;
   }
   return null;
 }

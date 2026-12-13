@@ -78,6 +78,8 @@ export interface DurableToolBatchProjection {
 export function resolveActionToolCallId(input: {
   actionIndex: number
   turn: number
+  /** Host-generated identity unique to this accepted proposal, including after resume. */
+  batchId?: string
   providerToolCallIds?: ReadonlyArray<string | undefined>
   streamNativeToolCallIds?: ReadonlyArray<string | undefined>
 }): string {
@@ -85,7 +87,7 @@ export function resolveActionToolCallId(input: {
   if (fromProvider) return fromProvider
   const fromStream = input.streamNativeToolCallIds?.[input.actionIndex]
   if (fromStream) return fromStream
-  return `tool_call_${input.turn}_${input.actionIndex}`
+  return `tool_call_${input.batchId ?? input.turn}_${input.actionIndex}`
 }
 
 /** Count how many log rows appear before a lower original action index. */
@@ -128,6 +130,7 @@ export function projectDurableToolBatch(input: {
     const toolCallId = resolveActionToolCallId({
       actionIndex,
       turn: input.turn,
+      ...(input.batchId ? { batchId: input.batchId } : {}),
       ...(input.providerToolCallIds ? { providerToolCallIds: input.providerToolCallIds } : {}),
       ...(input.streamNativeToolCallIds
         ? { streamNativeToolCallIds: input.streamNativeToolCallIds }

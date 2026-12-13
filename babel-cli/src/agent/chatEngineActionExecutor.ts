@@ -1,8 +1,9 @@
 import { taskEditDenial } from './task-edit-constraints.js'
+import { VerificationAssetScope } from './verificationAssetScope.js'
 import { chatProcessRestrictions, matchesForegroundCommandLimit } from './chatForegroundCommitment.js';
 import { resolve } from 'node:path';
 import { resolveSandboxProjectPath } from '../utils/projectPath.js';
-import { freezeChatVerifierCandidate, chatVerifierCandidateCurrent } from './chatVerifierContext.js';
+import { inspectChatVerifierCandidate, describeChatVerifierBindingFailure, chatVerifierCandidateCurrent, type ChatVerifierBindingFailure } from './chatVerifierContext.js';
 import { verifierSemanticProgress } from './verifierSemanticProgress.js';
 import { failedVerifierContextKey } from './codingLoop/failedVerifierExecution.js';
 import { attestedFailedVerifierExecution, matchesFailedVerifierReplay } from './codingLoop/failedVerifierExecution.js';
@@ -134,6 +135,9 @@ export class ChatEngineActionExecutor {
   /** Packet D2: whether any edit-format outcome has been observed this session. */
   private editFormatSawOutcome = false;
   private conditionalRepair: ConditionalRepair | undefined
+  private verifierBindingGeneration: number | undefined
+  private readonly unboundVerifierAttempts = new Map<string, { reason: ChatVerifierBindingFailure; exitCode: number }>()
+  private verificationAssets: { generation: number; contractId: string | undefined; contractHash: string | undefined; scope: VerificationAssetScope } | undefined
 
   constructor(private readonly host: ChatEngineActionExecutorHost) {}
 
@@ -190,17 +194,39 @@ export class ChatEngineActionExecutor {
     const turnRuntime = this.host.getTurnRuntimeSnapshot();
     const acceptedOperation = turnRuntime?.effectiveOperation;
     const taskContract = this.host.parity.liveAuthority?.taskContract;
+    const taskContractHash = taskContract?.contract_hash;
     const projectRoot = requireProjectRoot(this.host.options);
     const foregroundBinding = !turnRuntime?.presentationOnly && (action.type === 'run_command' || action.type === 'test_run')
       ? this.host.getForegroundBinding(action.command) : undefined;
     const foregroundEffect = foregroundBinding?.commitment;
     const checks = turnRuntime?.taskShape?.verificationOnly
+    const verification = !checks && !turnRuntime?.presentationOnly ? turnRuntime?.taskShape?.verification : undefined
+    if (verification?.allowNewFiles && (!this.verificationAssets ||
+        this.verificationAssets.generation !== ownerGeneration || this.verificationAssets.contractId !== taskContract?.contract_id ||
+        this.verificationAssets.contractHash !== taskContract?.contract_hash)) {
+      const contractId = taskContract?.contract_id
+      const contractHash = taskContract?.contract_hash
+      const isCurrent = () => this.host.isSubmissionCurrent(ownerGeneration) &&
+          this.host.parity.liveAuthority?.taskContract.contract_id === contractId &&
+          this.host.parity.liveAuthority?.taskContract.contract_hash === contractHash &&
+          this.host.getTurnRuntimeSnapshot()?.taskShape?.verification?.allowNewFiles === true &&
+          !this.host.getTurnRuntimeSnapshot()?.presentationOnly &&
+          !toolContext.signal?.aborted && !toolContext.runControl?.stop()
+      const previous = this.verificationAssets
+      const retainedTask = contractId !== undefined && contractHash !== undefined &&
+        previous?.contractId === contractId && previous.contractHash === contractHash && previous.scope.root === projectRoot
+      this.verificationAssets = { generation: ownerGeneration, contractId, contractHash,
+        scope: retainedTask ? previous.scope.continueWith(isCurrent) : new VerificationAssetScope(projectRoot, isCurrent) }
+    }
+    const verificationAssets = verification?.allowNewFiles ? this.verificationAssets?.scope : undefined
+    const createsVerificationAsset = verification?.allowNewFiles === true && action.type === 'write_file' &&
+      verificationAssets?.canWrite(action.path) === true
     const verifierScope = (checks || acceptedOperation === 'READ_ONLY') ? this.host.getResolvedRequiredVerifiers() : []
-    const taskReadOnlyDenied = (checks && action.type === 'sub_agent' && action.mutation) ||
-      deniesReadOnlyTaskAction(action, checks ? 'READ_ONLY' : acceptedOperation,
+    const taskReadOnlyDenied = ((checks || verification) && action.type === 'sub_agent' && action.mutation) ||
+      deniesReadOnlyTaskAction(action, checks || verification ? 'READ_ONLY' : acceptedOperation,
         checks ? verifierScope.filter(command => checks.includes(command)) : verifierScope,
-        foregroundEffect !== undefined && (isReadOnlyForegroundQuery(foregroundEffect.argv) ||
-          (acceptedOperation !== 'READ_ONLY' && checks?.includes(foregroundEffect.command) === true)));
+        foregroundEffect !== undefined && (!checks || checks.includes(foregroundEffect.command)),
+        verification, createsVerificationAsset);
     // R0-7: the parent turn at dispatch time. Child mutation evidence must be
     // attributed to the turn that produced it, never to whatever turn is live
     // when the child finally resolves.
@@ -293,9 +319,13 @@ export class ChatEngineActionExecutor {
           : 'The requested process needs a current execution owner. No process started; reopen the task before running it.' };
       }
     }
+    if (this.verifierBindingGeneration !== ownerGeneration) {
+      this.unboundVerifierAttempts.clear()
+      this.verifierBindingGeneration = ownerGeneration
+    }
     const frozenVerifierDispatch = action.type === 'run_command' || action.type === 'test_run' ? {
       owner: this.host.currentVerifierOwner(), candidate: this.host.currentRecoveryBinding(),
-      proofCandidate: freezeChatVerifierCandidate(requireProjectRoot(this.host.options)),
+      proofInspection: inspectChatVerifierCandidate(requireProjectRoot(this.host.options)),
       identity: resolveVerifierCacheIdentity({ projectRoot: requireProjectRoot(this.host.options), command: target,
         ...(action.cwd !== undefined ? { cwd: action.cwd } : {}) }),
       foreground: action.type === 'test_run' || action.background !== true, signal: toolContext.signal,
@@ -335,6 +365,7 @@ export class ChatEngineActionExecutor {
           error: "blocked",
           index: meta.index,
           exit_code: 1,
+          preDispatchNoEffect: true,
         });
         callbacks?.onToolComplete?.(toolId, "hard-plan-mode", "blocked", 1);
         return {
@@ -356,6 +387,7 @@ export class ChatEngineActionExecutor {
           error: "blocked",
           index: meta.index,
           exit_code: 1,
+          preDispatchNoEffect: true,
         });
         callbacks?.onToolComplete?.(toolId, "plan-gate", "blocked", 1);
         return { index: meta.index, observation: planGate.observation ?? "" };
@@ -380,6 +412,7 @@ export class ChatEngineActionExecutor {
           error: "blocked",
           index: meta.index,
           exit_code: 1,
+          preDispatchNoEffect: true,
         });
         callbacks?.onToolComplete?.(toolId, "phase-gate", "blocked", 1);
         return { index: meta.index, observation: phaseGate.observation ?? "" };
@@ -397,6 +430,7 @@ export class ChatEngineActionExecutor {
           error: "blocked",
           index: meta.index,
           exit_code: 1,
+          preDispatchNoEffect: true,
         });
         callbacks?.onToolComplete?.(
           toolId,
@@ -422,6 +456,7 @@ export class ChatEngineActionExecutor {
           error: "blocked",
           index: meta.index,
           exit_code: 1,
+          preDispatchNoEffect: true,
         });
         callbacks?.onToolComplete?.(
           toolId,
@@ -463,6 +498,7 @@ export class ChatEngineActionExecutor {
           error: "blocked",
           index: meta.index,
           exit_code: 1,
+          preDispatchNoEffect: true,
         });
         callbacks?.onToolComplete?.(
           toolId,
@@ -501,6 +537,7 @@ export class ChatEngineActionExecutor {
             detail,
             index: meta.index,
             exit_code: 1,
+            preDispatchNoEffect: true,
           });
           callbacks?.onToolComplete?.(toolId, detail, detail, 1);
           return {
@@ -1040,21 +1077,6 @@ export class ChatEngineActionExecutor {
           (action.old_str.match(/\n/g) ?? []).length,
         );
         let strObs = gov.observation;
-        const staticResult = await this.host.runPostEditStaticCheck(
-          gov.absolutePath,
-        );
-        if (staticResult)
-          strObs += `\n\n### static_check ${target}\n${staticResult}`;
-        // R0-8: the static check is a suspension point; a superseded submission
-        // must not set the new task's verifier-tamper state.
-        if (!this.host.isSubmissionCurrent(ownerGeneration)) {
-          return this.host.settleStaleActionResult(
-            tool,
-            target,
-            meta.index,
-            "parent submission superseded before the action settled",
-          );
-        }
         const tamperWarning = this.host.checkVerifierTamper(gov.absolutePath);
         if (tamperWarning)
           strObs += `\n\n### verifier_integrity\n${tamperWarning}`;
@@ -1177,6 +1199,7 @@ export class ChatEngineActionExecutor {
                 index: meta.index,
                 exit_code: 1,
                 error: "capability_degraded",
+                preDispatchNoEffect: true,
               });
               callbacks?.onToolComplete?.(
                 toolId,
@@ -1278,6 +1301,19 @@ export class ChatEngineActionExecutor {
       }
 
       if (action.type === "run_command" || action.type === "test_run") {
+        if (frozenVerifierDispatch?.proofInspection.candidate !== null) {
+          this.unboundVerifierAttempts.delete(frozenVerifierDispatch!.identity.key)
+        } else if (isAuthoritativeVerifierCommand(target)) {
+          const previous = this.unboundVerifierAttempts.get(frozenVerifierDispatch.identity.key)
+          if (previous?.reason === frozenVerifierDispatch.proofInspection.reason) {
+            const detail = describeChatVerifierBindingFailure(previous.reason)
+            this.host.toolCallLog.push({ tool, target, detail, error: 'env_blocked',
+              index: meta.index, exit_code: 1, preDispatchNoEffect: true,
+              processExecuted: false, processCompleted: false })
+            callbacks.onToolComplete?.(toolId, detail, 'env_blocked', 1)
+            return { index: meta.index, observation: `### verifier_binding_unavailable\n${detail}\nThe earlier process completed with exit code ${previous.exitCode}; its output remains an observed result without an accepted verification receipt. No repeated process started.` }
+          }
+        }
         const isolationFlags = this.host.isolationBrokerFlags();
         if (shellBlockedByIsolation(isolationFlags)) {
           const probeScope = bindIsolationPrerequisiteScope(this.host);
@@ -1296,6 +1332,7 @@ export class ChatEngineActionExecutor {
               index: meta.index,
               exit_code: 1,
               error: "prerequisite_suppressed",
+              preDispatchNoEffect: true,
             });
             callbacks?.onToolComplete?.(
               toolId,
@@ -1309,7 +1346,9 @@ export class ChatEngineActionExecutor {
       }
 
       // Standard tool execution via policy gate
-      const agentAction = mapChatActionToAgentAction(action);
+      const mappedAction = mapChatActionToAgentAction(action);
+      const agentAction = createsVerificationAsset && mappedAction.type === 'write_file'
+        ? { ...mappedAction, createOnly: true as const } : mappedAction;
       const authoritySession = this.host.parity.authoritySession;
       const classC = resolveClassCGateDecision({
         executionProfile: this.host.executionProfile,
@@ -1353,7 +1392,7 @@ export class ChatEngineActionExecutor {
         callbacks.onToolComplete?.(toolId, detail, 'blocked', 1);
         return { index: meta.index, observation: 'The declared file output needs a current execution owner. No process started; restore the task session before running it.' };
       }
-      const pendingResult = executeActionWithPolicy(
+      const executeGovernedAction = () => executeActionWithPolicy(
         agentAction,
         // Task/profile scope only narrows capability; executor authority,
         // isolation, network and approval decisions still govern dispatch.
@@ -1386,6 +1425,15 @@ export class ChatEngineActionExecutor {
               }
             : {}),
            ...(authoritySession ? { authoritySession } : {}),
+           ...(taskContract && dispatchTurnId && acceptedOperation !== undefined &&
+               acceptedOperation !== 'READ_ONLY' && !checks ? { localCodeTask: {
+             taskId: taskContract.contract_id,
+             root: projectRoot,
+             isCurrent: () => this.host.isSubmissionCurrent(ownerGeneration) &&
+               this.host.parity.turnId === dispatchTurnId &&
+               this.host.parity.liveAuthority?.taskContract.contract_id === taskContract.contract_id &&
+               this.host.parity.liveAuthority?.taskContract.contract_hash === taskContractHash,
+           } } : {}),
            onDispatchAuthorized: () => {
              if (!foregroundOwnerCurrent()) return { allowed: false, message: 'The foreground attempt is no longer current. No process started.' };
              return foregroundAlreadyStarted()
@@ -1432,6 +1480,9 @@ export class ChatEngineActionExecutor {
           ...(classC === "allow" ? { onAskApproval: async () => true } : {}),
         },
       );
+      const pendingResult = createsVerificationAsset && action.type === 'write_file' && verificationAssets
+        ? verificationAssets.execute(action.path, action.content, ownerRunDir, executeGovernedAction)
+        : executeGovernedAction();
       if (background) {
         const started = await background.waitForStart(pendingResult);
         if (started) return started;
@@ -1454,6 +1505,10 @@ export class ChatEngineActionExecutor {
 
       const prevented = settlePreventedChatAction({ host: this.host, control, notStarted: result.notStarted, tool, target, toolId, meta, callbacks });
       if (prevented) return prevented;
+      if (createsVerificationAsset && action.type === 'write_file' && verificationAssets) {
+        verificationAssets.record(action.path, action.content, result.results,
+          !result.policyBlocked && result.mutationReceipt?.status === 'committed');
+      }
       if (result.mutationPaths && result.mutationPaths.length > 0) {
         recordMutationBatch(
           this.host.parity.sessionEvents,
@@ -1826,10 +1881,21 @@ export class ChatEngineActionExecutor {
             ownerGeneration, confirmedShellMutation, obsParts,
             ...(frozenVerifierDispatch ? { cacheIdentity: frozenVerifierDispatch.identity,
               verifierOwner: frozenVerifierDispatch.owner, foregroundDispatch: frozenVerifierDispatch.foreground ? frozenVerifierDispatch : undefined,
-              canPublish: () => chatVerifierCandidateCurrent(requireProjectRoot(this.host.options), frozenVerifierDispatch.proofCandidate),
+              canPublish: () => chatVerifierCandidateCurrent(requireProjectRoot(this.host.options), frozenVerifierDispatch.proofInspection.candidate),
             } : {}),
           });
           if (staleSettlement) return staleSettlement;
+          const bindingFailure = frozenVerifierDispatch?.proofInspection.reason
+          if (bindingFailure && isAuthoritativeVerifierCommand(target) &&
+              lastResult.process_started === true && lastResult.process_termination === 'exited' &&
+              lastResult.launch_failure === undefined && lastResult.simulated !== true && !lastResult.denial) {
+            obsParts.push(`### verifier_binding_unavailable\nThe process completed with exit code ${lastResult.exit_code}. ${describeChatVerifierBindingFailure(bindingFailure)}`)
+            // A concurrent change is transient. Only a repeat of the same
+            // deterministic host binding failure suppresses another process.
+            if (bindingFailure !== 'workspace_changed') {
+              this.unboundVerifierAttempts.set(frozenVerifierDispatch.identity.key, { reason: bindingFailure, exitCode: lastResult.exit_code })
+            }
+          }
           this.conditionalRepair = frozenVerifierDispatch?.foreground
             ? observeConditionalFailure(this.host, ownerGeneration, toolCallId, lastResult.stdout)
             : undefined
@@ -1942,7 +2008,7 @@ export class ChatEngineActionExecutor {
         }
       }
 
-      // R3a: Post-edit static check after successful write/apply_patch
+      // Preserve integrity diagnostics; the model selects checks after a coherent edit batch.
       if (
         (action.type === "write_file" || action.type === "apply_patch") &&
         !result.policyBlocked &&
@@ -1954,20 +2020,6 @@ export class ChatEngineActionExecutor {
             ? (action as any).path
             : primaryPatchPath((action as any).patch);
         if (editPath) {
-          const staticResult = await this.host.runPostEditStaticCheck(editPath);
-          if (staticResult) {
-            obsParts.push(`### static_check ${editPath}\n${staticResult}`);
-          }
-          // R0-8: the static check is a suspension point; a superseded submission
-          // must not set the new task's verifier-tamper state.
-          if (!this.host.isSubmissionCurrent(ownerGeneration)) {
-            return this.host.settleStaleActionResult(
-              tool,
-              target,
-              meta.index,
-              "parent submission superseded before the action settled",
-            );
-          }
           // R9: Check for verifier tampering — warn if a verifier dependency was modified
           const tamperWarning = this.host.checkVerifierTamper(editPath);
           if (tamperWarning) {
@@ -2044,6 +2096,7 @@ export class ChatEngineActionExecutor {
     } finally {
       const toolEnd = performance.now();
       const lastEntry = toolCallLog.slice(toolCallLogStart).find(entry => entry.index === meta.index);
+      if (lastEntry && lastEntry.tool === tool && this.host.isSubmissionCurrent(ownerGeneration)) lastEntry.toolCallId = toolCallId;
       if (conditional && lastEntry?.effect_status === 'confirmed_no_change' && !lastEntry.preDispatchNoEffect) conditional.pending = false
       const success =
         lastEntry !== undefined && !lastEntry.error &&

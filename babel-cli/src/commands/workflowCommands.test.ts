@@ -75,12 +75,22 @@ function writeFixture(
     writeFileSync(
       join(runDir, 'checkpoints', 'checkpoints.json'),
       JSON.stringify({
-        checkpoints: [{ id: 'cp-quick-fix' }],
+        checkpoints: [{ id: 'cp-quick-fix', restore_status: 'available', file_count: 1 }],
       }),
       'utf-8',
     );
+    mkdirSync(join(runDir, 'checkpoints', 'cp-quick-fix'), { recursive: true });
+    writeFileSync(join(runDir, 'checkpoints', 'cp-quick-fix', 'metadata.json'), JSON.stringify({
+      id: 'cp-quick-fix', run_dir: runDir, restore_status: 'available',
+      files: [{ path: 'src/math.js', existed: true, content_base64: 'YmVmb3Jl' }],
+    }));
   }
   if (options.smallFixCheckpointId !== undefined) {
+    mkdirSync(join(runDir, 'checkpoints', options.smallFixCheckpointId), { recursive: true });
+    writeFileSync(join(runDir, 'checkpoints', options.smallFixCheckpointId, 'metadata.json'), JSON.stringify({
+      id: options.smallFixCheckpointId, run_dir: runDir, restore_status: 'available',
+      files: [{ path: 'src/math.js', existed: true, content_base64: 'YmVmb3Jl' }],
+    }));
     writeFileSync(
       join(runDir, 'small_fix_checkpoint.json'),
       JSON.stringify({
@@ -209,8 +219,9 @@ describe('buildSmallFixLitePayload', () => {
       assert.equal(payload.verification.skipped_reason, null);
       assert.equal(payload.checkpoint.required, true);
       assert.equal(payload.checkpoint.available, true);
-      assert.equal(payload.checkpoint.restore_command, 'babel undo');
-      assert.equal(payload.checkpoint.inspect_command, `babel checkpoint list --run "${runDir}"`);
+      const quotedRun = process.platform === 'win32' ? `'${runDir}'` : `"${runDir}"`;
+      assert.equal(payload.checkpoint.restore_command, `babel checkpoint restore cp-small-fix --run ${quotedRun}`);
+      assert.equal(payload.checkpoint.inspect_command, `babel checkpoint list --run ${quotedRun}`);
       assert.equal(payload.usage.cost_ledger_path, join(runDir, 'cost_ledger.json'));
       assert.equal(payload.failure_capsule_path, undefined);
       assert.match(
@@ -229,7 +240,7 @@ describe('buildSmallFixLitePayload', () => {
       assert.match(human, /\nMode:\nSmall Fix/);
       assert.match(human, /Changed:\n- src\/math\.js/);
       assert.match(human, /Verified:\n- npm test: passed/);
-      assert.match(human, /Recovery:\n- Undo: babel undo/);
+      assert.match(human, /Recovery:\n- Restore checkpoint(?: \(PowerShell\))?: babel checkpoint restore cp-small-fix --run/);
       assert.match(human, new RegExp(`Run: ${runDir.replace(/\\/g, '\\\\')}`));
       assert.match(human, /28 cumulative tokens/);
       assert.doesNotMatch(human, /Cost ledger:/);
@@ -361,7 +372,7 @@ describe('buildSmallFixLitePayload', () => {
       assert.equal(payload.checkpoint.required, false);
       assert.equal(payload.checkpoint.available, false);
       assert.equal(payload.checkpoint.restore_command, null);
-      assert.equal(payload.checkpoint.inspect_command, `babel checkpoint list --run "${runDir}"`);
+      assert.equal(payload.checkpoint.inspect_command, `babel checkpoint list --run ${process.platform === 'win32' ? `'${runDir}'` : `"${runDir}"`}`);
       assert.equal(payload.failure_capsule_path, join(runDir, 'small_fix_failure_capsule.json'));
       assert.equal(payload.execution_report_path, join(runDir, '04_execution_report.json'));
       assert.equal(payload.retryable, true);

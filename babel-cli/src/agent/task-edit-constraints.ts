@@ -5,6 +5,7 @@ import { foregroundTaskClauses } from '../utils/commandArgv.js'
 import { physicalWorkspacePath, resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { canonicalScopedCommand, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import type { ChatToolAction } from './chatToolDefinitions.js'
+import { relativeEditLimits } from '../utils/relative-edit-scope.js'
 import { scopedEditProhibitions } from '../config/chatTaskClass.js'
 import { directEditTargets } from './requestedLocalExecution.js'
 
@@ -70,7 +71,7 @@ export function soleConditionalRepairCommand(prose: readonly string[]): string |
 type PathLimit = { paths: string[], exclude: boolean }
 
 function pathLimits(prose: readonly string[]): PathLimit[] {
-  const limits: PathLimit[] = []
+  const limits: PathLimit[] = relativeEditLimits(prose).map(limit => ({ paths: limit.paths, exclude: false }))
   for (const clause of foregroundTaskClauses(prose, true, 'keep-prefix')) {
     const directive = clause.split(/,?\s+(?:and|then)\s+(?=(?:run|rerun|execute)\s+)/i, 1)[0]!
     const match = editLimit.exec(directive)

@@ -51,6 +51,18 @@ function streamingChatResponse(content: string): Response {
   );
 }
 
+test('an existing project does not validate invented workbook totals', t => {
+  const fixture = makeExampleBrowserGameFixture()
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }))
+  const answer: AskAnswer = { schema_version: 1, status: 'ANSWER_READY', summary: 'Revenue',
+    answer: 'sales.xlsx contains a total of 999 dollars.', facts: ['Revenue is 999 dollars.'],
+    assumptions: [], evidence: [], next: [] }
+  const result = applyAskGroundingReview(answer, { task: 'Calculate the total in sales.xlsx.', projectRoot: fixture.target })
+  assert.equal(result.review.status, 'unverified')
+  assert.equal(result.review.local_evidence_count, 0)
+  assert.equal(result.answer.answer, answer.answer, 'the review must not fabricate a corrected total')
+})
+
 test('ask prompt includes target-local evidence and shallow listing', async () => {
   const fixture = makeExampleBrowserGameFixture();
   try {

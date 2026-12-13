@@ -4,6 +4,7 @@ import { RULES_BY_EXT } from './repoSearch.js';
 import { isPathInside } from '../services/targetResolver.js';
 import { parseCatalog } from '../control-plane/catalog.js';
 import type { ToolResult } from '../localTools.js';
+import { literalIdentifierPattern, maskCodeTrivia } from '../utils/codeLexing.js';
 
 const SUPPORTED_EXTENSIONS = new Set(['ts', 'js', 'py', 'go', 'rs', 'java', 'tsx', 'jsx', 'mjs', 'cjs']);
 
@@ -54,13 +55,14 @@ export async function handleGetCodeOutline(
   try {
     const content = readFileSync(absPath, 'utf-8');
     const lines = content.split(/\r?\n/);
+    const codeLines = maskCodeTrivia(content, ext).split(/\r?\n/);
     const rules = RULES_BY_EXT[ext] || [];
     const outline: string[] = [];
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]!;
       for (const rule of rules) {
-        const match = line.match(rule.pattern);
+        const match = codeLines[i]!.match(rule.pattern);
         if (match) {
           const symbolName = match[1] || 'anonymous';
           outline.push(`Line ${i + 1}: [${rule.kind}] ${symbolName} - "${line.trim()}"`);
@@ -126,6 +128,7 @@ export async function handleFindCodeDefinition(
   let foundExt = '';
   let foundKind = '';
   let lines: string[] = [];
+  let codeLines: string[] = [];
 
   for (const file of files) {
     const ext = extname(file).slice(1).toLowerCase();
@@ -133,16 +136,18 @@ export async function handleFindCodeDefinition(
     try {
       const content = readFileSync(file, 'utf-8');
       const fileLines = content.split(/\r?\n/);
+      const maskedLines = maskCodeTrivia(content, ext).split(/\r?\n/);
       for (let i = 0; i < fileLines.length; i++) {
         const line = fileLines[i]!;
         for (const rule of rules) {
-          const match = line.match(rule.pattern);
+          const match = maskedLines[i]!.match(rule.pattern);
           if (match && match[1] === symbolName) {
             foundFile = file;
             foundLineIndex = i;
             foundExt = ext;
             foundKind = rule.kind;
             lines = fileLines;
+            codeLines = maskedLines;
             break;
           }
         }
@@ -191,96 +196,38 @@ export async function handleFindCodeDefinition(
       };
     }
 
-    // Token-aware brace balancing character scanner for brace-based languages
-    let braceCount = 0;
-    let hasOpened = false;
-    let inDoubleQuote = false;
-    let inSingleQuote = false;
-    let inTemplateLiteral = false;
-    let inBlockComment = false;
-    let inLineComment = false;
-    let stopIndex = -1;
-
+    // Trivia is already masked. Parameter/type braces must not end a function
+    // before its body begins (for example a destructured argument).
+    let braces = 0, parens = 0, brackets = 0;
+    let opened = false, parametersClosed = false;
+    const needsParameters = foundKind === 'function' || foundKind === 'method';
     const definitionLines: string[] = [];
-
-    for (let j = foundLineIndex; j < lines.length; j++) {
-      const line = lines[j]!;
-      definitionLines.push(line);
-
-      for (let c = 0; c < line.length; c++) {
-        const char = line[c]!;
-        const next = line[c + 1] || '';
-        const prev = line[c - 1] || '';
-
-        if (inLineComment) {
-          continue;
-        }
-        if (inBlockComment) {
-          if (char === '*' && next === '/') {
-            inBlockComment = false;
-            c++;
+    let stopped = false;
+    for (let j = foundLineIndex; j < codeLines.length && !stopped; j++) {
+      const code = codeLines[j]!;
+      definitionLines.push(lines[j]!);
+      for (let index = 0; index < code.length; index++) {
+        const char = code[index];
+        if (!opened) {
+          if (char === '(') parens++;
+          else if (char === ')') { parens--; if (parens === 0) parametersClosed = true; }
+          else if (char === '[') brackets++;
+          else if (char === ']') brackets--;
+          else if (char === ';' && parens === 0 && brackets === 0) { stopped = true; break; }
+          if (char !== '{' || parens !== 0 || brackets !== 0 ||
+              (needsParameters && !parametersClosed && !code.slice(0, index).includes('=>'))) continue;
+          opened = true; braces = 1;
+        } else {
+          if (char === '{') braces++;
+          else if (char === '}') braces--;
+          if (braces === 0) {
+            const rest = [code.slice(index + 1), ...codeLines.slice(j + 1)].join('\n').trimStart();
+            if (needsParameters && /^(?:\{|\[\]|[|&]|=>)/.test(rest)) {
+              // A TS object return type precedes the implementation body.
+              opened = false;
+            } else { stopped = true; break; }
           }
-          continue;
         }
-
-        if ((inDoubleQuote || inSingleQuote || inTemplateLiteral) && prev === '\\') {
-          continue;
-        }
-
-        if (inDoubleQuote) {
-          if (char === '"') inDoubleQuote = false;
-          continue;
-        }
-        if (inSingleQuote) {
-          if (char === "'") inSingleQuote = false;
-          continue;
-        }
-        if (inTemplateLiteral) {
-          if (char === '`') inTemplateLiteral = false;
-          continue;
-        }
-
-        if (char === '/' && next === '/') {
-          inLineComment = true;
-          c++;
-          continue;
-        }
-        if (char === '/' && next === '*') {
-          inBlockComment = true;
-          c++;
-          continue;
-        }
-
-        if (char === '"') {
-          inDoubleQuote = true;
-          continue;
-        }
-        if (char === "'") {
-          inSingleQuote = true;
-          continue;
-        }
-        if (char === '`') {
-          inTemplateLiteral = true;
-          continue;
-        }
-
-        if (char === '{') {
-          braceCount++;
-          hasOpened = true;
-        } else if (char === '}') {
-          braceCount--;
-        }
-
-        if (hasOpened && braceCount === 0) {
-          stopIndex = j;
-          break;
-        }
-      }
-
-      inLineComment = false; // Reset line comment at newline
-
-      if (stopIndex !== -1) {
-        break;
       }
     }
 
@@ -306,7 +253,7 @@ export async function handleFindCodeReferences(
   maxMatches = 100,
 ): Promise<ToolResult> {
   const files = getFilesRecursive(projectRoot, projectRoot, approvedReadRoots);
-  const refRegex = new RegExp(`\\b${symbolName}\\b`);
+  if (!symbolName) return { exit_code: 1, stdout: '', stderr: 'A nonempty symbol is required.' };
   const matches: Array<{ file: string; line: number; content: string }> = [];
 
   for (const file of files) {
@@ -315,13 +262,28 @@ export async function handleFindCodeReferences(
     try {
       const content = readFileSync(file, 'utf-8');
       const lines = content.split(/\r?\n/);
+      const code = maskCodeTrivia(content, ext);
+      const codeLines = code.split(/\r?\n/);
+      const names = new Set([symbolName]);
+      for (const imported of code.matchAll(/\bimport\s*\{([^}]*)\}/g)) {
+        for (const specifier of (imported[1] ?? '').split(',')) {
+          const alias = /^\s*([\w$]+)\s+as\s+([\w$]+)\s*$/.exec(specifier);
+          if (alias?.[1] === symbolName && alias[2]) names.add(alias[2]);
+        }
+      }
+      if (ext === 'py') {
+        for (const imported of code.matchAll(/^\s*from\s+[\w.]+\s+import\s+([\w]+)\s+as\s+([\w]+)/gm)) {
+          if (imported[1] === symbolName && imported[2]) names.add(imported[2]);
+        }
+      }
+      const refRegex = literalIdentifierPattern([...names]);
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i]!;
-        if (refRegex.test(line)) {
+        if (refRegex.test(codeLines[i] ?? '')) {
           // Check if this line is actually the definition itself
           let isDef = false;
           for (const rule of rules) {
-            const match = line.match(rule.pattern);
+            const match = (codeLines[i] ?? '').match(rule.pattern);
             if (match && match[1] === symbolName) {
               isDef = true;
               break;
@@ -353,7 +315,7 @@ export async function handleFindCodeReferences(
 
   return {
     exit_code: 0,
-    stdout: output.length > 0 ? output : `No references to "${symbolName}" found in workspace.`,
+    stdout: output.length > 0 ? `Lexical reference candidates (including import aliases; bindings are not resolved):\n${output}` : `No lexical references to "${symbolName}" found in workspace.`,
     stderr: '',
   };
 }

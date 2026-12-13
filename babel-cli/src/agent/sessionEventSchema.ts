@@ -374,6 +374,7 @@ export type SessionEvent =
       reason: string;
       evidence_refs: string[];
       policy_version: string;
+      delivery?: import('../executor/deliveryStatus.js').DeliveryStatus;
       acceptance_evidence?: CriterionEvidenceResultV1[];
       acceptance_evidence_omitted?: number;
       /** D03: structured reason code — `reason` stays free-text/diagnostic. */

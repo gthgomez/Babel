@@ -126,7 +126,7 @@ describe('W1 metric gate', () => {
       source: 'manual',
       toolCalls: [
         { tool: 'str_replace', target: 'a.ts', effect_status: 'confirmed_change' },
-        { tool: 'test_run', error: 'pytest: command not found' },
+        { tool: 'test_run', error: 'pytest: command not found', processExecuted: false },
       ],
     });
     assert.equal(s.write_count, 1);

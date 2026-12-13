@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { trustSyntheticWorkspace } from './consumer_workspace_trust.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..')
@@ -139,6 +140,7 @@ const env = {
   OPENROUTER_API_KEY: fixtureCredential,
   TERM: 'xterm-256color',
 }
+trustSyntheticWorkspace(bin, workspace, env)
 const driver = spawnSync('python3', [
   join(here, 'pty_driver.py'),
   '--script', join(root, 'script.json'),
