@@ -15,7 +15,6 @@ import {
 } from '../cli/structuredOutput.js';
 import { type ExecutionProfileName, resolveToolBudget } from '../config/executionProfiles.js';
 import { runAskAnswerFastPath, runAskAnswerPath } from '../services/askAnswer.js';
-import { resolveTaskShape } from '../config/chatTaskClass.js'
 import { StreamedAnswerExtractor } from '../runners/base.js';
 import { runSparkParallelReview, type SparkParallelReviewResult } from '../services/babelFull.js';
 import {
@@ -422,20 +421,13 @@ export class AgentSession {
     if (this.options.stream) {
       const streamedAnswer = streamedAnswerChunks.join('');
       process.stdout.write(
-        streamedAnswer.trim().length > 0 ? streamedAnswer : askResult.answer.answer,
+        !this.options.askDiscovery && streamedAnswer.trim().length > 0 ? streamedAnswer : askResult.answer.answer,
       );
       process.stdout.write('\n');
     }
 
-    // CLI Ask has a read-only tool surface. Do not imply that an edit was
-    // staged or tested, or direct the user into a mutating command by default.
-    const changeRequested = this.options.askDiscovery && resolveTaskShape(this.options.task).operation !== 'READ_ONLY'
     const payload = buildAskResultPayload({
-      answer: changeRequested ? {
-        ...askResult.answer,
-        answer: 'Ask is read-only. This session has no isolated build workspace, so Babel made no edits and ran no project commands.\n\n' + askResult.answer.answer,
-        next: ['Review the findings. Use babel plan --plan-only for a read-only implementation plan.'],
-      } : askResult.answer,
+      answer: askResult.answer,
       task: this.options.task,
       ...(this.options.project !== undefined ? { project: this.options.project } : {}),
       runDir: askResult.runDir,

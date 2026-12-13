@@ -361,6 +361,12 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
       assert.match(payload.answer.answer, /Ask is read-only.*no isolated build workspace/)
       assert.deepEqual(payload.changed_files, [])
       assert.deepEqual(payload.scope.allowed_write_paths, [])
+      const answer = JSON.parse(readFileSync(join(payload.run_dir, 'ask_answer.json'), 'utf8'))
+      assert.equal(answer.answer, payload.answer.answer)
+      assert.match(answer.next[0], /babel plan --plan-only/)
+      const terminal = JSON.parse(readFileSync(join(payload.run_dir, 'terminal_status_summary.json'), 'utf8'))
+      assert.equal(terminal.next_recommended_operator_action, answer.next[0])
+      assert.equal(readFileSync(join(payload.run_dir, 'response.md'), 'utf8').trim(), answer.answer.trim())
       assert.equal(readFileSync(join(standard.project, 'README.md'), 'utf8'), '# Synthetic Go read lane project\n')
     }
     const session = result.requests[0].session

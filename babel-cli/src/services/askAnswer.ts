@@ -1,5 +1,6 @@
 import { selectedConnectionModel } from './connectionSettings.js';
 import { assertFiniteBudgetSupported } from '../config/laneBudget.js';
+import { resolveTaskShape } from '../config/chatTaskClass.js';
 import { createProviderRunner, type ProviderEngine } from '../runners/providerEngine.js'
 import { isProviderId } from '../runners/providerRegistry.js'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -921,17 +922,24 @@ async function runAdmittedAsk(
     recordLatestRunPointers(evidence.runDir, options.project);
     throw makeRecoverableRunError(message, evidence.runDir);
   }
-  const actStatus: 'pass' | 'fail' | 'blocked' =
-    answer.status === 'ANSWER_READY'
-      ? 'pass'
-      : answer.status === 'NEEDS_MORE_CONTEXT'
-        ? 'blocked'
-        : 'fail';
   const grounding = applyAskGroundingReview(answer, {
     ...options,
     projectRoot: repoPath,
   });
   answer = ensureUsableAskAnswer(grounding.answer);
+  // Ground the answer once, before writing any user-visible representation.
+  // Discovery cannot execute project code or stage a patch for acceptance.
+  const changeRequested = answer.status === 'ANSWER_READY' && resolveTaskShape(options.task).operation !== 'READ_ONLY'
+  if (changeRequested) {
+    const scope = 'Ask is read-only. This session has no isolated build workspace, so Babel made no edits and ran no project commands.'
+    answer = {
+      ...answer,
+      summary: scope,
+      answer: scope + '\n\nModel advice (unverified)\n' + answer.answer,
+      next: ['Review the findings. Use babel plan --plan-only for a read-only implementation plan.'],
+    }
+  }
+  const actStatus = answer.status === 'ANSWER_READY' ? 'pass' : answer.status === 'NEEDS_MORE_CONTEXT' ? 'blocked' : 'fail'
   const verifyStatus: 'pass' | 'fail' | 'blocked' =
     grounding.review.status === 'repaired' || grounding.review.status === 'pass'
       ? 'pass'
@@ -967,8 +975,8 @@ async function runAdmittedAsk(
     `${JSON.stringify(answer, null, 2)}\n`,
   );
   evidence.writeExecutionLog({
-    status: 'ANSWER_READY',
-    stage_status: 'ASK_COMPLETE',
+    status: answer.status,
+    stage_status: answer.status === 'ANSWER_READY' ? 'ASK_COMPLETE' : 'ASK_INCOMPLETE',
     steps_executed: discovery.stepsExecuted,
     tool_call_log: discovery.toolCallLog,
     answer_path: join(evidence.runDir, 'ask_answer.json'),
@@ -987,7 +995,7 @@ async function runAdmittedAsk(
         rollback_mode: 'none',
         failure_capsule_path: null,
         next_recommended_operator_action:
-          answer.status === 'ANSWER_READY'
+          changeRequested ? answer.next[0] : answer.status === 'ANSWER_READY'
             ? 'No operator action required; read-only answer completed.'
             : 'Provide more context, then rerun ask.',
         parseable_json_stdout_required: true,
