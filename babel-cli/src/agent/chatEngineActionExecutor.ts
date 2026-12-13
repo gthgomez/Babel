@@ -1276,6 +1276,7 @@ export class ChatEngineActionExecutor {
             tool,
             target,
             detail: `cached receipt (exit ${cachedVerifier.receipt.exit_code})`,
+            verifierReceiptReused: true,
             index: meta.index,
             exit_code: cachedVerifier.receipt.exit_code,
             stdout: cachedVerifier.receipt.summary,

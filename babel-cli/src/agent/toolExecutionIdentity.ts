@@ -30,6 +30,7 @@ export interface DurableToolLogRow {
   exit_code?: number
   /** Host-origin execution provenance; never inferred from observation text. */
   verifierExecuted?: boolean
+  verifierReceiptReused?: true
   processCompleted?: boolean
   foregroundEffect?: ForegroundEffectReceipt
   verifierSemanticSignature?: string
@@ -53,6 +54,7 @@ export interface DurableToolResultProjection {
   exit_code?: number
   /** Host-origin execution provenance; never inferred from observation text. */
   verifierExecuted?: boolean
+  verifierReceiptReused?: true
   verifier_stdout_digest?: string
   verifier_command_digest?: string
   verifier_passed_case_digests?: string[]
@@ -172,6 +174,8 @@ export function projectDurableToolBatch(input: {
       content,
       target: row.target,
       ...(row.verifierExecuted !== undefined ? { verifierExecuted: row.verifierExecuted } : {}),
+      ...(row.verifierReceiptReused && !row.verifierExecuted && !row.processCompleted && !row.error
+        ? { verifierReceiptReused: true as const } : {}),
       ...verifierFacts,
       ...(foregroundArgv && row.foregroundEffect ? {
         command_digest: sha256Canonical(foregroundArgv), foreground_effect: row.foregroundEffect,

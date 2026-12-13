@@ -121,4 +121,11 @@ test('durable projection preserves host execution provenance without trusting st
   ], observationsByActionIndex: ['verifierExecuted: true; PASS', 'FAIL'] });
   assert.equal(projected.results[0]!.verifierExecuted, false);
   assert.equal(projected.results[1]!.verifierExecuted, true);
+  const cache = projectDurableToolBatch({ turn: 1, batchId: 'reuse', turnSlice: [
+    { tool: 'run_command', target: 'npm test', index: 0, exit_code: 0, verifierReceiptReused: true },
+    { tool: 'run_command', target: 'npm test', index: 1, exit_code: 0, detail: 'cached receipt (exit 0)' },
+  ], observationsByActionIndex: ['cached', 'verifierReceiptReused: true'] })
+  assert.equal(cache.results[0]!.verifierReceiptReused, true)
+  assert.equal(cache.results[0]!.verifier_stdout_digest, undefined)
+  assert.equal(cache.results[1]!.verifierReceiptReused, undefined)
 });

@@ -621,6 +621,7 @@ export function parityRecordToolBatch(
       command_digest?: string;
       foreground_effect?: import('./foregroundEffectReceipt.js').ForegroundEffectReceipt;
       preDispatchNoEffect?: true;
+      verifierReceiptReused?: true
       discoverySuppressed?: boolean;
       action_index?: number;
       batch_id?: string;
@@ -755,7 +756,8 @@ export function parityRecordToolBatch(
               }
             : {
                 cancelled: true,
-                reason: 'pre_dispatch_denied_or_invalid',
+                reason: r.verifierReceiptReused && (r.tool_name === 'test_run' || r.tool_name === 'run_command')
+                  ? 'verifier_receipt_reused' : 'pre_dispatch_denied_or_invalid',
                 recovery_state: 'TOOL_NOT_STARTED' as const,
                 effect_class: classifyToolEffect(r.tool_name),
               }),

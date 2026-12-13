@@ -834,6 +834,7 @@ export interface ChatEngineStreamingLoopHost {
     stderr?: string
     verified?: boolean
     verifierExecuted?: boolean
+    verifierReceiptReused?: true
     verifierSemanticSignature?: string
     processExecutionId?: string
     working_directory?: string
@@ -975,6 +976,7 @@ export interface ChatEngineActionExecutorHost {
     stderr?: string
     verified?: boolean
     verifierExecuted?: boolean
+    verifierReceiptReused?: true
     verifierSemanticSignature?: string
     processExecutionId?: string
     working_directory?: string

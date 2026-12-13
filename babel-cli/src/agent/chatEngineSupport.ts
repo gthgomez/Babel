@@ -381,6 +381,7 @@ export type ChatEngineToolCallLogEntry = BlockedToolLogEntry & {
   index: number;
   verified?: boolean;
   verifierExecuted?: boolean;
+  verifierReceiptReused?: true
   verifierSemanticSignature?: string;
   preDispatchNoEffect?: true;
   mutation_paths?: string[];

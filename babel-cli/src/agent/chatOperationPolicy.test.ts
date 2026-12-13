@@ -616,6 +616,14 @@ describe('D01/D02 effective-operation policy', () => {
       assert.equal(strikesAfterAlternatingRed, 0, `a distinct red result remains fresh diagnostic progress; log=${JSON.stringify(engine['toolCallLog'])}`);
       assert.ok(engine['toolCallLog'].some(row => row.detail?.includes('cached receipt')),
         `second green check must be an actual cache reuse; log=${JSON.stringify(engine['toolCallLog'])}`);
+      const journal = engine.getParityRuntime().sessionEvents.events
+      const reused = journal.filter(event => event.kind === 'tool_cancelled' && event.reason === 'verifier_receipt_reused')
+      assert.equal(reused.length, 1)
+      const cached = reused[0]!
+      assert.equal(cached.kind, 'tool_cancelled')
+      assert.equal(cached.recovery_state, 'TOOL_NOT_STARTED')
+      assert.ok(!journal.some(event => (event.kind === 'tool_started' || event.kind === 'verifier_attempt') &&
+        event.tool_call_id === cached.tool_call_id), 'a cache hit has no new execution or proof')
       assert.ok(engine['toolCallLog'].some(row => row.target.includes('green.test.mjs') && row.processExecuted === true),
         `changed green fixture must re-execute after the prior receipt becomes stale; log=${JSON.stringify(engine['toolCallLog'])}`);
       assert.equal(engine['toolCallLog'].find(row => row.target.includes('red.test.mjs'))?.exit_code, 1);
@@ -666,6 +674,8 @@ describe('D01/D02 effective-operation policy', () => {
       const result = await drain(engine, task, []);
       assert.equal(calls, 2);
       assert.equal(strikesAfterRejection, 2, `a rejected verifier cannot reset completion pressure; log=${JSON.stringify(engine['toolCallLog'])}`);
+      assert.ok(!engine.getParityRuntime().sessionEvents.events.some(event =>
+        event.kind === 'tool_cancelled' && event.reason === 'verifier_receipt_reused'))
       const verifierLog = engine['toolCallLog'].find(row => row.tool === 'test_run');
       assert.ok(verifierLog);
       assert.notEqual(verifierLog.verifierExecuted, true);
