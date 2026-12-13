@@ -69,6 +69,71 @@ test('explicit no-edit and no-execution limits narrow checking independently', (
   assert.ok(!availableChatToolNames(names, { ...policy(noEdit), env: { BABEL_READ_ONLY: 'true' } }).includes('test_run'))
 })
 
+test('a test deliverable with source protection permits only new verification files', () => {
+  for (const task of [
+    'Add a regression test for signed inputs. Do not change the implementation.',
+    'Create a failing test for the reader. Leave production code alone.',
+    'Write a unit test for empty input. No source files may be changed.',
+    'Add tests for the boundary. Do not edit any source files.',
+    'Please add a regression test without modifying production code.',
+    'Add tests only.',
+    'Please only add a failing test. Leave production code alone.',
+    'Only write a new unit test.',
+    'Add a failing test. Leave production code alone. Do not run tests.',
+    'Add tests only. Do not run any commands.',
+  ]) {
+    const shape = resolveTaskShape(task)
+    assert.equal(shape.operation, 'READ_ONLY', task)
+    assert.deepEqual(shape.verification, { allowNewFiles: true }, task)
+    assert.deepEqual(resolveTaskShape(task, 'READ_ONLY').verification, { allowNewFiles: false }, task)
+    assert.deepEqual(resolveTaskShape(task, 'CHANGE'), shape, task)
+    assert.ok(availableChatToolNames(names, policy(task)).includes('write_file'), task)
+    assert.ok(!availableChatToolNames(names, policy(task)).includes('str_replace'), task)
+  }
+})
+
+test('a test request cannot override a wider denial, conflicting instruction or approval', () => {
+  for (const task of [
+    'Fix the parser. Do not change the implementation.',
+    'Add a failing test. Do not change any files.',
+    'Add a failing test. Do not change the implementation or tests.',
+    'Add a failing test and fix the parser. Do not change the implementation.',
+    'Add a regression test. Do not change the implementation. No edits to tests.',
+    'Add tests. Leave production code alone. Do not write any files.',
+    'Add tests. Leave production code alone. Ask me first.',
+    'Explain how to add a test. Do not change the implementation.',
+    'The ticket says "Add a failing test." Do not change the implementation.',
+    'Add a test. Leave production code alone. Tests must not be modified.',
+    'Add tests only. Do not run tests or edit files.',
+    'Only add a failing test. Leave production code alone. Do not write anything.',
+    'Fill in a suite of checks. Leave production code alone.',
+    'Fix the parser. Leave the implementation untouched.',
+  ]) {
+    const shape = resolveTaskShape(task)
+    assert.equal(shape.operation, 'READ_ONLY', task)
+    assert.notEqual(shape.verification?.allowNewFiles, true, task)
+  }
+})
+
+test('a scoped test deliverable survives continuation and can only narrow', () => {
+  const first = beginUserSubmission({ userInput: 'Add a failing test. Do not change the implementation.', projectRoot: '/repo' })
+  const next = (userInput: string, previous = first) =>
+    beginUserSubmission({ userInput, previous, projectRoot: '/repo', continueTask: true })
+  const continued = next('Also cover empty input.')
+  assert.equal(continued.effectiveOperation, 'READ_ONLY')
+  assert.deepEqual(continued.taskShape?.verification, { allowNewFiles: true })
+  const restricted = next('Do not edit any files.', continued)
+  assert.equal(next('Continue', restricted).taskShape?.verification?.allowNewFiles, false)
+  const fresh = beginUserSubmission({ userInput: 'Fix the parser.', projectRoot: '/repo', previous: restricted })
+  assert.equal(fresh.effectiveOperation, 'MUTATING')
+  assert.equal(fresh.taskShape?.verification, undefined)
+  for (const limitation of ['Leave production code alone.', 'Only add a test.', 'Leave the implementation untouched.']) {
+    const limited = next(limitation, fresh)
+    assert.equal(limited.effectiveOperation, 'READ_ONLY', limitation)
+    assert.equal(next('Continue', limited).effectiveOperation, 'READ_ONLY', limitation)
+  }
+})
+
 test('exact verification and command limits are not broadened by generic verification', () => {
   const generic = { commands: false, tests: false, verification: { allowNewFiles: true } }
   assert.deepEqual(availableChatToolNames(names, { operation: 'READ_ONLY', processRestrictions: {

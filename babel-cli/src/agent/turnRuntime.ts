@@ -18,6 +18,8 @@ import {
   resolveChatTaskClass,
   resolveTaskShape,
   hasExplicitEditDenial,
+  permitsVerificationAssets,
+  protectedTestRequest,
   isReadOnlyTaskFrame,
   type ChatTaskClass,
   type TaskOperation,
@@ -96,6 +98,8 @@ export interface BeginUserSubmissionInput {
   operation?: RequestedTaskOperation | undefined;
   /** Cold replay uses the accepted objective operation instead of fresh classification. */
   replayOperation?: TaskOperation | 'legacy';
+  /** A replay must not infer permission to create files from a read-only event. */
+  replayVerificationFiles?: boolean
   /**
    * Explicit continuation linkage: preserve counters/verifier-facing state
    * from the previous submission. Default false = isolate.
@@ -177,7 +181,8 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const linked = continueTask || continuationGesture || statusQuestion || amendment
   const durableObjective = linked && prev ? prev.durableObjective ?? prev.taskText : input.userInput
   const amendments = linked && prev ? [...(prev.amendments ?? [])] : []
-  const newDenial = continueTask && hasExplicitEditDenial(input.userInput)
+  const newDenial = continueTask && (hasExplicitEditDenial(input.userInput) ||
+    (prev?.taskShape?.operation !== 'READ_ONLY' && protectedTestRequest(input.userInput) !== undefined))
   // Do not guess which limits the dispatcher understands. Keep each
   // substantive linked submission in order, without promoting it to a new
   // objective or widening the operation accepted for the original task.
@@ -198,7 +203,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const replayOperation = input.replayOperation === 'legacy' ? undefined : input.replayOperation
   const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
-    : resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy', replayOperation)
+    : resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy', replayOperation, input.replayVerificationFiles)
   let classifiedShape = amendment && prev?.taskShape?.verificationOnly
     ? { ...proposedShape, verificationOnly: prev.taskShape.verificationOnly }
     : proposedShape
@@ -206,7 +211,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
     const { verification: _newVerification, ...retained } = classifiedShape
     classifiedShape = { ...retained, ...(prev.taskShape.verification
       ? { verification: { allowNewFiles: (input.verificationApproval?.allowNewFiles ?? prev.taskShape.verification.allowNewFiles) &&
-        !hasExplicitEditDenial(restrictionText) } } : {}) }
+        permitsVerificationAssets(restrictionText) } } : {}) }
   }
   // An amendment can narrow a retained objective. A new, independent
   // submission is required to replace a read-only grant.

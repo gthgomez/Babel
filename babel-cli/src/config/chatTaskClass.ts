@@ -948,9 +948,9 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
     return [{ command, testLike }]
   });
   const foreground = commands.length > 0
-  // Recognize a single adjacent transposition of "fix" when the opening
-  // imperative names a defect. Explicit edit denials still own the decision.
-  const transposedRepair = allowDeclarativePoint && /^(?:fxi|ifx)\s+(?:the|this|that|a)\s+[^.;!?\r\n]{0,100}\b(?:bug|regression|typo|issue)\b/i
+  // "Correct" may also be an adjective. Require a direct, defect-specific
+  // imperative, as we do for adjacent transpositions of "fix".
+  const directRepair = allowDeclarativePoint && /^(?:fxi|ifx|correct|rectify)\s+(?:the|this|that|an?)\s+[^.;!?\r\n]{0,100}\b(?:bug|defect|error|mistake|regression|typo|issue|off-by-one)\b/i
     .test(stripTaskRequestPrefix(positiveMutationScope.trim()));
   // Completing a feature or connecting components is an implementation
   // request. Restrict these broad verbs to direct, product-related objects.
@@ -962,7 +962,7 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
     declarativePoint ||
     (allowDeclarativePoint && (isDeclarativeProjectSpec(taskText) || isCapabilityRequest(firstProseLine, taskText))) ||
     (allowDeclarativePoint && requestsProjectOutcome(taskText)) ||
-    transposedRepair ||
+    directRepair ||
     (allowDeclarativePoint && hasOpeningArtifactAlignment(firstProseLine)) ||
     /^(?:(?:can|could|would)\s+you\s+|please\s+)?(?:make|order|sort)\b/i.test(positiveMutationScope.trim()) ||
     /\b(?:and|then)\s+(?:make|order|sort)\s+(?:this|it|the|[\w-]+\s+(?:by|from))\b/i.test(positiveMutationScope) ||
@@ -1050,6 +1050,43 @@ export function requestsImplementation(taskText: string): boolean {
   return analyzeTaskRequest(taskText, true).implementation
 }
 
+const TEST_ADDITION = /^(?:only\s+)?(?:add|create|write)\s+(?:(?:a|an|new|failing|regression|unit|integration|focused|targeted)\s+){0,4}(?:tests?|specs?)\b/i
+const SOURCE_OBJECT = String.raw`(?:(?:the|our|any|all|existing|current)\s+){0,2}(?:implementation|source(?:\s+(?:code|files?))?|production\s+code)`
+const SOURCE_PROTECTION = new RegExp(
+  String.raw`^(?:(?:do\s*not|don['’]t|never)\s+(?:change|edit|modify|touch|update)\s+${SOURCE_OBJECT}|` +
+  String.raw`without\s+(?:changing|editing|modifying|touching)\s+${SOURCE_OBJECT}|` +
+  String.raw`(?:keep|leave)\s+${SOURCE_OBJECT}\s+(?:unchanged|untouched|alone|intact)|` +
+  String.raw`no\s+${SOURCE_OBJECT}\s+${MODAL}\s+be\s+(?:changed|edited|modified))$`, 'i',
+)
+
+// Exclude only entire process prohibitions. A shared clause can still
+// restrict both writing and running a test.
+const PROCESS_ONLY_DENIAL = /^(?:do\s*not|don['’]t|never)\s+(?:run|execute)\s+(?:(?:any|the)\s+)?(?:tests?|commands?|test suite)$/i
+
+/** Recognize a source prohibition even if the positive request is ambiguous.
+ * Its only positive exception is an explicitly requested new test asset. */
+export function protectedTestRequest(text: string): { allowNewFiles: boolean } | undefined {
+  if (!/\b(?:tests?|specs?|implementation|source|production)\b/i.test(text)) return
+  const active = inferFreshTaskAcceptance(stripFencedCodeBodies(text)).activeProse
+  const clauses = foregroundTaskClauses(active, true, 'keep-prefix')
+    .flatMap(clause => clause.split(/\s+(?=without\s+(?:changing|editing|modifying|touching)\b)/i))
+    .map(stripTaskRequestPrefix)
+  const requested = clauses.find(clause => TEST_ADDITION.test(clause))
+  const protectedSource = clauses.some(clause => SOURCE_PROTECTION.test(clause))
+  if (!requested) return protectedSource ? { allowNewFiles: false } : undefined
+  if (!protectedSource && !/^only\b/i.test(requested) &&
+      !/^only\b/i.test(requested.replace(TEST_ADDITION, '').trim())) return
+  const remaining = clauses.filter(clause => !SOURCE_PROTECTION.test(clause) && !PROCESS_ONLY_DENIAL.test(clause))
+    .map(clause => clause.replace(TEST_ADDITION, '').trim()).filter(Boolean).join('\n')
+  return { allowNewFiles: !hasExplicitEditDenial(remaining) && !requestsImplementation(remaining) &&
+    !/\b(?:no|never|not|don['’]t|without|unchanged|untouched|except)\b/i.test(remaining) }
+}
+
+/** Reassess only a previously granted verification scope when the user narrows it. */
+export function permitsVerificationAssets(text: string): boolean {
+  return protectedTestRequest(text)?.allowNewFiles ?? !hasExplicitEditDenial(text)
+}
+
 /** Classify the shape independently of the host's requested operation. */
 export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true): TaskShape {
   return analyzeTaskRequest(taskText, allowDeclarativePoint).shape
@@ -1061,8 +1098,17 @@ export function resolveTaskShape(
   requested: RequestedTaskOperation = 'AUTO',
   allowDeclarativePoint = true,
   acceptedOperation?: TaskOperation,
+  acceptedVerificationFiles?: boolean,
 ): TaskShape {
   const { shape, readOnlyFrame } = analyzeTaskRequest(taskText, allowDeclarativePoint)
+  const scopedTest = protectedTestRequest(taskText)
+  if (scopedTest) {
+    const canGrant = scopedTest.allowNewFiles && allowDeclarativePoint && !readOnlyFrame &&
+      (acceptedOperation === undefined || (acceptedOperation === 'READ_ONLY' && acceptedVerificationFiles === true))
+    const { verification: _inferredVerification, ...restricted } = shape
+    return { ...restricted, operation: 'READ_ONLY',
+      ...(canGrant ? { verification: { allowNewFiles: requested !== 'READ_ONLY' } } : {}) }
+  }
   if (hasExplicitEditDenial(taskText) || (readOnlyFrame && shape.operation === 'READ_ONLY')) {
     return { ...shape, operation: 'READ_ONLY',
       ...(requested === 'READ_ONLY' && shape.verification ? { verification: { allowNewFiles: false } } : {}) }

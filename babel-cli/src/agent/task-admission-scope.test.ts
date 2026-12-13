@@ -50,6 +50,9 @@ test('a plan, advice or inspection stays read-only across intent, override, repl
 
 test('a separate implementation instruction and an explicit output file are actionable', () => {
   for (const task of [
+    'Correct the addition bug. Check the result.',
+    'Please rectify this rounding error.',
+    'Could you correct the off-by-one in the loader?',
     'Would you please fix the serializer in io.ts?',
     'Plan the migration and then implement it.',
     'Brainstorm options, then update the importer.',
@@ -63,6 +66,17 @@ test('a separate implementation instruction and an explicit output file are acti
     assert.equal(state.taskIntent, 'execute', task)
     assert.equal(submit(task, { operation: 'READ_ONLY' }).effectiveOperation, 'READ_ONLY', task)
   }
+})
+
+test('a description of correctness or an example is not an edit request', () => {
+  for (const task of [
+    'Is the addition correct? Check the result.',
+    'Describe the correct output.',
+    'Correct behavior is important. Explain the existing code.',
+    'Explain how to correct this bug.',
+    'Do not correct the rounding error. Just explain it.',
+    'Correct the addition bug. Do not change files.',
+  ]) assert.equal(submit(task).effectiveOperation, 'READ_ONLY', task)
 })
 
 test('passive write denials and approval prerequisites narrow every submission', () => {
@@ -133,6 +147,21 @@ test('continuations preserve new restrictions through status and cold replay', (
       objectiveOperation: 'MUTATING' })
   }
   assert.equal(restoreTurnRuntime(log)?.taskText, restricted.taskText)
+})
+
+test('test-only replay needs a recorded and still permitted grant', () => {
+  const task = 'Add a failing test. Do not change the implementation.'
+  for (const grant of [undefined, false, true]) {
+    const log = createThreadEventLog('test-asset-admission')
+    startTurn(log, { task, model: 'fixture', provider: 'fixture', projectRoot: '.',
+      policyPreset: 'workspace_write', requestedOperation: 'AUTO', objectiveOperation: 'READ_ONLY',
+      ...(grant === undefined ? {} : { objectiveVerificationFiles: grant }) })
+    const restored = restoreTurnRuntime(log)!
+    assert.equal(restored.effectiveOperation, 'READ_ONLY')
+    assert.equal(restored.taskShape?.verification?.allowNewFiles === true, grant === true)
+    const continued = submit('Continue', { previous: restored })
+    assert.equal(continued.taskShape?.verification?.allowNewFiles === true, grant === true)
+  }
 })
 
 test('native schemas mirror the read-only delegation ceiling', () => {

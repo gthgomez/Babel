@@ -1,5 +1,5 @@
 import { sha256Canonical } from '../acceptance/canonical.js'
-import { hasExplicitEditDenial, withoutVerificationApprovalCondition } from '../config/chatTaskClass.js'
+import { permitsVerificationAssets, withoutVerificationApprovalCondition } from '../config/chatTaskClass.js'
 import { foregroundTaskClauses } from '../utils/commandArgv.js'
 import { decisionHasExecutionLimits, matchesDecisionChoice } from './decisionChoice.js'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
@@ -108,7 +108,7 @@ function approvalProjection(previous: TurnRuntimeSnapshot, events: readonly Thre
   const projected = verificationRestrictionSources({ ...previous, verificationApproval: { sources: all, allowNewFiles: false } }).join('\n')
   const hostReadOnly = events.some(event => event.kind === 'turn_started' && !event.context_copy && event.seq < beforeSeq &&
     event.task_id === binding.task_id && (event.requestedOperation === 'READ_ONLY' || event.requestedOperation === undefined))
-  return { sources: all, allowNewFiles: !hostReadOnly && !hasExplicitEditDenial(projected) }
+  return { sources: all, allowNewFiles: !hostReadOnly && permitsVerificationAssets(projected) }
 }
 
 export function prepareVerificationDecisionApproval(input: {

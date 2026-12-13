@@ -25,6 +25,7 @@ export function restoreTurnRuntime(log:ThreadEventLog):TurnRuntimeSnapshot|null{
       // their objective conservatively; prose cannot prove a lost policy.
       operation:event.requestedOperation??'READ_ONLY',
       replayOperation:event.objectiveOperation??'legacy',
+      replayVerificationFiles:event.objectiveVerificationFiles===true,
       ...(event.requestedTaskIntent!==undefined?{taskIntent:event.requestedTaskIntent}:{}),
       continueTask,previous,
       ...(verificationApproval?{verificationApproval}:{}),
