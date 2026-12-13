@@ -76,13 +76,13 @@ class CapturingRunner extends DeepInfraApiRunner {
   }
 }
 
-for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_refusal', 'announced_native_failure', 'denied_native_write', 'invalid_arguments', 'unbudgeted_arguments_repair', 'unbudgeted_arguments_repeated', 'unbudgeted_arguments_cancelled', 'missing_id', 'duplicate_id'] as const) {
+for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'native_required', 'go_refusal', 'announced_native_failure', 'denied_native_write', 'invalid_arguments', 'unbudgeted_arguments_repair', 'unbudgeted_arguments_repeated', 'unbudgeted_arguments_cancelled', 'missing_id', 'duplicate_id'] as const) {
   test(`${route}: final HTTP body preserves policy and destination protocol`, async t => {
     const root = mkdtempSync(join(tmpdir(), 'babel-fallback-context-'))
     const keys = ['BABEL_NATIVE_TOOLS', 'BABEL_TOOL_PROFILE', 'BABEL_COMPACTION', 'BABEL_CHAT_MAX_COST']
     const prior = keys.map(key => process.env[key])
     process.env.BABEL_NATIVE_TOOLS = ['ordinary_raw', 'legacy_fallback', 'go_refusal'].includes(route) ? 'disabled' : 'enabled'
-    process.env.BABEL_TOOL_PROFILE = 'legacy'
+    process.env.BABEL_TOOL_PROFILE = route === 'native_required' ? 'native' : 'legacy'
     process.env.BABEL_COMPACTION = 'off'
     delete process.env.BABEL_CHAT_MAX_COST
     t.after(() => {
@@ -108,7 +108,7 @@ for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_
     const engine = new ChatEngine({
       task: 'Inspect GOAL_SENTINEL without changing files', projectRoot: root,
       model: 'deepseek-v4-flash', providerRunner: runner,
-      ...(route === 'legacy_fallback' || route === 'native_downgrade' ? { fallbackModel: 'deepseek-v4-flash' } : {}),
+      ...(['legacy_fallback', 'native_downgrade', 'native_required'].includes(route) ? { fallbackModel: 'deepseek-v4-flash' } : {}),
       ...(policy ? { providerPolicy: policy } : {}),
       systemContext: 'POLICY_COMPILED_SENTINEL', runtimeMode: 'direct',
       compiledChatStack: compileChatStack({ projectRoot: root, babelRoot: root }),
@@ -189,6 +189,13 @@ for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_
     if (route === 'go_refusal') {
       assert.equal(runner.bodies.length, 1)
       assert.ok(events.includes('failed'))
+      return
+    }
+    if (route === 'native_required') {
+      assert.equal(runner.nativeFailures, 2)
+      assert.equal(runner.bodies.length, 0)
+      assert.ok(events.includes('failed'))
+      assert.deepEqual(announced, [])
       return
     }
     if (route === 'native_downgrade') assert.equal(runner.nativeFailures, 2)

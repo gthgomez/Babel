@@ -309,6 +309,7 @@ export class ChatEngineStreamingLoop {
 
       const runner = this.host.resolveRoutedRunner();
       const useNativeTools = this.host.shouldUseNativeTools(runner);
+      const requireNativeTools = useNativeTools && process.env['BABEL_TOOL_PROFILE'] === 'native';
       const useTextTools = !useNativeTools && this.host.shouldUseTextTools();
       const activeSystemPrompt = this.host.getOrBuildSystemPrompt(
         useNativeTools ? "native" : useTextTools ? "text" : "legacy",
@@ -1043,6 +1044,14 @@ export class ChatEngineStreamingLoop {
               endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
               if (yield* settleStreamingTokenExplosion(this.host, effectiveIntent, submissionGeneration, _turnSpan, false)) return;
               yield this.host.streamFailed('NATIVE_TOOL_PROTOCOL_INVALID: internal controller completion from fallback.');
+              return;
+            }
+            if (requireNativeTools) {
+              this.host.trackRunnerUsage(fb, usageScope);
+              endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
+              yield this.host.streamFailed('Native tool streaming failed on both routes. No tools were dispatched.', {
+                code: 'provider_failure', cause_class: 'provider',
+              });
               return;
             }
             // If tools still fail, degrade to raw-text (buffered — the lenient

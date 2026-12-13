@@ -139,7 +139,7 @@ export const TEXT_TOOL_PROMPT_SECTION = [
 ].join('\n\n');
 
 /** A turn must start with an unindented marker. Examples inside answers are data. */
-export const TEXT_TOOL_MARKER_RE = /^(?:[ \t]*\r?\n)*\[TOOL:/i
+export const TEXT_TOOL_MARKER_RE = /^(?:[ \t]*\r?\n)*(?:\*\*)?\[TOOL:/i
 
 /** Distinguish malformed attempts that need correction from quoted examples. */
 export function isUnresolvedTextToolAttempt(rawText: string): boolean {
@@ -179,6 +179,22 @@ export function parseTextToolTurn(rawText: string): ChatTurn {
   // it separates two lines of a literal or is just part of the envelope.
   const blocks = rawText.replace(/^(?:[ \t]*\r?\n)*/, '').split(/(?=^\[TOOL:)/im)
   const actions = blocks.map(parseBlock)
+  // Some text models terminate one bare tool call with a Markdown closer.
+  // Accept only that extra column-one line, never a fenced example, a batch
+  // prefix, an empty edit, or a decision. Indented delimiters are literal data.
+  if (blocks.length === 1 && actions[0] === null) {
+    const block = blocks[0]!
+    // Accept emphasis only around a standalone inspection header. Do not
+    // strip Markdown from arguments or reinterpret a command or edit.
+    const inspection = block.replace(/^\*\*(\[TOOL:(?:read_file|read_range|read_artifact|grep|glob)\])\*\*(?=[ \t]*\r?\n)/i, '$1')
+    if (inspection !== block) actions[0] = parseBlock(inspection)
+    const body = block.replace(/\r?\n\x60{3}[ \t]*(?:\r?\n[ \t]*)*$/, '')
+    if (body !== block) {
+      const call = parseBlock(body)
+      if (call && call['type'] !== 'request_user_decision' && call['type'] !== 'finish' &&
+          call['content'] !== '' && call['new_str'] !== '') actions[0] = call
+    }
+  }
   const turn = ChatTurnSchema.safeParse({ type: 'tool_calls', actions })
   if (turn.success) return turn.data
   if (blocks.some(block => /^\[TOOL:request_user_decision\]/i.test(block))) {

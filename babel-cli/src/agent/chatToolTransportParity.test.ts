@@ -42,7 +42,7 @@ test('the provider registry declares the Chat tool transport it actually uses', 
   assert.equal(chatToolTransportForProvider('unknown-provider'), null)
 })
 
-test('Chat never advertises native tool arrays for a text-transport provider', () => {
+test('Chat follows the default transport unless the operator selects an available profile', () => {
   const previousNative = process.env['BABEL_NATIVE_TOOLS']
   const previousProfile = process.env['BABEL_TOOL_PROFILE']
   try {
@@ -63,6 +63,13 @@ test('Chat never advertises native tool arrays for a text-transport provider', (
     assert.equal(shouldUseChatNativeTools(fakeRunner('openai', false)), false)
 
     // An explicit operator profile still wins over the registry default.
+    process.env['BABEL_TOOL_PROFILE'] = 'native'
+    assert.equal(shouldUseChatNativeTools(fakeRunner('ollama')), true)
+    assert.equal(shouldUseChatTextTools(() => fakeRunner('ollama')), false)
+    assert.throws(() => shouldUseChatNativeTools(fakeRunner('ollama', false)), /native.*unavailable/i)
+    process.env['BABEL_NATIVE_TOOLS'] = 'disabled'
+    assert.throws(() => shouldUseChatNativeTools(fakeRunner('openai')), /native.*disabled/i)
+    delete process.env['BABEL_NATIVE_TOOLS']
     process.env['BABEL_TOOL_PROFILE'] = 'text'
     assert.equal(shouldUseChatTextTools(() => fakeRunner('openai')), true)
     assert.equal(shouldUseChatNativeTools(fakeRunner('openai')), false)

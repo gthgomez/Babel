@@ -1,5 +1,5 @@
 import { createProviderRunner, ProviderEngine } from '../runners/providerEngine.js'
-import { chatToolTransportForProvider, isProviderId } from '../runners/providerRegistry.js'
+import { chatToolTransportForProvider, isProviderId, providerSupportsOperation } from '../runners/providerRegistry.js'
 import type { ChatLlmRunner } from '../runners/base.js'
 /** Provider selection and inference orchestration; accounting remains owner-scoped. */
 import { OllamaApiRunner } from '../runners/ollamaApi.js'
@@ -233,7 +233,18 @@ export function shouldUseChatNativeTools(runner: ChatProviderRunner): boolean {
   if (profile === 'text') return false
   // Explicit native enablement with a legacy fallback is a supported combination.
   if (profile === 'legacy' && process.env['BABEL_NATIVE_TOOLS'] !== 'enabled') return false
-  if (chatToolTransportForProvider(runnerChatProvider(runner)) === 'text') return false
+  const provider = runnerChatProvider(runner)
+  if (profile === 'native') {
+    if (process.env['BABEL_NATIVE_TOOLS'] === 'disabled') {
+      throw new Error('Native tools were requested but BABEL_NATIVE_TOOLS is disabled.')
+    }
+    if (typeof runner.executeWithToolsStream !== 'function' ||
+        (provider && isProviderId(provider) && !providerSupportsOperation(provider, 'native_tool_stream'))) {
+      throw new Error('Native tool streaming is unavailable for this runner. Select a supported tool profile.')
+    }
+    return true
+  }
+  if (chatToolTransportForProvider(provider) === 'text') return false
   return (
     process.env['BABEL_NATIVE_TOOLS'] !== 'disabled' &&
     typeof runner.executeWithToolsStream === 'function'

@@ -391,6 +391,58 @@ test('quoted, fenced, indented, and explicitly answered examples stay inert', ()
   }
 })
 
+test('a single emphasized inspection still needs one complete, standalone request', () => {
+  for (const [name, fields] of [
+    ['read_file', 'path: clock.js'], ['glob', 'pattern: **/*.js'], ['grep', 'pattern: counter'],
+    ['read_range', 'file_path: clock.js\nstart_line: 1\nend_line: 2'],
+  ]) {
+    const header = '[TOOL:' + name + ']'
+    const bare = parseTextToolTurn(header + '\n' + fields)
+    assert.equal(bare.type, 'tool_calls')
+    assert.deepEqual(parseTextToolTurn('**' + header + '**\r\n' + fields), bare)
+  }
+  const read = '**[TOOL:read_file]**\npath: clock.js'
+  for (const text of [
+    'For example:\n' + read, '  ' + read, '> ' + read, read + '\nHere is its content',
+    read + '\n' + read, read + '\n[TOOL:run_command]\ncommand: npm test',
+    '[TOOL:write_file]\npath: out\ncontent: x\n' + read,
+    '**[TOOL:run_command]**\ncommand: npm test', '**[TOOL:write_file]**\npath: out\ncontent: x',
+    '**[TOOL:read_file]\npath: clock.js', read + '\npath: duplicate',
+  ]) assert.equal(parseTextToolTurn(text).type, 'completion', text)
+})
+
+test('a lone terminal Markdown delimiter does not discard an otherwise complete tool call', () => {
+  const end = '\x60\x60\x60'
+  for (const block of [
+    '[TOOL:read_file]\npath: src/clock.js',
+    '[TOOL:run_command]\ncommand: npm test',
+    '[TOOL:glob]\npattern: **/*.js',
+    '[TOOL:str_replace]\nfile_path: clock.js\nold_str: ticks - 1\nnew_str: ticks + 1',
+    '[TOOL:write_file]\npath: note.md\ncontent:\n  hello\n  ',
+  ]) {
+    const expected = parseTextToolTurn(block)
+    assert.equal(expected.type, 'tool_calls')
+    assert.deepEqual(parseTextToolTurn(block + '\n' + end + '\n'), expected)
+    assert.deepEqual(parseTextToolTurn((block + '\n' + end).replaceAll('\n', '\r\n')),
+      parseTextToolTurn(block.replaceAll('\n', '\r\n')))
+  }
+  const literal = '[TOOL:write_file]\npath: a.md\ncontent:\n  text\n  ' + end
+  const turn = parseTextToolTurn(literal)
+  assert.equal(turn.type, 'tool_calls')
+  if (turn.type === 'tool_calls') assert.deepEqual(turn.actions, [{ type: 'write_file', path: 'a.md', content: 'text\n' + end }])
+})
+
+test('a delimiter never rescues an example, malformed batch or ambiguous empty edit', () => {
+  const end = '\x60\x60\x60'
+  const call = '[TOOL:run_command]\ncommand: npm test'
+  for (const rejected of [
+    end + '\n' + call, 'Example:\n' + call, call + '\n' + end, call + '\ntrailing text',
+    call + '\n' + call, call + '\n[TOOL:bad]', call + '\n  extra command',
+    '[TOOL:write_file]\npath: a\ncontent:', '[TOOL:str_replace]\nfile_path: a\nold_str: old\nnew_str:',
+    '[TOOL:str_replace]\nfile_path: a\nold_str: old', '[TOOL:request_user_decision]\nquestion: Do it?',
+  ]) assert.equal(parseTextToolTurn(rejected + '\n' + end).type, 'completion', rejected)
+})
+
 test('an unknown, malformed, or duplicated field cannot authorize any sibling', () => {
   const valid = '[TOOL:write_file]\npath: note.txt\ncontent: amber'
   for (const invalid of [
