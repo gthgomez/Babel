@@ -5,7 +5,9 @@ import { inferFreshTaskAcceptance } from '../agent/taskAcceptanceMeaning.js'
 import { extractPositiveCommandSuccessCriterion, commandsMatchForExecutableBinding } from '../agent/taskAcceptanceExecutableBinding.js'
 import { foregroundTaskClauses, formatArgvAsCommand } from '../utils/commandArgv.js'
 import { isProcessNoEditConstraint, parseProcessObservationRequest } from '../utils/processObservationRequest.js'
-import { resolveTaskShape } from '../config/chatTaskClass.js'
+import { requestsImplementation, resolveTaskShape } from '../config/chatTaskClass.js'
+import { requestsProjectTests } from '../config/verifierIntent.js'
+import { extractInspectionFileTargets } from '../stages/taskShape.js'
 import { hasUnresolvedOperationEffect, isConfirmedMutation } from '../agent/mutationTools.js'
 import type { ToolCallLog } from '../schemas/agentContracts.js'
 import type { TerminalStatus } from '../services/terminalStatus.js'
@@ -34,6 +36,8 @@ export interface PipelineFinalCompletionInput {
   requiredVerifierCommands: readonly string[]
   /** The original objective is needed to distinguish command proof from feature proof. */
   task?: string
+  /** Only the completed read-only evidence lane can supply this answer. */
+  inspectionAnswer?: string
 }
 
 /** A passing command can fulfill a command-only task; it cannot silently replace a feature. */
@@ -63,6 +67,33 @@ export interface PipelineFinalCompletionResult {
   finalRevision: FinalRevisionWitnessV1
   /** Visible reason when stale proof revokes a completion claim. */
   condition: string | null
+}
+
+function isCurrentInspection(input: PipelineFinalCompletionInput, witness: FinalRevisionWitnessV1): boolean {
+  const scope = witness.candidate?.scope
+  if (input.status !== 'READ_ONLY_NO_MODIFICATION' || !input.inspectionAnswer?.trim() || !input.task ||
+      input.requiredVerifierCommands.length || witness.status !== 'verified' ||
+      witness.verified_against !== 'inspection_reads' || scope?.kind !== 'files') return false
+  const shape = resolveTaskShape(input.task)
+  if (shape.operation !== 'READ_ONLY' || shape.verification || shape.verificationOnly ||
+      requestsImplementation(input.task) || requestsProjectTests(input.task)) return false
+  const targets = extractInspectionFileTargets(input.task)
+  if (!targets.length) return false
+  const inspected = new Set<string>()
+  for (const row of input.toolCallLog) {
+    if (!row.verified || row.exit_code !== 0 || row.denial || row.simulated || row.processExecuted ||
+        row.mutation_paths?.length || row.effect_status ||
+        ('preDispatchNoEffect' in row && row.preDispatchNoEffect)) return false
+    if (row.tool === 'directory_list' || row.tool === 'glob' || row.tool === 'grep') continue
+    if (row.tool !== 'file_read' || !row.read_revision_hash) return false
+    inspected.add(row.target.replaceAll('\\', '/').replace(/^\.\//, ''))
+  }
+  // The final-revision evaluator bounds its read set. A log entry beyond
+  // that bound cannot stand in for a re-hashed file.
+  return targets.every(target => {
+    const path = target.replaceAll('\\', '/').replace(/^\.\//, '')
+    return inspected.has(path) && scope.paths.includes(path)
+  })
 }
 
 /**
@@ -117,6 +148,16 @@ export function decidePipelineFinalCompletion(
   }
   const requiresChecks = input.requiredVerifierCommands.length > 0
   const unresolvedEffects = input.toolCallLog.some(hasUnresolvedOperationEffect)
+  if (!unresolvedEffects && isCurrentInspection(input, finalRevision)) {
+    const decision = createExecutorKernel('deep').completion.decide({
+      mode: 'deep', requestedOutcome: 'NO_CHANGE_REQUIRED', hasWrite: false, verificationPolicy: 'none',
+      toolCallLog: input.toolCallLog.map(({ tool, target, exit_code, read_revision_hash }) => ({
+        tool, target, exit_code, ...(read_revision_hash ? { read_revision_hash } : {}),
+      })),
+      finalRevision,
+    })
+    return { status: input.status, decision, finalRevision, condition: null }
+  }
   const verifiedClaim = !unresolvedEffects && taskOnlyRequiresCommands(input.task, input.requiredVerifierCommands)
   const decision = createExecutorKernel('deep').completion.decideFinalRevision({
     verifiedClaim,

@@ -66,6 +66,49 @@ test('matching no-late-write Deep control preserves verified completion', async 
   }
 })
 
+test('Deep reports a current inspection answer without claiming a verified behavior or a patch', () => {
+  const { root, cleanup } = fixture()
+  try {
+    const read: ToolCallLog = { step: 1, tool: 'file_read', target: 'app.ts',
+      exit_code: 0, stdout: 'v1\n', stderr: '', verified: true, read_revision_hash: hash('v1\n') }
+    const inspection = {
+      mode: 'deep' as const, status: 'READ_ONLY_NO_MODIFICATION' as const, projectRoot: root,
+      task: 'Inspect app.ts and explain its contents. Do not modify any files or run mutating commands.',
+      inspectionAnswer: 'The file contains v1.', requiredVerifierCommands: [], toolCallLog: [read],
+    }
+    const result = decidePipelineFinalCompletion(inspection)
+    assert.equal(result.decision?.finalOutcome, 'NO_CHANGE_REQUIRED')
+    assert.equal(result.decision?.allowed, true)
+    assert.equal(result.decision?.delivery?.behavior_verified, false)
+    assert.equal(result.decision?.delivery?.ready_for_review, false)
+    assert.equal(result.finalRevision.verified_against, 'inspection_reads')
+    for (const task of [
+      'Fix app.ts.', 'Inspect app.ts and fix its parser.', 'Fix app.ts without editing files.',
+      'Run tests for app.ts.', 'Verify the behavior of app.ts.', 'Explain the contents of package.json.',
+      'Compare app.ts and index.ts.', 'Explain app.ts and app.test.ts.', 'Describe the entire project.',
+    ]) {
+      assert.notEqual(decidePipelineFinalCompletion({ ...inspection, task }).decision?.finalOutcome,
+        'NO_CHANGE_REQUIRED', task)
+    }
+    for (const row of [
+      { ...read, simulated: true }, { ...read, exit_code: 1 }, { ...read, verified: false },
+      { ...read, processExecuted: true }, { ...read, tool: 'file_write' as const },
+    ]) assert.notEqual(decidePipelineFinalCompletion({ ...inspection, toolCallLog: [read, row] })
+      .decision?.finalOutcome, 'NO_CHANGE_REQUIRED', JSON.stringify(row))
+    assert.notEqual(decidePipelineFinalCompletion({ ...inspection, inspectionAnswer: '  ' })
+      .decision?.finalOutcome, 'NO_CHANGE_REQUIRED')
+    assert.notEqual(decidePipelineFinalCompletion({ ...inspection, requiredVerifierCommands: ['npm test'] })
+      .decision?.finalOutcome, 'NO_CHANGE_REQUIRED')
+    writeFileSync(join(root, 'app.ts'), 'v2\n')
+    const stale = decidePipelineFinalCompletion(inspection)
+    assert.equal(stale.status, 'EXECUTOR_HALTED')
+    assert.equal(stale.finalRevision.status, 'stale')
+    assert.notEqual(stale.decision?.finalOutcome, 'NO_CHANGE_REQUIRED')
+  } finally {
+    cleanup()
+  }
+})
+
 test('Deep read-only no-change is revoked by an external save', () => {
   const { root, cleanup } = fixture()
   try {

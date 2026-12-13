@@ -275,11 +275,18 @@ export function buildSemanticExpectationsFromTask(taskText: string): SemanticExp
 
 // ─── Bounded task contract ────────────────────────────────────────────────────
 
-export function extractRequestedFileTargets(userRequest: string): string[] {
-  const matches =
+/** Inspection must account for all named inputs, including dotted test files
+ * and extensions that do not qualify as requested write targets. */
+export function extractInspectionFileTargets(userRequest: string): string[] {
+  return uniqueStrings(
     String(userRequest ?? '').match(
       /(?:[A-Za-z]:[\\/])?[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.[A-Za-z0-9_-]{1,12}/g,
-    ) ?? [];
+    ) ?? [],
+  )
+}
+
+export function extractRequestedFileTargets(userRequest: string): string[] {
+  const matches = extractInspectionFileTargets(userRequest)
   const filtered = matches.filter((match) => {
     const normalized = match.trim().toLowerCase();
     if (NON_FILE_DOTTED_TOKENS.has(normalized)) {

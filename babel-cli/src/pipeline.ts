@@ -1018,7 +1018,7 @@ async function runBabelPipelineInternal(
   const toBabelMode = (mode: string): 'chat' | 'plan' | 'deep' =>
     mode === 'plan' ? 'plan' : mode === 'deep' ? 'deep' : 'chat';
   let finalizedMode: 'chat' | 'plan' | 'deep' = toBabelMode(options.mode ?? 'deep');
-  const finalizeResult = async (result: PipelineResult): Promise<PipelineResult> => {
+  const finalizeResult = async (result: PipelineResult, inspectionAnswer?: string): Promise<PipelineResult> => {
     if (getRunAbortSignal()?.aborted) result = { ...result, status: 'EXECUTOR_HALTED', terminalOutcome: 'CANCELLED',
       errors: ['Run cancelled by the operator.'], finalAnswer: 'Run cancelled; inspect any changes made before cancellation.' };
     const terminalContext = collectTerminalContext(evidence.runDir);
@@ -1028,6 +1028,7 @@ async function runBabelPipelineInternal(
         task, runDir: evidence.runDir, mode: finalizedMode, status: result.status,
         projectRoot: inferProjectRoot(result.manifest) ?? runtimeProjectRoot,
         toolCallLog: terminalContext.toolCallLog, directVerifier,
+        ...(inspectionAnswer ? { inspectionAnswer } : {}),
       })
       const terminalState = buildPipelineFinalTerminalState({
         resultStatus: finalCompletion.status,
@@ -2915,7 +2916,7 @@ async function runBabelPipelineInternal(
             plan: approvedPlan,
             status: reportStatus,
             finalAnswer: reportFinalizer.answer,
-          });
+          }, requestedTargetContractForMode.verification ? undefined : reportFinalizer.answer);
         }
 
         if (evidenceLoopCount >= MAX_EVIDENCE_LOOPS) {
