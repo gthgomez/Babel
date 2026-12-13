@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
-import { isResolvedCommandCurrent, resolveCommandExecutable, type ResolvedCommandExecutable } from './authority/commandResolver.js'
+import { hostWindowsSystem32Directory, isResolvedCommandCurrent, resolveCommandExecutable, type ResolvedCommandExecutable } from './authority/commandResolver.js'
 import type { PreparedShellInvocation } from './sandboxContainerLifecycle.js'
 
 /** Restricts an ordinary test_run after admission. No request argument can enable or remove it. */
@@ -67,6 +67,10 @@ export function stageHostCheck(
       (prepared.nativeHostExecutable !== node.path && prepared.nativeHostExecutable !== process.execPath) ||
       prepared.commandArgv.some(arg => !arg || /\s/.test(arg))) return
   const parent = realpathSync.native(tmpdir())
+  // The owned Windows supervisor passes an exact environment block, unlike
+  // libuv which fills in SystemRoot. Node needs the system directory at startup.
+  const system32 = hostWindowsSystem32Directory()
+  if (process.platform === 'win32' && (!system32 || !isAbsolute(system32))) return
   const fromRoot = relative(check.root, parent)
   if (parent.includes(delimiter) || dirname(node.path).includes(delimiter) ||
       !(isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith('..' + sep))) return
@@ -91,7 +95,8 @@ export function stageHostCheck(
       ...(!npm ? { executable: node.path, args: prepared.commandArgv.slice(1) } : {}),
       env: {
         PATH: dirname(node.path), HOME: stage, TMPDIR: stage,
-        ...(process.platform === 'win32' ? { TMP: stage, TEMP: stage, USERPROFILE: stage } : {}),
+        ...(process.platform === 'win32' && system32
+          ? { SystemRoot: dirname(system32), TMP: stage, TEMP: stage, USERPROFILE: stage } : {}),
         npm_config_userconfig: join(stage, 'user.npmrc'), npm_config_globalconfig: join(stage, 'global.npmrc'),
         npm_config_ignore_scripts: 'true', npm_config_workspaces: 'false', NODE_OPTIONS: '--max-old-space-size=192',
         npm_config_offline: 'true', npm_config_update_notifier: 'false', npm_config_script_shell: '/bin/sh',

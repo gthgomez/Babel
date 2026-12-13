@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { readLocalNodeCheck } from './safe-node-check.js'
-import { hasHostCheckToolchain, stageHostCheck } from '../sandboxHostCheck.js'
+import { hasHostCheckToolchain, stageHostCheck, withHostCheck } from '../sandboxHostCheck.js'
+import { withWorkspaceTrust } from '../config/workspaceTrust.js'
+import { withExecutionPolicyChoice } from '../config/executionPolicySelection.js'
+import { SafeExecutor } from '../sandbox.js'
 import { resolveCommandExecutable } from '../authority/commandResolver.js'
 
 test('a project-controlled interpreter cannot be used for automatic verification', () => {
@@ -78,6 +81,28 @@ test('direct checks run the pinned Node against the private import graph without
     staged.remove()
   }
   assert.equal(existsSync(cwd), false)
+})
+
+test('a trusted private Node check reaches the actual foreground supervisor', async t => {
+  const { root, read } = project(t)
+  const state = mkdtempSync(join(tmpdir(), 'babel-check-operator-'))
+  t.after(() => rmSync(state, { recursive: true, force: true }))
+  const command = 'node --test examples.test.mjs'
+  const check = { root, command, id: 'owned-check', files: read(command)!.files, current: () => true }
+  const env = { ...process.env, BABEL_STATE_DIR: state, BABEL_EXECUTION_PROFILE: 'host_native' }
+  const choice = { profile: 'host_native', source: 'default', expectedBoundary: 'host' } as const
+  let prompts = 0
+  await withWorkspaceTrust(() => withExecutionPolicyChoice(choice, () => withHostCheck(check, async () => {
+    const executor = new SafeExecutor(root)
+    const denied = await executor.testRunAsync(command, root, 15000, undefined, { toolCallId: 'wrong-check' })
+    assert.notEqual(denied.exit_code, 0)
+    assert.equal(denied.process_started, undefined)
+    const result = await executor.testRunAsync(command, root, 15000, undefined, { toolCallId: check.id })
+    assert.equal(result.process_started, true, result.stderr)
+    assert.equal(result.exit_code, 0, result.stderr)
+    assert.match(result.stdout, /rows/)
+  })), { env, confirm: async () => { prompts++; return true } })
+  assert.equal(prompts, 1)
 })
 
 test('named npm test scripts use the same static graph and reject their own lifecycle hooks', t => {
