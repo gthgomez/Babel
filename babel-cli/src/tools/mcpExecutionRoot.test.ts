@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -107,7 +107,7 @@ process.stdin.on('data', chunk => {
   }, { env, confirm: async () => { throw new Error('explicitly trusted roots must not prompt'); } });
   const launches = readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { cwd: string });
   assert.equal(launches.length, requests.length + interactiveCommands.length + 1);
-  assert.deepEqual(new Set(launches.map(row => row.cwd)), new Set([target]));
+  assert.deepEqual(new Set(launches.map(row => row.cwd)), new Set([realpathSync.native(target)]));
 
   await withWorkspaceTrust(async () => {
     const results = await Promise.all([target, launcher].map(projectRoot =>
@@ -115,6 +115,6 @@ process.stdin.on('data', chunk => {
     for (const result of results) assert.equal(result.exit_code, 0, result.stderr);
   }, { env, confirm: async () => { throw new Error('explicitly trusted roots must not prompt'); } });
   const concurrent = readFileSync(marker, 'utf8').trim().split('\n').slice(-2).map(line => JSON.parse(line) as {cwd:string});
-  assert.deepEqual(new Set(concurrent.map(row => row.cwd)), new Set([target, launcher]),
+  assert.deepEqual(new Set(concurrent.map(row => row.cwd)), new Set([realpathSync.native(target), realpathSync.native(launcher)]),
     'overlapping calls through the shared graph backend keep separate admitted roots');
 });

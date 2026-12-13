@@ -30,12 +30,20 @@ function fixture(t: TestContext) {
     BABEL_AUTONOMY_LEASE: JSON.stringify({ version: 2, leaseId: 'repair-boundary-fixture',
       scope: { repository: 'fixture', objective: 'verify recovery boundaries' },
       allowedCapabilities: ['run_arbitrary_code', 'run_local_command', 'run_tests', 'edit_task_files', 'inspect_repository'] }) }
-  t.after(() => { process.env = previous; rmSync(base, { recursive: true, force: true }) })
+  let admitted: ChatEngine | undefined
+  t.after(() => {
+    admitted?.closeAdmissionStore()
+    process.env = previous
+    rmSync(base, { recursive: true, force: true })
+  })
   grantWorkspaceTrust(inspectWorkspaceTrust(root), process.env)
-  return { base, root }
+  return { base, root, attach(engine: ChatEngine) {
+    admitted = engine
+    attachSessionAdmissionStore(engine)
+  } }
 }
 for (const readOnly of [false, true]) test(`native provider receives a saved plan only for an implementation: readOnly=${readOnly}`, async t => {
-  const { root } = fixture(t)
+  const { root, attach } = fixture(t)
   const task = readOnly ? 'Inspect source.txt and explain it. Do not edit files.' : 'Implement a useful counter in source.txt.'
   writeFileSync(join(root, 'source.txt'), 'initial\n')
   let wire: ProviderMessage[] = []
@@ -45,7 +53,7 @@ for (const readOnly of [false, true]) test(`native provider receives a saved pla
   const engine = withExecutionPolicyChoice(choice, () => new ChatEngine({ task, projectRoot: root, model: 'fixture-model',
     providerRunner: runner as never, providerPolicy: policy, executionPolicy: choice, maxTurns: 1,
     planHandoff: createChatPlanExecuteHandoff({ planId: 'saved-plan', planBody: 'SAVED_PLAN_BODY_731: add the counter in two steps.' }) }))
-  attachSessionAdmissionStore(engine); t.after(() => engine.closeAdmissionStore())
+  attach(engine)
   for await (const _event of engine.submitMessageStream(task)) { /* actual native projection */ }
   assert.equal(JSON.stringify(wire).includes('SAVED_PLAN_BODY_731'), !readOnly)
   if (!readOnly) {
@@ -55,7 +63,7 @@ for (const readOnly of [false, true]) test(`native provider receives a saved pla
   }
 })
 for (const finish of ['return', 'provider-error'] as const) test(`real Chat turn spans settle on ${finish}`, async t => {
-  const { base, root } = fixture(t)
+  const { base, root, attach } = fixture(t)
   const path = join(base, 'telemetry.json')
   writeFileSync(path, JSON.stringify({ schema_version: 1, telemetry: { opt_in: true } }))
   process.env['BABEL_OTEL_ENABLED'] = 'true'; process.env['BABEL_ENTERPRISE_POLICY_PATH'] = path
@@ -71,7 +79,7 @@ for (const finish of ['return', 'provider-error'] as const) test(`real Chat turn
   const task = 'Explain the project source.'
   const engine = withExecutionPolicyChoice(choice, () => new ChatEngine({ task, projectRoot: root, model: 'fixture-model',
     providerRunner: runner as never, providerPolicy: policy, executionPolicy: choice, maxTurns: 1 }))
-  attachSessionAdmissionStore(engine); t.after(() => engine.closeAdmissionStore())
+  attach(engine)
   const stream = engine.submitMessageStream(task)
   const events = []
   for await (const event of stream) { events.push(event); if (finish === 'return' && event.type === 'thinking') break }
@@ -81,7 +89,7 @@ for (const finish of ['return', 'provider-error'] as const) test(`real Chat turn
   assert.equal(spans[0]!.ended, true)
 })
 test('missing exact criterion checks become bounded native guidance without proving a broader goal', { timeout: 30000 }, async t => {
-  const { root } = fixture(t)
+  const { root, attach } = fixture(t)
   for (const name of ['alpha', 'beta']) writeFileSync(join(root, `${name}.test.cjs`), `require('node:test')('${name}',()=>{})\n`)
   const task = 'Fix value.cjs so the default value is seven.\nRequirements:\n- node --test alpha.test.cjs must pass.\n- node --test beta.test.cjs must pass.'
   writeFileSync(join(root, 'value.cjs'), 'module.exports=7\n')
@@ -100,7 +108,7 @@ test('missing exact criterion checks become bounded native guidance without prov
   }, async executeRaw() { return JSON.stringify({ verdict: 'pass', confidence: 1, reasons: [] }) }, getLastInvocationMetadata: () => null }
   const engine = withExecutionPolicyChoice(choice, () => new ChatEngine({ task, projectRoot: root, model: 'fixture-model',
     providerRunner: runner as never, providerPolicy: policy, executionPolicy: choice, maxTurns: 6 }))
-  attachSessionAdmissionStore(engine); t.after(() => engine.closeAdmissionStore())
+  attach(engine)
   const events = []
   for await (const event of engine.submitMessageStream(task)) events.push(event)
   assert.equal(sawExactGap, true, JSON.stringify(events.at(-1)))

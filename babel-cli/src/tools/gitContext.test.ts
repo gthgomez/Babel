@@ -15,10 +15,13 @@ test('Git status preserves the first unstaged path and literal unusual filenames
     git('add', 'alpha.txt')
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture')
     writeFileSync(join(root, 'alpha.txt'), 'after\n')
-    for (const name of [' spaced name.txt ', 'quoted"name.txt', 'caf\u00e9.txt']) writeFileSync(join(root, name), 'kept\n')
+    // Win32 strips trailing spaces and reserves double quotes.
+    const names = [' spaced name.txt', 'caf\u00e9.txt', "single'quote.txt",
+      ...(process.platform === 'win32' ? [] : [' spaced name.txt ', 'quoted"name.txt'])]
+    for (const name of names) writeFileSync(join(root, name), 'kept\n')
     const result = gitContext(root)
     assert.deepEqual(result.files.find(file => file.path === 'alpha.txt'), { status: 'M', path: 'alpha.txt' })
-    for (const name of [' spaced name.txt ', 'quoted"name.txt', 'caf\u00e9.txt']) {
+    for (const name of names) {
       assert.ok(result.files.some(file => file.path === name), name)
     }
     git('add', 'alpha.txt')

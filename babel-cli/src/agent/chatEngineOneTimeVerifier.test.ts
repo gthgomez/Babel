@@ -12,23 +12,28 @@ const command = 'npm run tally'
 const once = 'Run npm run tally once'
 const named = once + ' to create counts.csv.'
 
-function fixture(t: TestContext): string {
+function fixture(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), 'babel-one-time-verifier-'))
   const root = join(home, 'project')
   mkdirSync(root)
   const prior = { ...process.env }
   process.env['BABEL_RUNS_DIR'] = join(home, 'runs')
+  let admitted: ChatEngine | undefined
   t.after(() => {
+    admitted?.closeAdmissionStore()
     for (const key of Object.keys(process.env)) if (!(key in prior)) delete process.env[key]
     Object.assign(process.env, prior)
     rmSync(home, { recursive: true, force: true })
   })
   writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { tally: 'node tally.mjs' } }))
-  return root
+  return { projectRoot: root, attach(engine: ChatEngine) {
+    admitted = engine
+    attachSessionAdmissionStore(engine)
+  } }
 }
 
 test('only the standalone frozen foreground operation loses its implicit verifier role', t => {
-  const projectRoot = fixture(t)
+  const { projectRoot } = fixture(t)
   const create = (task: string, requiredVerifierCommands?: string[]) => new ChatEngine({
     projectRoot, task, model: 'deepseek-v4-flash-openrouter', ...(requiredVerifierCommands ? { requiredVerifierCommands } : {}),
   })
@@ -63,7 +68,7 @@ const providerPolicy: ResolvedModelPolicy = {
 
 for (const scenario of ['process', 'file', 'missing', 'failed', 'stale', 'empty', 'existing', 'denied'] as const) {
   test(`one-time npm ${scenario} respects actual completion evidence on duplicate proposals`, { timeout: 45000 }, async t => {
-    const projectRoot = fixture(t)
+    const { projectRoot, attach } = fixture(t)
     const task = scenario === 'process' ? once + '.' : scenario === 'denied' ? named + ' Do not touch counts.csv.' : named
     const output = join(projectRoot, 'counts.csv')
     if (scenario === 'existing') writeFileSync(output, 'preexisting\n')
@@ -100,7 +105,7 @@ for (const scenario of ['process', 'file', 'missing', 'failed', 'stale', 'empty'
     const engine = withExecutionPolicyChoice(choice, () => new ChatEngine({
       projectRoot, task, model: 'fixture-model', providerRunner: runner as never, providerPolicy, executionPolicy: choice,
     }))
-    attachSessionAdmissionStore(engine)
+    attach(engine)
     const events = []
     for await (const event of engine.submitMessageStream(task)) events.push(event)
     const final = events.at(-1) as { outcome?: string; reason_code?: string }
@@ -135,7 +140,7 @@ for (const [task, requestedCommand] of [
   ['Run node tally.mjs only once to create counts.csv.', 'node tally.mjs'],
 ] as const) {
   test(`one physical start for ${task}`, { timeout: 45000 }, async t => {
-    const projectRoot = fixture(t)
+    const { projectRoot, attach } = fixture(t)
     Object.assign(process.env, {
       BABEL_BENCHMARK_MODE: '1', BABEL_BENCHMARK_AUTO_APPROVE: '1', BABEL_TOOL_PROFILE: 'native',
       npm_config_offline: 'true', npm_config_update_notifier: 'false', npm_config_audit: 'false',
@@ -167,8 +172,7 @@ for (const [task, requestedCommand] of [
     const engine = withExecutionPolicyChoice(choice, () => new ChatEngine({
       projectRoot, task, model: 'fixture-model', providerRunner: runner as never, providerPolicy, executionPolicy: choice,
     }))
-    attachSessionAdmissionStore(engine)
-    t.after(() => engine.closeAdmissionStore())
+    attach(engine)
     const events = []
     for await (const event of engine.submitMessageStream(task)) events.push(event)
     const final = events.at(-1) as { outcome?: string; reason_code?: string }

@@ -32,7 +32,9 @@ for (const restored of [false, true]) {
         scope: { repository: 'fixture', objective: 'run tests' },
         allowedCapabilities: ['run_tests', 'run_arbitrary_code', 'run_local_command', 'edit_task_files', 'inspect_repository'] }),
     })
+    let admitted: ChatEngine | undefined
     t.after(() => {
+      admitted?.closeAdmissionStore()
       for (const key of Object.keys(process.env)) if (!(key in prior)) delete process.env[key]
       Object.assign(process.env, prior)
       rmSync(home, { recursive: true, force: true })
@@ -58,8 +60,8 @@ for (const restored of [false, true]) {
       projectRoot, task, model: 'fixture-model', providerRunner: runner as never, providerPolicy, executionPolicy: choice,
       maxTurns: 4,
     }))
+    admitted = engine
     attachSessionAdmissionStore(engine)
-    t.after(() => engine.closeAdmissionStore())
     for await (const _event of engine.submitMessageStream(task)) { /* drain the governed path */ }
     const callsLog = (engine as unknown as { toolCallLog: Array<{ tool: string; exit_code?: number; processExecuted?: boolean; error?: string; detail?: string }> }).toolCallLog
     const checks = callsLog.filter(entry => entry.tool === 'run_command')
