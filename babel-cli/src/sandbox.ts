@@ -622,8 +622,32 @@ export type ExecutorMode = 'plan' | 'act';
 
 const MAX_FILE_READ_SOURCE_BYTES = 1024 * 1024;
 
+interface DirectoryIdentity {
+  path: string
+  dev: bigint
+  ino: bigint
+}
+
+function directoryIdentity(path: string): DirectoryIdentity | undefined {
+  try {
+    const physical = realpathSync.native(path)
+    const entry = lstatSync(path, { bigint: true })
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      return { path: physical, dev: entry.dev, ino: entry.ino }
+    }
+  } catch {
+    // Keep inspection available. Host execution requires a pinned directory.
+  }
+  return undefined
+}
+
+function sameDirectory(previous: DirectoryIdentity, current: DirectoryIdentity | undefined): boolean {
+  return current !== undefined && previous.path === current.path && previous.dev === current.dev && previous.ino === current.ino
+}
+
 export class SafeExecutor {
   private readonly projectRoot: string;
+  private readonly nativeProjectRoot: DirectoryIdentity | undefined
   private readonly shadowRoot: string | null;
   private readonly mode: ExecutorMode;
   private readonly processWitness: ProcessWitness | undefined;
@@ -686,6 +710,10 @@ export class SafeExecutor {
       }
     }
     this.projectRoot = resolvedRoot;
+    // Windows realpathSync can retain a short (8.3) component. A native
+    // working directory must be compared to the same native root, pinned
+    // before any confirmation can yield to a directory replacement.
+    this.nativeProjectRoot = directoryIdentity(resolvedRoot)
 
     // VCS: build approved read roots list
     const openclawRoots = process.env['BABEL_OPENCLAW_APPROVED_ROOTS']?.trim();
@@ -708,8 +736,7 @@ export class SafeExecutor {
     return resolveSandboxProjectPath(this.projectRoot, inputPath, profile.name === 'benchmark_container');
   }
 
-  private isWithinProjectRoot(candidatePath: string): boolean {
-    const root = this.projectRoot;
+  private isWithinProjectRoot(candidatePath: string, root = this.projectRoot): boolean {
     const target = candidatePath;
 
     if (process.platform === 'win32') {
@@ -1553,16 +1580,9 @@ export class SafeExecutor {
     // Match container verification: imported tests and source should not create
     // bytecode that changes the candidate during a governed test run.
     if (toolName === 'test_run' && isPythonTestCommand(command)) env['PYTHONDONTWRITEBYTECODE'] = '1';
-    // Keep the spawn cwd unchanged, but retain a native physical identity for
-    // foreground custody.  A failed probe is represented as absent and makes
-    // capture ineligible rather than certifying an unproved workspace.
-    let canonicalHostCwd: string | undefined;
-    try {
-      canonicalHostCwd = realpathSync.native(resolvedCwd);
-    } catch {
-      // The child may still run as an ordinary host process; no capture receipt
-      // may be issued without this identity.
-    }
+    // Keep the spawn spelling. Pin the directory object as well as its name.
+    const pinnedCwd = directoryIdentity(resolvedCwd)
+    const canonicalHostCwd = pinnedCwd?.path
     return {
       executable: hostExecutable,
       args: hostArgs,
@@ -1575,9 +1595,11 @@ export class SafeExecutor {
         // Confirmation may yield to other work. A child directory replaced by
         // an outside symlink must not inherit the already-checked root grant.
         try {
-          const currentCwd = realpathSync.native(resolvedCwd);
-          this.ensureWithinProjectRoot(cwd, currentCwd);
-          return currentCwd === canonicalHostCwd && isResolvedCommandCurrent(resolvedExecutable!) &&
+          return this.nativeProjectRoot !== undefined && pinnedCwd !== undefined &&
+            this.isWithinProjectRoot(pinnedCwd.path, this.nativeProjectRoot.path) &&
+            sameDirectory(pinnedCwd, directoryIdentity(resolvedCwd)) &&
+            sameDirectory(this.nativeProjectRoot, directoryIdentity(this.projectRoot)) &&
+            isResolvedCommandCurrent(resolvedExecutable!) &&
             (commandShell === undefined || isResolvedCommandCurrent(commandShell));
         } catch { return false; }
       },
