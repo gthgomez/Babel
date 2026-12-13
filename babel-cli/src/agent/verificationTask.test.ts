@@ -9,6 +9,7 @@ import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
 import { chatProcessRestrictions, foregroundRestrictionProse, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import { availableChatToolNames, availableChatTools } from './chatToolAvailability.js'
 import { deniesReadOnlyTaskAction } from './chatReadOnly.js'
+import { readOnlyExecutionConflictReport } from './chatToolScopeAdmission.js'
 import { canCreateVerificationAsset, isLocalVerificationCommand, isVerificationAssetPath } from './verificationTask.js'
 import type { ToolDefinition } from '../runners/base.js'
 import { beginUserSubmission } from './turnRuntime.js'
@@ -109,6 +110,22 @@ test('exclusive test creation does not authorize executing project code', () => 
     assert.equal(matchesForegroundCommandLimit(explicit.onlyCommand, 'npm test', '/repo'), true)
     assert.equal(matchesForegroundCommandLimit(explicit.onlyCommand, 'pytest', '/repo'), false)
   }
+})
+
+test('an accepted diagnostic and a named check do not imply a conflicting output request', () => {
+  for (const taskText of [
+    'Add only a regression test for signed inputs. Run npm test.',
+    'Add a failing test. Keep the implementation unchanged. Run npm test.',
+  ]) {
+    const shape = resolveTaskShape(taskText)
+    assert.equal(shape.operation, 'READ_ONLY')
+    assert.equal(shape.verification?.allowNewFiles, true)
+    const input = { taskText, executionProfile: 'chat', operation: shape.operation, verification: shape.verification }
+    assert.equal(readOnlyExecutionConflictReport(input), null)
+    assert.ok(readOnlyExecutionConflictReport({ ...input, taskText: taskText + ' Run the exporter and save report.csv.' }))
+  }
+  const taskText = 'Add only a regression test for signed inputs. Run npm test.'
+  assert.ok(readOnlyExecutionConflictReport({ taskText, executionProfile: 'chat', operation: 'READ_ONLY' }))
 })
 
 test('a test request cannot override a wider denial, conflicting instruction or approval', () => {

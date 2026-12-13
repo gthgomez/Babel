@@ -88,6 +88,7 @@ export async function prepareStreamingSubmission(
   host.conversation.push({ role: "user", content: userInput });
   const scopeConflict = host.options.executionScope?.kind === 'conversation' ? null : readOnlyExecutionConflictReport({
     taskText: runtime.taskText, operation: effectiveOperation,
+    verification: runtime.taskShape?.verification,
     executionProfile: host.executionProfile, presentationOnly: runtime.presentationOnly === true,
     foregroundCommands: host.getReadOnlyForegroundCommands(),
   });
