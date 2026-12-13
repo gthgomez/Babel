@@ -501,15 +501,18 @@ async function runDirectAsk(
 function withAskReadTask(
   lane: string,
   options: RunAskAnswerPathOptions,
-  run: (task?: OpenCodeGoReadTask) => Promise<AskAnswerPathResult>,
+  run: (selected: RunAskAnswerPathOptions, task?: OpenCodeGoReadTask) => Promise<AskAnswerPathResult>,
 ): Promise<AskAnswerPathResult> {
   if (!askUsesLiveProvider(options) || process.env['BABEL_LITE_OFFLINE'] === '1') {
     assertFiniteBudgetSupported(lane, options.projectRoot);
-    return run();
+    return run(options);
   }
   const model = options.model?.startsWith('connection/') ? options.model
     : selectedConnectionModel(options.model ? { model: options.model } : {}, options.projectRoot);
-  return withOpenCodeGoReadTask(lane, { ...options, ...(model ? { model } : {}) }, run);
+  // Keep the same admitted connection for discovery and synthesis. Dropping
+  // it here would make discovery resolve an unrelated stage default.
+  const selected = model ? { ...options, model } : options
+  return withOpenCodeGoReadTask(lane, selected, task => run(selected, task))
 }
 
 function runGoAsk(
@@ -590,7 +593,7 @@ function writeFastPathErrorArtifacts(runDir: string, error: unknown, goFailure?:
 export async function runAskAnswerFastPath(
   options: RunAskAnswerPathOptions,
 ): Promise<AskAnswerPathResult> {
-  return withAskReadTask('Fast Ask compatibility lane', options, task => runAdmittedFastAsk(options, task));
+  return withAskReadTask('Fast Ask compatibility lane', options, runAdmittedFastAsk)
 }
 
 async function runAdmittedFastAsk(
@@ -737,7 +740,7 @@ function writeAskUsageEvidence(evidence: EvidenceBundle, task: string, goTask?: 
 export async function runAskAnswerPath(
   options: RunAskAnswerPathOptions,
 ): Promise<AskAnswerPathResult> {
-  return withAskReadTask('Ask compatibility lane', options, task => runAdmittedAsk(options, task));
+  return withAskReadTask('Ask compatibility lane', options, runAdmittedAsk)
 }
 
 async function runAdmittedAsk(
