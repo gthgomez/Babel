@@ -7,17 +7,73 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { isSyntheticProviderFixtureReady, prepareSyntheticProviderFixture, removeSyntheticProviderFixture, summarizeSyntheticProviderOutput } from '../testinfra/synthetic-provider-fixture.mjs'
 
+const otherWork = new Map([
+  ['script', 'Run python generate.py.'],
+  ['generator', 'Run the generator.'],
+  ['linter', 'Run the project linter.'],
+  ['implementation', 'Also implement the discount in checkout.ts.'],
+  ['source-path', 'Also update checkout.ts.'],
+  ['extra-script', 'Also create a Python script.'],
+  ['extra-function', 'Also patch the checkout function.'],
+  ['extra-ui', 'Add a back button to the UI.'],
+  ['extra-doc', 'Also create CHANGELOG.md.'],
+  ['second-doc', 'Write a summary to index.md.'],
+  ['extra-inline', 'and add a sign-in page.'],
+  ['extra-implicit', 'and index.md.'],
+  ['mixed-no-tests', 'Also update checkout.ts. Do not run tests.'],
+  ['mixed-no-shell', 'Do not run shell commands. Also implement the checkout logic.'],
+])
+const otherTargets = new Map([
+  ['wrong-target', 'missing.txt'], ['compound-target', 'summary.txt.bak'],
+  ['quoted-space', '"summary.txt backup"'], ['suffix', 'summary.txt~'],
+  ['unclosed', "'summary.txt"], ['quoted-suffix', '`summary.txt~`'],
+])
+const expectedAnswers = {
+  ...Object.fromEntries([...otherTargets.keys()].map(scenario => [scenario, 4])),
+  'quoted-target': 2,
+  ...Object.fromEntries([...otherWork.keys()].map(scenario => [scenario, 4])),
+  readback: 2, 'intervening-read': 3, 'cached-read': 3,
+  'missing-read': 4, 'stale-read': 4, 'partial-read': 4, 'required-check': 4,
+  'changed-before-read': 4, 'code-edit': 4, 'unit-tests': 4, 'new-runner': 4, 'python-hint': 4,
+}
+const silentCases = ['silent', 'silent-read', 'silent-explicit', 'silent-separate']
+const windowsCases = ['unsupported-platform']
+const windowsTextCases = ['unsupported-platform']
+
+// Windows process startup makes the aggregate run much longer than a single
+// test deadline. Give disjoint cases fresh isolated projects under the same
+// timeout. Use positive selections only. A matching parent can cause Node
+// to run its children even when they do not match a negative filter.
+function hostCheckGroups(): Array<{ title: string; filter?: string; expected?: string[] }> {
+  const title = 'host verification fixture runs without ambient credentials or inference'
+  if (process.platform !== 'win32') return [{ title }]
+  const batches: string[][] = []
+  const reads = Object.keys(expectedAnswers)
+  for (let i = 0; i < reads.length; i += 5) batches.push(reads.slice(i, i + 5))
+  for (let i = 0; i < silentCases.length; i += 2) batches.push(silentCases.slice(i, i + 2))
+  batches.push([...windowsCases, ...windowsTextCases.map(name => 'text-' + name)])
+  const selection = (names: string[]) => {
+    assert.ok(names.every(name => /^[a-z-]+$/.test(name)))
+    return 'stop after edit: (?:' + names.join('|') + ')$'
+  }
+  return batches.map(expected => ({ title: title + ' / ' + expected.join(', '), filter: '^' + selection(expected), expected }))
+}
+
 if (!isSyntheticProviderFixtureReady()) {
-  test('host verification fixture runs without ambient credentials or inference', async t => {
+  for (const { title, filter, expected } of hostCheckGroups()) test(title, async t => {
     const fixture = prepareSyntheticProviderFixture(); t.after(() => removeSyntheticProviderFixture(fixture.root))
     const child = spawn(process.execPath, ['--import', new URL('../testinfra/synthetic-provider-fixture.mjs', import.meta.url).href,
-      '--import', import.meta.resolve('tsx'), '--test', '--test-reporter=tap', fileURLToPath(import.meta.url)],
-    { cwd: fixture.cwd, env: fixture.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      '--import', import.meta.resolve('tsx'), '--test', '--test-reporter=tap',
+      ...(filter ? ['--test-name-pattern', filter] : []), fileURLToPath(import.meta.url)],
+    { cwd: fixture.cwd, env: fixture.env, windowsHide: true, signal: t.signal, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''; child.stdout.on('data', chunk => { output += String(chunk) }); child.stderr.on('data', chunk => { output += String(chunk) })
     const code = await new Promise<number>(resolve => { child.once('error', () => resolve(1)); child.once('close', value => resolve(value ?? 1)) })
     t.diagnostic(summarizeSyntheticProviderOutput(output, code))
     for (const failure of output.matchAll(/^not ok \d+ - stop after edit: ([a-z-]+)$/gm)) t.diagnostic('Failed case ' + failure[1])
     assert.equal(code, 0, 'isolated host verification must pass')
+    const actual = Array.from(output.matchAll(/^ok \d+ - stop after edit: ([a-z-]+)$/gm), match => match[1])
+    if (expected) assert.deepEqual(actual, expected)
+    else assert.ok(actual.length > 0, 'the isolated process must report successful cases')
   })
 } else {
   const { ChatEngine } = await import('./chatEngine.js')
@@ -52,35 +108,6 @@ if (!isSyntheticProviderFixtureReady()) {
     }
   }
 
-  const otherWork = new Map([
-    ['script', 'Run python generate.py.'],
-    ['generator', 'Run the generator.'],
-    ['linter', 'Run the project linter.'],
-    ['implementation', 'Also implement the discount in checkout.ts.'],
-    ['source-path', 'Also update checkout.ts.'],
-    ['extra-script', 'Also create a Python script.'],
-    ['extra-function', 'Also patch the checkout function.'],
-    ['extra-ui', 'Add a back button to the UI.'],
-    ['extra-doc', 'Also create CHANGELOG.md.'],
-    ['second-doc', 'Write a summary to index.md.'],
-    ['extra-inline', 'and add a sign-in page.'],
-    ['extra-implicit', 'and index.md.'],
-    ['mixed-no-tests', 'Also update checkout.ts. Do not run tests.'],
-    ['mixed-no-shell', 'Do not run shell commands. Also implement the checkout logic.'],
-  ])
-  const otherTargets = new Map([
-    ['wrong-target', 'missing.txt'], ['compound-target', 'summary.txt.bak'],
-    ['quoted-space', '"summary.txt backup"'], ['suffix', 'summary.txt~'],
-    ['unclosed', "'summary.txt"], ['quoted-suffix', '`summary.txt~`'],
-  ])
-  const expectedAnswers = {
-    ...Object.fromEntries([...otherTargets.keys()].map(scenario => [scenario, 4])),
-    'quoted-target': 2,
-    ...Object.fromEntries([...otherWork.keys()].map(scenario => [scenario, 4])),
-    readback: 2, 'intervening-read': 3, 'cached-read': 3,
-    'missing-read': 4, 'stale-read': 4, 'partial-read': 4, 'required-check': 4,
-    'changed-before-read': 4, 'code-edit': 4, 'unit-tests': 4, 'new-runner': 4, 'python-hint': 4,
-  }
   for (const [scenario, expected] of Object.entries(expectedAnswers)) {
     test('stop after edit: ' + scenario, async t => {
       const output = scenario === 'code-edit' ? 'summary.ts' : 'summary.txt'
@@ -268,10 +295,10 @@ test('charge per unit', () => assert.equal(total(4), 12))
     ['other-command', 'Run `node --test only.mjs`.'],
     ['limited-command', 'Run `node --test only.mjs` and no other tests.'],
   ])
-  const cases = process.platform === 'win32' ? ['unsupported-platform']
+  const cases = process.platform === 'win32' ? [...windowsCases]
     : ['repair', 'implicit-repair', 'correct', 'wrong', 'prior', 'baseline', 'ordinary', 'prohibited', 'tamper', 'lifecycle', 'once', ...withheld.keys()]
-  cases.push('silent', 'silent-read', 'silent-explicit', 'silent-separate')
-  const textCases = process.platform === 'win32' ? ['unsupported-platform']
+  cases.push(...silentCases)
+  const textCases = process.platform === 'win32' ? windowsTextCases
     : ['correct', 'wrong', 'ordinary', 'prohibited', 'approval', 'foreground', 'lifecycle', 'disallowed']
   const routes = [
     ...cases.map(scenario => ({ scenario, text: false })),
