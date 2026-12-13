@@ -354,7 +354,9 @@ function readPointSuite(
           !['equal', 'strictEqual'].includes(assertion.callee.property.name)) return
         const name = node.expression.arguments[0]
         if (name?.type !== 'Literal' || typeof name.value !== 'string' || registered.has(name.value) ||
-          !/^[\p{L}\p{N} ._'-]{1,120}$/u.test(name.value) || name.value !== name.value.trim()) return
+          // Call-shaped titles must survive the reporter verbatim. Exclude
+          // directive markers, escapes, controls and line breaks as before.
+          !/^[\p{L}\p{N} ._'(),-]{1,120}$/u.test(name.value) || name.value !== name.value.trim()) return
         // Node can report an empty child as a successful file summary.
         if (fileNames.has(name.value)) return
         registered.add(name.value)

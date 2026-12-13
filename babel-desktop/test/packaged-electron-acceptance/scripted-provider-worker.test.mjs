@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {appendFile, mkdtemp, rm} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -11,7 +11,7 @@ import {PrivateWorkerRun} from '../../native/private-worker-run.mjs';
 import {saveProviderRoute, applyProviderRoute} from '../../native/provider-routing.mjs';
 import {bundledEnvironment} from '../../native/runtime.mjs';
 import {assertReadOnlyDenial, buildPackagedLaunchEnvironment, writePackagedAcceptanceProfile} from './packaged-fixture-lane.mjs';
-import {assertRepairBaseline, assertRepairComplete} from './packaged-repair-fixture.mjs';
+import {assertRepairBaseline, assertRepairComplete, assertRepairEvidence, REPAIR_TASK} from './packaged-repair-fixture.mjs';
 import {startScriptedProvider} from './scripted-provider.mjs';
 
 const workerEntry = fileURLToPath(new URL('../../../babel-cli/dist/protocol/privateWorkerMain.js', import.meta.url));
@@ -65,14 +65,20 @@ test('real source worker denies the read-only edit and completes the independent
 
     provider.selectScenario('repair');
     const repaired = await turn(worker, fixture.projectRoot, 'fixture-repair',
-      'Investigate why parser_test fails and fix it.\nRequirements:\n- `npm test` passes.');
+      REPAIR_TASK);
     assert.ok(repaired.some(event => event.type === 'run_complete' && event.result?.terminal_outcome === 'VERIFIED_COMPLETE'));
     assert.equal(repaired.find(event => event.type === 'run_complete')?.result?.user_status, 'completed');
     await provider.waitForCounts(5, 0);
     assert.deepEqual(provider.snapshot(), {scenario: 'repair', calls: 5, rejected: 0});
     const independent = await assertRepairComplete(fixture.projectRoot);
+    const delivery = repaired.find(event => event.type === 'run_complete')?.result?.delivery;
+    const checkEvidence = () => assertRepairEvidence(fixture.projectRoot, join(fixture.runsRoot, '..'), delivery);
+    await checkEvidence();
     assert.equal(independent.testExit, 0);
     assert.deepEqual(independent.diff, {path: 'parser.mjs', additions: 1, deletions: 1});
+    // The same passing cases cannot establish behavior on later input bytes.
+    await appendFile(join(fixture.projectRoot, 'verify.mjs'), '\n// changed after the run\n');
+    await assert.rejects(checkEvidence(), /stale verification input verify\.mjs/);
   } finally {
     if (worker) await worker.shutdown();
     if (provider) await provider.close();

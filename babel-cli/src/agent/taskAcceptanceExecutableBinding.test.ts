@@ -81,6 +81,11 @@ test('a numeric point binds only to an exact assertion in the admitted Node test
     ['quoted entry', 'node --test "discount check.test.mjs"', `test("point", () => ${assertPoint})`, true],
     ['nonportable single quote', "node --test 'discount check.test.mjs'", `test("point", () => ${assertPoint})`, false],
     ['direct', 'node --test discount.test.mjs', `test("point", () => ${assertPoint})`, true],
+    ['call in title', 'node --test discount.test.mjs', `test("discount(100), positive", () => ${assertPoint})`, true],
+    ['title cannot replace assertion', 'node --test discount.test.mjs',
+      'test("discount(100), positive", () => assert.equal(discount(101), 10))', false],
+    ['report directive', 'node --test discount.test.mjs', `test("discount(100) # SKIP", () => ${assertPoint})`, false],
+    ['second line in title', 'node --test discount.test.mjs', `test("discount(100)\\nok 2", () => ${assertPoint})`, false],
     ['wrong argument', 'node --test discount.test.mjs', 'test("other", () => assert.equal(discount(101), 10))', false],
     ['wrong expected type', 'node --test discount.test.mjs', 'test("other", () => assert.equal(discount(100), "10"))', false],
     ['unrelated assertion', 'node --test discount.test.mjs', 'test("other", () => assert.equal(10, 10))', false],
@@ -506,6 +511,12 @@ test('a point needs the complete frozen runner report and newer same-scope check
   const spec = `✔ discount point (3.245ms)\n${summary('ℹ')}\n`
   assert.equal(nodePointExecuted(tap, witness), true)
   assert.equal(nodePointExecuted(spec, witness), true)
+  const label = 'discount(100), positive'
+  for (const report of [tap, spec]) {
+    const titled = { ...witness, testNames: [label] }
+    assert.equal(nodePointExecuted(report.replace('discount point', label), titled), true)
+    assert.equal(nodePointExecuted(report.replace('discount point', 'discount(101), positive'), titled), false)
+  }
   assert.equal(nodePointExecuted(`\n> project@1.0.0 test\n> ${witness.entry}\n\n${spec}`, { ...witness, npmScript: true }), true)
   assert.equal(nodePointExecuted(`\n> project@1.0.0 test\n> node --test other.test.mjs\n\n${spec}`, { ...witness, npmScript: true }), false)
   assert.equal(nodePointExecuted(`${tap}\n✔ other (1ms)\n${summary('ℹ')}`, witness), false)

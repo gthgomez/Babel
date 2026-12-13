@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {_electron as electron} from 'playwright';
 import {parseBuildMetadata} from '../../native/identity.mjs';
 import {HISTORY_SESSION_ID, assertAcceptanceSource, assertFixtureTaskReceipt, assertReadOnlyDenial, buildPackagedLaunchEnvironment, writePackagedAcceptanceProfile} from './packaged-fixture-lane.mjs';
-import {assertRepairBaseline, assertRepairComplete} from './packaged-repair-fixture.mjs';
+import {assertRepairBaseline, assertRepairComplete, assertRepairEvidence, REPAIR_TASK} from './packaged-repair-fixture.mjs';
 import {startScriptedProvider} from './scripted-provider.mjs';
 import {cleanupOwnedFixture} from './owned-cleanup.mjs';
 
@@ -107,6 +107,7 @@ async function submitFixtureTask(window, {task, projectRoot, allowVerifier, expe
       window.__packagedAcceptanceEvents.push({kind: packet?.kind, code: packet?.code, displayLimited: packet?.displayLimited, type: event?.type,
         tool: event?.item?.tool, detail: event?.item?.detail, command: event?.item?.command,
         cwd: event?.item?.cwd, outcome: event?.result?.terminal_outcome, userStatus: event?.result?.user_status,
+        delivery: event?.result?.delivery,
         verification: event?.result?.verification?.status, approvalRequired: event?.result?.approval_required});
     });
   });
@@ -462,14 +463,16 @@ async function main() {
     stage = 'repair-task';
     provider.selectScenario('repair');
     taskMayBeActive = true;
-    const repair = await submitFixtureTask(window, {task: 'Investigate why parser_test fails and fix it.\nRequirements:\n- `npm test` passes.',
+    const repair = await submitFixtureTask(window, {task: REPAIR_TASK,
       projectRoot: fixtures.projectRoot, allowVerifier: true, expectedOutcome: 'VERIFIED_COMPLETE', expectedStatus: 'complete'});
     taskMayBeActive = false;
     if (!repair.events.some(event => event.type === 'run_complete' && event.outcome === 'VERIFIED_COMPLETE')) throw new Error('repair task did not report verified completion');
     await provider.waitForCounts(5, 0);
     stage = 'independent-oracle';
     const independent = await assertRepairComplete(fixtures.projectRoot);
-    journeys.repair = {status: 'executed', terminal: 'VERIFIED_COMPLETE', approvals: repair.approvals, independent};
+    const evidence = await assertRepairEvidence(fixtures.projectRoot, dirname(fixtures.runsRoot),
+      repair.events.find(event => event.type === 'run_complete')?.delivery);
+    journeys.repair = {status: 'executed', terminal: 'VERIFIED_COMPLETE', approvals: repair.approvals, independent, evidence};
     checks.push('installed renderer completes the repair with independent passing behavior and scoped Git diff');
     await window.screenshot({path: join(artifacts, 'packaged-electron-repair.png'), fullPage: true});
     stage = 'screenshots';
