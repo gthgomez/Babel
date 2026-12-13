@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { relative } from 'node:path'
+import { relative, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { getScopedExecutionProfile } from '../config/executionPolicySelection.js'
 import { hasHostCheckToolchain, type HostCheck } from '../sandboxHostCheck.js'
@@ -51,7 +51,7 @@ function admissionUnavailable(host: Host, command: string): HostCheckPreflightRe
   if (host.verifierTampered || host.verifierInputsUnfrozen || host.parity.sessionPersistenceBoundaryFailed) {
     return 'integrity_unavailable'
   }
-  if (process.platform === 'win32') return 'platform_unsupported'
+  if (process.platform === 'win32' && !command.startsWith('node --test ')) return 'platform_unsupported'
   if (host.options.toolExecutorForTesting) return 'custom_executor'
   if (getScopedExecutionProfile(process.env['BABEL_EXECUTION_PROFILE']) !== 'host_native') return 'profile_unsupported'
 }
@@ -140,7 +140,7 @@ function missingAfterEdit(
         !history.some(e => e.kind === 'tool_failed' && e.exit_code === 1)) return false
     return log.slice(log.indexOf(prior) + 1).some(row =>
       isConfirmedDirectMutation(row.tool, row.error, row.effect_status) && row.mutation_paths?.some(path => {
-        const name = relative(prior.working_directory!, path)
+        const name = relative(prior.working_directory!, path).split(sep).join('/')
         const text = files.get(name)
         return text !== undefined && !!inputs.digests[name] && inputs.digests[name] !== hashVerifierTrackedContent(name, text)
       }))
@@ -211,7 +211,7 @@ export function prepareMissingLocalCheck(
     if (!hasHostCheckToolchain(root, command)) return unavailable(HOST_CHECK_UNAVAILABLE[4])
     const edits = new Set(host.toolCallLog.flatMap(row =>
       isConfirmedDirectMutation(row.tool, row.error, row.effect_status)
-        ? (row.mutation_paths ?? []).map(path => relative(root, path)) : []))
+        ? (row.mutation_paths ?? []).map(path => relative(root, path).split(sep).join('/')) : []))
     const frozen = [...original.tests, 'package.json']
     const changed = [...candidate.files.keys()].filter(path => candidate.files.get(path) !== original.files.get(path))
     if (!isDeepStrictEqual(candidate.tests, original.tests) || !changed.length || !changed.every(path => edits.has(path)) ||

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { readLocalNodeCheck } from './safe-node-check.js'
-import { hasHostCheckToolchain } from '../sandboxHostCheck.js'
+import { hasHostCheckToolchain, stageHostCheck } from '../sandboxHostCheck.js'
+import { resolveCommandExecutable } from '../authority/commandResolver.js'
 
 test('a project-controlled interpreter cannot be used for automatic verification', () => {
   for (const command of ['node --test case.mjs', 'npm test']) {
@@ -39,6 +41,43 @@ test('the closed Node graph includes every local import, excludes unrelated user
   for (const command of ['npm test', 'npm run test', 'node --test ./examples.test.mjs']) {
     assert.deepEqual([...read(command)!.files.keys()].sort(), ['examples.test.mjs', 'package.json', 'src/format.js', 'src/list.js'])
   }
+})
+
+test('direct checks run the pinned Node against the private import graph without a shell', t => {
+  const { root, put, read } = project(t)
+  put('notes.txt', 'unrelated')
+  const command = 'node --test examples.test.mjs'
+  const files = read(command)!.files
+  let current = true
+  const check = { root, command, id: 'owned-check', files, current: () => current }
+  const prepared = {
+    cwd: root, canonicalHostCwd: root, env: process.env, nativeHostExecutable: process.execPath,
+    commandArgv: command.split(' '), executable: process.execPath, args: command.split(' ').slice(1),
+    validateExecutable: () => true,
+  }
+  assert.equal(stageHostCheck(check, prepared, 'other-check'), undefined)
+  assert.equal(stageHostCheck(check, { ...prepared, validateExecutable: () => false }, check.id), undefined)
+  assert.equal(stageHostCheck(check, { ...prepared, commandArgv: ['node', '--version'] }, check.id), undefined)
+  assert.equal(stageHostCheck(check, { ...prepared, nativeHostExecutable: join(root, 'node') }, check.id), undefined)
+  const staged = stageHostCheck(check, prepared, check.id)
+  assert.ok(staged)
+  const { executable, args, cwd, env, validateExecutable } = staged.invocation
+  try {
+    assert.notEqual(cwd, root)
+    assert.equal(existsSync(join(cwd, 'notes.txt')), false)
+    const resolved = resolveCommandExecutable('node', { cwd: root, env: prepared.env, controlledRoots: [root] })
+    assert.equal(executable, resolved?.path)
+    assert.deepEqual(args, ['--test', 'examples.test.mjs'])
+    assert.equal(validateExecutable?.(), true)
+    const output = execFileSync(executable, args, { cwd, env, windowsHide: true, encoding: 'utf8' })
+    assert.match(output, /rows/)
+    current = false
+    assert.equal(validateExecutable?.(), false)
+    assert.equal(stageHostCheck(check, prepared, check.id), undefined)
+  } finally {
+    staged.remove()
+  }
+  assert.equal(existsSync(cwd), false)
 })
 
 test('named npm test scripts use the same static graph and reject their own lifecycle hooks', t => {

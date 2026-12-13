@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -20,7 +20,7 @@ const providerPolicy: ResolvedModelPolicy = {
 }
 
 function fixture(t: TestContext, command = 'npm test', suffix = '', declared = true) {
-  const dir = mkdtempSync(join(tmpdir(), 'babel-check-preflight-'))
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'babel-check-preflight-')))
   const projectRoot = join(dir, 'project')
   mkdirSync(projectRoot)
   const names = ['BABEL_RUNS_DIR', 'BABEL_EXECUTION_PROFILE', 'BABEL_READ_ONLY', 'BABEL_ASK', 'PATH']
@@ -29,7 +29,9 @@ function fixture(t: TestContext, command = 'npm test', suffix = '', declared = t
   process.env['BABEL_EXECUTION_PROFILE'] = 'host_native'
   delete process.env['BABEL_READ_ONLY']
   delete process.env['BABEL_ASK']
+  let closeStore: (() => void) | undefined
   t.after(() => {
+    closeStore?.()
     for (const [name, value] of saved) {
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
@@ -47,7 +49,7 @@ function fixture(t: TestContext, command = 'npm test', suffix = '', declared = t
     ...(declared ? { requiredVerifierCommands: [command] } : {}),
   }))
   attachSessionAdmissionStore(engine)
-  t.after(() => engine.closeAdmissionStore())
+  closeStore = () => engine.closeAdmissionStore()
   const accepted = engine.admitUserSubmission({ userInput: task, taskIntent: 'execute' }, { model: 'fixture-model', provider: 'opencode-go' })
   assert.equal(accepted.status, 'committed')
   if (accepted.status !== 'committed') throw new Error('fixture admission failed')
@@ -84,7 +86,13 @@ for (const scenario of ['adapter', 'policy', 'toolchain', 'integrity', 'windows'
     const expected = process.platform === 'win32' && !['policy', 'integrity'].includes(scenario)
       ? 'platform_unsupported' : { adapter: 'adapter_unsupported', policy: 'policy_withheld', toolchain: 'toolchain_unavailable',
         integrity: 'integrity_unavailable', windows: 'platform_unsupported' }[scenario]
-    assert.deepEqual(f.diagnostics(), [[{ command, reason: expected }]])
+    // The explicit Python requirement cannot discharge the separate rate(4)
+    // point. Its matching npm witness is frozen too, with its own advisory.
+    const alsoBound = scenario === 'adapter'
+    assert.deepEqual(f.engine.getTaskContract()?.verifier_requirements, alsoBound ? [command, 'npm test'] : [command])
+    const additional = alsoBound && process.platform === 'win32'
+      ? [{ command: 'npm test', reason: 'platform_unsupported' }] : []
+    assert.deepEqual(f.diagnostics(), [[{ command, reason: expected }, ...additional]])
     const messages = f.feedback()
     assert.equal(messages.length, 1, 'one advisory per submission before provider work')
     const message = messages[0]!
@@ -100,6 +108,15 @@ for (const scenario of ['adapter', 'policy', 'toolchain', 'integrity', 'windows'
     f.unchanged()
   })
 }
+
+test('direct Node verification remains available on a trusted native toolchain across platforms', t => {
+  const supported = fixture(t, 'node --test rate.test.mjs')
+  assert.equal(hasHostCheckToolchain(supported.projectRoot, 'node --test rate.test.mjs'), true)
+  supported.prepare()
+  assert.deepEqual(supported.diagnostics(), [])
+  assert.equal(supported.feedback().length, 0)
+  supported.unchanged()
+})
 
 test('supported frozen inputs or explicit platform limits preserve requirements; discovery never creates one', t => {
   const supported = fixture(t)

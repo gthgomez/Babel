@@ -11,7 +11,7 @@ export const HOST_CHECK_UNAVAILABLE = [
 export const HOST_CHECK_PREFLIGHT = {
   policy_withheld: 'Automatic initiation is withheld by the current task or execution policy. Preserve its execution and approval restrictions.',
   integrity_unavailable: 'Automatic verification is unavailable because verifier custody or durable session authority is not intact.',
-  platform_unsupported: 'The automatic private Node snapshot check is not supported on Windows.',
+  platform_unsupported: 'On Windows, automatic checks in a private copy require a direct node --test command with named test files.',
   profile_unsupported: 'The automatic private Node snapshot check is not available in the selected execution profile.',
   custom_executor: 'The automatic private Node snapshot check is disabled for a supplied test executor.',
   adapter_unsupported: 'The frozen command or its current inputs are outside the automatic self-contained Node check adapter.',
