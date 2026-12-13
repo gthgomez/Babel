@@ -320,8 +320,8 @@ export function applyWorkingStateEvent(state: WorkingState, event: WorkingStateE
       if (next.lastVerifier) {
         next.lastVerifier = { ...next.lastVerifier, fresh: false }
       }
-      if (event.confirmedCandidate && state.recoveryGate?.reproduction) {
-        return advanceReproduction(next, state.recoveryGate, event.confirmedCandidate)
+      if (event.confirmedCandidate && state.recoveryGate) {
+        return advanceConfirmedRepair(next, state.recoveryGate, event.confirmedCandidate)
       }
       break
     case 'recovery_binding_unavailable':
@@ -470,30 +470,37 @@ export function reproductionEdited(state: WorkingState): boolean {
   return !!gate?.reproduction && gate.binding?.workspaceRevision !== gate.reproduction.initialRevision
 }
 
-/** Carry only untouched reads through a proved write in the same task and execution context. */
-function advanceReproduction(
+/** Consume the old plan. Only a proved test-first batch can carry untouched reads forward. */
+function advanceConfirmedRepair(
   state: WorkingState,
   prior: NonNullable<WorkingState['recoveryGate']>,
   binding: RecoveryCandidateBinding,
 ): WorkingState {
   const plan = prior.admittedPlan
-  if (!prior.reproduction || !prior.permitConsumed || !prior.binding || !plan ||
+  if (!prior.permitConsumed || !prior.binding || !plan ||
+      plan.recoveryGateRef !== prior.recoveryGateRef || plan.failureSignature !== prior.failureSignature ||
       plan.exactFingerprint !== state.lastMutation?.fingerprint || !sameRecoveryBinding(plan.binding, prior.binding) ||
       binding.workspaceRevision === prior.binding.workspaceRevision ||
       !sameRecoveryBinding({ ...prior.binding, workspaceRevision: binding.workspaceRevision }, binding)) return state
-  const remainingTargets = prior.reproduction.remainingTargets.filter(path => !plan.targetIdentities.includes(path))
-  const requiredEvidence = remainingTargets.length
-    ? 'Finish the related implementation edits using current source reads, then rerun the failed check.'
-    : 'Rerun the failed check against the completed implementation.'
+  const reproduction = prior.reproduction && {
+    ...prior.reproduction,
+    remainingTargets: prior.reproduction.remainingTargets.filter(path => !plan.targetIdentities.includes(path)),
+  }
+  const requiredEvidence = !reproduction
+    ? 'Read the current target before another correction, or rerun the failed check.'
+    : reproduction.remainingTargets.length
+      ? 'Finish the related implementation edits using current source reads, then rerun the failed check.'
+      : 'Rerun the failed check against the completed implementation.'
   let next = applyWorkingStateEvent(state, {
     type: 'recovery_gate', binding, requiredEvidence, failureSignature: prior.failureSignature,
-    reproduction: { ...prior.reproduction, remainingTargets },
+    ...(reproduction ? { reproduction } : {}),
     ...(prior.failingTargets ? { failingTargets: prior.failingTargets } : {}),
     mutationFingerprint: plan.exactFingerprint,
   })
   delete next.localization
+  if (!reproduction) return next
   for (const record of prior.readRecords ?? []) {
-    if (!remainingTargets.includes(record.target) || !sameRecoveryBinding(record.binding, prior.binding)) continue
+    if (!reproduction.remainingTargets.includes(record.target) || !sameRecoveryBinding(record.binding, prior.binding)) continue
     next = applyWorkingStateEvent(next, {
       type: 'add_evidence', evidence: `${record.tool}:${record.target}`,
       provenance: { ...record, binding },

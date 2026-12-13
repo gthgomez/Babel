@@ -3,6 +3,7 @@ import type { ChatEngineActionExecutorHost } from '../chatEngineContracts.js'
 import { chatActionToolName, type ChatToolAction } from '../chatToolDefinitions.js'
 import { operationFingerprint } from '../sessionEvents.js'
 import { currentConditionalRepair, type ConditionalRepair } from './conditionalRepair.js'
+import { attestedFailedVerifierExecution } from './failedVerifierExecution.js'
 import { recoveryBindingUnavailableReason, recoveryTargetIdentity } from './recoveryIdentity.js'
 import {
   captureRecoveryPatchSnapshot, recoveryPatchFileFact, recoveryPatchSnapshotMatches, type RecoveryPatchSnapshot,
@@ -117,6 +118,14 @@ export function prepareRecoveryAction(
   }
 
   let snapshot: RecoveryPatchSnapshot | undefined
+  // Refresh an ordinary gate only for a real, settled failure that can be
+  // rerun through this session. A recovered plan alone cannot authorize it.
+  const failed = host.workingState.settledFailedVerifier
+  const verifier = host.workingState.lastVerifier
+  const canAdvance = gate?.reproduction || conditional || (admittedThisAction && current && failed &&
+    failed.command === verifier?.identity && failed.exitCode === verifier.exitCode &&
+    sameRecoveryBinding({ ...failed.candidate, workspaceRevision: current.workspaceRevision }, current) &&
+    attestedFailedVerifierExecution(host.parity.sessionEvents, failed))
   return {
     proposedEdit, admittedThisAction, requiresRecovery, driftedCandidate,
     ...(denied ? { denied } : {}),
@@ -125,10 +134,13 @@ export function prepareRecoveryAction(
       if (!recovered.allowed || (!admittedThisAction && !conditional)) return recovered
       if (!proposedEdit || !edit) return { allowed: false, message: bindingFailure(true) }
       const actual = actualRecoveryEdit(edit, root)
-      if (gate?.reproduction || conditional) {
-        try {
-          snapshot = captureRecoveryPatchSnapshot(root, proposedEdit.targetIdentities)
-        } catch {
+      // Only a fully observed transition can support a later, independent edit.
+      // Test-first and conditional batches also depend on this proof to dispatch.
+      try {
+        if (canAdvance) snapshot = captureRecoveryPatchSnapshot(root, proposedEdit.targetIdentities)
+      } catch {
+        snapshot = undefined
+        if (gate?.reproduction || conditional) {
           invalidate(true)
           return { allowed: false, message: bindingFailure(true) }
         }
@@ -153,6 +165,7 @@ export function prepareRecoveryAction(
       if (conditional) {
         conditional.candidate = binding
         conditional.pending = false
+        if (!gate?.reproduction) return
       }
       return binding
     },

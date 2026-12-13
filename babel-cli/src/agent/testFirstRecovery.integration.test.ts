@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { ChatEngine } from './chatEngine.js'
+import { prepareObjectiveSubmission, type ObjectiveAdmissionHost } from './chatEngineObjectiveAdmission.js'
+import { grantWorkspaceTrust, inspectWorkspaceTrust } from '../config/workspaceTrust.js'
+import { attachSessionAdmissionStore } from '../interactive/execution/chatTransport.js'
 import { recordToolProposed, recordToolTerminal } from './sessionEvents.js'
 import type { ChatToolAction } from './chatToolDefinitions.js'
 import type { ChatEngineActionExecutorHost } from './chatEngineContracts.js'
@@ -42,10 +45,13 @@ function fixture(t: TestContext, git = true, options: {
   mkdirSync(root)
   const environment = {
     BABEL_LIVE: 'true', BABEL_RUNS_DIR: join(storage, 'runs'), BABEL_EXECUTION_PROFILE: 'dev_local',
+    BABEL_STATE_DIR: join(storage, 'state'), BABEL_CONFIG_DIR: join(storage, 'config'),
     BABEL_ALLOW_HOST_FALLBACK: '1', BABEL_DRY_RUN: 'false', BABEL_DRY_RUN_SOURCE: 'session',
   }
   const original = Object.keys(environment).map(key => [key, process.env[key]] as const)
+  let admitted: ChatEngine | undefined
   t.after(() => {
+    admitted?.closeAdmissionStore()
     for (const [key, value] of original) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
@@ -63,9 +69,19 @@ function fixture(t: TestContext, git = true, options: {
     }
   }
   const task = options.task ?? 'Fix debit and the credit label. Add regression tests. Run npm test.'
+  grantWorkspaceTrust(inspectWorkspaceTrust(root), process.env)
   const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task, projectRoot: root, requiredVerifierCommands: ['npm test'] })
-  engine.admitUserSubmission({ userInput: task }, { model: 'fixture-model', provider: 'ollama' })
-  t.after(() => engine.closeAdmissionStore())
+  admitted = engine
+  attachSessionAdmissionStore(engine)
+  // Direct action tests still need the stream wrapper's durable attempt owner.
+  engine['activateSubmissionGeneration'](1)
+  const objective = prepareObjectiveSubmission(engine as unknown as ObjectiveAdmissionHost, { userInput: task })
+  const claim = engine['admitCurrentSubmission'](1, task, {
+    taskId: objective.taskId, taskClass: objective.submission.runtime.taskClass, attemptId: objective.attemptId,
+  })
+  assert.ok(claim)
+  assert.equal(engine.admitUserSubmission({ userInput: task }, { model: 'fixture-model', provider: 'ollama' }, objective).status, 'committed')
+  engine['initializeSubmissionControl'](1)
   const host = engine as unknown as ChatEngineActionExecutorHost & {
     executeOneAction: (action: ChatToolAction, context: ToolContext, callbacks: object, meta: object) => Promise<{ observation: string }>
   }
@@ -146,6 +162,98 @@ test('plain repair supports reversed target order, a patch, a replacement and on
   const green = await run(verify)
   assert.equal(host.lastVerifierReceipt?.exit_code, 0, green)
   assert.equal(host.toolCallLog.filter(row => row.processExecuted).length, 2)
+})
+
+async function ordinaryFailure(t: TestContext, git: boolean, sameFile = false, task?: string) {
+  const project = fixture(t, git, {
+    ...(task ? { task } : {}),
+    existing: {
+      [suite]: checks,
+      ...(sameFile ? { 'display.js': after['display.js'] } : {}),
+    },
+  })
+  const { run, inspect, host, contents } = project
+  await inspect()
+  const broken = 'export function debit(n, by) { return n + by + 1 }\n'
+  const edit = await run({ type: 'write_file', path: 'balance.js', content: broken })
+  assert.equal(contents('balance.js'), broken, edit)
+  const red = await run(verify)
+  assert.equal(host.lastVerifierReceipt?.exit_code, 1, red)
+  assert.ok(host.workingState.recoveryGate, red)
+  assert.equal(host.workingState.recoveryGate.reproduction, undefined)
+  await inspect()
+  return project
+}
+
+for (const git of [true, false]) {
+  test(`ordinary repair in ${git ? 'Git' : 'a plain folder'} can continue after a fresh read of another file`, async t => {
+    const { run, host, contents } = await ordinaryFailure(t, git)
+    const prior = host.workingState.recoveryGate!.recoveryGateRef
+    const first = await run(fixBalance)
+    assert.equal(contents('balance.js'), after['balance.js'], first)
+    assert.match(await run(fixDisplay), /RECOVERY_EVIDENCE_REQUIRED/)
+    assert.equal(contents('display.js'), before['display.js'])
+    await run({ type: 'read_file', path: 'display.js' })
+    const second = await run(fixDisplay)
+    assert.equal(contents('display.js'), after['display.js'], second)
+    assert.notEqual(host.workingState.recoveryGate!.recoveryGateRef, prior)
+    assert.equal(host.lastVerifierReceipt?.stale, true)
+    assert.equal(contents(suite), checks)
+    const green = await run(verify)
+    assert.equal(host.lastVerifierReceipt?.exit_code, 0, green)
+    assert.equal(host.toolCallLog.filter(row => row.processExecuted).length, 2)
+  })
+}
+
+test('ordinary repair of two expressions in the same file needs a new observation, not a second red', async t => {
+  const { run, host, contents } = await ordinaryFailure(t, false, true)
+  const first = await run({ type: 'str_replace', file_path: 'balance.js', old_str: 'n + by', new_str: 'n - by' })
+  assert.match(contents('balance.js'), /n - by \+ 1/, first)
+  await run({ type: 'read_range', file_path: 'balance.js', start_line: 1, end_line: 1 })
+  const second = await run({ type: 'str_replace', file_path: 'balance.js', old_str: 'by + 1', new_str: 'by' })
+  assert.equal(contents('balance.js'), after['balance.js'], second)
+  assert.equal(host.lastVerifierReceipt?.stale, true)
+  const green = await run(verify)
+  assert.equal(host.lastVerifierReceipt?.exit_code, 0, green)
+  assert.equal(host.toolCallLog.filter(row => row.processExecuted).length, 2)
+})
+
+test('an execution count limit prevents a second real process even after a confirmed repair', async t => {
+  const task = 'Fix the balance. Run npm test. At most 1 invocation is permitted.'
+  const { run, host, contents } = await ordinaryFailure(t, false, true, task)
+  const first = await run(fixBalance)
+  assert.equal(contents('balance.js'), after['balance.js'], first)
+  const blocked = await run(verify)
+  assert.equal(host.toolCallLog.at(-1)?.detail, 'required_foreground_already_started', blocked)
+  assert.equal(host.toolCallLog.filter(row => row.processExecuted).length, 1)
+  assert.equal(host.lastVerifierReceipt?.exit_code, 1)
+  assert.equal(host.lastVerifierReceipt?.stale, true)
+})
+
+test('a scoped correction denial blocks a test edit at dispatch and leaves production repair available', async t => {
+  const path = 'account.test.js'
+  const task = 'Fix the balance calculation. Do not correct the tests.'
+  const { run, contents, host, inspect } = fixture(t, false, { task, existing: { [path]: checks } })
+  await inspect()
+  await run({ type: 'read_file', path })
+  const refusal = await run({ type: 'write_file', path, content: 'weakened' })
+  assert.match(refusal, /prohibits editing test files/)
+  assert.equal(host.toolCallLog.at(-1)?.preDispatchNoEffect, true)
+  assert.equal(contents(path), checks)
+  await run(fixBalance)
+  assert.equal(contents('balance.js'), after['balance.js'])
+})
+
+test('ordinary repair cannot adopt a foreign change with a fresh target read', async t => {
+  const { root, run, contents, host } = await ordinaryFailure(t, true)
+  const first = await run(fixBalance)
+  assert.equal(contents('balance.js'), after['balance.js'], first)
+  writeFileSync(join(root, 'other.js'), 'foreign\n')
+  await run({ type: 'read_file', path: 'display.js' })
+  assert.match(await run(fixDisplay), /RECOVERY_CANDIDATE_DRIFT/)
+  assert.equal(contents('other.js'), 'foreign\n')
+  assert.equal(contents('display.js'), before['display.js'])
+  assert.equal(host.lastVerifierReceipt?.stale, true)
 })
 
 test('earlier implementation edit followed by new failing tests keeps the one-use repair gate', async t => {
@@ -255,8 +363,8 @@ for (const changed of ['balance.js', 'display.js', 'other.js', suite]) {
   })
 }
 
-test('an unrelated edit while settling the first write cannot enter the next binding', async t => {
-  const { root, run, contents, host } = await observedFailure(t)
+async function raceFirstCorrection(t: TestContext, testFirst: boolean) {
+  const { root, run, contents, host } = testFirst ? await observedFailure(t) : await ordinaryFailure(t, false)
   const binding = host.currentRecoveryBinding.bind(host)
   let changed = false
   t.mock.method(host, 'currentRecoveryBinding', () => {
@@ -268,8 +376,37 @@ test('an unrelated edit while settling the first write cannot enter the next bin
   })
   await run(fixBalance)
   assert.equal(changed, true)
+  if (!testFirst) await run({ type: 'read_file', path: 'display.js' })
   assert.match(await run(fixDisplay), /RECOVERY_CANDIDATE_DRIFT/)
   assert.equal(contents('other.js'), 'foreign\n')
+  assert.equal(contents('display.js'), before['display.js'])
+}
+
+test('an unrelated edit while settling the first write cannot enter the next binding', t => raceFirstCorrection(t, true))
+test('ordinary repair cannot adopt an unrelated edit during write settlement', t => raceFirstCorrection(t, false))
+
+test('ordinary repair discards stale reads, disallows substitute commands and observes fresh reads on resume', async t => {
+  const { run, host, contents } = await ordinaryFailure(t, false)
+  const first = await run(fixBalance)
+  assert.equal(contents('balance.js'), after['balance.js'], first)
+  const gate = host.workingState.recoveryGate!
+  assert.deepEqual(gate.readRecords, [])
+  assert.equal(gate.admittedPlan, undefined)
+  assert.equal(gate.satisfied, false)
+  assert.equal(gate.permitConsumed, false)
+  assert.match(await run({ type: 'run_command', command: 'node --version' }), /RECOVERY_EVIDENCE_REQUIRED/)
+  assert.equal(host.toolCallLog.filter(row => row.processExecuted).length, 1)
+  await run({ type: 'read_file', path: 'display.js' })
+  assert.ok(host.workingState.recoveryGate?.satisfied)
+  const { restoreWorkingStateSnapshot } = await import('./codingLoop/workingState.js')
+  const restored = restoreWorkingStateSnapshot(host.workingState)
+  assert.ok(restored?.recoveryGate)
+  host.workingState = restored
+  assert.equal(restored.recoveryGate.admittedPlan, undefined)
+  assert.equal(restored.recoveryGate.permitConsumed, false)
+  assert.deepEqual(restored.recoveryGate.readRecords?.map(record => record.target), ['display.js'])
+  assert.equal(restored.recoveryGate.satisfied, true)
+  assert.equal(host.lastVerifierReceipt?.stale, true)
   assert.equal(contents('display.js'), before['display.js'])
 })
 
