@@ -351,7 +351,17 @@ test('absolute in-root reads are current; outside and symlinked credential reads
   try {
     writeFileSync(join(outside, '.env'), 'SYNTHETIC\n')
     writeFileSync(join(root, 'notes.txt'), 'inside\n')
-    symlinkSync(join(outside, '.env'), join(root, 'linked-secret.txt'))
+    let linkedFile = 'linked-secret.txt'
+    try {
+      symlinkSync(join(outside, '.env'), join(root, linkedFile))
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+      // Without the Windows file-symlink privilege, still exercise a real
+      // escaping alias with an ordinary filename that cannot be denied by name.
+      writeFileSync(join(outside, 'outside.txt'), 'SYNTHETIC\n')
+      symlinkSync(outside, join(root, 'alias'), 'junction')
+      linkedFile = join('alias', 'outside.txt')
+    }
     const absolute = join(root, 'app.ts')
     const witness = evaluateFinalRevisionWitness({
       projectRoot: root,
@@ -360,7 +370,7 @@ test('absolute in-root reads are current; outside and symlinked credential reads
     assert.equal(witness.status, 'verified')
     assert.equal(hashFinalRevisionFile(root, join(outside, '.env')), null)
     assert.equal(hashFinalRevisionFile(root, join(root, '..', 'escape.txt')), null)
-    assert.equal(hashFinalRevisionFile(root, 'linked-secret.txt'), null)
+    assert.equal(hashFinalRevisionFile(root, linkedFile), null)
     assert.equal(hashFinalRevisionFile(root, 'notes.txt'), hash('inside\n'))
   } finally {
     cleanup()

@@ -171,16 +171,25 @@ test('hardened diff invocation disables diff.external and stays verified', async
       requiredVerifierCommands: ['npm test'],
     })
     assert.equal(witness.status, 'verified')
-    const final = decidePipelineFinalCompletion({
+    const input: Parameters<typeof decidePipelineFinalCompletion>[0] = {
       mode: 'deep', status: 'COMPLETE', projectRoot: root, requiredVerifierCommands: ['npm test'],
       toolCallLog: [
-        { step: 1, tool: 'file_write', target: 'file.txt', exit_code: 0, stdout: '', stderr: '', verified: true },
-        await runDeepCheck(root, 'npm test', 2),
-        { step: 3, tool: 'shell_exec', target: 'git -c core.fsmonitor=false --no-pager diff --no-ext-diff --no-textconv', exit_code: 0, stdout: '', stderr: '', verified: true },
+        await runDeepCheck(root, 'npm test'),
+        { step: 2, tool: 'shell_exec', target: 'git -c core.fsmonitor=false --no-pager diff --no-ext-diff --no-textconv', exit_code: 0, stdout: '', stderr: '', verified: true },
       ],
-    })
+    }
+    // The read preserves command evidence. It cannot supply a missing objective
+    // or prove an implementation requirement that the command did not cover.
+    const final = decidePipelineFinalCompletion({ ...input, task: 'Run npm test.' })
     assert.equal(final.status, 'COMPLETE')
+    assert.equal(final.finalRevision.status, 'verified')
     assert.equal(final.decision?.finalOutcome, 'VERIFIED_COMPLETE')
+    for (const request of [input, { ...input, task: 'Fix incorrect totals and run npm test.' }]) {
+      const limited = decidePipelineFinalCompletion(request)
+      assert.equal(limited.finalRevision.status, 'verified')
+      assert.equal(limited.decision?.finalOutcome, 'UNVERIFIED_PATCH')
+      assert.equal(limited.decision?.delivery?.behavior_verified, false)
+    }
   } finally {
     cleanup()
   }
