@@ -173,6 +173,11 @@ test('physical aliases share trust, while Git replacement and redirected worktre
 test('a project cannot host its own authority record or follow a linked trust directory', t => {
   const f = fixture(t)
   assert.throws(() => inspectWorkspaceTrust(f.root, { ...f.env, BABEL_STATE_DIR: join(f.root, 'state') }), /outside the project/)
+  const alias = join(f.base, 'nested-alias')
+  symlinkSync(f.root, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  const missing = join(alias, 'absent', 'state')
+  assert.throws(() => inspectWorkspaceTrust(f.root, { ...f.env, BABEL_STATE_DIR: missing }), /outside the project/)
+  assert.equal(existsSync(join(f.root, 'absent')), false)
   mkdirSync(f.state)
   symlinkSync(f.other, join(f.state, 'workspace-trust'), process.platform === 'win32' ? 'junction' : 'dir')
   assert.throws(() => inspectWorkspaceTrust(f.root, f.env), /Unsafe workspace trust storage/)

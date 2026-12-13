@@ -183,8 +183,8 @@ export type ThreadEvent =
        * delete/recreate. The authoritative claim remains canonical-root
        * continuity, not physical identity.
        */
-      rootDevice?: number;
-      rootInode?: number;
+      rootDevice?: number | string;
+      rootInode?: number | string;
     });
 
 export interface TurnSnapshot {
@@ -694,8 +694,17 @@ function isCurrentCompactionGeneration(
   );
 }
 
-/** Windows filesystems are case-insensitive; POSIX is (normally) case-sensitive. */
-const CASE_INSENSITIVE_FS = process.platform === 'win32';
+interface RepoRootFingerprint {
+  device: number | string;
+  inode: number | string;
+}
+
+// Keep the original numeric representation wherever it is lossless. Windows
+// file IDs can exceed the exact integer range of a JSON number.
+function fileIdPart(value: bigint): number | string {
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? number : value.toString();
+}
 
 /**
  * Physical identity of a repository root, or `null` when it cannot be
@@ -705,8 +714,7 @@ function physicalRootIdentity(path: string): string | null {
   const resolved = resolve(path);
   if (!existsSync(resolved)) return null;
   try {
-    const real = realpathSync(resolved);
-    return CASE_INSENSITIVE_FS ? real.toLowerCase() : real;
+    return realpathSync.native(resolved);
   } catch {
     return null;
   }
@@ -715,24 +723,18 @@ function physicalRootIdentity(path: string): string | null {
 /**
  * R0-4: filesystem fingerprint of the repository root directory.
  *
- * Returns `dev`/`ino` of the resolved root when the platform exposes a stable
- * value. Windows and some network filesystems report inode 0 / unstable values;
- * those return null so the caller falls back to canonical-path continuity
- * rather than claiming a stronger proof than it has.
+ * Returns the device and file ID of the resolved directory when available.
+ * A missing file ID leaves only canonical-path continuity.
  */
 export function repoRootFingerprint(
   path: string,
-): { device: number; inode: number } | null {
+): RepoRootFingerprint | null {
   const resolved = resolve(path);
   if (!existsSync(resolved)) return null;
   try {
-    const real = realpathSync(resolved);
-    const stat = statSync(real);
-    if (CASE_INSENSITIVE_FS) return null;
-    if (!Number.isFinite(stat.dev) || !Number.isFinite(stat.ino) || stat.ino === 0) {
-      return null;
-    }
-    return { device: stat.dev, inode: stat.ino };
+    const stat = statSync(realpathSync.native(resolved), { bigint: true });
+    if (!stat.isDirectory() || stat.ino === 0n) return null;
+    return { device: fileIdPart(stat.dev), inode: fileIdPart(stat.ino) };
   } catch {
     return null;
   }
@@ -788,7 +790,7 @@ export function resolveSavedRepoRootFromLog(log: ThreadEventLog | null): string 
 export function resolveRepoIdentityOnResume(
   savedRoot: string | null,
   currentRoot: string,
-  savedFingerprint: { device?: number; inode?: number } | null = null,
+  savedFingerprint: Partial<RepoRootFingerprint> | null = null,
 ): RepoIdentityResumeResult {
   if (savedRoot === null) {
     return { ok: false, status: 'unknown', reason: IDENTITY_UNPROVEN_REASON, savedRoot: null };
@@ -814,7 +816,11 @@ export function resolveRepoIdentityOnResume(
       (savedFingerprint.device !== undefined || savedFingerprint.inode !== undefined)
     ) {
       const currentFingerprint = repoRootFingerprint(currentRoot);
-      if (currentFingerprint === null) {
+      // A legacy number outside the exact range may already have been rounded.
+      // It proves neither continuity nor a replacement.
+      const imprecise = [savedFingerprint.device, savedFingerprint.inode]
+        .some(part => typeof part === 'number' && !Number.isSafeInteger(part));
+      if (currentFingerprint === null || imprecise) {
         return {
           ok: false,
           status: 'unknown',
@@ -874,7 +880,7 @@ export function validateRepoIdentityOnResume(
  */
 export function resolveSavedRepoFingerprintFromLog(
   log: ThreadEventLog | null,
-): { device?: number; inode?: number } | null {
+): Partial<RepoRootFingerprint> | null {
   if (!log) return null;
   const last = [...log.events]
     .reverse()

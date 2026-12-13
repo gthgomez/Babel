@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { resolveRuntimeUserStateRoot } from './runtimePaths.js'
+import { canonicalizeContained } from '../bridge/workspaceBound.js'
 import { resolveHostGit, assertHostGitCurrent } from '../authority/hostGit.mjs'
 import { getSafeEnv } from '../utils/safeEnv.js'
 import { parseCommandArgv } from '../utils/commandArgv.js'
@@ -152,9 +153,13 @@ function within(parent: string, child: string): boolean {
 
 function recordPath(identity: WorkspaceIdentity, env: NodeJS.ProcessEnv, create = false): string {
   const state = resolveRuntimeUserStateRoot(env)
-  if (create) mkdirSync(state, { recursive: true, mode: 0o700 })
-  const physicalState = existsSync(state) ? realpathSync.native(state) : state
+  // A missing state directory can still have an aliased parent inside the project.
+  const physicalState = canonicalizeContained(state)
   if (within(identity.root, physicalState)) throw new Error('Workspace trust must be stored outside the project. Select a project directory rather than your user-state directory.')
+  if (create) {
+    mkdirSync(physicalState, { recursive: true, mode: 0o700 })
+    if (realpathSync.native(state) !== physicalState) throw new Error('Unsafe workspace trust storage.')
+  }
   const directory = join(physicalState, 'workspace-trust')
   if (create) mkdirSync(directory, { recursive: true, mode: 0o700 })
   if (existsSync(directory)) {
