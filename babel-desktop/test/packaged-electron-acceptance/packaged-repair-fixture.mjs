@@ -31,27 +31,45 @@ export async function assertRepairEvidence(project, sessionsRoot, delivery) {
     const log = await readFile(join(session, 'session-events.jsonl'), 'utf8');
     const events = log.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
     const decision = events.findLast(event => event.kind === 'completion_decision');
-    if (decision?.delivery?.revision === delivery.revision) matches.push({events, decision});
+    if (decision?.delivery?.revision === delivery.revision) matches.push({events, decision, session});
   }
   assert.equal(matches.length, 1, 'the displayed revision needs one matching completion decision');
-  const [{events, decision}] = matches;
+  const [{events, decision, session}] = matches;
+  const contract = JSON.parse(await readFile(join(session, 'task-contract.json'), 'utf8'));
+  assert.equal(contract.user_request, REPAIR_TASK);
   assert.equal(decision.allowed, true);
   assert.equal(decision.final_outcome, 'VERIFIED_COMPLETE');
   assert.equal(decision.delivery.behavior_verified, true);
   const claims = decision.acceptance_evidence.filter(item => item.required);
   assert.equal(claims.length, 5);
-  assert.ok(claims.every(item => item.status === 'satisfied' && item.evidence_refs.length > 0));
+  assert.equal(new Set(claims.map(item => item.requirement_id)).size, 5);
   const attempt = events.findLast(e => e.kind === 'verifier_attempt' && e.turn_id === decision.turn_id);
   assert.ok(attempt?.authoritative && attempt.seq < decision.seq && attempt.exit_code === 0);
   assert.equal(attempt.receipt.command, 'npm test');
   assert.equal(attempt.receipt.stale, false);
-  const observed = attempt.point_execution.cases.map(({point, case: testCase}) => {
+  assert.equal(attempt.receipt.executionContext.contractHash, contract.contract_hash);
+  assert.equal(attempt.receipt.executionContext.taskId, contract.task_id);
+  const required = contract.acceptance.filter(item => item.required);
+  assert.equal(required.length, claims.length);
+  for (const requirement of required) {
+    const claim = claims.find(item => item.requirement_id === requirement.id);
+    assert.equal(claim?.status, 'satisfied');
+    assert.equal(claim.description, requirement.description);
+    assert.deepEqual(claim.evidence_refs, ['criterion:' + requirement.id]);
+    const check = requirement.verification;
+    assert.equal(check.verifier_id, attempt.receipt.verifier_id);
+    assert.deepEqual([check.executable_id, ...check.argv], attempt.receipt.argv);
+  }
+  const cases = attempt.point_execution.cases;
+  assert.equal(new Set(cases.map(item => item.target)).size, 4);
+  const observed = cases.map(({point, case: testCase, target}) => {
     assert.equal(testCase.testPath, 'verify.mjs');
     assert.equal(point.modulePath, 'parser.mjs');
     assert.equal(point.symbol, 'add');
     const call = 'add(' + point.args.join(',') + ')';
     assert.equal(testCase.test, call);
-    assert.ok(claims.some(item => item.description.includes(call + ' returns ' + point.expected)));
+    assert.ok(required.some(item => item.verification.target === target &&
+      item.description.includes(call + ' returns ' + point.expected)));
     return [...point.args, point.expected];
   });
   assert.deepEqual(observed, [[1, 2, 3], [7, 4, 11], [-2, 5, 3], [0, 9, 9]]);

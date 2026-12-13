@@ -472,6 +472,8 @@ async function main() {
     const independent = await assertRepairComplete(fixtures.projectRoot);
     const evidence = await assertRepairEvidence(fixtures.projectRoot, dirname(fixtures.runsRoot),
       repair.events.find(event => event.type === 'run_complete')?.delivery);
+    const message = window.locator('.assistant-message').last();
+    await message.getByText('Ready for review · Behavior verified', {exact: true}).waitFor({state: 'visible', timeout: 10_000});
     journeys.repair = {status: 'executed', terminal: 'VERIFIED_COMPLETE', approvals: repair.approvals, independent, evidence};
     checks.push('installed renderer completes the repair with independent passing behavior and scoped Git diff');
     await window.screenshot({path: join(artifacts, 'packaged-electron-repair.png'), fullPage: true});
