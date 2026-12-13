@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -52,6 +52,14 @@ for (const fallback of [false, true]) {
 
   test(`search preserves context and exact bounds${fallback ? ' without ripgrep' : ''}`, async t => {
     const root = mkdtempSync(join(tmpdir(), 'babel-search-bounds-'))
+    const searches: Array<{ executable: string; exit: number | null }> = []
+    const launch = childProcess.spawn
+    t.mock.method(childProcess, 'spawn', ((...args: Parameters<typeof childProcess.spawn>) => {
+      const child = launch(...args)
+      child.once('close', exit => searches.push({ executable: args[0], exit }))
+      return child
+    }) as typeof childProcess.spawn)
+    syncBuiltinESMExports()
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); resetRipgrepDetection(); rmSync(root, { recursive: true, force: true }) })
     if (fallback) {
       const spawn = childProcess.spawnSync
@@ -64,6 +72,13 @@ for (const fallback of [false, true]) {
     } else assert.equal(detectRipgrep(root), true, 'native context lane requires a protected host rg')
     writeFileSync(join(root, 'owner.ts'), 'before\n  target\nafter\n')
     const exact = await grepContent(root, 'target', { maxMatches: 1, contextLines: 1 })
+    if (fallback) assert.deepEqual(searches, [])
+    else {
+      assert.equal(searches.length, 1, 'the native search must actually run')
+      assert.equal(searches[0]!.exit, 0)
+      const pinned = process.env['BABEL_CI_RIPGREP']
+      if (pinned) assert.equal(realpathSync.native(searches[0]!.executable), realpathSync.native(pinned))
+    }
     assert.deepEqual(exact, { matches: [{ path: 'owner.ts', line: 2, text: '  target', contextBefore: ['1:before'], contextAfter: ['3:after'] }], truncated: false })
     const exactMap = JSON.parse((await handleWorkspaceMapTool({ max_depth: 1, max_files: 1, output_format: 'json' }, root)).stdout)
     assert.equal(exactMap.truncated, false)

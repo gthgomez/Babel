@@ -17,4 +17,5 @@ if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Pinned native
 & $binary --version
 if ($LASTEXITCODE -ne 0) { throw 'Pinned native ripgrep setup failed' }
 if ($env:GITHUB_PATH) { Add-Content -LiteralPath $env:GITHUB_PATH -Value $directory }
+if ($env:GITHUB_ENV) { Add-Content -LiteralPath $env:GITHUB_ENV -Value "BABEL_CI_RIPGREP=$binary" }
 Write-Output "Installed pinned ripgrep $version"

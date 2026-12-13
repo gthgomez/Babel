@@ -51,6 +51,20 @@ test('Linux checks use the same pinned Node version with verified, privately sta
   assert.ok(privateNode.run.includes('echo "$prefix/bin" >> "$GITHUB_PATH"'))
 })
 
+test('both platforms provision the native search tool before exercising discovery', () => {
+  const steps = workflow.jobs.harness.steps
+  const index = steps.findIndex(step => step.run?.includes('install-ci-ripgrep.ps1'))
+  assert.ok(index >= 0 && index < steps.findIndex(step => step.run?.includes('test:harness-runtime')))
+  const install = steps[index]
+  assert.equal(install.if, undefined)
+  assert.equal(install.shell, 'pwsh')
+  assert.match(install.run, /LOCALAPPDATA 'Programs'.*\$HOME/)
+  const script = readFileSync(new URL('tools/install-ci-ripgrep.ps1', root), 'utf8')
+  assert.match(script, /Get-FileHash.*SHA256.*-ne \$expected.*throw/)
+  assert.match(script, /Add-Content -LiteralPath \$env:GITHUB_PATH -Value \$directory/)
+  assert.match(script, /Add-Content -LiteralPath \$env:GITHUB_ENV -Value "BABEL_CI_RIPGREP=\$binary"/)
+})
+
 test('mandatory job commands cover product, artifact and security contracts', () => {
   assert.deepEqual(workflow.jobs.harness.strategy.matrix.os, ['ubuntu-latest', 'windows-latest'])
   assert.equal(workflow.jobs.harness.strategy['fail-fast'], false)

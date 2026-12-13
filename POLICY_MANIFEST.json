@@ -3,11 +3,11 @@
   "algorithm": "sha256",
   "purpose": "drift_detection_not_authorization",
   "normalization": "utf8_crlf_to_lf",
-  "policy_bundle_id": "093478504a2459c0748694f9ccd5b04ea00f3c8e26818fa26e348a803a3b8544",
+  "policy_bundle_id": "ca18fd53d6e6bc2f8d59a42d0785830ba3cb3a51470a3b7dc6a6c698badb0619",
   "files": {
     ".github/workflows/publish-npm.yml": "0281b19a549d2e88b174435cb965e18164850154546bd62e2fed9c351b3ee410",
     ".github/workflows/release.yml": "a7852fbdd531b037c69a8ed331b14bc2b9d606d276f4c57dca525e93c9334662",
-    ".github/workflows/typecheck.yml": "efc915aef4080db871812c6db591dea6029aaa6a80a15a5685858c33ce9d8755",
+    ".github/workflows/typecheck.yml": "c56c6662c69cbbc615bc1542a03c041eff8cf8381adf34cbdf08a86b998fa1ee",
     "AGENTS.md": "623e1590bbd4c83b74dcde65db965b909a1bdb6c88177e265eae139d2951799e",
     "babel-cli/src/agent/autonomyEnforcement.ts": "942e1f789c54c7c8d6d8ffeb0dfe48974932bddc0ad2da989aa845b8baa92928",
     "babel-cli/src/authority/actionRequest.ts": "e17df5cebed675ebfff4bc512d280d0a0bd38fd2b968fc9f19e5a397deda8335",
