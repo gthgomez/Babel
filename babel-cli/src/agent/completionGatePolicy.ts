@@ -157,6 +157,12 @@ const AUTHORITATIVE_VERIFIER_PREFIXES = [
   'pdm run test',
 ] as const;
 
+/** Exact built-in invocation only. Prefixes, script suffixes and extra options can change effects. */
+export function isBareBuiltInVerifier(command: string): boolean {
+  return AUTHORITATIVE_VERIFIER_PREFIXES.some(prefix => prefix === command) && explicitNodeTestFileArgs(command) === null &&
+    analyzeVerifierIdentity(command)?.scope === 'full' && isAuthoritativeVerifierCommand(command);
+}
+
 /**
  * Package-manager / env-bootstrap commands that must never green completion.
  * Evidence (SWE-Pro 4a5d reval 2026-08-01): `pip install requests` exit 0 became

@@ -9,7 +9,7 @@ import type { ChatEngineStreamingLoopHost as Host } from './chatEngineContracts.
 import { recordChatHarnessFeedback } from './chatHarnessFeedback.js'
 import { isReadOnlyChat } from './chatReadOnly.js'
 import { isConfirmedDirectMutation, isVerifierAttemptTool } from './mutationTools.js'
-import { REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
+import { hasRequestedLocalExecution, REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
 import { readLocalNodeCheck } from './safe-node-check.js'
 import { recordPolicyIntervened } from './sessionEvents.js'
 import { taskEditDenial } from './task-edit-constraints.js'
@@ -165,6 +165,7 @@ export function prepareMissingLocalCheck(
   // Discovered scripts are not owner requirements and cannot enter this advice.
   preflightFrozenChecks(host, root, contract.verifier_requirements)
   if (runtime.taskIntent !== 'execute' || runtime.effectiveOperation === 'READ_ONLY' ||
+      hasRequestedLocalExecution(contract.provenance.records) ||
       contract.acceptance.some(item => item.required && item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND) ||
       !contract.allowed_effects.includes('idempotent')) return
   const required = host.getResolvedRequiredVerifiers()

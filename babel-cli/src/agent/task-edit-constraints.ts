@@ -1,7 +1,7 @@
 import { activeHostCheck } from '../sandboxHostCheck.js'
 import { lstatSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { foregroundTaskClauses } from '../utils/commandArgv.js'
+import { foregroundTaskClauses, parseForegroundCommandClause } from '../utils/commandArgv.js'
 import { physicalWorkspacePath, resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { canonicalScopedCommand, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import type { ChatToolAction } from './chatToolDefinitions.js'
@@ -18,6 +18,7 @@ const editLimit = /(?:^|,\s*|\b(?:and|but)\s+)(?:please\s+)?(?:(?:only\s+(?:chan
 const pathBan = /(?:^|,\s*|\b(?:and|but)\s+)(?:please\s+)?(?:do not|don['’]t|never|must not)\s+(?:change|edit|modify|touch|update|remove|delete)\s+(.+)$/i
 const repair = /^(?:and\s+)?(?:only\s+)?if\s+(.+?)\s+fails?\b[,\s]+(?:then\s+)?(?:please\s+)?(?:fix|repair|correct|resolve|change|edit|modify|patch|update)\b/i
 const run = /^(?:please\s+)?(?:run|execute)\s+(.+)$/i
+const repeatSameCheck = /,?\s+(?:and\s+)?(?:re-?run|repeat)\s+(?:it|them|the tests?|the check)$/i
 
 function commandText(command: string): string | null {
   return canonicalScopedCommand(/^`([^`]+)`$/.exec(command)?.[1] ?? command)
@@ -47,7 +48,7 @@ function repairCondition(prose: readonly string[]): {
     commands.add(command)
     // A passing prerequisite cannot discharge a separate deliverable. Only
     // a final instruction to repeat this same check belongs to the condition.
-    const obligation = clause.replace(/,?\s+(?:and\s+)?(?:re-?run|repeat)\s+(?:it|them|the tests?|the check)$/i, '')
+    const obligation = clause.replace(repeatSameCheck, '')
     sole = index === clauses.length - 1 &&
       (index === 0 || (index === 1 && !!previous && commandText(previous) === command)) &&
       !/\b(?:also|then|and|otherwise|afterwards|regardless)\b/i.test(obligation)
@@ -58,6 +59,37 @@ function repairCondition(prose: readonly string[]): {
 /** Null indicates an ambiguous or unnamed prerequisite, never permission. */
 export function conditionalRepairCommand(prose: readonly string[]): string | null | undefined {
   return repairCondition(prose).command
+}
+
+// Keep this grammar deliberately small. A direction to do other work, an
+// execution qualifier, or an unparsed remainder keeps the foreground fence.
+function simpleEdit(clause: string): boolean {
+  const object = /^(?:please\s+)?(?:fix|repair|correct|resolve|patch|edit|modify|change|update|implement|add|write|create)\s+(.+)$/i.exec(clause)?.[1]
+  if (!object) return false
+  const subjects = object.split(/\s+and\s+/i)
+  return subjects.every((subject, index) => {
+    // A bare word after "and" may itself be an imperative. A determiner
+    // or explicit code reference is needed for a second object.
+    if (index && !/^(?:(?:the|a|an|this)\s+|\x60)/i.test(subject)) return false
+    return subject.split(/\s+(?:in|of)\s+/i).every(part => {
+      const noun = part.replace(/^(?:the|a|an|this)\s+/i, '')
+      if (!/^(?:[a-z_][\w./-]*|\x60[a-z_][\w./-]*\x60)(?:\s+[a-z_][\w-]*){0,2}$/i.test(noun)) return false
+      return !/\b(?:once|twice|one|single|only|again|repeat\w*|re-?(?:run|try)\w*|runs?|launch\w*|execut\w*|invok\w*|invocation\w*|attempts?|limit\w*|approval|permission|wait|stop|then|after|before|with|without|no|never|not)\b/i.test(noun)
+    })
+  })
+}
+
+/** Only a single suite alongside clear implementation instructions may use
+ * the normal verification loop. Unclassified clauses keep foreground custody. */
+export function isRepairWithSuite(prose: readonly string[], command: string): boolean {
+  const clauses = foregroundTaskClauses(prose)
+  const work = clauses.filter(clause => !parseForegroundCommandClause(clause))
+  if (!work.length || work.length !== clauses.length - 1) return false
+  const conditional = conditionalRepairCommand(prose)
+  if (conditional !== undefined && (conditional !== command || work.length !== 1 || !repeatSameCheck.test(work[0]!))) return false
+  if (!conditional) return work.every(simpleEdit)
+  const edit = work[0]!.replace(repeatSameCheck, '').replace(/^if\s+.+?\s+fails?\b[,\s]+(?:then\s+)?/i, '')
+  return simpleEdit(edit)
 }
 
 /** A green baseline discharges only a standalone conditional repair. */

@@ -40,6 +40,83 @@ function admit(activeProse: readonly string[]) {
   })
 }
 
+test('a required ordinary suite checks the current repair without a duplicate one-shot obligation', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-suite-effect-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const command of ['npm test', 'cargo test', 'pytest']) {
+    for (const configured of [true, false]) {
+      const task = (configured ? 'Fix the balance and the label. ' : 'Fix the rounding bug in the balance calculation. ') + 'Run ' + command + '.'
+      const contract = resolveLiveSessionAuthority({
+        mode: 'chat', task, projectRoot, verifierRequirements: configured ? [command] : [],
+      }).taskContract
+      assert.deepEqual(contract.verifier_requirements, [command], task)
+      assert.equal(contract.acceptance.some(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND), false, task)
+      assert.ok(contract.acceptance.some(item => item.required), task)
+    }
+  }
+})
+
+test('attached execution limits and other actions do not grant routine suite retries', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-attached-limits-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const task of [
+    'Fix the balance and keep npm test to one launch. Run npm test.',
+    'Run npm test. Fix the balance and halt.',
+    'Run npm test. Fix the balance and pause.',
+    'Fix the balance and label. Run npm test.',
+    'Fix the rounding bug in the parser with zero retries. Run npm test.',
+    'Fix the balance and regenerate the report by launching the exporter. Run npm test.',
+    'Fix the balance with no retries. Run npm test.',
+    'Fix the balance in a single pass. Run npm test.',
+    'Fix the balance, then seek approval. Run npm test.',
+    'Run npm test. If it fails, fix the balance and stop and rerun it.',
+    'Fix the balance. Run node --test.',
+  ]) {
+    const command = task.includes('node --test') ? 'node --test' : 'npm test'
+    const contract = resolveLiveSessionAuthority({
+      mode: 'chat', task, projectRoot, verifierRequirements: [command],
+    }).taskContract
+    assert.equal(contract.acceptance.filter(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND).length, 1, task)
+  }
+})
+
+test('a suite mention cannot reopen a limited or different foreground operation', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-foreground-fence-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const [request, requirement] of [
+    ['Run npm test once.', 'npm test'],
+    ['Run npm test. Do not rerun it.', 'npm test'],
+    ['Run npm test. Only one execution is allowed.', 'npm test'],
+    ['Run npm test. At most 1 invocation is permitted.', 'npm test'],
+    ['A second execution is forbidden. Run npm test.', 'npm test'],
+    ['Run npm test. Wait for my permission before doing anything else.', 'npm test'],
+    ['Run make test.', 'make test'],
+    ['Run ctest.', 'ctest'],
+    ['Run npm run tally.', 'npm run tally'],
+    ['Run npm run test:publish.', 'npm run test:publish'],
+    ['Run npm test -- --update.', 'npm test -- --update'],
+    ['Run npm test.', 'cargo test'],
+    ['Run node report.mjs.', 'npm test'],
+  ] as const) {
+    const task = 'Fix the balance. ' + request
+    const contract = resolveLiveSessionAuthority({
+      mode: 'chat', task, projectRoot, verifierRequirements: [requirement],
+    }).taskContract
+    assert.equal(contract.acceptance.filter(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND).length, 1, task)
+  }
+})
+
+test('equivalent verifier argv retain the required check without adding a new foreground obligation', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-suite-argv-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  const task = 'Repair the label. Run `npm test`.'
+  const contract = resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot, verifierRequirements: ['npm  test'],
+  }).taskContract
+  assert.equal(contract.verifier_requirements.length, 1)
+  assert.equal(contract.acceptance.some(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND), false)
+})
+
 test('freezes exact required foreground argv and does not retain a command in provenance', () => {
   const admitted = admit([directRequest])
   const refs = admitted.provenance
