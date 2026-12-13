@@ -45,7 +45,7 @@ import {
   extractToolEnvBlockedSignal,
 } from "./implementorPolicy.js";
 
-import { nativeTurnFromStream } from "./chatNativeTurn.js";
+import { isRejectedProviderResponse, nativeStreamFailure, nativeTurnFromStream } from "./chatNativeTurn.js";
 import { buildDecisionRequestDeferral, findDecisionRequest, streamDecisionRequestOutcomes } from './chatDecisionRequest.js';
 import { handleMalformedDecisionProtocol } from './chatMalformedDecisionProtocol.js';
 
@@ -755,7 +755,7 @@ export class ChatEngineStreamingLoop {
                   writeFileSync(join(this.host.engineRunDir, 'native-tool-rejection.json'), JSON.stringify(nativeRejectionState.current, null, 2));
                   break;
                 }
-                throw event.failure ?? new Error(event.message);
+                throw nativeStreamFailure(event);
               case "done":
                 nativeFinishReason = event.finishReason;
                 break;
@@ -820,6 +820,7 @@ export class ChatEngineStreamingLoop {
             yield this.host.streamFailed(err.message, { code: 'provider_failure', cause_class: 'provider', detail: err.status === 401 ? 'authentication' : 'authorization' });
             return;
           }
+          if (!nativeStreamExhausted && isRejectedProviderResponse(err)) this.host.trackRunnerUsage(runner, usageScope);
           if (nativeProtocolInvalid || nativeToolCallIds.length > 0) {
             yield* settleUnexecutedNativeCalls();
             endSpan(_turnSpan, SpanStatusCode.ERROR);
@@ -924,6 +925,7 @@ export class ChatEngineStreamingLoop {
             undefined,
           );
           const fbStart = performance.now();
+          let fallbackUsageSettled = false;
           this.host.markProviderDispatchStarted?.();
           try {
             for await (const event of fb.executeWithToolsStream(
@@ -980,7 +982,7 @@ export class ChatEngineStreamingLoop {
                   break;
                 }
                 case "error":
-                  throw event.failure ?? new Error(event.message);
+                  throw nativeStreamFailure(event);
                 case "done":
                   nativeFinishReason = event.finishReason;
                   break;
@@ -997,6 +999,7 @@ export class ChatEngineStreamingLoop {
               fbEnd,
             );
             this.host.trackRunnerUsage(fb, usageScope);
+            fallbackUsageSettled = true;
             if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
             if (nativeProtocolInvalid) throw new Error("NATIVE_TOOL_PROTOCOL_INVALID");
             if (nativeActions.length === 0 && isNativeControllerCompletion(answerText)) throw new Error('NATIVE_TOOL_PROTOCOL_INVALID: internal controller completion from fallback.');
@@ -1029,6 +1032,13 @@ export class ChatEngineStreamingLoop {
               this.host.trackRunnerUsage(fb, usageScope);
               endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
               yield this.host.streamFailed(fbErr.message, { code: 'provider_failure', cause_class: 'provider', detail: fbErr.status === 401 ? 'authentication' : 'authorization' });
+              return;
+            }
+            if (isRejectedProviderResponse(fbErr)) {
+              if (!fallbackUsageSettled) this.host.trackRunnerUsage(fb, usageScope);
+              if (nativeToolCallIds.length > 0) yield* settleUnexecutedNativeCalls();
+              endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
+              yield this.host.streamFailed(fbErr.message);
               return;
             }
             if (nativeProtocolInvalid || nativeToolCallIds.length > 0) {

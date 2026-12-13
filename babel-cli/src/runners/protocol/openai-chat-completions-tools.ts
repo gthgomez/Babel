@@ -892,7 +892,8 @@ async *executeWithToolsStream(
           phase: { kind: 'response_normalization_failed', detail: disposition.finishReason } });
         yield {
           type: 'error', message: errMessage,
-          ...(disposition.finishReason === 'tool_calls' ? { terminalFailure: 'tool_completion_without_call' } : {}),
+          ...(disposition.finishReason === 'tool_calls' ? { terminalFailure: 'tool_completion_without_call' as const } :
+            disposition.finishReason === 'error' ? {} : { terminalFailure: 'response_rejected' as const }),
         };
         return;
       }
@@ -992,7 +993,7 @@ async *executeWithToolsStream(
       const errMessage = cancelled ? `[${this.providerId}] Request cancelled` : err instanceof Error ? err.message : String(err);
       settleStream({ stage: protocolError ? 'response_normalization' : 'stream', message: errMessage, interrupted: cancelled,
         phase: { kind: 'provider_error', detail: cancelled ? 'cancelled' : 'stream' } });
-      yield { type: 'error', message: errMessage };
+      yield { type: 'error', message: errMessage, ...(protocolError ? { terminalFailure: 'response_rejected' as const } : {}) };
     } finally {
       await releaseStreamReader(reader);
       if (!completionSent) {

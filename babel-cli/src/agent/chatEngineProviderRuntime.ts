@@ -35,7 +35,8 @@ import { availableChatTools } from './chatToolAvailability.js'
 import type { TaskOperation } from '../config/chatTaskClass.js'
 import {
   nativeTurnFromStream,
-  ProviderOutputTruncatedError,
+  isRejectedProviderResponse,
+  nativeStreamFailure,
 } from './chatNativeTurn.js'
 import { nativeToolUseToChatAction } from './chatEngineSupport.js'
 import { terminalReasonFromFailureText, type TerminalReason } from './chatTerminalReason.js'
@@ -360,7 +361,7 @@ export async function deliberateChatTurn(
           break
         }
         case 'error':
-          throw new Error(event.message)
+          throw nativeStreamFailure(event)
         case 'done':
           nativeFinishReason = event.finishReason
           break
@@ -481,10 +482,7 @@ export async function* resolveChatFallbackOrFail(
     yield cancelled
     return null
   }
-  if (
-    err instanceof ProviderOutputTruncatedError ||
-    /finish_reason: length/i.test(err?.message ?? '')
-  ) {
+  if (isRejectedProviderResponse(err)) {
     yield input.failed(err?.message ?? String(err))
     return null
   }

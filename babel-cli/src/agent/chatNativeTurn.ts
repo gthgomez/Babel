@@ -44,13 +44,25 @@ export class ProviderEmptyResponseError extends Error {
  */
 export class ProviderRefusedResponseError extends Error {
   readonly finishReason: string | undefined;
-  constructor(finishReason?: string) {
+  constructor(finishReason?: string, message?: string) {
     super(
-      `Provider refused or did not complete the response${finishReason ? ` (finish_reason: ${finishReason})` : ''}.`,
+      message ?? `Provider refused or did not complete the response${finishReason ? ` (finish_reason: ${finishReason})` : ''}.`,
     );
     this.name = 'ProviderRefusedResponseError';
     this.finishReason = finishReason;
   }
+}
+
+/** A disposition is a final provider decision, not a transport interruption.
+ * Older runners report the normalized finish only via the error message. */
+export function isRejectedProviderResponse(error: unknown): boolean {
+  return error instanceof ProviderRefusedResponseError || error instanceof ProviderOutputTruncatedError ||
+    (error instanceof Error && /\bfinish_reason:\s*(?:length|content_filter|recitation|refusal|refused)\b/i.test(error.message))
+}
+
+export function nativeStreamFailure(event: Extract<import('../runners/base.js').ToolStreamEvent, { type: 'error' }>): Error {
+  if (event.failure) return event.failure
+  return event.terminalFailure ? new ProviderRefusedResponseError(undefined, event.message) : new Error(event.message)
 }
 
 /**

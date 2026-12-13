@@ -189,6 +189,23 @@ async function collectFallbackEvents(
   return { events, runner }
 }
 
+test('a filtered or incomplete native response is terminal even with an explicit fallback', async () => {
+  for (const err of [
+    new ProviderRefusedResponseError('content_filter'), new ProviderRefusedResponseError('other'),
+    new Error('Provider blocked the response (finish_reason: recitation)'),
+    new Error('[provider] Provider filtered the response (finish_reason: content_filter)'),
+  ]) {
+    let resolutions = 0
+    const { events, runner } = await collectFallbackEvents(fallbackInput({
+      err, options: { fallbackModel: 'fallback' },
+      resolveFallback: () => { resolutions++; return {} as ChatProviderRunner },
+    }))
+    assert.equal(resolutions, 0, err.message)
+    assert.equal(runner, null)
+    assert.deepEqual(events.map(event => event.type), ['failed'])
+  }
+})
+
 test('pinning a primary runner does not opt into a second dispatch on that runner', async () => {
   const primary = {} as ChatProviderRunner
   const options = { providerRunner: primary, model: 'selected' }
