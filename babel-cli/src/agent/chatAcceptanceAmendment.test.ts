@@ -25,6 +25,61 @@ const request = 'Update fixture behavior.\nAcceptance criteria:\n- Preserve the 
 const addition = 'Also require:\n- The task survives restart.'
 const route = { model: 'fixture-model', provider: 'ollama' }
 
+test('plain additive work keeps every existing requirement and replays with the same authority', () =>
+  fixture((engine, runDir) => {
+    const original = engine.getTaskContract()!
+    const allowance = engine.getTaskAllowanceSnapshot()!
+    for (const userInput of [
+      'Also add a regression test.', 'Also update the usage guide.', 'Additionally fix the empty export.',
+    ]) {
+      const before = engine.getTaskContract()!
+      const result = engine.admitUserSubmission({ userInput }, route)
+      assert.equal(result.status, 'committed')
+      const after = engine.getTaskContract()!
+      assert.equal(after.task_id, original.task_id)
+      assert.deepEqual(after.acceptance.slice(0, -1), before.acceptance)
+      assert.equal(after.acceptance.at(-1)?.description, userInput)
+      assert.deepEqual(after.authority, original.authority)
+      assert.deepEqual(after.allowed_effects, original.allowed_effects)
+      assert.deepEqual(after.budgets, original.budgets)
+      assert.equal(engine.getTaskAllowanceSnapshot()!.taskOwnerId, allowance.taskOwnerId)
+      assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, after.contract_hash)
+    }
+  }, 'chat', false, 'Implement CSV export in orders.ts.\nRequirements:\n- Exclude archived rows.'))
+
+test('only the new amendment projection can recover a complete missing instruction', () =>
+  fixture(engine => {
+    const previous = engine.getTaskContract()!
+    const input = 'Also add an empty-input test.'
+    assert.equal(projectTaskAcceptanceRevision(previous, input, 'add', 7).unresolved, true)
+    const projected = projectTaskAcceptanceRevision(previous, input, 'add', 8)
+    assert.equal(projected.unresolved, false)
+    assert.deepEqual(projected.added.map(item => item.description), [input])
+    assert.deepEqual(projected.operationRefs, [])
+    assert.equal(projected.meaningSources[0]?.start, 0)
+    assert.equal(projected.meaningSources[0]?.end, input.length)
+    assert.equal(projected.meaningSources[0]?.status, 'inferred')
+    for (const question of ['Also update the guide?', 'Also drop the existing checks.', 'Also add.', 'Also require:']) {
+      assert.throws(() => engine.admitUserSubmission({ userInput: question }, route), /AMENDMENT_UNSUPPORTED/, question)
+      assert.equal(engine.getTaskContract()!.contract_hash, previous.contract_hash)
+    }
+    engine.admitUserSubmission({ userInput: input }, route)
+    const amendment = engine.getParityEventLog().events.find(event => event.kind === 'task_acceptance_amended')
+    assert.equal(amendment?.descriptor.schema_version, 8)
+  }, 'chat', false, 'Implement CSV export in orders.ts.\nRequirements:\n- Exclude archived rows.'))
+
+test('a read-only predecessor cannot acquire implementation authority from a follow-up', () =>
+  fixture((engine, runDir) => {
+    const before = engine.getTaskContract()!
+    const result = engine.admitUserSubmission({ userInput: 'Also add a regression test.' }, route)
+    assert.equal(result.status, 'committed')
+    if (result.status === 'committed') assert.equal(result.runtime.effectiveOperation, 'READ_ONLY')
+    const after = loadLiveSessionAuthorityStrict(runDir).taskContract
+    assert.deepEqual(after.allowed_effects, before.allowed_effects)
+    assert.deepEqual(after.authority, before.authority)
+    assert.equal(after.task_id, before.task_id)
+  }, 'chat', false, 'Explain the parser.'))
+
 test('a polite addition retains its objective, authority and allowance across cold restoration', () =>
   fixture((engine, runDir) => {
     const before = engine.getTaskContract()!
