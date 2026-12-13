@@ -24,7 +24,7 @@ import {
   explicitCriterionVerifierLink,
   requiresPointEvidence,
 } from './taskAcceptanceExecutableBinding.js'
-import { isRequestedOperationAmendmentRef, requestedLocalExecutionAcceptance, REQUESTED_LOCAL_EXECUTION_KIND } from './requestedLocalExecution.js'
+import { isRequestedOperationAmendmentRef, requestedLocalExecutionAcceptance, REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
 import { isAmendmentPrompt, isRetainedCorrection, isStatusPrompt } from './turnRuntime.js'
 import { POINT_TARGET_PREFIX, pointTargetForCase, pointVerifierCaseInputDigest, pointVerifierCaseRef, pointVerifierInputRefPrefix, pointVerifierWitness,
   snapshotPointVerifierInputs, type PointVerifierCase } from './pointVerifierWitness.js'
@@ -236,6 +236,14 @@ export function createTaskAcceptanceRevision(
     if (!isLegacyAcceptancePlaceholder(current) || source.userInput !== current.user_request)
       throw new Error('TASK_ACCEPTANCE_INITIALIZATION_UNAVAILABLE')
   } else if (!isAcceptanceAddition(source.userInput, kind === 'add' ? 8 : 2)) return null
+  // A retained verifier cannot both be required and be newly forbidden.
+  // Use the same command interpretation as dispatch. Historical replay
+  // remains independent of project files on the current machine.
+  if (kind === 'add' && current.verifier_requirements.length > 0) {
+    const active = inferTaskAcceptanceForVersion(source.userInput, 9).activeProse
+    if (current.verifier_requirements.some(command => taskProhibitsRequestedCommand(active, command, projectRoot)))
+      throw new Error('TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED: The new limit conflicts with a required check. No change was applied. Restate the complete task with the revised check requirements and restrictions.')
+  }
   // Only a new user addition can admit a new runtime obligation. Legacy
   // initialization and migration still use their historical V2 semantics.
   const legacyVersion = kind === 'add' ? 4 : 2

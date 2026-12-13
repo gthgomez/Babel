@@ -95,6 +95,25 @@ for (const initialTask of [
     assert.deepEqual(restored.authority, previous.authority)
   }, 'chat', false, initialTask))
 
+test('a single amendment cannot disable its existing verifier through a later command denial', () =>
+  fixture((engine, runDir) => {
+    const previous = engine.getTaskContract()!
+    assert.ok(previous.verifier_requirements.includes('npm test'))
+    for (const userInput of [
+      'Also update the usage guide, but you must not run any tests.',
+      'Also add a test, but never execute npm test.',
+    ]) {
+      assert.throws(() => engine.admitUserSubmission({ userInput }, route), /AMENDMENT_UNSUPPORTED/)
+      assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, previous.contract_hash)
+      assert.deepEqual(engine.getResolvedRequiredVerifiers(), ['npm test'])
+    }
+    const userInput = 'Also update the guide with the literal warning "Do not run npm test."'
+    engine.admitUserSubmission({ userInput }, route)
+    const current = loadLiveSessionAuthorityStrict(runDir).taskContract
+    assert.equal(current.acceptance.at(-1)?.description, userInput)
+    assert.deepEqual(current.verifier_requirements, previous.verifier_requirements)
+  }, 'chat', false, 'Fix the parser.\nRequirements:\n- `npm test` must pass.', ['npm test']))
+
 test('a read-only predecessor cannot acquire implementation authority from a follow-up', () =>
   fixture((engine, runDir) => {
     const before = engine.getTaskContract()!
