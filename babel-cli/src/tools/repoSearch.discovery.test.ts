@@ -109,17 +109,35 @@ test('untrusted rg shadows and configuration cannot execute during read-only dis
   writeFileSync(config, process.platform === 'win32' ? '--glob=!owner.ts\n' : `--pre=${shadow}\n`)
   const moduleUrl = new URL('./repoSearch.ts', import.meta.url).href
   const loader = new URL('../../node_modules/tsx/dist/loader.mjs', import.meta.url).href
-  const rgUrl = new URL('./ripgrep.ts', import.meta.url).href
   const result = childProcess.execFileSync(process.execPath, ['--import', loader, '--input-type=module', '-e', `
+    import childProcess from 'node:child_process'
+    import { syncBuiltinESMExports } from 'node:module'
     const {grepContent}=await import(${JSON.stringify(moduleUrl)})
-    const {detectRipgrep}=await import(${JSON.stringify(rgUrl)})
-    console.log(JSON.stringify({ native: detectRipgrep(), result: await grepContent(process.cwd(), 'target') }))
+    const launches = []
+    const launch = childProcess.spawn
+    childProcess.spawn = (file, ...args) => {
+      const record = { file, exit: null }
+      launches.push(record)
+      const child = launch(file, ...args)
+      child.once('close', exit => { record.exit = exit })
+      return child
+    }
+    syncBuiltinESMExports()
+    const result = await grepContent(process.cwd(), 'target')
+    console.log(JSON.stringify({ launches, result }))
   `], {
     cwd: root, encoding: 'utf8', timeout: 10_000,
     env: { ...process.env, PATH: `${root}${delimiter}${process.env['PATH'] ?? ''}`, RIPGREP_CONFIG_PATH: config },
   })
   const discovery = JSON.parse(result)
-  if (process.env['BABEL_CI_RIPGREP'] || detectRipgrep(root)) assert.equal(discovery.native, true)
+  const pinned = process.env['BABEL_CI_RIPGREP']
+  if (pinned || detectRipgrep(root)) {
+    assert.equal(discovery.launches.length, 1, 'native search must run despite the project shadow')
+    const launch = discovery.launches[0]
+    assert.equal(launch.exit, 0)
+    assert.notEqual(realpathSync.native(launch.file), realpathSync.native(shadow))
+    if (pinned) assert.equal(realpathSync.native(launch.file), realpathSync.native(pinned))
+  }
   assert.equal(discovery.result.matches[0].path, 'owner.ts')
   assert.equal(existsSync(marker), false)
 })
