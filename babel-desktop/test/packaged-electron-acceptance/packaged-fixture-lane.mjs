@@ -51,10 +51,14 @@ export function buildPackagedLaunchEnvironment(inherited, profile) {
 
 /** Seed non-paid fixtures under an isolated Electron profile directory (Windows packaged lane). */
 export async function writePackagedAcceptanceProfile(profile) {
-  const projectRoot = join(profile, PROJECT_DIR_NAME);
+  const fixturePath = join(profile, PROJECT_DIR_NAME);
   const runsRoot = join(profile, 'engine', 'state', 'runs', 'chat-sessions', HISTORY_SESSION_ID);
   for (const dir of ['launch-config', 'launch-state', 'launch-temp']) await mkdir(join(profile, dir), {recursive: true});
-  await createRepairFixture(projectRoot);
+  await createRepairFixture(fixturePath);
+  // Match the native picker even when Windows TEMP uses an 8.3 alias.
+  // The saved selection and the grant must name the same physical root.
+  const identity = await inspectProjectIdentity(fixturePath);
+  const projectRoot = identity.root;
   await mkdir(runsRoot, {recursive: true});
   const configRoot=join(profile,'engine','config');
   await mkdir(configRoot,{recursive:true});
@@ -76,7 +80,6 @@ export async function writePackagedAcceptanceProfile(profile) {
     executionProfileRoot: null,
     executionProfileIdentity: null,
   }) + '\n', 'utf8');
-  const identity = await inspectProjectIdentity(projectRoot);
   // Preauthorized installed-profile fixture only — does not exercise the user-grant UI.
   await writeFile(join(profile, 'project-authority.json'), JSON.stringify({
     schemaVersion: 1,

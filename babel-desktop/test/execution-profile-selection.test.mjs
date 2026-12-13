@@ -17,7 +17,13 @@ import {extractBusyBinding} from './main-busy-source.mjs';
 const source=readFileSync(new URL('../native/main.mjs',import.meta.url),'utf8');
 function region(start,end){const from=source.indexOf(start),to=source.indexOf(end,from);assert.ok(from>=0&&to>from);return source.slice(from,to);}
 const resolver=region('function resolveDesktopExecutionProfile(','let projectAuthority=');
-async function fixture(t){const base=await mkdtemp(join(tmpdir(),'babel-profile-choice-'));t.after(()=>rm(base,{recursive:true,force:true}));const root=join(base,'project'),sessions=join(base,'sessions');await mkdir(root);await mkdir(sessions);return {base,root,sessions};}
+async function fixture(t){
+  const base=await realpath(await mkdtemp(join(tmpdir(),'babel-profile-choice-')));
+  t.after(()=>rm(base,{recursive:true,force:true}));
+  const root=join(base,'project'),sessions=join(base,'sessions');
+  await mkdir(root);await mkdir(sessions);
+  return {base,root,sessions};
+}
 function profileContext(root,sessions){
   const context={preferences:parsePreferences({projectRoot:root}),packageRoot:root,runtimeEnvironment:()=>({}),runsSessionsDir:()=>sessions,EXECUTION_PROFILE:'host_native',resolveSessionExecutionProfile};
   runInNewContext(resolver,context);return context;
