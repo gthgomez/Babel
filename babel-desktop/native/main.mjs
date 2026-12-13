@@ -15,7 +15,7 @@ import {listDirectory,readProjectFile} from './workspace.mjs';
 import {projectPacketPaths} from './event-paths.mjs';
 import {readProjectDiff} from './project-diff.mjs';
 import {ProjectAuthority,inspectProjectIdentity} from './project-authority.mjs';
-import {inspectCliWorkspaceTrust,grantCliWorkspaceTrust,ensureCliWorkspaceTrust,revokeCliWorkspaceTrust} from './workspace-trust.mjs';
+import {inspectCliWorkspaceTrust,grantCliWorkspaceTrust,ensureCliWorkspaceTrust,revokeCliWorkspaceTrust,revokeCliWorkspaceTrustIfCurrent} from './workspace-trust.mjs';
 import {RunAdmissionLedger} from './run-admission.mjs';
 import {APP_URL,REPOSITORY_URL,isAppUrl,parsePreferences} from './security.mjs';
 import {resolveOfficialCli,bundledEnvironment,resolveDesktopProfile} from './runtime.mjs';
@@ -642,15 +642,68 @@ async function start(){
   })));
   handle('babel:trust-project',()=>withNativeDialog(()=>withConnectionChange(async()=>{
     const root=preferences.projectRoot;
-    const generation=projectAuthority.generation;
+    const generation=projectAuthority.generation,epoch=runAdmissionEpoch,entry=activeCliEntry(),env=runtimeEnvironment();
     const identity=await inspectProjectIdentity(root);
-    const cliTrust=await inspectCliWorkspaceTrust({entry:activeCliEntry(),identity,env:runtimeEnvironment()});
-    const consent=await dialog.showMessageBox(window,{type:'question',title:'Trust this project?',message:'Allow Babel to work in this exact project?',detail:`${identity.root}\n${identity.branch?`Branch: ${identity.branch}\n`:''}\nBabel can read project content, send it to your selected provider, change files and run routine checks under CLI policy. Consequential operations retain their approvals. Trust is remembered for this directory and repository identity until you revoke it.`,buttons:['Cancel','Trust project'],defaultId:0,cancelId:0,noLink:true});
+    const previous={executionProfile:preferences.executionProfile,executionProfileRoot:preferences.executionProfileRoot,executionProfileIdentity:preferences.executionProfileIdentity};
+    const hasChoice=previous.executionProfileRoot===root&&previous.executionProfileIdentity===identity.id&&['host_native','safe_repo'].includes(previous.executionProfile);
+    const selected=hasChoice?previous.executionProfile:'host_native';
+    let expectedProfile=previous,nativeReceipt=null,cliReceipt=null,profileChanged=false,nativeAttempted=false,cliAttempted=false;
+    const sameProfile=()=>Object.keys(expectedProfile).every(key=>preferences[key]===expectedProfile[key]);
+    const current=()=>preferences.projectRoot===root&&activeCliEntry()===entry&&projectAuthority.generation===generation&&runAdmissionEpoch===epoch&&sameProfile();
+    const assertCurrent=async()=>{
+      if(!current())throw new Error('Project, execution choice or authority changed while confirming trust.');
+      const observed=await inspectProjectIdentity(root);
+      if(!current()||identity.root!==root||observed.root!==identity.root||observed.id!==identity.id)throw new Error('Project identity changed while confirming trust.');
+      if(nativeReceipt&&!projectAuthority.isCurrent({...nativeReceipt,epoch:generation}))throw new Error('Project trust changed while confirming trust.');
+    };
+    const cliTrust=await inspectCliWorkspaceTrust({entry,identity,env});
+    await assertCurrent();
+    const executionDetail=selected==='safe_repo'
+      ? 'Your saved Docker choice for this exact project is preserved. Project commands require Docker and never fall back to Host.'
+      : 'Routine project commands run on Host with your OS user authority and no OS sandbox. Host is the default within this trust decision; you can choose Docker in Setup.';
+    const consent=await dialog.showMessageBox(window,{type:'question',title:'Trust this project?',message:'Allow Babel to work in this exact project?',detail:`${identity.root}\n${identity.branch?`Branch: ${identity.branch}\n`:''}\nBabel can read project content, send it to your selected provider, change files and run routine checks under CLI policy. ${executionDetail} Task restrictions and consequential-operation approvals still apply. Trust is remembered for this directory and repository identity until you revoke it.`,buttons:['Cancel','Trust project'],defaultId:0,cancelId:0,noLink:true});
     if(consent.response===1){
-      await projectAuthority.grant(root,identity,generation);
-      try{await grantCliWorkspaceTrust({entry:activeCliEntry(),status:cliTrust,env:runtimeEnvironment()});}
-      catch(error){await projectAuthority.revoke(root);throw error;}
-      await retireResidentWorker();
+      try{
+        await assertCurrent();
+        if(!hasChoice){
+          expectedProfile={executionProfile:selected,executionProfileRoot:root,executionProfileIdentity:identity.id};
+          Object.assign(preferences,expectedProfile);profileChanged=true;
+          await savePreferences();
+          await assertCurrent();
+        }
+        nativeAttempted=true;
+        const granted=await projectAuthority.grant(root,identity,generation);
+        nativeReceipt=granted.grantReceipt;
+        if(!nativeReceipt||!granted.trusted)throw new Error('Project trust did not return a current grant receipt.');
+        await assertCurrent();
+        cliAttempted=true;
+        cliReceipt=await grantCliWorkspaceTrust({entry,status:cliTrust,env});
+        if(!cliReceipt?.trusted||cliReceipt.identity?.id!==identity.id||!cliReceipt.revision)throw new Error('CLI trust did not return an exact grant receipt.');
+        await assertCurrent();
+        await retireResidentWorker();
+        await assertCurrent();
+        const shared=await inspectCliWorkspaceTrust({entry,identity,env});
+        if(!shared.trusted||shared.revision!==cliReceipt.revision)throw new Error('CLI trust changed while confirming trust.');
+        await assertCurrent();
+        runAdmissionEpoch++;diagnostics=null;
+      }catch(error){
+        nativeReceipt??=error?.projectTrustGrantReceipt??null;
+        const cleanup=[];
+        if(nativeReceipt)cleanup.push(projectAuthority.revokeIfCurrent(nativeReceipt));
+        else if(nativeAttempted)cleanup.push(Promise.reject(new Error('Native grant has no attributable receipt.')));
+        if(cliReceipt)cleanup.push(revokeCliWorkspaceTrustIfCurrent({entry,status:cliReceipt,env}));
+        else if(cliAttempted)cleanup.push(Promise.reject(new Error('CLI grant has no attributable receipt.')));
+        if(profileChanged){
+          if(preferences.projectRoot===root&&sameProfile()){
+            Object.assign(preferences,previous);expectedProfile=previous;
+            cleanup.push(savePreferences());
+          }else cleanup.push(Promise.reject(new Error('A later project choice was preserved.')));
+        }
+        const results=await Promise.allSettled(cleanup);
+        runAdmissionEpoch++;diagnostics=null;
+        if(results.some(result=>result.status==='rejected'))throw new Error('Project trust failed and compensation is incomplete. Execution remains unconfirmed; review project trust and Setup before retrying.',{cause:error});
+        throw error;
+      }
     }
     return getInfo();
   })));

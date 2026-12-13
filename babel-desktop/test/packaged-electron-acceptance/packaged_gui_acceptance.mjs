@@ -244,7 +244,7 @@ async function main() {
     });
     await waitForPackagedPreload(window);
 
-    const info = await evaluateInPackagedWindow(window, async () => {
+    let info = await evaluateInPackagedWindow(window, async () => {
       if (!window.babelDesktop?.getInfo) return {preloadMissing: true};
       return await window.babelDesktop.getInfo();
     });
@@ -276,6 +276,61 @@ async function main() {
     if (badge !== 'BABEL CLI') throw new Error(`unexpected harness badge: ${badge}`);
     if (await window.locator('.reference-answer').count()) throw new Error('Packaged app must not show a simulated reference conversation');
     checks.push('renderer starts on the real harness without simulated reference content');
+
+    stage = 'execution-profile-choice';
+    identity.initialExecutionProfile = {
+      ready: info.ready,
+      selected: info.executionProfileSelection?.profile,
+      effective: info.engine?.executionProfile,
+      error: info.executionProfileSelection?.error,
+      projectTrusted: info.projectAuthority?.trusted,
+    };
+    if (info.ready !== false || info.engine?.readiness?.ready !== false ||
+        info.executionProfileSelection?.profile !== null || info.engine?.executionProfile !== null ||
+        !/Choose Host or Docker/.test(info.executionProfileSelection?.error ?? '')) {
+      throw new Error('Unselected project execution profile must block readiness before the UI choice');
+    }
+    if (info.projectAuthority?.trusted !== true) throw new Error('Explicitly preauthorized fixture trust is unavailable');
+    if (info.projectRoot !== fixtures.projectRoot || info.projectAuthority?.identity?.id !== fixtures.projectIdentityId) {
+      throw new Error('Initial Setup must remain bound to the exact fixture project before choosing execution');
+    }
+    if (!await window.locator('#send-button').isDisabled()) throw new Error('Send must remain blocked before the project execution choice');
+    checks.push('unselected project execution profile blocks readiness and sending despite fixture trust');
+    journeys.projectTrust = {status: 'preauthorized fixture', nativeDialogExercised: false};
+
+    const setup = window.locator('#dialog');
+    await setup.waitFor({state: 'visible', timeout: 30_000});
+    if (!(await window.locator('#dialog-title').innerText()).includes('BABEL SETUP')) throw new Error('Expected Setup for the initial execution choice');
+    const profileChoice = window.locator('#dialog #execution-profile');
+    if (await profileChoice.inputValue() !== '') throw new Error('Installed profile fixture must begin without a saved execution choice');
+    if (!(await setup.innerText()).includes('Host has no OS sandbox')) throw new Error('Host execution boundary must be visible before selection');
+    await profileChoice.selectOption('host_native');
+    await window.locator('#dialog [data-action="save-execution-profile"]').click();
+    await window.waitForFunction(() => {
+      const choice = document.querySelector('#dialog #execution-profile');
+      const save = document.querySelector('#dialog [data-action="save-execution-profile"]');
+      return choice?.value === 'host_native' && !choice.disabled && save && !save.disabled;
+    }, null, {timeout: 60_000});
+    info = await evaluateInPackagedWindow(window, () => window.babelDesktop.getInfo());
+    const savedPreferences = JSON.parse(await readFile(join(profile, 'ui-connection.json'), 'utf8'));
+    if (info.executionProfileSelection?.profile !== 'host_native' || info.engine?.executionProfile !== 'host_native' ||
+        info.executionProfileSelection?.error !== null || info.projectRoot !== fixtures.projectRoot ||
+        savedPreferences.executionProfile !== 'host_native' || savedPreferences.executionProfileRoot !== fixtures.projectRoot ||
+        savedPreferences.executionProfileIdentity !== fixtures.projectIdentityId) {
+      throw new Error('Installed Host UI selection did not persist for the exact fixture project identity');
+    }
+    if (await profileChoice.inputValue() !== 'host_native') throw new Error('Saved Host choice must remain visible in Setup');
+    Object.assign(identity.ipc, {
+      connectionReady: info.ready,
+      executionReady: info.diagnostics?.ready,
+      docker: info.diagnostics?.docker,
+      engineReadinessReady: info.engine?.readiness?.ready,
+      executionProfile: info.engine?.executionProfile,
+    });
+    journeys.executionProfileChoice = {status: 'executed', transport: 'installed Setup select and Save project execution choice',
+      profile: 'host_native', physicalProjectBindingVerified: true, visibleChoicePreserved: true};
+    checks.push('installed Setup saves the visible Host choice bound to the physical project');
+    await connectLiveFromPackagedStartupDialog(window);
 
     if (info.ready !== true || info.projectName !== 'acceptance-project') {
       throw new Error(`fixture project not connected (ready=${info.ready}, project=${info.projectName})`);
@@ -480,6 +535,7 @@ async function main() {
   untestedJourneys.push(
     'live-provider task execution and authentication',
     'chooseProject native open-directory dialog automation',
+    'native project-trust confirmation dialog (fixture trust is explicitly preauthorized)',
     'interactive NSIS installer failure dialog visibility (lifecycle exercises corrupt payload rejection without Electron UI)',
   );
   if (!journeys.readOnlyTask) journeys.readOnlyTask = {status: 'not completed', stage};

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { SafeExecutor } from '../sandbox.js'
-import { authorizeWorkspaceExecution, assertWorkspaceExecutionTrust, grantWorkspaceTrust, inspectWorkspaceIdentity, inspectWorkspaceTrust, revokeWorkspaceTrust, withWorkspaceTrust } from './workspaceTrust.js'
+import { authorizeWorkspaceExecution, assertWorkspaceExecutionTrust, grantWorkspaceTrust, inspectWorkspaceIdentity, inspectWorkspaceTrust, revokeWorkspaceTrust, revokeWorkspaceTrustIfCurrent, withWorkspaceTrust } from './workspaceTrust.js'
 
 function fixture(t: TestContext) {
   const base = mkdtempSync(join(tmpdir(), 'babel-project-trust-'))
@@ -77,6 +77,38 @@ test('revocation immediately prevents another start in an admitted invocation', 
     await assert.rejects(authorizeWorkspaceExecution(f.root), /WORKSPACE_TRUST_CHANGED/)
   }, { env: f.env, confirm: async () => { throw new Error('Revocation must not reopen confirmation within a running invocation') } })
   assert.equal(inspectWorkspaceTrust(f.root, f.env).trusted, false)
+})
+
+test('conditional compensation revokes only its exact current grant receipt', t => {
+  const f = fixture(t)
+  const receipt = grantWorkspaceTrust(inspectWorkspaceTrust(f.root, f.env), f.env)
+  const revoked = revokeWorkspaceTrustIfCurrent(receipt, f.env)
+  assert.equal(revoked.trusted, false)
+  assert.notEqual(revoked.revision, receipt.revision)
+  assert.equal(inspectWorkspaceTrust(f.root, f.env).trusted, false)
+  assert.throws(() => revokeWorkspaceTrustIfCurrent(receipt, f.env), /trust changed/)
+  assert.throws(() => revokeWorkspaceTrustIfCurrent({ ...receipt, revision: null }, f.env), /exact workspace trust grant receipt/)
+  assert.throws(() => revokeWorkspaceTrustIfCurrent(revoked, f.env), /exact workspace trust grant receipt/)
+})
+
+test('conditional compensation preserves a later independent CLI decision', t => {
+  const f = fixture(t)
+  const original = grantWorkspaceTrust(inspectWorkspaceTrust(f.root, f.env), f.env)
+  const newer = grantWorkspaceTrust(inspectWorkspaceTrust(f.root, f.env), f.env)
+  assert.throws(() => revokeWorkspaceTrustIfCurrent(original, f.env), /trust changed/)
+  assert.deepEqual(inspectWorkspaceTrust(f.root, f.env), newer)
+  const revoked = revokeWorkspaceTrust(f.root, f.env)
+  assert.throws(() => revokeWorkspaceTrustIfCurrent(newer, f.env), /trust changed/)
+  assert.deepEqual(inspectWorkspaceTrust(f.root, f.env), revoked)
+})
+
+test('conditional compensation never follows a replacement physical root', t => {
+  const f = fixture(t)
+  const original = grantWorkspaceTrust(inspectWorkspaceTrust(f.root, f.env), f.env)
+  renameSync(f.root, join(f.base, 'original-project')); mkdirSync(f.root)
+  const newer = grantWorkspaceTrust(inspectWorkspaceTrust(f.root, f.env), f.env)
+  assert.throws(() => revokeWorkspaceTrustIfCurrent(original, f.env), /identity changed/)
+  assert.deepEqual(inspectWorkspaceTrust(f.root, f.env), newer)
 })
 
 test('a cwd remapped outside the selected root during consent never starts a command', async t => {

@@ -1,7 +1,7 @@
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { hasExplicitEditDenial, withoutVerificationApprovalCondition } from '../config/chatTaskClass.js'
 import { foregroundTaskClauses } from '../utils/commandArgv.js'
-import { decisionHasExecutionLimits, matchesDecisionChoice } from './chatDecisionRequest.js'
+import { decisionHasExecutionLimits, matchesDecisionChoice } from './decisionChoice.js'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
 import type { ThreadEvent } from './threadEventLog.js'
 import type { TurnRuntimeSnapshot } from './turnRuntime.js'

@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mkdtemp, mkdir, writeFile, rename, realpath, rm} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, readFile, rename, realpath, rm} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {parsePreferences,APP_URL,isAppUrl} from '../native/security.mjs';
-import {inspectProjectIdentity} from '../native/project-authority.mjs';
+import {ProjectAuthority,inspectProjectIdentity} from '../native/project-authority.mjs';
 import {resolveSessionExecutionProfile} from '../native/session-profile.mjs';
 import {BabelChild,environmentForExecutionProfile} from '../native/child.mjs';
 import {sharedBridgeRunBlockReason} from '../native/remoteHost.mjs';
 import {resolveEngineIdentity} from '../native/identity.mjs';
+import {revokeCliWorkspaceTrustIfCurrent} from '../native/workspace-trust.mjs';
 import {extractBusyBinding} from './main-busy-source.mjs';
 
 const source=readFileSync(new URL('../native/main.mjs',import.meta.url),'utf8');
@@ -31,6 +32,174 @@ function profileHandler(context,overrides={}){
   runInNewContext(helpers+'\n'+region("  handle('babel:set-execution-profile'","  handle('babel:configure-sandbox'"),context);
   return {call:options=>registered({sender:webContents,senderFrame:webContents.mainFrame},options),foreign:options=>registered({sender:{},senderFrame:{url:APP_URL}},options)};
 }
+
+/** Real native handler, physical authority and preference writes; CLI trust calls are fault-injectable boundaries. */
+async function trustHandler(t){
+  const paths=await fixture(t),{base,root,sessions}=paths,context=profileContext(root,sessions);
+  const authority=await ProjectAuthority.open(join(base,'project-authority.json'));
+  const identity=await inspectProjectIdentity(root);
+  const webContents={mainFrame:{url:APP_URL}};let registered,cliRevision=0;
+  const calls={prompts:[],grants:0,revokes:0,retirements:0};
+  const cli={status:{identity,trusted:false,revision:null}};
+  Object.assign(context,{window:{isDestroyed:()=>false,webContents},isAppUrl,ipcMain:{handle:(_name,fn)=>registered=fn},
+    runner:null,remoteBridge:null,runAdmission:false,updateBusy:false,connectionChangeBusy:false,dialogBusy:false,runAdmissionEpoch:0,
+    diagnostics:null,realpath,inspectProjectIdentity,projectAuthority:authority,preferencePath:join(base,'ui-connection.json'),
+    mkdir,dirname,writeFile,rename,parsePreferences,activeCliEntry:()=>join(base,'cli','index.js'),runtimeEnvironment:()=>({}),
+    dialog:{showMessageBox:async(_window,options)=>{calls.prompts.push(options);return context.confirm?context.confirm():{response:1};}},
+    inspectCliWorkspaceTrust:async({identity:expected})=>{assert.equal(expected.id,(await inspectProjectIdentity(root)).id);return {...cli.status};},
+    grantCliWorkspaceTrust:async({status})=>{
+      calls.grants++;await context.beforeCliGrant?.();
+      if(status.revision!==cli.status.revision||status.identity.id!==(await inspectProjectIdentity(root)).id)throw new Error('CLI trust changed while confirming');
+      cli.status={identity:status.identity,trusted:true,revision:String(++cliRevision)};
+      await context.afterCliGrant?.();return {...cli.status};
+    },
+    revokeCliWorkspaceTrustIfCurrent:async({status})=>{
+      calls.revokes++;await context.beforeCliRevoke?.();
+      if(!status?.trusted||status.revision!==cli.status.revision||status.identity.id!==cli.status.identity.id||status.identity.id!==(await inspectProjectIdentity(root)).id)throw new Error('CLI trust changed before compensation');
+      cli.status={identity:cli.status.identity,trusted:false,revision:String(++cliRevision)};return {...cli.status};
+    },
+    retireResidentWorker:async()=>{calls.retirements++;await context.onRetire?.();},
+    getInfo:async()=>{
+      const scope=await authority.inspect(context.preferences.projectRoot);
+      let profile=null;try{profile=context.resolveDesktopExecutionProfile(undefined,scope.identity).profile;}catch{}
+      return {ready:scope.trusted&&cli.status.trusted&&Boolean(profile),profile,scope};
+    },
+  });
+  const helpers=[extractBusyBinding(source),source.match(/function validateSender\(event\)\{[\s\S]+?\n\}/)[0],
+    source.match(/function handle\(channel,fn\)\{[^\n]+/)[0],source.match(/function assertIdle\(\)\{[^\n]+/)[0],
+    source.match(/async function withNativeDialog\(fn\)\{[\s\S]+?\n\}/)[0],
+    source.match(/async function withConnectionChange\(fn\)\{[\s\S]+?\n\}/)[0],
+    source.match(/async function savePreferences\(\)\{[\s\S]+?\n\}/)[0]].join('\n');
+  runInNewContext(helpers+'\n'+region("  handle('babel:trust-project'","  handle('babel:revoke-project-trust'"),context);
+  await context.savePreferences();
+  return {...paths,context,authority,identity,cli,calls,call:()=>registered({sender:webContents,senderFrame:webContents.mainFrame}),
+    foreign:()=>registered({sender:{},senderFrame:{url:APP_URL}}),saved:async()=>parsePreferences(JSON.parse(await readFile(context.preferencePath,'utf8')))};
+}
+
+test('fresh native trust chooses Host once and persists the exact physical project default',async t=>{
+  const f=await trustHandler(t);
+  assert.equal((await f.context.getInfo()).ready,false);
+  assert.throws(()=>f.context.resolveDesktopExecutionProfile(undefined,f.identity),/Choose Host or Docker/);
+  const result=await f.call();
+  assert.equal(result.ready,true);assert.equal(result.profile,'host_native');
+  const saved=await f.saved();
+  assert.equal(saved.executionProfile,'host_native');assert.equal(saved.executionProfileRoot,f.root);assert.equal(saved.executionProfileIdentity,f.identity.id);
+  assert.equal((await f.authority.admit(f.root)).identity.id,f.identity.id);assert.equal(f.cli.status.trusted,true);
+  assert.equal(f.calls.prompts.length,1);assert.match(f.calls.prompts[0].detail,/Host/);assert.match(f.calls.prompts[0].detail,/no OS sandbox/i);
+  assert.equal(f.context.connectionChangeBusy,false);assert.equal(f.context.dialogBusy,false);
+});
+
+test('cancelling fresh trust leaves both stores and execution selection unchanged',async t=>{
+  const f=await trustHandler(t),before=await readFile(f.context.preferencePath);
+  f.context.confirm=()=>({response:0});
+  const result=await f.call();
+  assert.equal(result.ready,false);assert.equal(f.calls.grants,0);assert.equal(f.calls.revokes,0);
+  assert.equal((await f.authority.inspect(f.root)).trusted,false);assert.equal(f.cli.status.trusted,false);
+  assert.deepEqual(await readFile(f.context.preferencePath),before);
+  assert.equal(f.context.preferences.executionProfile,null);
+});
+
+test('fresh trust preserves an exact Docker choice and recorded or legacy Docker sessions',async t=>{
+  const f=await trustHandler(t);
+  Object.assign(f.context.preferences,{executionProfile:'safe_repo',executionProfileRoot:f.root,executionProfileIdentity:f.identity.id});
+  await f.context.savePreferences();const before=await readFile(f.context.preferencePath);
+  const session=join(f.sessions,'recorded-docker');await mkdir(session);
+  const record=JSON.stringify({version:1,profile:'safe_repo',effectiveBoundary:'docker'});
+  await writeFile(join(session,'execution-policy.json'),record);
+  const result=await f.call();
+  assert.equal(result.ready,true);assert.equal(result.profile,'safe_repo');
+  assert.deepEqual(await readFile(f.context.preferencePath),before);
+  assert.equal(f.context.resolveDesktopExecutionProfile('recorded-docker',f.identity).profile,'safe_repo');
+  assert.equal(f.context.resolveDesktopExecutionProfile('legacy-missing',f.identity).profile,'safe_repo');
+  assert.equal(await readFile(join(session,'execution-policy.json'),'utf8'),record);
+  assert.match(f.calls.prompts[0].detail,/saved Docker choice/);assert.match(f.calls.prompts[0].detail,/never fall back to Host/);
+});
+
+for(const stale of ['other-root','replaced-identity'])test(`fresh trust does not treat ${stale} Docker preferences as this project's choice`,async t=>{
+  const f=await trustHandler(t);
+  Object.assign(f.context.preferences,{executionProfile:'safe_repo',executionProfileRoot:stale==='other-root'?f.base:f.root,executionProfileIdentity:stale==='replaced-identity'?'stale-identity':f.identity.id});
+  await f.context.savePreferences();
+  const result=await f.call();assert.equal(result.profile,'host_native');assert.equal(result.ready,true);
+  assert.equal((await f.saved()).executionProfileIdentity,f.identity.id);assert.match(f.calls.prompts[0].detail,/no OS sandbox/);
+});
+
+for(const fault of ['cancel-epoch','native-revoke','selected-root','physical-replacement'])test(`fresh trust rejects ${fault} while the confirmation is open`,async t=>{
+  const f=await trustHandler(t),before=await readFile(f.context.preferencePath);
+  f.context.confirm=async()=>{
+    if(fault==='cancel-epoch')f.context.runAdmissionEpoch++;
+    if(fault==='native-revoke')await f.authority.revoke(f.root);
+    if(fault==='selected-root'){const other=join(f.base,'other');await mkdir(other);f.context.preferences.projectRoot=other;}
+    if(fault==='physical-replacement'){await rename(f.root,join(f.base,'original'));await mkdir(f.root);}
+    return {response:1};
+  };
+  await assert.rejects(f.call,/changed/);
+  assert.equal(f.calls.grants,0);assert.equal(f.cli.status.trusted,false);assert.equal((await f.authority.inspect(f.root)).trusted,false);
+  assert.equal(f.context.preferences.executionProfile,null);assert.deepEqual(await readFile(f.context.preferencePath),before);
+  assert.equal(f.context.connectionChangeBusy,false);assert.equal(f.context.dialogBusy,false);
+});
+
+for(const fault of ['before-commit','after-commit','cancel-after-commit'])test(`fresh trust profile persistence ${fault} cannot grant execution`,async t=>{
+  const f=await trustHandler(t),save=f.context.savePreferences;let attempted=0;
+  f.context.savePreferences=async()=>{
+    attempted++;
+    if(attempted===1&&fault==='before-commit')throw new Error('injected preference write failure');
+    await save();
+    if(attempted===1&&fault==='after-commit')throw new Error('injected post-commit preference failure');
+    if(attempted===1&&fault==='cancel-after-commit')f.context.runAdmissionEpoch++;
+  };
+  await assert.rejects(f.call,/preference|changed/);
+  assert.equal(f.calls.grants,0);assert.equal((await f.authority.inspect(f.root)).trusted,false);assert.equal(f.cli.status.trusted,false);
+  assert.equal(f.context.preferences.executionProfile,null);assert.equal((await f.saved()).executionProfile,null);
+  assert.equal((await f.context.getInfo()).ready,false);
+});
+
+test('native post-commit inspection failure returns an owned receipt and is compensated',async t=>{
+  const f=await trustHandler(t),inspect=f.authority.inspect.bind(f.authority);let injected=false;
+  f.authority.inspect=async root=>{
+    const scope=await inspect(root);
+    if(scope.trusted&&!injected){injected=true;throw new Error('injected native post-commit inspection failure');}
+    return scope;
+  };
+  await assert.rejects(f.call,/post-commit inspection/);
+  assert.equal(injected,true);assert.equal((await f.authority.inspect(f.root)).trusted,false);
+  assert.equal(f.calls.grants,0);assert.equal((await f.saved()).executionProfile,null);assert.equal((await f.context.getInfo()).ready,false);
+});
+
+for(const fault of ['cancel','failure','newer-cli-grant','cli-revoke','newer-native-grant'])test(`fresh trust revalidates ${fault} during worker retirement and preserves other decisions`,async t=>{
+  const f=await trustHandler(t);let newerNative;
+  f.context.onRetire=async()=>{
+    if(fault==='cancel'){f.context.runAdmissionEpoch++;return;}
+    if(fault==='newer-cli-grant'){f.cli.status={...f.cli.status,revision:'independent-newer',trusted:true};}
+    if(fault==='cli-revoke'){f.cli.status={...f.cli.status,revision:'independent-revocation',trusted:false};return;}
+    if(fault==='newer-native-grant')newerNative=await f.authority.grant(f.root,f.identity);
+    throw new Error('injected retirement failure');
+  };
+  await assert.rejects(f.call,/changed|retirement|compensation/);
+  assert.equal((await f.saved()).executionProfile,null);assert.equal((await f.context.getInfo()).ready,false);
+  if(fault==='newer-cli-grant'){assert.equal(f.cli.status.revision,'independent-newer');assert.equal(f.cli.status.trusted,true);}
+  else assert.equal(f.cli.status.trusted,false);
+  if(fault==='newer-native-grant')assert.equal((await f.authority.admit(f.root)).revision,newerNative.grantReceipt.revision);
+  else assert.equal((await f.authority.inspect(f.root)).trusted,false);
+});
+
+test('an unreceipted CLI post-commit error is explicit and never invokes unconditional cleanup',async t=>{
+  const f=await trustHandler(t);
+  f.context.afterCliGrant=()=>{throw new Error('injected unreceipted CLI result');};
+  await assert.rejects(f.call,/compensation is incomplete/);
+  assert.equal(f.calls.revokes,0,'unknown revision cannot authorize automatic revocation');
+  assert.equal(f.cli.status.trusted,true,'unknown external effect is retained instead of falsely reported undone');
+  assert.equal((await f.authority.inspect(f.root)).trusted,false);assert.equal((await f.saved()).executionProfile,null);
+  assert.equal((await f.context.getInfo()).ready,false);
+});
+
+test('conditional compensation refuses older CLI capability without invoking ordinary revoke',async t=>{
+  const {base}=await fixture(t),entry=join(base,'cli','index.js'),config=join(base,'cli','config');
+  await mkdir(config,{recursive:true});await writeFile(join(base,'cli','package.json'),'{"type":"module"}');
+  const marker=join(base,'ordinary-revoke-called');
+  await writeFile(join(config,'workspaceTrust.js'),`import {writeFileSync} from 'node:fs'; export function revokeWorkspaceTrust(){writeFileSync(${JSON.stringify(marker)},'called');}`);
+  await assert.rejects(()=>revokeCliWorkspaceTrustIfCurrent({entry,status:{trusted:true,revision:'owned'},env:{}}),/cannot compensate an exact trust grant/);
+  await assert.rejects(()=>readFile(marker),/ENOENT/);
+});
 
 test('new project execution needs an explicit choice bound to the physical root',async t=>{
   const {base,root,sessions}=await fixture(t),context=profileContext(root,sessions),handler=profileHandler(context);

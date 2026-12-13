@@ -71,6 +71,10 @@ export async function writePackagedAcceptanceProfile(profile) {
     cliEntry: null,
     projectRoot,
     projectCredentialRoot: null,
+    // The installed renderer must make and save the physical-project choice.
+    executionProfile: null,
+    executionProfileRoot: null,
+    executionProfileIdentity: null,
   }) + '\n', 'utf8');
   const identity = await inspectProjectIdentity(projectRoot);
   // Preauthorized installed-profile fixture only — does not exercise the user-grant UI.
@@ -80,5 +84,5 @@ export async function writePackagedAcceptanceProfile(profile) {
     grants: [{ identity, revision: 1, grantedAt: new Date().toISOString(), fixture: 'packaged-preauthorized-grant' }],
   }) + '\n', 'utf8');
   await writeFile(join(profile, 'engine', 'active-engine.json'), JSON.stringify({id: MISSING_INSTALL_ID, channelPreference: 'stable'}) + '\n', 'utf8');
-  return {projectRoot, runsRoot, missingInstallId: MISSING_INSTALL_ID};
+  return {projectRoot, projectIdentityId: identity.id, runsRoot, missingInstallId: MISSING_INSTALL_ID};
 }

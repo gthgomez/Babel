@@ -921,6 +921,7 @@ export async function runSmallFixPath(
 
     const coordinatedContext = {
       agentId: 'small-fix', runId: evidence.runId, runDir: evidence.runDir, babelRoot: BABEL_ROOT,
+      projectRoot: detected.projectRoot,
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
     };
     const coordinatedRuns: CoordinatedSmallFixMutationResult[] = [];
@@ -1375,6 +1376,7 @@ export async function runSmallFixPath(
     runId: evidence.runId,
     runDir: evidence.runDir,
     babelRoot: BABEL_ROOT,
+    projectRoot: detected.projectRoot,
     ...(options.signal !== undefined ? { signal: options.signal } : {}),
   };
   const maxRepairAttempts =

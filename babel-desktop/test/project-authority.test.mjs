@@ -49,6 +49,41 @@ test('project selection is not trust; exact directory grants persist and revoke'
   }finally{await rm(dir,{recursive:true,force:true});}
 });
 
+test('conditional compensation removes its current native receipt and preserves later grants',async()=>{
+  const {ProjectAuthority,inspectProjectIdentity}=await load();
+  const dir=await mkdtemp(join(tmpdir(),'babel-authority-conditional-'));
+  try{
+    const root=join(dir,'project');await mkdir(root);
+    const authority=await ProjectAuthority.open(join(dir,'authority.json')),identity=await inspectProjectIdentity(root);
+    const first=await authority.grant(root,identity),later=await authority.grant(root,identity);
+    const admission=await authority.admit(root),generation=authority.generation;
+    await assert.rejects(()=>authority.revokeIfCurrent(first.grantReceipt),/changed/);
+    assert.equal(authority.generation,generation);assert.equal(authority.isCurrent(admission),true);
+    await assert.rejects(()=>authority.revokeIfCurrent({identity}),/exact project trust grant receipt/);
+    assert.equal(authority.isCurrent(admission),true);
+    await authority.revokeIfCurrent(later.grantReceipt);
+    assert.equal((await authority.inspect(root)).trusted,false);assert.equal(authority.isCurrent(admission),false);
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('conditional native compensation preserves a replacement root and its independently granted trust',async()=>{
+  const {ProjectAuthority,inspectProjectIdentity}=await load();
+  const dir=await mkdtemp(join(tmpdir(),'babel-authority-conditional-root-'));
+  try{
+    const root=join(dir,'project');await mkdir(root);
+    const authority=await ProjectAuthority.open(join(dir,'authority.json'));
+    const original=await authority.grant(root,await inspectProjectIdentity(root));
+    await rename(root,join(dir,'original'));await mkdir(root);
+    const generation=authority.generation;
+    await assert.rejects(()=>authority.revokeIfCurrent(original.grantReceipt),/identity.*changed/);
+    assert.equal(authority.generation,generation,'a replaced root is not fenced by an old receipt');
+    await authority.grant(root,await inspectProjectIdentity(root));
+    const admission=await authority.admit(root),newGeneration=authority.generation;
+    await assert.rejects(()=>authority.revokeIfCurrent(original.grantReceipt),/changed/);
+    assert.equal(authority.generation,newGeneration);assert.equal(authority.isCurrent(admission),true);
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
 test('directory replacement and changed confirmation identity never inherit trust',async()=>{
   const {ProjectAuthority,inspectProjectIdentity}=await load();
   assert.equal(typeof ProjectAuthority,'function');

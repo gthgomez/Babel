@@ -32,3 +32,10 @@ export async function ensureCliWorkspaceTrust({entry,identity,env}){
 export async function revokeCliWorkspaceTrust({entry,root,env}){
   return (await service(entry)).revokeWorkspaceTrust(root,env);
 }
+
+/** Older CLI builds must never silently interpret conditional cleanup as ordinary revocation. */
+export async function revokeCliWorkspaceTrustIfCurrent({entry,status,env}){
+  const api=await service(entry);
+  if(typeof api.revokeWorkspaceTrustIfCurrent!=='function')throw new Error('The selected CLI cannot compensate an exact trust grant. Update it before retrying; trust cleanup remains unresolved.');
+  return api.revokeWorkspaceTrustIfCurrent(status,env);
+}

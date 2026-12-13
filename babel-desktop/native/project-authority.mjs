@@ -103,10 +103,35 @@ export class ProjectAuthority {
       const identity=await inspectProjectIdentity(root);
       if(epoch!==this.#epoch||!sameIdentity(identity,confirmedIdentity))throw new Error('Project identity or authority changed while confirming trust.');
       const revision=this.#state.revision+1;
-      await this.#persist({...this.#state,revision,grants:[...this.#state.grants.filter(item=>rootKey(item.identity.root)!==rootKey(identity.root)),{identity,revision,grantedAt:new Date().toISOString()}]});
-      // A concurrent revoke fences immediately and queues a durable removal.
-      if(epoch===this.#epoch)this.#fenced.delete(rootKey(identity.root));
-      return this.inspect(root);
+      const grant={identity,revision,grantedAt:new Date().toISOString()};
+      const grantReceipt={identity,revision};
+      try{
+        await this.#persist({...this.#state,revision,grants:[...this.#state.grants.filter(item=>rootKey(item.identity.root)!==rootKey(identity.root)),grant]});
+        // A concurrent revoke fences immediately and queues a durable removal.
+        if(epoch===this.#epoch)this.#fenced.delete(rootKey(identity.root));
+        return {...await this.inspect(root),grantReceipt};
+      }catch(error){
+        // The state owner can attest a committed grant even if later inspection or
+        // cleanup fails. Fence that exact owned record before returning its receipt.
+        if(this.#state.grants.includes(grant)){
+          this.#epoch++;this.#fenced.add(rootKey(identity.root));
+          if(error&&typeof error==='object')Object.defineProperty(error,'projectTrustGrantReceipt',{value:grantReceipt});
+        }
+        throw error;
+      }
+    });
+  }
+  /** Conditional compensation uses the existing queue and never fences a superseding grant. */
+  revokeIfCurrent(expected){
+    return this.#serialize(async()=>{
+      if(!expected?.identity?.root||!Number.isSafeInteger(expected.revision))throw new Error('An exact project trust grant receipt is required for compensation.');
+      const grant=this.#state.grants.find(item=>sameIdentity(item.identity,expected.identity)&&item.revision===expected.revision);
+      if(!grant)throw new Error('Project trust changed before compensation; its newer decision was preserved.');
+      const epoch=this.#epoch,identity=await inspectProjectIdentity(expected.identity.root);
+      if(epoch!==this.#epoch||!sameIdentity(identity,expected.identity)||!this.#state.grants.includes(grant))throw new Error('Project identity or authority changed before compensation.');
+      this.#epoch++;this.#fenced.add(rootKey(identity.root));
+      await this.#persist({...this.#state,revision:this.#state.revision+1,grants:this.#state.grants.filter(item=>item!==grant)});
+      return {revoked:true};
     });
   }
   revoke(root){

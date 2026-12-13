@@ -221,6 +221,12 @@ export function revokeWorkspaceTrust(root: string, env: NodeJS.ProcessEnv = proc
   return writeRecord(inspectWorkspaceIdentity(root), false, env)
 }
 
+/** Compensate one observed grant without revoking a later decision or a replacement workspace. */
+export function revokeWorkspaceTrustIfCurrent(expected: WorkspaceTrustStatus, env: NodeJS.ProcessEnv = process.env): WorkspaceTrustStatus {
+  if (!expected?.trusted || !expected.revision) throw new Error('An exact workspace trust grant receipt is required for compensation.')
+  return writeRecord(expected.identity, false, env, expected)
+}
+
 function trustRequired(root: string): Error {
   return new Error(`WORKSPACE_TRUST_REQUIRED: Code execution requires trust for ${root}. Inspect this project, then run babel-harness trust --project-root ${JSON.stringify(root)} --yes. To revoke it, use the same command with --revoke.`)
 }
