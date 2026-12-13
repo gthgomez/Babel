@@ -268,6 +268,7 @@ import {
   resumedToolRecoveryGuidance,
   operationFingerprint,
   operationFingerprintCandidates,
+  hasUnsettledCommand,
   recoveredOutcomeReconciliationFingerprint,
   requiresRecoveredOutcomeReconciliation,
   type SessionEventLog,
@@ -4081,6 +4082,14 @@ export class ChatEngine {
     allowed: boolean;
     message?: string;
   } {
+    const canStartCommand = action.type === 'run_command' || action.type === 'test_run' ||
+      (action.type === 'sub_agent' && action.mutation);
+    if (canStartCommand && hasUnsettledCommand(this.parity.sessionEvents)) {
+      return {
+        allowed: false,
+        message: 'A previous process has TOOL_OUTCOME_UNKNOWN. Use file inspection tools to check its effects. Commands require durable reconciliation of the original operation before retry.',
+      };
+    }
     const fingerprint = operationFingerprintCandidates(
       chatActionToolName(action),
       action,
@@ -4108,9 +4117,13 @@ export class ChatEngine {
     recoveredIdempotencyKey: string,
     reconciliationRef: string,
   ): void {
+    const original = this.parity.sessionEvents.events.find(event =>
+      event.kind === 'tool_cancelled' && event.idempotency_key === recoveredIdempotencyKey &&
+      event.recovery_state === 'TOOL_OUTCOME_UNKNOWN');
     const fingerprint = recoveredOutcomeReconciliationFingerprint(
       this.parity.sessionEvents,
-      operationFingerprintCandidates(chatActionToolName(action), action),
+      operationFingerprintCandidates(chatActionToolName(action), action,
+        original?.kind === 'tool_cancelled' ? original.tool_name : undefined),
       recoveredIdempotencyKey,
     );
     if (!fingerprint) {

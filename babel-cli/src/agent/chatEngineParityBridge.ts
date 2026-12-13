@@ -8,6 +8,7 @@ import { FailureDomainSchema, TerminalReasonCodeSchema, type TerminalOutcome } f
 import { classifyPolicySource, type TerminalReason } from './chatTerminalReason.js';
 import { projectChatTerminal, type ChatStatus } from './chatFailureClassification.js';
 import { classifyToolEffect } from '../executor/contracts.js';
+import { acknowledgeBackgroundStart, settleBackgroundStarts } from './chatBackgroundSettlement.js';
 import type { ChatTurn } from './chatToolDefinitions.js';
 import { discoveryObservationKey, hashDiscoveryContent, isDiscoveryTool } from './discoveryProgress.js';
 import type { ProviderMessage, ProviderToolCall } from '../runners/base.js';
@@ -548,8 +549,9 @@ export function paritySettleInterruptedOnResume(
   rt: ParityRuntime,
   runDir?: string,
   reason = 'interrupted_mid_tool',
+  only?: { turnId: string; toolCallId: string; toolName: string },
 ): number {
-  const marked = markInterruptedToolsOnResume(rt.sessionEvents, reason);
+  const marked = markInterruptedToolsOnResume(rt.sessionEvents, reason, only);
   if (runDir && marked.length > 0) {
     flushSessionEventsRequired(rt, runDir, 'settle-resume-interrupted');
   }
@@ -735,6 +737,10 @@ export function parityRecordToolBatch(
         event.tool_name === r.tool_name);
       if (!alreadyTerminal) {
         const dispatched = hasStart || materializeCompatibilityStart;
+        // The model receives an acknowledgement. Only the observed physical
+        // result can close the durable start used by restart recovery.
+        if (dispatched && r.tool_name === 'run_command' &&
+            acknowledgeBackgroundStart(rt.sessionEvents, rt.turnId, r.tool_call_id)) continue;
         recordToolTerminal(rt.sessionEvents, {
           turn_id: rt.turnId,
           tool_call_id: r.tool_call_id,
@@ -1236,6 +1242,7 @@ function flushSessionEventsRequired(
   runDir: string,
   context: string,
 ): void {
+  settleBackgroundStarts(rt.sessionEvents);
   flushSessionEventLogStrict(runDir, rt.sessionEvents);
   flushEpisodeStreamBestEffort(rt, runDir, context);
   void bindBdnsAfterCanonicalFlush({
@@ -1495,6 +1502,7 @@ export function checkpointParityEventLogStrictSync(
   runDir: string,
   options?: StrictCheckpointOptions,
 ): PersistenceReceipt {
+  settleBackgroundStarts(rt.sessionEvents);
   const initialEventsCount = rt.sessionEvents.events.length;
   const initialNextSeq = rt.sessionEvents.nextSeq;
   const initialFlushedThroughSeq = rt.sessionEvents.flushedThroughSeq;

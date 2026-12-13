@@ -1,4 +1,5 @@
 import { getTrustedBackgroundExecutionBackend, type BackgroundShellJob, type AwaitBackgroundShellResult } from './backgroundShell.js'
+import { bindBackgroundStart } from './chatBackgroundSettlement.js'
 import type { ChatEngineActionExecutorHost } from './chatEngineContracts.js'
 import { requireProjectRoot } from './chatExecutionScope.js'
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
@@ -72,7 +73,11 @@ export function prepareChatBackgroundDispatch(
   invalidateVerifierLedger(host, 'background command started')
   host.invalidateRepositoryContext([], 'background command started')
   invalidateChatPathReads(host, [])
-  return job => dispatches.set(job.done, dispatch)
+  const { sessionEvents, turnId } = host.parity
+  return job => {
+    dispatches.set(job.done, dispatch)
+    if (turnId) bindBackgroundStart(sessionEvents, turnId, toolCallId, dispatch.engineRunId, job)
+  }
 }
 
 /** A completed process enters the same receipt/repair path exactly once. */

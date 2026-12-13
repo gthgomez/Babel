@@ -20,6 +20,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { ChatEngine } from './chatEngine.js';
+import { parityOnUserTurn, paritySettleProposeTools, paritySettleToolStarted } from './chatEngineParityBridge.js';
+import { loadSessionEventLogFromDir, operationFingerprint } from './sessionEvents.js';
 import { WorkspaceTransactionManager } from '../services/workspaceTransactions.js';
 import { hasAnyWrites, currentTurnHasMutation } from './chatEngineCriticBudget.js';
 import { getChatTaskTune, type ChatTaskClass } from '../config/chatTaskClass.js';
@@ -253,12 +255,29 @@ describe('R0-11 child mutation vs parent verifier freshness', () => {
         },
       });
       seedGreenReceipt(engine);
+      const runtime = engine.getParityRuntime();
+      parityOnUserTurn(runtime, { task: 'parent task', model: MODEL, provider: 'fixture', projectRoot: root });
+      const child = { type: 'sub_agent' as const, task: 'Write a result under src', mutation: true, write_scope: ['src'] };
+      const tool = { id: 'call-0', name: child.type, argsDigest: operationFingerprint(child.type, child) };
+      paritySettleProposeTools(runtime, [tool], engine['engineRunDir']);
+      assert.equal(paritySettleToolStarted(runtime, tool, engine['engineRunDir']), true);
       const { observation } = await dispatchMutationChild(engine, root);
       assert.match(observation, /indeterminate_paths: src\/uncertain.txt/);
       const internals = engine as unknown as EngineInternals;
       assert.equal(internals.lastVerifierReceipt?.stale, true);
       assert.equal(internals.toolCallLog.at(-1)?.effect_status, 'indeterminate');
       assert.deepEqual(internals.toolCallLog.at(-1)?.mutation_paths, ['src/uncertain.txt']);
+      const stored = loadSessionEventLogFromDir(engine['engineRunDir']);
+      assert.ok(stored?.events.some(event => event.kind === 'tool_cancelled' &&
+        event.tool_call_id === 'call-0' && event.recovery_state === 'TOOL_OUTCOME_UNKNOWN'));
+      const cold = new ChatEngine({ task: 'parent task', projectRoot: root, model: MODEL });
+      assert.ok(stored);
+      cold.restoreSessionEvents(stored);
+      const authorize = cold['recoveredOperationDispatchAuthorization'].bind(cold);
+      assert.equal(authorize({ type: 'run_command', command: 'npm test' }).allowed, false);
+      assert.equal(authorize({ type: 'read_file', path: 'src/uncertain.txt' }).allowed, true);
+      cold.authorizeRecoveredOutcomeRetry(child, tool.id, 'reviewed-uncertain-result');
+      assert.equal(authorize({ type: 'test_run', command: 'npm test' }).allowed, true);
     } finally {
       undo.mock.restore();
       delete process.env['BABEL_SIMULATE_ROLLBACK_FAILURE_FOR'];

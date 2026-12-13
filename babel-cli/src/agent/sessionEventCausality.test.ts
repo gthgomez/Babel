@@ -6,9 +6,32 @@ import {
   createSessionEventLog, recordToolProposed, recordToolStarted, recordToolTerminal,
   recordRecoveredOutcomeReconciled, requiresRecoveredOutcomeReconciliation,
   recoveredOutcomeReconciliationFingerprint,
+  interruptedToolIdempotencyKeys, interruptedToolRecoveries, hasUnsettledCommand, markInterruptedToolsOnResume,
+  parseSessionEventLog, serializeSessionEventLog,
 } from './sessionEvents.js'
 
 const command = { type: 'run_command', command: 'npm test' }
+
+test('a separate completed call cannot settle a historical command that reused its key', () => {
+  const log = createSessionEventLog('old-lifecycle')
+  const start = { idempotency_key: 'reused', tool_name: 'run_command', tool_call_id: 'command', turn_id: 'initial' }
+  const read = { idempotency_key: 'reused', tool_name: 'read_file', tool_call_id: 'read', turn_id: 'other' }
+  const digest = operationFingerprint(start.tool_name, command)
+  recordToolProposed(log, { ...start, args_digest: digest })
+  recordToolStarted(log, start)
+  recordToolProposed(log, read)
+  recordToolStarted(log, read)
+  recordToolTerminal(log, { ...read, exit_code: 0 })
+  const cold = parseSessionEventLog(serializeSessionEventLog(log))
+  assert.deepEqual(interruptedToolIdempotencyKeys(cold), ['reused'])
+  assert.deepEqual(interruptedToolRecoveries(cold).map(e => e.toolCallId), ['command'])
+  const [cancelled] = markInterruptedToolsOnResume(cold)
+  assert.ok(cancelled?.kind === 'tool_cancelled' && cancelled.turn_id === start.turn_id &&
+    cancelled.tool_call_id === start.tool_call_id && cancelled.args_digest === digest)
+  assert.equal(hasUnsettledCommand(cold), true)
+  assert.deepEqual(markInterruptedToolsOnResume(cold), [])
+  assert.equal(hasUnsettledCommand(parseSessionEventLog(serializeSessionEventLog(cold))), true)
+})
 
 test('explicit foreground defaults do not create a new operation after an unknown effect', () => {
   for (const defaults of [{ cwd: '.' }, { background: false }, { detached: false },

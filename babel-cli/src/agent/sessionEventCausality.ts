@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { normalizeModelToolName } from './canonicalToolMapping.js';
 import {
   buildToolLifecycleCausalityDiagnostic,
   SessionEventLifecycleCausalityError,
@@ -56,8 +57,26 @@ export function operationFingerprint(toolName: string, args: unknown): string {
   return rawOperationFingerprint(toolName, normalizedOperationArguments(toolName, args));
 }
 
+// The historical effect classifier also names pytest as a test tool. This
+// mapping is for reconciliation only. It never selects an executor.
+function recoveryToolName(name: string): string {
+  const normalized = normalizeModelToolName(name);
+  return normalized === 'pytest' ? 'test_run' : normalized;
+}
+
+export function couldHaveStartedCommand(name: string): boolean {
+  return ['run_command', 'test_run', 'sub_agent'].includes(recoveryToolName(name));
+}
+
 /** Match durable pre-normalization records without rewriting their evidence or authorization. */
-export function operationFingerprintCandidates(toolName: string, args: unknown): readonly string[] {
+export function operationFingerprintCandidates(toolName: string, args: unknown, recordedName?: string): readonly string[] {
+  if (recordedName && recordedName !== toolName && couldHaveStartedCommand(toolName) &&
+      recoveryToolName(recordedName) === toolName && args && typeof args === 'object' && !Array.isArray(args) &&
+      (args as { type?: unknown }).type === toolName) {
+    const original = { ...args, type: recordedName };
+    return [...operationFingerprintCandidates(toolName, args),
+      rawOperationFingerprint(recordedName, args), rawOperationFingerprint(recordedName, original)];
+  }
   const normalized = normalizedOperationArguments(toolName, args);
   if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized) ||
       (toolName !== 'run_command' && toolName !== 'test_run')) return [operationFingerprint(toolName, args)];
@@ -91,6 +110,13 @@ function assertRecoveryAuthorizationFields(
 }
 
 
+/** A test runner starts repository code. Idempotence of the check does not
+ * settle the effects of an interrupted process. Keep reads out of this path. */
+export function requiresOperatorReconciliation(event: Pick<Extract<SessionEvent, { kind: 'tool_cancelled' }>, 'tool_name' | 'effect_class'>): boolean {
+  return event.effect_class === 'non_idempotent_local_effect' || event.effect_class === 'external_side_effect' ||
+    (recoveryToolName(event.tool_name) === 'test_run' && event.effect_class === 'idempotent');
+}
+
 export function assertRecoveryReconciliationCausality(
   priorEvents: readonly SessionEvent[],
   authorization: RecoveredOutcomeReconciliationAuthorization,
@@ -123,7 +149,7 @@ export function assertRecoveryReconciliationCausality(
   ) {
     throw new Error(`${subject}: recovered tool identifiers must be non-empty`);
   }
-  if (cancellation.effect_class !== 'non_idempotent_local_effect' && cancellation.effect_class !== 'external_side_effect') {
+  if (!requiresOperatorReconciliation(cancellation)) {
     throw new Error(`${subject}: recovery_reconciled cancellation effect_class is not eligible for authorization`);
   }
   const lifecycle = priorEvents.slice(0, cancellationIndex);

@@ -54,6 +54,8 @@ import {
   assertProviderFailureReceiptCausality,
   assertProviderRetryLifecycleCausality,
   assertRecoveredOutcomeReconciliationAuthorization,
+  requiresOperatorReconciliation,
+  couldHaveStartedCommand,
   assertSessionEventToolLifecycleCausality,
 } from './sessionEventCausality.js';
 import {
@@ -154,15 +156,32 @@ export function hasRecoveredOutcomeReconciliationAuthorization(
   log: SessionEventLog,
   recoveredIdempotencyKey: string,
   fingerprint: string,
+  afterSeq = -1,
 ): boolean {
   return log.events.some((event) =>
     event.kind === 'recovery_reconciled' &&
+    event.seq > afterSeq &&
     event.recovered_idempotency_key === recoveredIdempotencyKey &&
     event.operation_fingerprint === fingerprint,
   );
 }
 
-/** True only when an equivalent unknown non-idempotent effect lacks durable operator reconciliation. */
+/** A wrapper or a different tool may invoke the same project code. While a
+ * started process has an unknown outcome, allow file inspection but hold new
+ * commands. Lifecycle validation binds the cancellation to a real start.
+ * An unused proposal and a proven pre-dispatch denial do not enter this gate. */
+export function hasUnsettledCommand(log: SessionEventLog): boolean {
+  return log.events.some(event =>
+    event.kind === 'tool_cancelled' &&
+    // A child can run project commands. Older starts do not prove that a
+    // particular child was restricted to inspection.
+    couldHaveStartedCommand(event.tool_name) &&
+    event.recovery_state === 'TOOL_OUTCOME_UNKNOWN' && !event.preDispatchNoEffect &&
+    (!event.args_digest || !hasRecoveredOutcomeReconciliationAuthorization(log, event.idempotency_key, event.args_digest, event.seq)),
+  );
+}
+
+/** True when an equivalent unknown effect still requires operator reconciliation. */
 export function requiresRecoveredOutcomeReconciliation(
   log: SessionEventLog,
   fingerprint: string | readonly string[],
@@ -183,8 +202,8 @@ export function recoveredOutcomeReconciliationFingerprint(
     event.recovery_state === 'TOOL_OUTCOME_UNKNOWN' &&
     event.args_digest !== undefined && fingerprints.has(event.args_digest) &&
     (recoveredIdempotencyKey === undefined || event.idempotency_key === recoveredIdempotencyKey) &&
-    !hasRecoveredOutcomeReconciliationAuthorization(log, event.idempotency_key, event.args_digest) &&
-    (event.effect_class === 'non_idempotent_local_effect' || event.effect_class === 'external_side_effect'),
+    !hasRecoveredOutcomeReconciliationAuthorization(log, event.idempotency_key, event.args_digest, event.seq) &&
+    requiresOperatorReconciliation(event),
   );
   return pending?.kind === 'tool_cancelled' ? pending.args_digest : undefined;
 }
@@ -1301,30 +1320,21 @@ export function completedToolIdempotencyKeys(log: SessionEventLog): Set<string> 
 
 /** Proposed keys that never reached a terminal event (interrupted mid-tool). */
 export function interruptedToolIdempotencyKeys(log: SessionEventLog): string[] {
-  const proposed = new Map<string, string>();
-  const done = completedToolIdempotencyKeys(log);
-  for (const e of log.events) {
-    if (e.kind === 'tool_proposed' || e.kind === 'tool_started') {
-      proposed.set(e.idempotency_key, e.tool_call_id);
-    }
-  }
-  const out: string[] = [];
-  for (const [key] of proposed) {
-    if (!done.has(key)) out.push(key);
-  }
-  return out;
+  return [...new Set(interruptedToolRecoveries(log).map(recovery => recovery.idempotencyKey))];
 }
 
 /** Lookup tool_name for an idempotency key from proposed/started events. */
 export function toolMetaForIdempotencyKey(
   log: SessionEventLog,
   key: string,
+  operation?: Pick<InterruptedToolRecovery, 'toolCallId' | 'toolName'>,
 ): { tool_call_id: string; tool_name: string; turn_id: string | null } | null {
   for (let i = log.events.length - 1; i >= 0; i--) {
     const e = log.events[i]!;
     if (
       (e.kind === 'tool_proposed' || e.kind === 'tool_started') &&
-      e.idempotency_key === key
+      e.idempotency_key === key &&
+      (!operation || (operation.toolCallId === e.tool_call_id && operation.toolName === e.tool_name))
     ) {
       return {
         tool_call_id: e.tool_call_id,
@@ -1339,20 +1349,28 @@ export function toolMetaForIdempotencyKey(
 /** Classify unresolved durable tool lifecycles without inventing an outcome. */
 export function interruptedToolRecoveries(log: SessionEventLog): InterruptedToolRecovery[] {
   const open = new Map<string, {
+    idempotencyKey: string;
     toolCallId: string;
     toolName: string;
     effectClass?: ToolEffectClass;
     operationFingerprint?: string;
     started: boolean;
   }>();
-  const terminal = completedToolIdempotencyKeys(log);
   for (const event of log.events) {
-    if (event.kind !== 'tool_proposed' && event.kind !== 'tool_started') continue;
-    if (terminal.has(event.idempotency_key)) continue;
-    const prior = open.get(event.idempotency_key);
+    if (event.kind !== 'tool_proposed' && event.kind !== 'tool_started' &&
+        event.kind !== 'tool_completed' && event.kind !== 'tool_failed' && event.kind !== 'tool_cancelled') continue;
+    // Use the same identity as lifecycle validation. Older emitters could
+    // reuse a key for a different tool or call within the same session.
+    const identity = JSON.stringify([event.idempotency_key, event.tool_call_id, event.tool_name]);
+    if (event.kind !== 'tool_proposed' && event.kind !== 'tool_started') {
+      open.delete(identity);
+      continue;
+    }
+    const prior = open.get(identity);
     const effectClass = event.effect_class ?? prior?.effectClass;
     const operationFingerprint = event.kind === 'tool_proposed' ? event.args_digest : prior?.operationFingerprint;
-    open.set(event.idempotency_key, {
+    open.set(identity, {
+      idempotencyKey: event.idempotency_key,
       toolCallId: event.tool_call_id,
       toolName: event.tool_name,
       ...(effectClass !== undefined ? { effectClass } : {}),
@@ -1360,14 +1378,15 @@ export function interruptedToolRecoveries(log: SessionEventLog): InterruptedTool
       started: event.kind === 'tool_started' || prior?.started === true,
     });
   }
-  return [...open.entries()].map(([idempotencyKey, meta]) => {
+  return [...open.values()].map(meta => {
+    const { idempotencyKey } = meta;
     const effectClass = meta.effectClass ?? classifyToolEffect(meta.toolName);
     const state: InterruptedToolRecoveryState = meta.started
       ? 'TOOL_OUTCOME_UNKNOWN'
       : 'TOOL_NOT_STARTED';
     const reconciliation = state === 'TOOL_NOT_STARTED'
       ? 'reconsider_and_authorize'
-      : effectClass === 'non_idempotent_local_effect' || effectClass === 'external_side_effect'
+      : requiresOperatorReconciliation({ tool_name: meta.toolName, effect_class: effectClass })
         ? 'manual_review_no_auto_retry'
         : 'inspect_or_reconcile_before_retry';
     return {
@@ -1390,11 +1409,14 @@ export function interruptedToolRecoveries(log: SessionEventLog): InterruptedTool
 export function markInterruptedToolsOnResume(
   log: SessionEventLog,
   reason = 'interrupted_mid_tool',
+  only?: { turnId: string; toolCallId: string; toolName: string },
 ): SessionEvent[] {
   const marked: SessionEvent[] = [];
   for (const recovery of interruptedToolRecoveries(log)) {
-    const meta = toolMetaForIdempotencyKey(log, recovery.idempotencyKey);
+    const meta = toolMetaForIdempotencyKey(log, recovery.idempotencyKey, recovery);
     if (!meta) continue;
+    if (only && (meta.turn_id !== only.turnId || recovery.toolCallId !== only.toolCallId ||
+        recovery.toolName !== only.toolName)) continue;
     marked.push(
       recordToolTerminal(log, {
         turn_id: meta.turn_id ?? 'resume',
@@ -1435,7 +1457,7 @@ export function resumedToolRecoveryGuidance(log: SessionEventLog): string | null
       event.kind === 'tool_cancelled' &&
       event.recovery_state !== undefined &&
       !settledNoEffectFeedback(event) &&
-      !(event.args_digest && hasRecoveredOutcomeReconciliationAuthorization(log, event.idempotency_key, event.args_digest)),
+      !(event.args_digest && hasRecoveredOutcomeReconciliationAuthorization(log, event.idempotency_key, event.args_digest, event.seq)),
   );
   if (recoveries.length === 0) return null;
   const lines = recoveries.map((event) =>
@@ -1444,7 +1466,7 @@ export function resumedToolRecoveryGuidance(log: SessionEventLog): string | null
   return [
     '[RESUME_REPAIR] Durable tool recovery is required before proposing another effect.',
     ...lines,
-    'Do not assume success; never blindly retry. Inspect/reconcile the workspace or external state first; for non-idempotent or external effects, an operator must record durable reconciliation authorization before retry.',
+    'Do not assume success and never blindly retry. Inspect/reconcile the workspace or external state first. An unresolved process holds further commands, including tests and mutation-capable delegation. An operator must record durable reconciliation before retrying an unknown process, non-idempotent or external effect.',
   ].join('\n');
 }
 

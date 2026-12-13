@@ -74,6 +74,7 @@ import { recoverCurrentTaskMutationPaths } from './recoveredMutationWitness.js';
 import { commandsMatchForExecutableBinding } from './taskAcceptanceExecutableBinding.js';
 import { RunStoppedError } from '../runtime/run-control.js';
 import { ProcessTerminationError } from '../sandbox.js';
+import { paritySettleInterruptedOnResume } from './chatEngineParityBridge.js';
 import { chatReadToolExecutor } from "./chatReadExecutor.js";
 import { governedStrReplace } from "./governedMutations.js";
 import { executeGovernedApplyPatchAction } from "./codingLoop/applyPatchExecutor.js";
@@ -513,7 +514,7 @@ export class ChatEngineActionExecutor {
       }
 
       if (action.type === "sub_agent") {
-        return await executeSubAgentAction({
+        const result = await executeSubAgentAction({
           host: this.host as unknown as ChatEngineChildExecutionHost,
           action,
           toolContext,
@@ -526,6 +527,15 @@ export class ChatEngineActionExecutor {
           target,
           toolId,
         });
+        if (action.mutation && dispatchTurnId && this.host.isSubmissionCurrent(ownerGeneration) &&
+            toolCallLog.slice(toolCallLogStart).some(row => row.index === meta.index &&
+              row.tool === tool && row.effect_status === 'indeterminate' && !row.preDispatchNoEffect)) {
+          // A failed child can already have changed the parent workspace or
+          // invoked an external process. Its diagnostic exit is not a receipt.
+          paritySettleInterruptedOnResume(this.host.parity, ownerRunDir, 'child_effect_unknown',
+            { turnId: dispatchTurnId, toolCallId, toolName: tool });
+        }
+        return result;
       }
 
       if (isMcpChatAction(action)) {
@@ -2048,11 +2058,18 @@ export class ChatEngineActionExecutor {
           "parent submission superseded before the action settled",
         );
       }
-      if (terminationFailed && toolContext.runControl) {
-        toolContext.runControl.requestStop({
+      if (terminationFailed) {
+        toolContext.runControl?.requestStop({
           owner: toolContext.runControl.owner, kind: 'blocked', source: 'executor',
           reasonCode: 'physical_settlement_unknown',
         });
+        // The diagnostic exit below is not a physical exit. Close this call
+        // with the same durable unknown outcome as an interrupted session
+        // before normal batch settlement can publish a synthetic failure.
+        if (dispatchTurnId) paritySettleInterruptedOnResume(
+          this.host.parity, ownerRunDir, 'physical_settlement_unknown',
+          { turnId: dispatchTurnId, toolCallId, toolName: tool },
+        );
       }
       if (err instanceof RunStoppedError && (isMcpChatAction(action) || action.type === 'web_search' || action.type === 'web_fetch')) {
         const prevented = settlePreventedChatAction({ host: this.host, control: toolContext.runControl,
