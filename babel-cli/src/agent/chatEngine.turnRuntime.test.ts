@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { ChatEngine } from './chatEngine.js';
+import { isolateChatProfile } from '../testinfra/chatProfile.js';
 
 test('verification-only completion requests a real check without demanding a green or implementation repair', async t => {
   const root = mkdtempSync(join(tmpdir(), 'babel-verification-opportunity-'));
@@ -37,18 +38,12 @@ test('verification-only completion requests a real check without demanding a gre
   assert.equal(host.evaluateCompletionGate(completion, 'explain'), 'allow', 'do not prompt for prohibited execution');
 });
 
-test('live ChatEngine rejects legacy provider model before runner/network creation', () => {
-  const previousOffline = process.env['BABEL_OFFLINE'];
-  delete process.env['BABEL_OFFLINE'];
-  try {
-    assert.throws(
-      () => new ChatEngine({ task: 't', projectRoot: process.cwd(), model: 'qwen3' }),
-      /LIVE_MODEL_POLICY/,
-    );
-  } finally {
-    if (previousOffline === undefined) delete process.env['BABEL_OFFLINE'];
-    else process.env['BABEL_OFFLINE'] = previousOffline;
-  }
+test('live ChatEngine rejects an unselected legacy provider before runner or network creation', t => {
+  isolateChatProfile(t);
+  assert.throws(
+    () => new ChatEngine({ task: 't', projectRoot: process.cwd(), model: 'qwen3' }),
+    /LIVE_MODEL_POLICY/,
+  );
 });
 
 test('applyUserSubmission isolates writeCount so prior task cannot satisfy later gate', () => {

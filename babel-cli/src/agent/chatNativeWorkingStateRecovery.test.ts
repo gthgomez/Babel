@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import {ChatEngine} from './chatEngine.js'
+import { isolateChatProfile } from '../testinfra/chatProfile.js'
 import {OpenRouterApiRunner} from '../runners/openRouterApi.js'
 import type {ToolStreamEvent} from '../runners/base.js'
 import {WORKING_STATE_MARKER} from './codingLoop/workingState.js'
@@ -12,12 +13,13 @@ import {globalCostTracker} from '../services/costTracker.js'
 import {validateProviderMessageProtocol,type WireProviderMessage} from '../runners/providerMessages.js'
 
 const leaked=`${WORKING_STATE_MARKER}\nworking_state:\n  goal: "PRIVATE_CONTROLLER_VALUE"\n</arg_value></tool_call>`
-for(const scenario of ['corrected','repeated','unknown_usage','truncated','transport_after_done','cancelled','literal','fenced','quoted','prose','diverging_prefix','format_then_schema','schema_then_format','format_token_limit','schema_token_limit','fallback_controller','fallback_unknown_usage','fallback_token_limit','fallback_cancelled','fallback_announced_invalid','fallback_announced_transport'] as const)
+for(const scenario of ['insufficient_budget','corrected','repeated','unknown_usage','truncated','transport_after_done','cancelled','literal','fenced','quoted','prose','diverging_prefix','format_then_schema','schema_then_format','format_token_limit','schema_token_limit','fallback_controller','fallback_unknown_usage','fallback_token_limit','fallback_cancelled','fallback_announced_invalid','fallback_announced_transport'] as const)
 test(`native working-state completion: ${scenario} preserves stream and bounded recovery`,async t=>{
   const root=mkdtempSync(join(tmpdir(),'babel-native-state-'))
   writeFileSync(join(root,'fixture.txt'),'UNCHANGED\n')
   const names=['BABEL_NATIVE_TOOLS','BABEL_TOOL_PROFILE','BABEL_COMPACTION'] as const
   const previous=names.map(name=>[name,process.env[name]] as const)
+  isolateChatProfile(t)
   process.env['BABEL_NATIVE_TOOLS']='enabled';process.env['BABEL_TOOL_PROFILE']='legacy';process.env['BABEL_COMPACTION']='off'
   t.after(()=>{for(const [name,value]of previous){if(value===undefined)delete process.env[name];else process.env[name]=value}rmSync(root,{recursive:true,force:true})})
   const legitimate={literal:WORKING_STATE_MARKER,fenced:'```text\n'+leaked+'\n```',quoted:'> '+leaked.replaceAll('\n','\n> '),prose:'The example is '+WORKING_STATE_MARKER+'; it is literal text.',diverging_prefix:'<span>READY</span>'}
@@ -53,7 +55,7 @@ test(`native working-state completion: ${scenario} preserves stream and bounded 
       if(scenario==='transport_after_done'||scenario==='fallback_announced_transport')throw new Error('fixture transport failed after done')
     }
   }
-  const runner=new Receiver(),engine=new ChatEngine({task:'Reply with READY.',projectRoot:root,model:'z-ai/glm-5.3-flash',providerRunner:runner,maxTurns:5,maxCostUsd:0.08,maxTokensPerRound:10000,runtimeMode:'direct'})
+  const runner=new Receiver(),engine=new ChatEngine({task:'Reply with READY.',projectRoot:root,model:'z-ai/glm-5.3-flash',providerRunner:runner,maxTurns:5,maxCostUsd:scenario==='insufficient_budget'?0.000001:0.08,maxTokensPerRound:10000,runtimeMode:'direct'})
   if(scenario.startsWith('fallback_')){
     (engine as unknown as {resolveFallbackOrFail:()=>AsyncGenerator<never,Receiver,undefined>}).resolveFallbackOrFail=async function*(){return runner}
   }
@@ -62,8 +64,12 @@ test(`native working-state completion: ${scenario} preserves stream and bounded 
   for await(const event of engine.submitMessageStream('Reply with READY.','explain'))events.push(event)
   const chunks=events.filter(e=>e.type==='answer_chunk').map(e=>e.text).join('')
   const success=scenario==='corrected'||scenario in legitimate
-  if(success){
-    assert.equal(runner.bodies.length,scenario==='corrected'?2:1)
+  if(scenario==='insufficient_budget'){
+    assert.equal(runner.bodies.length,0)
+    assert.equal(chunks,'')
+    assert.ok(events.some(e=>e.type==='done'&&e.budgetExceeded===true&&e.answer.includes('Cost budget preauthorization denied')))
+  }else if(success){
+    assert.equal(runner.bodies.length,scenario==='corrected'?2:1,engine['terminalLimiterReason'] ?? 'native dispatch count')
     assert.equal(chunks,expected,'actual streamed bytes must match the legitimate final answer once')
     assert.ok(events.some(e=>e.type==='done'&&e.answer===expected))
   }else{
