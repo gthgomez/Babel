@@ -1121,8 +1121,10 @@ async function runLiteCommand(
       resolvedProjectRoot = resolve(options.projectRoot);
     }
   } else if (resolvedProject !== undefined) {
-    resolvedProjectRoot =
-      resolveProjectRoot(resolvedProject) ?? (verb === 'ask' ? process.cwd() : undefined);
+    resolvedProjectRoot = resolveProjectRoot(resolvedProject) ?? undefined
+    if (verb === 'ask' && options.project !== undefined && !resolvedProjectRoot) {
+      throw new Error('Cannot resolve the requested Ask project. Specify its directory with --project-root.')
+    }
   } else if (verb === 'ask') {
     resolvedProjectRoot = process.cwd();
   }
@@ -1137,6 +1139,8 @@ async function runLiteCommand(
     const target = resolveAgentTarget({
       ...(resolvedProject !== undefined ? { project: resolvedProject } : {}),
       ...(options.projectRoot !== undefined ? { projectRoot: options.projectRoot } : {}),
+      ...(verb === 'ask' && options.project !== undefined && resolvedProjectRoot && options.projectRoot === undefined
+        ? { namedProjectRoot: resolvedProjectRoot } : {}),
     });
     resolvedProjectRoot = target.targetRoot;
     resolvedWorkspaceRoot = target.workspaceRoot;
@@ -1780,6 +1784,22 @@ export function registerWorkflowCommands(program: Command): void {
     }
   };
 
+
+  // Keep the explicit question verb out of the default free-text Work
+  // rewrite, even when the question itself contains an imperative.
+  program
+    .command('ask')
+    .argument('<task...>', 'Question or proposed change to investigate')
+    .description('Ask about a project without applying changes or running project commands')
+    .option('-p, --project <name>', 'Target project')
+    .option('--project-root <path>', 'Project directory to inspect')
+    .option('-m, --model <model>', 'Override the model family')
+    .option('--model-tier <tier>', 'Select a model tier permitted by policy')
+    .option('--allow-expensive', 'Approve an expensive model for this question')
+    .option('--provider <provider>', 'Provider: live | mock (offline demo)')
+    .option('--headless', 'Use plain output')
+    .option('--json', 'Emit structured JSON only')
+    .action(runSessionAction('ask'));
 
   program
     .command('deep')

@@ -75,7 +75,7 @@ test('core registration preserves the complete existing command contract', () =>
   assert.equal(contract.children.find(child => child.name === 'setup')?.description,
     'Choose a provider, credential and default model without sending inference');
   assert.deepEqual(contract.children.find(child => child.name === 'doctor')?.options.find(option => option.flags === '--execution-profile <profile>'), {
-    flags: '--execution-profile <profile>', description: 'Check prerequisites for a specific execution profile (installed diagnostics)', mandatory: false,
+    flags: '--execution-profile <profile>', description: 'Check runtime prerequisites for a specific execution profile', mandatory: false,
   });
   assert.equal(contract.children.find(child => child.name === 'interactive')?.options.find(option => option.flags === '--mode <mode>')?.description,
     'Workflow for this session: work or plan');
