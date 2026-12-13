@@ -95,22 +95,31 @@ for (const fallback of [false, true]) {
   })
 }
 
-test('untrusted rg shadows and configuration cannot execute during read-only discovery', { skip: process.platform === 'win32' }, async t => {
+test('untrusted rg shadows and configuration cannot execute during read-only discovery', async t => {
   const base = mkdtempSync(join(tmpdir(), 'babel-search-host-helper-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const root = join(base, 'project'), marker = join(base, 'executed'), config = join(base, 'rg-config')
   mkdirSync(root)
   writeFileSync(join(root, 'owner.ts'), 'const target = 1\n')
-  const shadow = join(root, 'rg')
+  const shadow = join(root, process.platform === 'win32' ? 'rg.exe' : 'rg')
   writeFileSync(shadow, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)},'unexpected')\n`)
   chmodSync(shadow, 0o755)
-  writeFileSync(config, `--pre=${shadow}\n`)
+  // A Windows executable cannot be a shebang script. Prove the host helper
+  // ignores the configuration by making it exclude the sole expected match.
+  writeFileSync(config, process.platform === 'win32' ? '--glob=!owner.ts\n' : `--pre=${shadow}\n`)
   const moduleUrl = new URL('./repoSearch.ts', import.meta.url).href
   const loader = new URL('../../node_modules/tsx/dist/loader.mjs', import.meta.url).href
-  const result = childProcess.execFileSync(process.execPath, ['--import', loader, '--input-type=module', '-e', `const {grepContent}=await import(${JSON.stringify(moduleUrl)}); console.log(JSON.stringify(await grepContent(process.cwd(),'target')));`], {
+  const rgUrl = new URL('./ripgrep.ts', import.meta.url).href
+  const result = childProcess.execFileSync(process.execPath, ['--import', loader, '--input-type=module', '-e', `
+    const {grepContent}=await import(${JSON.stringify(moduleUrl)})
+    const {detectRipgrep}=await import(${JSON.stringify(rgUrl)})
+    console.log(JSON.stringify({ native: detectRipgrep(), result: await grepContent(process.cwd(), 'target') }))
+  `], {
     cwd: root, encoding: 'utf8', timeout: 10_000,
     env: { ...process.env, PATH: `${root}${delimiter}${process.env['PATH'] ?? ''}`, RIPGREP_CONFIG_PATH: config },
   })
-  assert.equal(JSON.parse(result).matches[0].path, 'owner.ts')
+  const discovery = JSON.parse(result)
+  if (process.env['BABEL_CI_RIPGREP'] || detectRipgrep(root)) assert.equal(discovery.native, true)
+  assert.equal(discovery.result.matches[0].path, 'owner.ts')
   assert.equal(existsSync(marker), false)
 })

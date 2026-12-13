@@ -7,7 +7,7 @@ import test from 'node:test'
 import { capturePhysicalWorkspace, RevisionManager } from './revisionBoundReceipt.js'
 import { resolveHostGit } from '../authority/hostGit.mjs'
 
-test('receipt metadata ignores project Git shadows and repository execution hooks', { skip: process.platform === 'win32' }, t => {
+test('receipt metadata ignores project Git shadows and repository execution hooks', t => {
   const base = mkdtempSync(join(tmpdir(), 'babel-receipt-host-git-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const root = join(base, 'project'), marker = join(base, 'executed')
@@ -20,10 +20,14 @@ test('receipt metadata ignores project Git shadows and repository execution hook
   writeFileSync(join(root, 'tracked.txt'), 'input\n')
   git('add', 'tracked.txt')
   git('commit', '-qm', 'fixture')
-  const shadow = join(root, 'git')
+  const shadow = join(root, process.platform === 'win32' ? 'git.exe' : 'git')
   writeFileSync(shadow, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)},'unexpected'); process.exitCode=128;\n`)
   chmodSync(shadow, 0o755)
-  git('config', 'core.fsmonitor', shadow)
+  // Git for Windows runs shell hooks via its own sh. Keep the hook separate
+  // from the PATH shadow so the plain-text .exe is never the hook fixture.
+  const hook = process.platform === 'win32' ? join(base, 'monitor.sh') : shadow
+  if (hook !== shadow) writeFileSync(hook, '#!/bin/sh\nprintf unexpected > ../executed\nexit 1\n')
+  git('config', 'core.fsmonitor', hook.replaceAll('\\', '/'))
   const previousPath = process.env['PATH'], previousOverride = process.env['BABEL_GIT_PATH']
   t.after(() => {
     if (previousPath === undefined) delete process.env['PATH']; else process.env['PATH'] = previousPath

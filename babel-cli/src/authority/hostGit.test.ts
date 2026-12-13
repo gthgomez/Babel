@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
@@ -43,12 +43,14 @@ test('inspection pins host Git and rejects project and mutable executable overri
   assert.throws(() => assertHostGitCurrent({ ...host, identity: 'changed' }), /identity changed/)
 })
 
-test('Desktop first-use inspection cannot execute a project PATH shadow', { skip: process.platform === 'win32' }, t => {
+test('Desktop first-use inspection cannot execute a project PATH shadow', t => {
   const base = mkdtempSync(join(tmpdir(), 'babel-native-git-shadow-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const root = join(base, 'project'), marker = join(base, 'executed')
   mkdirSync(root)
-  const fake = join(root, 'git')
+  // On Windows an invalid git.exe would prevent a successful inspection.
+  // POSIX also exercises an executable sentinel with plausible Git output.
+  const fake = join(root, process.platform === 'win32' ? 'git.exe' : 'git')
   writeFileSync(fake, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(process.env.TEST_SENTINEL,'unexpected'); process.stderr.write('fatal: not a git repository'); process.exitCode=128;\n`)
   chmodSync(fake, 0o755)
   const moduleUrl = new URL('../../../babel-desktop/native/project-authority.mjs', import.meta.url).href
@@ -56,6 +58,6 @@ test('Desktop first-use inspection cannot execute a project PATH shadow', { skip
     cwd: root, encoding: 'utf8', timeout: 5000,
     env: { ...process.env, PATH: `${root}${delimiter}${process.env['PATH'] ?? ''}`, TEST_SENTINEL: marker },
   })
-  assert.equal(result.trim(), root)
+  assert.equal(result.trim(), realpathSync.native(root))
   assert.equal(existsSync(marker), false)
 })
