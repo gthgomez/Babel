@@ -15,6 +15,7 @@ import {
 } from '../cli/structuredOutput.js';
 import { type ExecutionProfileName, resolveToolBudget } from '../config/executionProfiles.js';
 import { runAskAnswerFastPath, runAskAnswerPath } from '../services/askAnswer.js';
+import { resolveTaskShape } from '../config/chatTaskClass.js'
 import { StreamedAnswerExtractor } from '../runners/base.js';
 import { runSparkParallelReview, type SparkParallelReviewResult } from '../services/babelFull.js';
 import {
@@ -365,7 +366,7 @@ export class AgentSession {
       return this.runRouted();
     }
     if (verb === 'ask') {
-      if (this.options.systemContext) return this.runChat();
+      if (this.options.systemContext && !this.options.askDiscovery) return this.runChat();
       return this.runAsk();
     }
     if (verb === 'plan') return this.runPlan();
@@ -378,8 +379,8 @@ export class AgentSession {
   }
 
   /**
-   * CLI ask mode — single LLM call with structured JSON output.
-   * Chat mode routes through {@link runChat} instead (multi-turn ChatEngine).
+   * Explicit project questions use read-only discovery and answer synthesis.
+   * Embedded single-answer sessions retain their existing fast path.
    */
   async runAsk(): Promise<AgentSessionResult> {
     let onChunk: ((chunk: string) => void) | undefined;
@@ -394,7 +395,10 @@ export class AgentSession {
       };
     }
 
-    const askResult = await runAskAnswerFastPath({
+    const answerPath = this.options.askDiscovery ? runAskAnswerPath : runAskAnswerFastPath
+    const askResult = await answerPath({
+      ...(this.options.workspaceRoot !== undefined ? { workspaceRoot: this.options.workspaceRoot } : {}),
+      ...(this.options.toolStream ? { toolStream: this.options.toolStream } : {}),
       ...(this.options.freshOpenCodeGoReadTask ? { freshOpenCodeGoReadTask: true } : {}),
       ...(this.options.signal ? { signal: this.options.signal } : {}),
       task: this.options.task,
@@ -423,8 +427,15 @@ export class AgentSession {
       process.stdout.write('\n');
     }
 
+    // CLI Ask has a read-only tool surface. Do not imply that an edit was
+    // staged or tested, or direct the user into a mutating command by default.
+    const changeRequested = this.options.askDiscovery && resolveTaskShape(this.options.task).operation !== 'READ_ONLY'
     const payload = buildAskResultPayload({
-      answer: askResult.answer,
+      answer: changeRequested ? {
+        ...askResult.answer,
+        answer: 'Ask is read-only. This session has no isolated build workspace, so Babel made no edits and ran no project commands.\n\n' + askResult.answer.answer,
+        next: ['Review the findings. Use babel plan --plan-only for a read-only implementation plan.'],
+      } : askResult.answer,
       task: this.options.task,
       ...(this.options.project !== undefined ? { project: this.options.project } : {}),
       runDir: askResult.runDir,

@@ -343,6 +343,7 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
     ['chat', ['run', '--mode', 'chat-headless', '--json', 'Hello!'], ['chat'], answerText],
     ['plan', ['plan', '--json', readCommands[0][1]], ['discovery', 'plan'], planText],
     ['ask', ['ask', '--json', readCommands[1][1]], ['discovery', 'ask'], answerText],
+    ['ask about a repair', ['ask', '--json', 'Update README.md to describe installation.'], ['discovery', 'ask'], answerText],
     ['read-only Run', ['run', '--json', readCommands[2][1]], ['discovery', 'ask'], answerText],
     ['plan retry', ['plan', '--json', readCommands[0][1]], ['discovery', 'plan', 'plan'], planText, 'retry'],
   ]
@@ -353,6 +354,15 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
     assert.equal(result.status, 0, label + ': ' + result.output)
     assert.ok(result.output.includes(expected), label + ': ' + result.output)
     assert.deepEqual(result.requests.map(request => request.stage), stages, label)
+    if (label === 'ask about a repair') {
+      const payload = JSON.parse(result.output)
+      assert.equal(payload.command, 'ask')
+      assert.equal(payload.status, 'ANSWER_READY')
+      assert.match(payload.answer.answer, /Ask is read-only.*no isolated build workspace/)
+      assert.deepEqual(payload.changed_files, [])
+      assert.deepEqual(payload.scope.allowed_write_paths, [])
+      assert.equal(readFileSync(join(standard.project, 'README.md'), 'utf8'), '# Synthetic Go read lane project\n')
+    }
     const session = result.requests[0].session
     assert.ok(session, label)
     assert.ok(result.requests.every(request => request.endpoint === goUrl && request.session === session), label)

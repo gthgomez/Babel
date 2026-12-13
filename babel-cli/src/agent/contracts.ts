@@ -59,6 +59,8 @@ export interface AgentSessionOptions {
   verb: LiteSessionVerb;
   /** Internal diagnostic recovery must never create an executable Plan. */
   diagnosticDraft?: boolean;
+  /** Inspect a selected project before answering an explicit read-only question. */
+  askDiscovery?: true
   /** Parent cancellation for read-only planning. */
   signal?: AbortSignal;
   project?: string;

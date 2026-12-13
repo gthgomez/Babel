@@ -1234,6 +1234,7 @@ async function runLiteCommand(
     ...(options.toolStream!==undefined?{toolStream:options.toolStream}:{}),
     task,
     verb: toSessionVerb(verb),
+    ...(verb === 'ask' ? { askDiscovery: true as const } : {}),
     ...(verb === 'plan' || verb === 'ask' ? { freshOpenCodeGoReadTask: true } : {}),
     ...(resolvedProject !== undefined ? { project: resolvedProject } : {}),
     ...(resolvedProjectRoot !== undefined ? { projectRoot: resolvedProjectRoot } : {}),
