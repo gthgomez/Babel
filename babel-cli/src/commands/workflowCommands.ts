@@ -1796,7 +1796,6 @@ export function registerWorkflowCommands(program: Command): void {
     .option('-m, --model <model>', 'Override the model family')
     .option('--model-tier <tier>', 'Select a model tier permitted by policy')
     .option('--allow-expensive', 'Approve an expensive model for this question')
-    .option('--provider <provider>', 'Provider: live | mock (offline demo)')
     .option('--headless', 'Use plain output')
     .option('--json', 'Emit structured JSON only')
     .action(runSessionAction('ask'));

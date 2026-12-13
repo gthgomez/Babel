@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { approvalForSeparateCheck, isStandaloneCommandApproval } from '../config/chatTaskClass.js'
+import { approvalForSeparateCheck, isExclusiveTestCreation, isStandaloneCommandApproval } from '../config/chatTaskClass.js'
 import { canonicalizeContained } from '../bridge/workspaceBound.js'
 import { acceptedObjectiveInputDigest } from './taskObjectiveLifecycle.js'
 import type { ParityRuntime } from './chatEngineParityBridge.js'
@@ -98,7 +98,9 @@ export function chatProcessRestrictions(prose: readonly string[]): ChatProcessRe
     const bareClause = splitProse(target, /\s+(?:and|or|as|after|before|if|unless|when|to|for)\s+/).length === 1
     return [literal !== undefined || bareClause ? canonicalScopedCommand(literal ?? target) : null]
   }))
-  if (clauses.some(clause => otherCommandBan.test(clause))) {
+  // Permission only to create a test is not permission to execute arbitrary
+  // project tests. A separately named command can still be offered exactly.
+  if (clauses.some(clause => otherCommandBan.test(clause) || isExclusiveTestCreation(clause))) {
     const literals = new Set(clauses.flatMap(clause => {
       const argv = parseForegroundCommandClause(clause)
       return argv ? [canonicalScopedCommand(formatArgvAsCommand(argv))] : []

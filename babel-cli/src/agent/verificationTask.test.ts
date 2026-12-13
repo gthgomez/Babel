@@ -6,7 +6,7 @@ import test from 'node:test'
 import { resolveTaskShape } from '../config/chatTaskClass.js'
 import { requestsBehaviorVerification } from '../config/verifierIntent.js'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
-import { chatProcessRestrictions } from './chatForegroundCommitment.js'
+import { chatProcessRestrictions, foregroundRestrictionProse, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import { availableChatToolNames, availableChatTools } from './chatToolAvailability.js'
 import { deniesReadOnlyTaskAction } from './chatReadOnly.js'
 import { canCreateVerificationAsset, isLocalVerificationCommand, isVerificationAssetPath } from './verificationTask.js'
@@ -81,6 +81,13 @@ test('a test deliverable with source protection permits only new verification fi
     'Only write a new unit test.',
     'Add a failing test. Leave production code alone. Do not run tests.',
     'Add tests only. Do not run any commands.',
+    'Add only a unit test.',
+    'Add a failing test, but leave production code alone.',
+    'Add a failing test. Keep existing code unchanged.',
+    'Add a test for no discount. Leave the implementation alone.',
+    'Write a failing test but do not change implementation code.',
+    'Only add one test.',
+    'Just add tests. Leave the source intact.',
   ]) {
     const shape = resolveTaskShape(task)
     assert.equal(shape.operation, 'READ_ONLY', task)
@@ -89,6 +96,18 @@ test('a test deliverable with source protection permits only new verification fi
     assert.deepEqual(resolveTaskShape(task, 'CHANGE'), shape, task)
     assert.ok(availableChatToolNames(names, policy(task)).includes('write_file'), task)
     assert.ok(!availableChatToolNames(names, policy(task)).includes('str_replace'), task)
+  }
+})
+
+test('exclusive test creation does not authorize executing project code', () => {
+  for (const task of ['Only write a new unit test.', 'Add only a unit test.', 'Add tests only.']) {
+    const restrictions = chatProcessRestrictions(foregroundRestrictionProse(task))
+    assert.equal(restrictions.onlyCommand, null)
+    assert.deepEqual(availableChatToolNames(names, policy(task)), ['read_file', 'write_file', 'sub_agent'])
+    assert.equal(matchesForegroundCommandLimit(restrictions.onlyCommand, 'npm test', '/repo'), false)
+    const explicit = chatProcessRestrictions(foregroundRestrictionProse(task + ' Run npm test.'))
+    assert.equal(matchesForegroundCommandLimit(explicit.onlyCommand, 'npm test', '/repo'), true)
+    assert.equal(matchesForegroundCommandLimit(explicit.onlyCommand, 'pytest', '/repo'), false)
   }
 })
 
@@ -108,6 +127,10 @@ test('a test request cannot override a wider denial, conflicting instruction or 
     'Only add a failing test. Leave production code alone. Do not write anything.',
     'Fill in a suite of checks. Leave production code alone.',
     'Fix the parser. Leave the implementation untouched.',
+    'Fix the parser. Keep existing code unchanged.',
+    'Add only a test but do not create files.',
+    'Add a test. Leave code unchanged. No changes to tests.',
+    'Add a test, but keep existing code unchanged and do not touch tests.',
   ]) {
     const shape = resolveTaskShape(task)
     assert.equal(shape.operation, 'READ_ONLY', task)
@@ -127,7 +150,8 @@ test('a scoped test deliverable survives continuation and can only narrow', () =
   const fresh = beginUserSubmission({ userInput: 'Fix the parser.', projectRoot: '/repo', previous: restricted })
   assert.equal(fresh.effectiveOperation, 'MUTATING')
   assert.equal(fresh.taskShape?.verification, undefined)
-  for (const limitation of ['Leave production code alone.', 'Only add a test.', 'Leave the implementation untouched.']) {
+  for (const limitation of ['Leave production code alone.', 'Only add a test.', 'Leave the implementation untouched.',
+    'Add only a unit test.', 'Add a test, but keep existing code unchanged.']) {
     const limited = next(limitation, fresh)
     assert.equal(limited.effectiveOperation, 'READ_ONLY', limitation)
     assert.equal(next('Continue', limited).effectiveOperation, 'READ_ONLY', limitation)

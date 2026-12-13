@@ -15,7 +15,7 @@ describe('rewriteArgv', () => {
     }
     const ask = createCliProgram().commands.find(command => command.name() === 'ask')
     assert.ok(ask?.options.some(option => option.long === '--headless'))
-    assert.ok(!ask?.options.some(option => ['--yes', '--approve', '--mode'].includes(option.long!)))
+    assert.ok(!ask?.options.some(option => ['--yes', '--approve', '--mode', '--provider'].includes(option.long!)))
   })
 
   it('uses actual registrations for exec, daemon, goal and provider help', () => {
