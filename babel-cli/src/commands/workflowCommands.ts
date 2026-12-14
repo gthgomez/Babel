@@ -2514,6 +2514,10 @@ Notes:
         }
 
         if (useChatEnginePath) {
+          // Leave stdin flowing between approvals. Release an idle terminal only after the one-shot task settles.
+          const idleAskTerminal = process.env['BABEL_ASK'] === 'true' &&
+            process.env['BABEL_DESKTOP_IPC'] !== '1' && process.stdin.isTTY &&
+            process.stdin.readableFlowing !== true ? process.stdin : undefined;
           if (outputFormat === 'stream-json') {
             writeNdjson(
               makeRunStreamEvent('run_start', {
@@ -2628,6 +2632,7 @@ Notes:
             process.exitCode = 1;
             return;
           } finally {
+            if (idleAskTerminal?.readableFlowing === true) idleAskTerminal.pause();
             if(!leaseAdopted)resumeLease?.release();
           }
         }

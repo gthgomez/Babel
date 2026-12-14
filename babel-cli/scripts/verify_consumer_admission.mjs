@@ -111,8 +111,21 @@ function fixture(bin, root, { useDefaults = false, files, sequence } = {}) {
   function runFiles() {
     return readdirSync(runs, { recursive: true })
   }
+  function runInTerminal(name, args, steps, mode) {
+    const script = join(root, `${name}-input.json`)
+    const transcript = join(root, `${name}-terminal.txt`)
+    writeFileSync(script, JSON.stringify(steps))
+    const result = exec('python3', [fileURLToPath(new URL('./pty_driver.py', import.meta.url)), '--script', script, '--cwd',
+      project, '--rows', '43', '--cols', '160', '--ordered', '--transcript', transcript, '--',
+      process.execPath, bin, ...args], mode, [0, 1, 2])
+    const receipt = JSON.parse(result)
+    assert.equal(receipt.ok, true, receipt.error ?? 'Installed terminal input failed')
+    assert.equal(receipt.exit_code, 0, 'Installed terminal command must exit by itself with code 0')
+    return { receipt, transcript: readFileSync(transcript, 'utf8') }
+  }
   return {
     project,
+    runInTerminal,
     trustExecution: () => trustSyntheticWorkspace(bin, project, env),
     run: (mode, task, extra = []) => JSON.parse(exec(process.execPath, [
       bin, 'run', '--mode', 'chat-headless', '--json', '--project-root', project, '--execution-profile', 'host_native', ...extra, task,
@@ -127,19 +140,38 @@ function fixture(bin, root, { useDefaults = false, files, sequence } = {}) {
         return { path, ...receipts }
       }),
     requests: () => existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [],
-    resumeInTerminal: (sessionId, steps, mode) => {
-      const script = join(root, 'resume-input.json')
-      const transcript = join(root, 'resume-terminal.txt')
-      writeFileSync(script, JSON.stringify([
-        { wait_for:'Input ›', timeout_ms:14000 }, ...steps,
-        { send:'/exit' }, { key:'enter' }, { wait_for:'Babel session ended', timeout_ms:9000 },
-      ]))
-      exec('python3', [fileURLToPath(new URL('./pty_driver.py', import.meta.url)), '--script', script, '--cwd',
-        project, '--rows', '43', '--cols', '160', '--ordered', '--transcript', transcript, '--',
-        process.execPath, bin, 'conversation', 'resume', sessionId], mode)
-      return readFileSync(transcript, 'utf8')
-    },
+    resumeInTerminal: (sessionId, steps, mode) => runInTerminal('resume', ['conversation', 'resume', sessionId], [
+      { wait_for:'Input ›', timeout_ms:14000 }, ...steps,
+      { send:'/exit' }, { key:'enter' }, { wait_for:'Babel session ended', timeout_ms:9000 },
+    ], mode).transcript,
   }
+}
+
+export function verifyInstalledAskTerminal(bin, root) {
+  const f = fixture(bin, root)
+  f.trustExecution()
+  const { receipt, transcript } = f.runInTerminal('ask', [
+    'run', '--mode', 'chat', '--ask', '--output-format', 'stream-json',
+    '--project-root', f.project, '--execution-profile', 'host_native', '--', acceptedTask,
+  ], [
+    { wait_for: 'Do you want to allow writing changes to:' },
+    { wait_for: 'a + b' },
+    { wait_for: 'Enter=select' },
+    { key: 'y' },
+    { wait_for: 'Proposed dangerous tool execution:' },
+    { wait_for: 'npm test' },
+    { wait_for: 'Enter=select' },
+    { key: 'y' },
+    { wait_for: '"type":"run_complete"' },
+  ], 'fresh')
+  assert.equal(receipt.tty_mode_restored, true)
+  assert.ok(transcript.includes('"terminal_outcome":"VERIFIED_COMPLETE"'))
+  assert.equal(readFileSync(join(f.project, 'math.js'), 'utf8'), repaired)
+  assert.equal(readFileSync(join(f.project, 'visible.test.mjs'), 'utf8'), originalTest)
+  const runs = f.events().filter(event => event.kind === 'tool_completed' && event.tool_name === 'test_run')
+  assert.deepEqual(runs.map(event => event.exit_code), [0])
+  return { outcome: 'VERIFIED_COMPLETE', verifiedCommand: 'npm test', verifierExecutions: runs.length,
+    terminalRestored: receipt.tty_mode_restored, exitCode: receipt.exit_code }
 }
 
 export function verifyInstalledExplanationScope(bin, root) {
