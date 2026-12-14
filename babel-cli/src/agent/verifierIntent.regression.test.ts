@@ -36,6 +36,22 @@ test('fresh verifier admission preserves the exact requested command and its pro
   assert.equal(extractVerifierCommand(prohibited), null)
   assert.deepEqual(resolveHonestyRequiredVerifiers({ task: prohibited }), [])
 })
+
+test('verifier declarations and imperative fallback agree on workspace prose and literal arguments', () => {
+  for (const [task, command] of [
+    ['Run npm test in this folder before completing.', 'npm test'],
+    ['Run `npm test` from the current working directory before completing.', 'npm test'],
+    ['Run `npm test -- from this folder` before completing.', 'npm test -- from this folder'],
+    ['Run npm test -- once.', 'npm test -- once'],
+    ['Run npm test -- from this folder.', 'npm test -- from this folder'],
+    ['Run `npm test -- from this folder` exactly once.', 'npm test -- from this folder'],
+    ['Requirements:\n- `npm test -- from this folder` must pass.', 'npm test -- from this folder'],
+  ]) {
+    assert.equal(extractVerifierCommand(task), command, task)
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task }), [command], task)
+  }
+})
+
 test('the frozen verifier contract keeps all required command criteria in declared order', () => {
   const projectTestCommands = ['npm test', 'npm run test:unit', 'npm run test:optional']
   for (const order of [projectTestCommands.slice(0, 2), projectTestCommands.slice(0, 2).reverse()]) {

@@ -1,5 +1,5 @@
 import { uniqueVerifierCommands } from '../services/verifierIdentity.js'
-import { mandatoryVerifierProse } from '../config/verifierIntent.js';
+import { mandatoryVerifierProse, stripVerifierWorkspaceQualifier, unwrapVerifierCommandAtom } from '../config/verifierIntent.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -57,13 +57,8 @@ function trimTrailingTaskLabels(raw: string): string {
 }
 
 function cleanCommand(raw: string): string {
-  return raw
-    .replace(
-      /\s+from\s+(?:the\s+)?[A-Za-z0-9_.\\/-]+(?:\s+(?:directory|folder|subdirectory))?$/i,
-      '',
-    )
-    .replace(/[.。]\s*$/, '')
-    .trim();
+  const operand = raw.replace(/[.。]\s*$/, '').trim();
+  return unwrapVerifierCommandAtom(stripVerifierWorkspaceQualifier(operand, true));
 }
 
 /** Requirements/acceptance bullets name session-bound harness commands beyond global verifier prefixes. */
@@ -76,7 +71,7 @@ function pushAcceptanceRequirementLine(line: string, acceptanceCommands: string[
     return;
   }
   const backtickMustPass = line.match(
-    /^\s*(?:[-*]\s*)?`([^`]+)`\s+(?:must|should|has\s+to)\s+(?:pass|succeed)/i,
+    /^\s*(?:[-*]\s*)?(`[^`]+`)\s+(?:must|should|has\s+to)\s+(?:pass|succeed)/i,
   );
   if (backtickMustPass?.[1]) {
     acceptanceCommands.push(cleanCommand(backtickMustPass[1]));

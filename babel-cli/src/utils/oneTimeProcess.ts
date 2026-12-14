@@ -8,11 +8,17 @@ export function maskQuotedOperands(text: string): string {
   return text.replace(/`[^`]*`|"(?:\\.|[^"\\])*"|'[^']*'/g, span => 'Q'.repeat(span.length))
 }
 
+export function hasArgumentSeparator(maskedCommand: string): boolean {
+  return /(?:^|\s)--(?=\s|$)/.test(maskedCommand)
+}
+
 /** Separate the exact process, its execution count and optional artifact purpose. */
 export function oneTimeOperationParts(clause: string): { argv: string[]; purpose?: string } | null {
   const body = /^(?:please\s+)?(?:run|execute)\s+(.+)$/i.exec(clause)?.[1]
   if (!body) return null
   const masked = maskQuotedOperands(body)
+  // Quote the process to put an execution count after literal `--` arguments.
+  if (hasArgumentSeparator(masked)) return null
   const purposeMarker = LOCAL_ARTIFACT_PURPOSE.exec(masked)
   let command = purposeMarker ? body.slice(0, purposeMarker.index) : body
   let purpose = purposeMarker ? body.slice(purposeMarker.index + purposeMarker[0].length) : undefined
