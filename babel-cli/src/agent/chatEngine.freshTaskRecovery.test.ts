@@ -623,7 +623,7 @@ test('recovery evidence cannot authorize an edit after switching from the projec
   }
 });
 
-test('PR242: proven old_str mismatch permits one fresh corrected repair through the native executor', async () => {
+test('native recovery can correct an edit after two proven no-effect attempts', async () => {
   const root = mkdtempSync(join(tmpdir(), 'babel-pr242-no-effect-'));
   try {
     execFileSync('git', ['init', '-q'], { cwd: root, windowsHide: true });
@@ -663,10 +663,17 @@ test('PR242: proven old_str mismatch permits one fresh corrected repair through 
     assert.equal((engine as any).workingState.recoveryGate.noEffectReplans, 1,
       `${mismatch.observation}\n${JSON.stringify((engine as any).workingState.recoveryGate)}`);
     assert.equal((engine as any).workingState.recoveryGate.permitConsumed, false);
+    const anotherMismatch = await (engine as any).executeOneAction(
+      { type: 'str_replace', file_path: 'src/parser.js',
+        old_str: 'return 77', new_str: 'return 2', repair_plan: plan() },
+      context, {}, { index: 2, ownerGeneration: 0 },
+    );
+    assert.match(anotherMismatch.observation, /not found|No match|old_str/i);
+    assert.equal(readFileSync(file, 'utf8'), 'export function parseToken() {\n  return 1\n}\n');
     const corrected = await (engine as any).executeOneAction(
       { type: 'str_replace', file_path: 'src/parser.js',
         old_str: 'return 1', new_str: 'return 2', repair_plan: plan() },
-      context, {}, { index: 2, ownerGeneration: 0 },
+      context, {}, { index: 3, ownerGeneration: 0 },
     );
     assert.doesNotMatch(corrected.observation, /RECOVERY_PLAN_REQUIRED|RECOVERY_EVIDENCE_REQUIRED/);
     assert.match(readFileSync(file, 'utf8'), /return 2/);

@@ -301,26 +301,44 @@ test('admitted repair is single-use and a later candidate cannot replay it', () 
   assert.equal(admitRecoveryPlan(drifted, proposal(state), changedEdit, { ...binding, workspaceRevision: 'revision-B' }).admitted, false)
 })
 
-test('a proven no-effect repair grants one new admission without replaying the old permit', () => {
+test('each proven no-effect repair permits a changed edit without replaying the old permit', () => {
   const initial = readyState()
   const first = admitRecoveryPlan(initial, proposal(initial), changedEdit, binding)
   assert.equal(first.admitted, true)
   const consumed = applyWorkingStateEvent(first.state, { type: 'recovery_plan_consumed' })
   const corrected = { ...changedEdit, editFingerprint: 'corrected-v2', exactFingerprint: 'corrected-exact' }
   assert.equal(admitRecoveryPlan(consumed, proposal(initial), corrected, binding).admitted, false)
+  const wrongEffect = applyWorkingStateEvent(consumed, {
+    type: 'recovery_proven_no_effect', fingerprint: corrected.exactFingerprint,
+  })
+  assert.equal(wrongEffect.recoveryGate?.permitConsumed, true)
+  const restored = restoreWorkingStateSnapshot(consumed)
+  assert.ok(restored)
+  const staleEffect = applyWorkingStateEvent(restored, {
+    type: 'recovery_proven_no_effect', fingerprint: changedEdit.exactFingerprint,
+  })
+  assert.equal(staleEffect.recoveryGate?.permitConsumed, true)
   const noEffect = applyWorkingStateEvent(consumed, {
     type: 'recovery_proven_no_effect', fingerprint: changedEdit.exactFingerprint,
   })
   assert.equal(admitRecoveryPlan(noEffect, proposal(initial), changedEdit, binding).admitted, false)
-  const second = admitRecoveryPlan(noEffect, proposal(initial), corrected, binding)
+  const legacy = structuredClone(noEffect)
+  delete legacy.recoveryGate!.noEffectEditFingerprints
+  const recoveredLegacy = restoreWorkingStateSnapshot(legacy)
+  assert.ok(recoveredLegacy)
+  const second = admitRecoveryPlan(recoveredLegacy, proposal(initial), corrected, binding)
   assert.equal(second.admitted, true)
   const spent = applyWorkingStateEvent(second.state, { type: 'recovery_plan_consumed' })
-  const bounded = applyWorkingStateEvent(spent, {
+  const reopened = applyWorkingStateEvent(spent, {
     type: 'recovery_proven_no_effect', fingerprint: corrected.exactFingerprint,
   })
-  assert.equal(admitRecoveryPlan(bounded, proposal(initial), {
+  const recovered = restoreWorkingStateSnapshot(reopened)
+  assert.ok(recovered)
+  assert.equal(admitRecoveryPlan(recovered, proposal(initial), changedEdit, binding).admitted, false)
+  assert.equal(admitRecoveryPlan(recovered, proposal(initial), corrected, binding).admitted, false)
+  assert.equal(admitRecoveryPlan(recovered, proposal(initial), {
     ...corrected, editFingerprint: 'third-v2', exactFingerprint: 'third-exact',
-  }, binding).admitted, false)
+  }, binding).admitted, true)
 })
 
 test('edit identity preserves significant newlines, whitespace, and per-file patch association', () => {

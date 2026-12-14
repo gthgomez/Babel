@@ -91,8 +91,10 @@ export interface WorkingState {
     strategyChanged: boolean
     planAdmitted?: boolean
     permitConsumed?: boolean
-    /** At most one fresh admission follows a controller-proven no-effect edit. */
+    /** Snapshot marker for an episode that reopened after a proven no-effect edit. */
     noEffectReplans?: number
+    /** Retain confirmed no-effect edit identities for this unchanged failed candidate. */
+    noEffectEditFingerprints?: string[]
     admittedPlan?: AdmittedRecoveryPlanV2
   }
   revision: number
@@ -356,18 +358,23 @@ export function applyWorkingStateEvent(state: WorkingState, event: WorkingStateE
         next.recoveryGate = { ...next.recoveryGate, planAdmitted: false, permitConsumed: true }
       }
       break
-    case 'recovery_proven_no_effect':
-      if (next.recoveryGate?.permitConsumed && next.recoveryGate.satisfied &&
-          next.lastAdmittedPlan?.exactFingerprint === event.fingerprint &&
-          (next.recoveryGate.noEffectReplans ?? 0) < 1) {
-        const { admittedPlan: _consumedPlan, ...gate } = next.recoveryGate
+    case 'recovery_proven_no_effect': {
+      const current = next.recoveryGate
+      const plan = current?.admittedPlan
+      if (current?.permitConsumed && current.satisfied && current.binding &&
+          plan?.exactFingerprint === event.fingerprint && plan.recoveryGateRef === current.recoveryGateRef &&
+          plan.failureSignature === current.failureSignature && sameRecoveryBinding(plan.binding, current.binding)) {
+        // Only the live plan can attest which attempted edit used this permit.
+        const { admittedPlan: _consumedPlan, ...gate } = current
         next.recoveryGate = {
           ...gate,
           permitConsumed: false,
           noEffectReplans: 1,
+          noEffectEditFingerprints: [...(gate.noEffectEditFingerprints ?? []), plan.editFingerprint],
         }
       }
       break
+    }
     case 'localization_import_evidence':
       // Import/AST relationships are hints. Only actual typed read deliveries
       // enter the evidence map through add_evidence above.
@@ -840,6 +847,7 @@ export function restoreWorkingStateSnapshot(value: unknown): WorkingState | null
   if (gate) {
     if (typeof gate.failureSignature !== 'string' || typeof gate.requiredEvidence !== 'string' ||
         !strings(gate.observedKeys ?? []) || !strings(gate.failingTargets ?? []) ||
+        !strings(gate.noEffectEditFingerprints ?? []) ||
         (gate.noEffectReplans !== undefined && gate.noEffectReplans !== 0 && gate.noEffectReplans !== 1)) return null
     const binding = gate.binding
     const validBinding = binding && sameRecoveryBinding(binding, binding)
@@ -858,8 +866,15 @@ export function restoreWorkingStateSnapshot(value: unknown): WorkingState | null
     // cannot grant permission to continue a possibly interrupted write.
     const { admittedPlan: _discardedPlan, reproduction, ...restoredGate } = gate
     const retainReads = gateRefValid && !reproduction
+    const lastPlan = restored.lastAdmittedPlan
+    const legacyNoEffectEdit = gate.noEffectEditFingerprints === undefined && gate.noEffectReplans === 1 &&
+      !gate.permitConsumed && !gate.planAdmitted && gateRefValid && binding &&
+      lastPlan?.recoveryGateRef === recoveryGateRef && lastPlan.failureSignature === gate.failureSignature &&
+      sameRecoveryBinding(lastPlan.binding, binding) && typeof lastPlan.editFingerprint === 'string'
+      ? lastPlan.editFingerprint : undefined
     restored.recoveryGate = {
       ...restoredGate,
+      ...(legacyNoEffectEdit ? { noEffectEditFingerprints: [legacyNoEffectEdit] } : {}),
       recoveryGateRef,
       readRecords: retainReads ? records : [],
       observedKeys: retainReads ? records.map(record => record.key) : [],
