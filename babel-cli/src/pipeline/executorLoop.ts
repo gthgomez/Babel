@@ -12,8 +12,10 @@ import type { WorkspaceExecutionOwner } from '../config/workspaceTrust.js';
 import { EvidenceBundle } from '../evidence.js';
 import { runWithFallback, type TargetModel } from '../execute.js';
 import {
+  canPromptForToolApproval,
   DRY_RUN,
   promptUserJit,
+  shouldJitApprove,
   ToolCallRequestSchema,
   type ToolCallRequest,
   type ToolResult,
@@ -1944,8 +1946,12 @@ async function runAdmittedExecutorLoop(
       if (denied) {
         throw new PolicyBlockedDuplicateError(intent.tool, intent.target, fingerprint);
       }
+      // A streamed proposal can pause an interactive preview. The validated
+      // dispatcher still owns the actual approval and execution decision.
+      if (!canPromptForToolApproval()) return 'approve';
+      const preview = ToolCallRequestSchema.safeParse(intent.args);
+      if (!preview.success || !shouldJitApprove(preview.data)) return 'approve';
       // Build a PermissionAction from the intent for the dialog-based permission flow.
-      // All tool types now use PermissionDialog; the raw y/n fallback is removed.
       let action: PermissionAction | null = null;
       if (intent.tool === 'file_write' && typeof intent.args?.content === 'string') {
         action = {

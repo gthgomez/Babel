@@ -176,6 +176,17 @@ export function runWithProjectRoot<T>(root: string, fn: () => Promise<T>): Promi
  * cancellation cannot leave the process "live".
  */
 const liveExecutionStore = new AsyncLocalStorage<boolean>();
+const terminalToolApprovalsDisabled = new AsyncLocalStorage<boolean>();
+
+export function withoutTerminalToolApprovals<T>(fn: () => T): T {
+  return terminalToolApprovalsDisabled.run(true, fn);
+}
+
+export function canPromptForToolApproval(): boolean {
+  return terminalToolApprovalsDisabled.getStore() !== true &&
+    process.stdin.isTTY === true && process.stdout.isTTY === true &&
+    !process.env['CI'] && !process.env['BABEL_NON_INTERACTIVE'];
+}
 
 /** Run `fn` with an invocation-scoped live-execution decision. */
 export function runWithLiveExecution<T>(fn: () => Promise<T>): Promise<T> {
@@ -1724,11 +1735,12 @@ export function shouldJitApprove(req: ToolCallRequest): boolean {
   }
 
   if (needsApproval) {
-    const isNonInteractive = !process.stdin.isTTY || !!process.env['CI'];
     const isTest = process.env['BABEL_UNIT_TEST'] === 'true';
-    if (isNonInteractive && !isTest) {
+    const hasDaemonApproval = isRunningInDaemon() && logContext.getStore()?.eventBus !== undefined;
+    if (!hasDaemonApproval && (terminalToolApprovalsDisabled.getStore() === true ||
+        (!canPromptForToolApproval() && !isTest))) {
       throw new Error(
-        `non_interactive_approval_required: Cannot prompt for JIT approval for ${req.tool} because stdin is non-interactive or CI is active.`,
+        `non_interactive_approval_required: ${req.tool} needs approval in an interactive text session.`,
       );
     }
     return true;

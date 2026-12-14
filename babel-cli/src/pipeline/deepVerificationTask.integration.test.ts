@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -36,6 +36,9 @@ if (!isSyntheticProviderFixtureReady()) {
   const { withWorkspaceTrust, authorizeWorkspaceExecution } = await import('../config/workspaceTrust.js')
   const { withExecutionPolicyChoice } = await import('../config/executionPolicySelection.js')
   const { createExecutorKernel } = await import('../executor/kernel.js')
+  const { DAEMON_DIR, DAEMON_PID_FILE } = await import('../daemon/constants.js')
+  const { canPromptForToolApproval, withoutTerminalToolApprovals } = await import('../localTools.js')
+  const { BabelEventBus, runWithPipelineLogContext } = await import('./logging.js')
   const { scopeVerificationExecutorKernel, executeExecutorTool, buildExecutorToolCallEntry } = await import('./executorToolDispatch.js')
   const { assessPipelineVerification, decidePipelineFinalCompletion } = await import('./finalCompletion.js')
   const { getRequestedTargetContract, getBoundedTaskPlanningLines, getBoundedTaskQaLines, getBoundedExecutorContractLines } = await import('../stages/taskShape.js')
@@ -75,7 +78,7 @@ test('blank input remains blank', () => assert.equal(normalizeLabel('  '), ''))
         description: 'Perform the authorized verification step', rationale: 'Owner requested behavioral evidence',
         reversible: true, verification: 'Record the actual observation' })) })
   }
-  async function run(t: TestContext, request: string, actions: { tool: string, target: string }[], turns: object[]) {
+  async function run(t: TestContext, request: string, actions: { tool: string, target: string }[], turns: object[], fenceTools = false) {
     const plan = planFor(request, actions)
     const evidence = new EvidenceBundle(request, process.env['BABEL_RUNS_DIR']!)
     evidence.writeQaVerdict({ verdict: 'PASS', overall_confidence: 5 }, 1)
@@ -87,8 +90,11 @@ test('blank input remains blank', () => assert.equal(normalizeLabel('  '), ''))
       assert.equal(body.model, 'z-ai/glm-5.3-flash')
       const turn = turns.shift()
       assert.ok(turn, 'unexpected inference')
+      const content = fenceTools && 'tool' in turn
+        ? `<|tool_start|>\n${JSON.stringify(turn)}\n<|tool_end|>`
+        : JSON.stringify(turn)
       return new Response('data: ' + JSON.stringify({ model: body.model, choices: [{ index: 0,
-        delta: { content: JSON.stringify(turn) }, finish_reason: 'stop' }],
+        delta: { content }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } }) + '\n\ndata: [DONE]\n\n',
       { headers: { 'content-type': 'text/event-stream' } })
     })
@@ -107,6 +113,85 @@ test('blank input remains blank', () => assert.equal(normalizeLabel('  '), ''))
     return { agentId: 'verification-fixture', runId: 'scope-control', runDir: process.env['BABEL_RUNS_DIR']!,
       babelRoot: process.env['BABEL_ROOT']!, projectRoot: root }
   }
+
+  test('structured Deep reads a streamed reference without a terminal approval', async t => {
+    setup(t)
+    const request = 'Read label.mjs and describe how it normalizes labels. Do not edit files.'
+    const { result } = await withoutTerminalToolApprovals(() =>
+      run(t, request, [{ tool: 'file_read', target: 'label.mjs' }], [read, complete], true))
+    assert.equal(result.toolCallLog.length, 1)
+    assert.equal(result.toolCallLog[0]?.tool, 'file_read')
+    assert.equal(result.toolCallLog[0]?.exit_code, 0)
+    assert.match(result.toolCallLog[0]?.stdout ?? '', /toLowerCase/)
+    assert.equal(readFileSync(join(root, 'label.mjs'), 'utf8'), implementation)
+  })
+
+  test('structured Deep refuses an explicitly gated live write before creating a file', async t => {
+    setup(t)
+    for (const stream of [process.stdin, process.stdout]) {
+      const original = Object.getOwnPropertyDescriptor(stream, 'isTTY')
+      Object.defineProperty(stream, 'isTTY', { configurable: true, value: true })
+      t.after(() => {
+        if (original) Object.defineProperty(stream, 'isTTY', original)
+        else Reflect.deleteProperty(stream, 'isTTY')
+      })
+    }
+    assert.equal(canPromptForToolApproval(), true, 'the unscoped terminal is interactive')
+    const previous = process.env['BABEL_ASK']
+    process.env['BABEL_ASK'] = 'true'
+    try {
+      const kernel = scoped('Add a regression test. Leave production code alone.')
+      const path = '_verify_label.test.mjs'
+      const result = await withoutTerminalToolApprovals(() =>
+        kernel.tools.execute({ tool: 'file_write', path, content: checks }, context()))
+      assert.notEqual(result.exit_code, 0)
+      assert.match(result.stderr, /non_interactive_approval_required/)
+      assert.equal(existsSync(join(root, path)), false)
+      assert.equal(canPromptForToolApproval(), true, 'structured mode did not leak past the invocation')
+    } finally {
+      if (previous === undefined) delete process.env['BABEL_ASK']
+      else process.env['BABEL_ASK'] = previous
+    }
+  })
+
+  test('structured Deep keeps exact daemon approval routing for a live write', async t => {
+    setup(t)
+    const previous = { ask: process.env['BABEL_ASK'], daemon: process.env['BABEL_DAEMON'] }
+    process.env['BABEL_ASK'] = 'true'
+    process.env['BABEL_DAEMON'] = 'true'
+    mkdirSync(DAEMON_DIR, { recursive: true })
+    writeFileSync(DAEMON_PID_FILE, String(process.pid), { flag: 'wx' })
+    const stream = createWriteStream(join(process.env['BABEL_RUNS_DIR']!, 'daemon-approval-fixture.log'))
+    try {
+      const kernel = scoped('Add a regression test. Leave production code alone.')
+      const path = '_verify_label.test.mjs'
+      const req = { tool: 'file_write' as const, path, content: checks }
+      for (const approved of [false, true]) {
+        let requestCount = 0
+        const eventBus = new BabelEventBus()
+        eventBus.on('jit_approval_request', ({ id, req: presented }) => {
+          requestCount++
+          assert.equal(presented.tool, req.tool)
+          assert.equal(presented.path, req.path)
+          assert.equal(presented.content, req.content)
+          eventBus.emit(`jit_approval_response:${id}`, { approved })
+        })
+        const result = await withoutTerminalToolApprovals(() => runWithPipelineLogContext({ stream, eventBus },
+          () => kernel.tools.execute(req, context())))
+        assert.equal(requestCount, 1)
+        assert.equal(result.exit_code === 0, approved, result.stderr)
+        assert.equal(existsSync(join(root, path)), approved)
+      }
+      assert.equal(readFileSync(join(root, path), 'utf8'), checks)
+    } finally {
+      stream.end()
+      rmSync(DAEMON_PID_FILE, { force: true })
+      if (previous.ask === undefined) delete process.env['BABEL_ASK']
+      else process.env['BABEL_ASK'] = previous.ask
+      if (previous.daemon === undefined) delete process.env['BABEL_DAEMON']
+      else process.env['BABEL_DAEMON'] = previous.daemon
+    }
+  })
 
   for (const verb of ['Check', 'Validate']) test(`Deep ${verb} creates and executes checks while preserving implementation`, async t => {
     setup(t)

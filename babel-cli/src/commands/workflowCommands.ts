@@ -6,6 +6,7 @@ import { shouldAutoApplyPlan, withSavedPlanApplication, savePlanGuarded, type Sa
 import { assertFiniteBudgetSupported } from '../config/laneBudget.js'
 import { resolveEffectiveSettings } from '../config/userSettings.js'
 import { currentInvocationSettings } from '../config/invocationSettings.js'
+import { withoutTerminalToolApprovals } from '../localTools.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
@@ -329,7 +330,7 @@ async function runDeepCommand(taskParts: string[], options: DeepCommandOptions):
   liveRenderer?.start();
 
   try {
-    const result = await withExecutionProfileEnv(executionProfile, [], [], () =>
+    const execute = () => withExecutionProfileEnv(executionProfile, [], [], () =>
       withProjectRootEnv(resolvedProjectRoot, resolvedAllowedRoots, () =>
         withMutedConsole(() =>
           runBabelPipeline(task, {
@@ -346,6 +347,7 @@ async function runDeepCommand(taskParts: string[], options: DeepCommandOptions):
         ),
       ),
     );
+    const result = await (options.json === true ? withoutTerminalToolApprovals(execute) : execute());
     liveRenderer?.stop();
 
     const completionVerification = result.completionVerification ?? evaluateCompletionVerification({
@@ -2644,7 +2646,7 @@ Notes:
           }
 
           try {
-            const result = await withExecutionProfileEnv(
+            const result = await withoutTerminalToolApprovals(() => withExecutionProfileEnv(
               executionProfile,
               allowedTools,
               disallowedTools,
@@ -2679,7 +2681,7 @@ Notes:
                     }),
                   ),
                 ),
-            );
+            ));
 
             const completionVerification = result.completionVerification ?? evaluateCompletionVerification({
               pipelineStatus: result.status,
