@@ -6,7 +6,7 @@
 // W11-owned fixture so the shared worker fixture and its open draft stay
 // untouched.
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -122,12 +122,38 @@ test('owned worker shutdown settles its process and a later turn starts a new re
   }
 })
 
-test('cancellation requested before admission is sent for that turn and preserves a cancelled terminal', { timeout: 30_000 }, async () => {
+test('cancellation before dispatch settles without submitting a turn or retiring the worker', { timeout: 30_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-w11-worker-cancel-start-'))
+  const { runner, packets, start } = harness(root, { W11_ADMISSION_DELAY: '1' })
+  const scope = { kind: 'project', projectRoot: root }
+  try {
+    void start({ runId: 'run-cancel', task: 'cancel-during-admission', mode: 'chat', executionScope: scope })
+    runner.cancel()
+    await take(packets, packet => packet.runId === 'run-cancel' && packet.event?.type === 'cancelled')
+    await take(packets, packet => packet.runId === 'run-cancel' && packet.kind === 'exit')
+    const submissions = join(root, 'submissions.txt')
+    assert.equal(existsSync(submissions), false, 'a pre-dispatch cancellation must not submit a turn')
+
+    void start({ runId: 'run-next', task: 'next turn', mode: 'chat', executionScope: scope })
+    await take(packets, packet => packet.runId === 'run-next' && packet.event?.type === 'run_complete')
+    await take(packets, packet => packet.runId === 'run-next' && packet.kind === 'exit')
+    assert.equal(readFileSync(submissions, 'utf8').trim(), 'run-next')
+    assert.equal(readFileSync(join(root, 'spawns.txt'), 'utf8').trim().split('\n').length, 1)
+  } finally {
+    await runner.shutdown()
+    removeFixtureDir(root)
+  }
+})
+
+test('cancellation before submit acknowledgment is sent for that turn and preserves a cancelled terminal', { timeout: 30_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'babel-w11-worker-cancel-admission-'))
   const { runner, packets, start } = harness(root, { W11_ADMISSION_DELAY: '1' })
   try {
     void start({ runId: 'run-cancel', task: 'cancel-during-admission', mode: 'chat', executionScope: { kind: 'project', projectRoot: root } })
-    await new Promise(resolve => setTimeout(resolve, 50))
+    const submissions = join(root, 'submissions.txt')
+    const deadline = Date.now() + 5_000
+    while (!existsSync(submissions) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(readFileSync(submissions, 'utf8').trim(), 'run-cancel')
     runner.cancel()
     const terminal = await take(packets, packet => packet.runId === 'run-cancel' && packet.event?.type === 'cancelled', 5_000)
     assert.equal(terminal.runId, 'run-cancel')

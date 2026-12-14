@@ -67,6 +67,25 @@ test('one confirmed physical project executes normally, persists, and never gran
   }, { env: f.env, confirm: async () => false })
 })
 
+test('a Desktop child cannot inherit a replacement grant before its first command', async t => {
+  const f = fixture(t)
+  const first = grantWorkspaceTrust(inspectWorkspaceTrust(f.root, f.env), f.env)
+  assert.ok(first.revision)
+  const desktopEnv = {
+    ...f.env, BABEL_DESKTOP_IPC: '1', BABEL_DESKTOP_WORKSPACE_TRUST_REVISION: first.revision,
+  }
+  revokeWorkspaceTrust(f.root, f.env)
+  const replacement = grantWorkspaceTrust(inspectWorkspaceTrust(f.root, f.env), f.env)
+  assert.ok(replacement.revision)
+
+  await withWorkspaceTrust(async () => {
+    await assert.rejects(authorizeWorkspaceExecution(f.root), /WORKSPACE_TRUST_CHANGED/)
+  }, { env: desktopEnv, confirm: async () => assert.fail('A stale process must not prompt for a replacement grant') })
+  await withWorkspaceTrust(() => authorizeWorkspaceExecution(f.root), {
+    env: { ...desktopEnv, BABEL_DESKTOP_WORKSPACE_TRUST_REVISION: replacement.revision },
+  })
+})
+
 test('revocation immediately prevents another start in an admitted invocation', async t => {
   const f = fixture(t)
   grantWorkspaceTrust(inspectWorkspaceTrust(f.root, f.env), f.env)

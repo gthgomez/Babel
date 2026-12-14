@@ -74,6 +74,9 @@ app.on('child-process-gone',(_event,details)=>recordUnexpectedExit(details?.type
 function runtimeEnvironment({credentials=false}={}) {
   const profile=join(app.getPath('userData'),'engine','config');
   const env=app.isPackaged?bundledEnvironment(app.getPath('userData'),process.env,{resourcesPath:process.resourcesPath}):{...process.env,ELECTRON_RUN_AS_NODE:'1',BABEL_CONFIG_DIR:profile};
+  for(const name of Object.keys(env)){
+    if(name.toUpperCase()==='BABEL_DESKTOP_WORKSPACE_TRUST_REVISION')delete env[name];
+  }
   // Project keys are never loaded merely because a repository contains .env.
   applyProjectCredentialScope(env,{projectCredentialRoot:preferences.projectCredentialRoot,projectRoot:preferences.projectRoot,configDirectory:profile});
   if(credentials)applyOwnedCliCredentialEnvironment(env,{configDirectory:profile,projectCredentialRoot:preferences.projectCredentialRoot,projectRoot:preferences.projectRoot});
@@ -769,7 +772,7 @@ async function start(){
     if(!cliEntry)throw new Error(app.isPackaged?'Bundled CLI or Node is missing.':'Build or select the official Babel CLI first');
     if(!preferences.projectRoot)throw new Error('Open a project first');
     const admission=await projectAuthority.admit(preferences.projectRoot);
-    await ensureCliWorkspaceTrust({entry:cliEntry,identity:admission.identity,env:runtimeEnvironment()});
+    const workspaceTrust=await ensureCliWorkspaceTrust({entry:cliEntry,identity:admission.identity,env:runtimeEnvironment()});
     // Starting a server grants authority for new remote threads. A saved
     // session's policy alone is not a grant for the currently selected root.
     const executionProfile=resolveDesktopExecutionProfile(undefined,admission.identity).profile;
@@ -785,9 +788,13 @@ async function start(){
       if(!diagnostics.ready)throw new Error(packagedSandboxPrerequisiteMessage());
     }
     const current=await projectAuthority.admit(preferences.projectRoot);
-    if(current.identity.id!==admission.identity.id)throw new Error('Project identity changed while starting remote access.');
+    if(current.identity.id!==admission.identity.id||current.identity.root!==admission.identity.root)throw new Error('Project identity changed while starting remote access.');
+    const currentTrust=await inspectCliWorkspaceTrust({entry:cliEntry,identity:admission.identity,env:runtimeEnvironment()});
     if(admissionEpoch!==remoteAdmissionEpoch||!projectAuthority.isCurrent(admission))throw new Error('Remote startup was cancelled.');
-    const bridge=new RemoteBridgeChild({executable:officialRuntime().executable,entry:cliEntry,projectRoot:admission.identity.root,executionProfile,env:childEnvironment,inheritEnv:false});
+    if(!currentTrust.trusted||!workspaceTrust?.revision||currentTrust.revision!==workspaceTrust.revision){
+      throw new Error('Project trust changed while starting remote access. Check the project and try again.');
+    }
+    const bridge=new RemoteBridgeChild({executable:officialRuntime().executable,entry:cliEntry,projectRoot:admission.identity.root,executionProfile,workspaceTrustRevision:workspaceTrust.revision,env:childEnvironment,inheritEnv:false});
     remoteBridge=bridge;
     try{
       const result=await bridge.start({
@@ -819,13 +826,9 @@ async function start(){
     const cliEntry=activeCliEntry();
     if(!cliEntry)throw new Error(app.isPackaged?(process.platform==='win32'?'Bundled CLI or Node is missing. Extract the complete ZIP again.':'Bundled CLI or Node is missing. Download the complete AppImage again.'):'The official Babel CLI is not built. Build babel-cli/dist/index.js, or choose another entry from Advanced.');
     const conversationOnly=!preferences.projectRoot;
-    let initialIdentity=null;
-    let workspaceTrust=null;
-    if(!conversationOnly){
-      const admission=await projectAuthority.admit(preferences.projectRoot);
-      workspaceTrust=await ensureCliWorkspaceTrust({entry:cliEntry,identity:admission.identity,env:runtimeEnvironment()});
-      initialIdentity=admission.identity;
-    }
+    const admission=conversationOnly?null:await projectAuthority.admit(preferences.projectRoot);
+    const initialIdentity=admission?.identity??null;
+    const workspaceTrust=initialIdentity?await ensureCliWorkspaceTrust({entry:cliEntry,identity:initialIdentity,env:runtimeEnvironment()}):null;
     const sessionPolicy=resolveDesktopExecutionProfile(request.sessionId,initialIdentity);
     const effectiveProfile=sessionPolicy.profile;
     const resumeProfileSelection=Boolean(request.sessionId)&&!sessionPolicy.recorded;
@@ -835,6 +838,7 @@ async function start(){
     const bridgeBlockReason=sharedBridgeRunBlockReason(bridge,effectiveProfile,request.mode);
     if(bridgeBlockReason)throw new Error(bridgeBlockReason);
     if(sharedBridge&&conversationOnly)throw new Error('Shared remote sessions require an open project.');
+    if(sharedBridge&&bridge.workspaceTrustRevision!==workspaceTrust.revision)throw new Error('Project trust changed since the remote bridge started. Restart the remote bridge before sending a task.');
     // Read-only admission check: the run owns its one diagnostic decision below,
     // so admission never triggers an extra capability probe or doctor child.
     if(!(await getInfo({passive:true,sessionId:request.sessionId})).ready)throw new Error('The selected Babel CLI, execution profile or project is no longer available');
@@ -859,25 +863,41 @@ async function start(){
     const selectedModel=models.find(model=>model.id===runRequest.model&&model.enabled!==false);
     if(!selectedModel)throw new Error('The selected model is disabled or belongs to another provider. Choose an enabled model.');
     if(selectedModel.selectable===false)throw new Error(selectedModel.unavailableReason||'The selected model is unavailable. Choose another model in Settings.');
-    runAuthority=conversationOnly?null:await projectAuthority.admit(preferences.projectRoot);
     // A thread whose descriptor no longer matches the selected provider/model/
     // profile cannot be rebound by the worker; continue it through the CLI child.
     const workerCompatible=!request.sessionId||workerThreadCompatible(request.sessionId,{
       threadsDir:runsThreadsDir(packageRoot,runtimeEnvironment().BABEL_RUNS_DIR),
       provider:route?.provider,model:runRequest.model,profile:effectiveProfile,
-      projectRoot:runAuthority?.identity.root??preferences.projectRoot,
+      projectRoot:initialIdentity?.root??preferences.projectRoot,
     });
     buildRunArgs(cliEntry, preferences.projectRoot, runRequest);
     const childEnvironment=applySelectedModelEnvironment(runEnvironment,selectedModel);
     if(admissionEpoch!==runAdmissionEpoch){runAuthority=null;return {started:false};}
     if(!await runAdmissionLedger.claim(request.runId))return {started:false,reason:'run_already_admitted'};
-    if(runAuthority){
-      const admittedIdentity=runAuthority.identity;
-      const current=await projectAuthority.admit(preferences.projectRoot);
-      if(current.identity.id!==admittedIdentity.id)throw new Error('Project identity changed while admitting the run.');
+    if(admissionEpoch!==runAdmissionEpoch||(admission&&!projectAuthority.isCurrent(admission))){runAuthority=null;return {started:false};}
+
+    const useResidentWorker=!sharedBridge&&residentWorkerEligible({conversationOnly,mode:runRequest.mode,provider:route?.provider,runAuthority:admission,selectedModel,cliEntry,executionProfile:effectiveProfile,workerCompatible});
+    // Reusing a resident worker also reuses the shared trust revision it pinned.
+    const workerIdentity=useResidentWorker?JSON.stringify([initialIdentity.root,initialIdentity.id,workspaceTrust?.revision,route.provider,runRequest.model,selectedModel.modelId,cliEntry]):null;
+    if(!sharedBridge&&admission&&(!useResidentWorker||(residentWorker&&residentWorkerIdentity!==workerIdentity))){
+      await retireResidentWorker();
     }
-    // Claim persistence yields to cancellation/revocation. Fence again before spawn.
-    if(admissionEpoch!==runAdmissionEpoch||(runAuthority&&!projectAuthority.isCurrent(runAuthority))){runAuthority=null;return {started:false};}
+
+    // Claim persistence and worker shutdown both yield to cancellation and trust changes.
+    if(admissionEpoch!==runAdmissionEpoch||(admission&&!projectAuthority.isCurrent(admission))){runAuthority=null;return {started:false};}
+    if(admission){
+      const current=await projectAuthority.admit(preferences.projectRoot);
+      if(current.identity.id!==initialIdentity.id||current.identity.root!==initialIdentity.root){
+        throw new Error('Project identity changed while admitting the run.');
+      }
+      const currentTrust=await inspectCliWorkspaceTrust({entry:cliEntry,identity:initialIdentity,env:runtimeEnvironment()});
+      if(admissionEpoch!==runAdmissionEpoch||!projectAuthority.isCurrent(admission)){runAuthority=null;return {started:false};}
+      if(!currentTrust.trusted||!workspaceTrust?.revision||currentTrust.revision!==workspaceTrust.revision){
+        runAuthority=null;
+        throw new Error('Project trust changed while admitting the run. Check the project and start a new run.');
+      }
+      childEnvironment.BABEL_DESKTOP_WORKSPACE_TRUST_REVISION=workspaceTrust.revision;
+    }
     if(sharedBridge&&(remoteBridge!==bridge||remoteEpoch!==remoteAdmissionEpoch||bridge.state!=='ready')){runAuthority=null;return {started:false};}
     if(sharedBridge){
       if(route?.provider) runRequest.provider=route.provider;
@@ -888,33 +908,19 @@ async function start(){
         port:bridge.port,
         desktopClientId:bridge.desktopClientId,
         desktopProofKey:bridge.desktopProofKey,
-        projectRoot:runAuthority.identity.root,
+        projectRoot:initialIdentity.root,
         env:childEnvironment,
         inheritEnv:false,
       });
-    }else if(residentWorkerEligible({conversationOnly,mode:runRequest.mode,provider:route?.provider,runAuthority,selectedModel,cliEntry,executionProfile:effectiveProfile,workerCompatible})){
+    }else if(useResidentWorker){
       // Host-native chat keeps one authenticated worker (and one engine per
       // thread) for sequential turns. Other modes/profile changes keep the
       // per-run CLI path until their parity is qualified.
-      // A worker pins the shared trust revision for its entire lifetime. A
-      // separate CLI can revoke and regrant an unchanged project while idle.
-      const identity=runAuthority.identity;
-      const {root,id}=identity;
-      const workerIdentity=JSON.stringify([root,id,workspaceTrust?.revision,route.provider,runRequest.model,selectedModel.modelId,cliEntry]);
-      if(residentWorker && residentWorkerIdentity!==workerIdentity){
-        await retireResidentWorker();
-      }
-      const currentTrust=await inspectCliWorkspaceTrust({entry:cliEntry,identity,env:runtimeEnvironment()});
-      if(admissionEpoch!==runAdmissionEpoch||!runAuthority||!projectAuthority.isCurrent(runAuthority)){runAuthority=null;return {started:false};}
-      if(!currentTrust.trusted||!workspaceTrust?.revision||currentTrust.revision!==workspaceTrust.revision||id!==initialIdentity.id){
-        runAuthority=null;
-        throw new Error('Project identity or trust changed while admitting the run. Check the project and start a new run.');
-      }
       if(!residentWorker){
         residentWorker=new PrivateWorkerRun({
           executable:officialRuntime().executable,
           entry:join(dirname(cliEntry),'protocol','privateWorkerMain.js'),
-          projectRoot:runAuthority.identity.root,
+          projectRoot:initialIdentity.root,
           provider:route.provider,
           providerModelId:selectedModel.modelId,
           model:runRequest.model,
@@ -925,9 +931,9 @@ async function start(){
       }
       runner=residentWorker;
     }else{
-      runner=new BabelChild({executable:officialRuntime().executable, entry:cliEntry, projectRoot:runAuthority?.identity.root??null,launchDirectory:app.getPath('userData'), env:childEnvironment, inheritEnv:false});
-      if(runAuthority) await retireResidentWorker();
+      runner=new BabelChild({executable:officialRuntime().executable, entry:cliEntry, projectRoot:initialIdentity?.root??null,launchDirectory:app.getPath('userData'), env:childEnvironment, inheritEnv:false});
     }
+    runAuthority=admission;
     backgroundStatus='Babel is working';
     const eventProjectRoot=runAuthority?.identity.root??null;
     const receivePacket=packet=>handleBabelPacket(projectPacketPaths(packet,eventProjectRoot));

@@ -78,7 +78,7 @@ test('the run path keeps project authority and execution-boundary revalidation',
   const run=region("handle('babel:run'","handleBabelPacket(packet)");
   // Authorization checks are never traded for latency.
   assert.match(run,/await projectAuthority\.admit\(preferences\.projectRoot\)/);
-  assert.match(run,/projectAuthority\.isCurrent\(runAuthority\)/);
+  assert.match(run,/projectAuthority\.isCurrent\(admission\)/);
   assert.match(run,/resolveDesktopExecutionProfile\(request\.sessionId,initialIdentity\)/);
   assert.match(run,/runAdmissionLedger\.claim\(request\.runId\)/);
   assert.match(run,/if\(admissionEpoch!==runAdmissionEpoch/);

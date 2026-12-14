@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { resolveRuntimeUserStateRoot } from './runtimePaths.js'
+import { resolveRuntimeWorkspaceTrustRoot } from './runtimePaths.js'
 import { canonicalizeContained } from '../bridge/workspaceBound.js'
 import { resolveHostGit, assertHostGitCurrent } from '../authority/hostGit.mjs'
 import { getSafeEnv } from '../utils/safeEnv.js'
@@ -152,7 +152,7 @@ function within(parent: string, child: string): boolean {
 }
 
 function recordPath(identity: WorkspaceIdentity, env: NodeJS.ProcessEnv, create = false): string {
-  const state = resolveRuntimeUserStateRoot(env)
+  const state = resolveRuntimeWorkspaceTrustRoot(env)
   // A missing state directory can still have an aliased parent inside the project.
   const physicalState = canonicalizeContained(state)
   if (within(identity.root, physicalState)) throw new Error('Workspace trust must be stored outside the project. Select a project directory rather than your user-state directory.')
@@ -263,7 +263,9 @@ export function withWorkspaceTrust<T>(run: () => T, options: {
 function currentStatus(active: TrustScope, root: string): WorkspaceTrustStatus {
   const status = inspectWorkspaceTrust(root, active.env)
   const accepted = active.accepted.get(pathKey(resolve(root)))
-  if (accepted && (status.identity.id !== accepted.identity.id || status.revision !== accepted.revision || !status.trusted)) {
+  const desktopRevision = active.env['BABEL_DESKTOP_IPC'] === '1' ? active.env['BABEL_DESKTOP_WORKSPACE_TRUST_REVISION'] : undefined
+  if ((desktopRevision !== undefined && (!status.trusted || status.revision !== desktopRevision)) ||
+      (accepted && (status.identity.id !== accepted.identity.id || status.revision !== accepted.revision || !status.trusted))) {
     throw new Error('WORKSPACE_TRUST_CHANGED: Project identity or trust changed. Execution stopped; inspect the project before starting a new invocation.')
   }
   return status

@@ -22,8 +22,10 @@ babel trust --project-root /path/to/project --revoke
 Headless mode does not grant trust automatically. An unknown workspace stops
 before starting its command and reports the missing decision. A revoked grant
 also blocks the next start in a running session. Replacing the project directory
-or its Git identity requires another decision. CLI and Desktop share the grant;
-a stale Desktop record cannot restore a CLI revocation.
+or its Git identity requires another decision. CLI and Desktop share the default
+per-user grant. A CLI revocation remains in effect when Desktop reopens the project.
+A standalone CLI with an explicit `BABEL_STATE_DIR` uses the trust records in
+that directory.
 
 ## Reading the result
 

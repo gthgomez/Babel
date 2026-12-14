@@ -154,6 +154,7 @@ export class RemoteBridgeChild {
   #desktopProofKey = null;
   #sharedSession = false;
   #executionProfile;
+  #workspaceTrustRevision;
 
   /**
    * @param {object} options
@@ -162,9 +163,10 @@ export class RemoteBridgeChild {
    *   port, timers, close wiring) can be exercised deterministically without
    *   racing a real process exit.
    */
-  constructor({executable, entry, projectRoot, executionProfile = 'safe_repo', env = {}, inheritEnv = true, spawnChild = spawn}) {
+  constructor({executable, entry, projectRoot, executionProfile = 'safe_repo', workspaceTrustRevision = null, env = {}, inheritEnv = true, spawnChild = spawn}) {
     if (!['host_native', 'safe_repo'].includes(executionProfile)) throw new TypeError('Invalid remote execution profile');
     this.#executionProfile = executionProfile;
+    this.#workspaceTrustRevision = workspaceTrustRevision;
     if (!isAbsolute(executable)) throw new TypeError('The Node executable must be absolute');
     this.executable = executable;
     this.entry = entry;
@@ -192,6 +194,10 @@ export class RemoteBridgeChild {
 
   get executionProfile() {
     return this.#executionProfile;
+  }
+
+  get workspaceTrustRevision() {
+    return this.#workspaceTrustRevision;
   }
 
   get desktopClientId() {
@@ -237,6 +243,7 @@ export class RemoteBridgeChild {
       env: {
         ...environmentForExecutionProfile({...(this.inheritEnv ? process.env : {}), ...this.env}, this.#executionProfile),
         BABEL_DESKTOP_IPC: '1',
+        ...(this.#workspaceTrustRevision ? { BABEL_DESKTOP_WORKSPACE_TRUST_REVISION: this.#workspaceTrustRevision } : {}),
         // Per-launch identity the bridge echoes on /health. Not a credential.
         BABEL_BRIDGE_INSTANCE: instance,
         ...(controllerId && proofKey

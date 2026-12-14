@@ -73,6 +73,7 @@ input.on('data', chunk => {
     } else if (method === 'thread.resume') {
       respond(id, { thread_id: params.thread_id })
     } else if (method === 'turn.submit') {
+      if (marker) writeFileSync(join(marker, 'submissions.txt'), `${params.command_id}\n`, { flag: 'a' })
       if (current) { fail(id, 'A worker turn is already active'); continue }
       const turn = Number(String(params.command_id).replace(/\D/g, '')) || 1
       const thread = params.thread_id

@@ -23,15 +23,16 @@ test('a real bridge child receives an explicit immutable profile and Docker cann
   const {base,project}=await fixture(t),entry=join(base,'bridge.mjs'),receipt=join(base,'bridge.json');
   await writeFile(entry,`import {writeFileSync} from 'node:fs';import {createServer} from 'node:http';
 const args=process.argv.slice(2),port=Number(args[args.indexOf('--port')+1]);
-writeFileSync(${JSON.stringify(receipt)},JSON.stringify({args,cwd:process.cwd(),ambient:process.env.BABEL_EXECUTION_PROFILE??null,fallback:process.env.BABEL_ALLOW_HOST_FALLBACK??null,disabled:process.env.BABEL_DOCKER_DISABLE??null}));
+writeFileSync(${JSON.stringify(receipt)},JSON.stringify({args,cwd:process.cwd(),ambient:process.env.BABEL_EXECUTION_PROFILE??null,fallback:process.env.BABEL_ALLOW_HOST_FALLBACK??null,disabled:process.env.BABEL_DOCKER_DISABLE??null,trust:process.env.BABEL_DESKTOP_WORKSPACE_TRUST_REVISION??null}));
 createServer((_req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:true,instance:process.env.BABEL_BRIDGE_INSTANCE}));}).listen(port,'127.0.0.1',()=>console.log('Babel Remote listening on http://127.0.0.1:'+port));`);
   for(const profile of ['host_native','safe_repo']){
-    const bridge=new RemoteBridgeChild({executable:process.execPath,entry,projectRoot:project,executionProfile:profile,inheritEnv:false,env:{PATH:process.env.PATH,BABEL_EXECUTION_PROFILE:'host_native',BABEL_ALLOW_HOST_FALLBACK:'1',BABEL_DOCKER_DISABLE:'true'}});
+    const bridge=new RemoteBridgeChild({executable:process.execPath,entry,projectRoot:project,executionProfile:profile,workspaceTrustRevision:'fixture-revision',inheritEnv:false,env:{PATH:process.env.PATH,BABEL_EXECUTION_PROFILE:'host_native',BABEL_ALLOW_HOST_FALLBACK:'1',BABEL_DOCKER_DISABLE:'true'}});
     try{
       assert.throws(()=>{bridge.executionProfile='other';},TypeError);
       await bridge.start({port:await freePort(),sharedSession:true,readyTimeoutMs:4000});
       const record=JSON.parse(await readFile(receipt,'utf8'));
       assert.equal(record.args[record.args.indexOf('--execution-profile')+1],profile);assert.equal(record.cwd,project);assert.equal(record.ambient,null);
+      assert.equal(record.trust,bridge.workspaceTrustRevision);
       if(profile==='safe_repo'){assert.equal(record.fallback,null);assert.equal(record.disabled,null);}
       assert.equal(bridge.executionProfile,profile);
     }finally{bridge.stop();await bridge.waitForOwnedChildExit(4000);}
@@ -46,12 +47,13 @@ test('bridge startup requires a current project grant; saved and cross-project p
   for(const [id,profile,boundary] of [['saved-host','host_native','host'],['saved-docker','safe_repo','docker']]){
     await mkdir(join(sessions,id));await writeFile(join(sessions,id,'execution-policy.json'),JSON.stringify({version:1,profile,effectiveBoundary:boundary}));
   }
-  let start,credentialReads=0,doctorCalls=0;const launches=[];
+  let start,credentialReads=0,doctorCalls=0,revision='original',afterCredentials;const launches=[];
+  const trust=()=>({trusted:revision!==null,revision});
   const preferences=parsePreferences({projectRoot:project,executionProfile:'host_native',executionProfileRoot:project,executionProfileIdentity:identity.id});
   const context={preferences,packageRoot:base,runtimeEnvironment:()=>({}),runsSessionsDir:()=>sessions,resolveSessionExecutionProfile,EXECUTION_PROFILE:'host_native',
     handle:(_channel,handler)=>start=handler,withConnectionChange:fn=>fn(),emitSharedSessionTrace(){},remoteAdmissionEpoch:0,remoteBridge:null,
-    activeCliEntry:()=>join(base,'bridge.mjs'),app:{isPackaged:false,getPath:()=>base},projectAuthority:{admit:async()=>({identity:await inspectProjectIdentity(context.preferences.projectRoot)}),isCurrent:()=>true},ensureCliWorkspaceTrust:async()=>{},
-    ownedCliEnvironment:async()=>{credentialReads++;return {BABEL_EXECUTION_PROFILE:'host_native',BABEL_ALLOW_HOST_FALLBACK:'1',BABEL_DOCKER_DISABLE:'true'};},environmentForExecutionProfile,
+    activeCliEntry:()=>join(base,'bridge.mjs'),app:{isPackaged:false,getPath:()=>base},projectAuthority:{admit:async()=>({identity:await inspectProjectIdentity(context.preferences.projectRoot)}),isCurrent:()=>true},ensureCliWorkspaceTrust:async()=>trust(),inspectCliWorkspaceTrust:async()=>trust(),
+    ownedCliEnvironment:async()=>{credentialReads++;afterCredentials?.();return {BABEL_EXECUTION_PROFILE:'host_native',BABEL_ALLOW_HOST_FALLBACK:'1',BABEL_DOCKER_DISABLE:'true'};},environmentForExecutionProfile,
     officialRuntime:()=>({executable:process.execPath}),diagnostics:null,sharedDiagnostics:async(_runtime,options,profile)=>{doctorCalls++;assert.equal(profile,'safe_repo');assert.equal(options.env.BABEL_ALLOW_HOST_FALLBACK,undefined);return {ready:true};},packagedSandboxPrerequisiteMessage:()=> 'Docker unavailable',
     RemoteBridgeChild:class extends RemoteBridgeChild{constructor(options){super(options);launches.push(options);}async start(){return {started:true};}},releaseBridgeIfCurrent,
   };
@@ -69,18 +71,22 @@ test('bridge startup requires a current project grant; saved and cross-project p
     if(profile==='safe_repo'){assert.equal(launches.at(-1).env.BABEL_ALLOW_HOST_FALLBACK,undefined);assert.equal(launches.at(-1).env.BABEL_DOCKER_DISABLE,undefined);}
   }
   assert.equal(credentialReads,2);assert.equal(doctorCalls,1);
+  context.preferences=preferences;context.remoteBridge=null;
+  afterCredentials=()=>{revision='renewed';};
+  await assert.rejects(()=>start({sessionId:'saved-host'}),/trust changed/i);
+  assert.equal(launches.length,2);
 });
 
 test('native dispatch refuses a mismatched saved profile before claim and preserves real shared/local Host and Docker launchers',async t=>{
   const {base,project}=await fixture(t),entry=join(base,'run.mjs'),receipt=join(base,'runs.jsonl');
-  await writeFile(entry,`import {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(receipt)},JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),ambient:process.env.BABEL_EXECUTION_PROFILE??null,fallback:process.env.BABEL_ALLOW_HOST_FALLBACK??null,disabled:process.env.BABEL_DOCKER_DISABLE??null})+'\\n');console.log(JSON.stringify({type:'run_complete',result:{terminal_outcome:'UNVERIFIED_PATCH'}}));`);
+  await writeFile(entry,`import {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(receipt)},JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),ambient:process.env.BABEL_EXECUTION_PROFILE??null,fallback:process.env.BABEL_ALLOW_HOST_FALLBACK??null,disabled:process.env.BABEL_DOCKER_DISABLE??null,trust:process.env.BABEL_DESKTOP_WORKSPACE_TRUST_REVISION??null})+'\\n');console.log(JSON.stringify({type:'run_complete',result:{terminal_outcome:'UNVERIFIED_PATCH'}}));`);
   let submit,claims=0,providerReads=0,finish;
   const identity={id:'owned-project',root:project};
   const context={
     handle:(_channel,handler)=>submit=handler,emitSharedSessionTrace(){},assertRunAdmissionIdle(){},runAdmission:false,runAdmissionEpoch:0,remoteAdmissionEpoch:0,
-    selectedProfile:'host_native',remoteBridge:{state:'ready',running:true,sharedSession:true,port:4545,desktopClientId:'fixture-controller',desktopProofKey:'fixture-proof',executionProfile:'host_native'},
+    selectedProfile:'host_native',remoteBridge:{state:'ready',running:true,sharedSession:true,port:4545,desktopClientId:'fixture-controller',desktopProofKey:'fixture-proof',executionProfile:'host_native',workspaceTrustRevision:'original'},
     activeCliEntry:()=>entry,app:{isPackaged:false,getPath:()=>base},preferences:{projectRoot:project},packageRoot:base,
-    projectAuthority:{admit:async()=>({identity}),isCurrent:()=>true},ensureCliWorkspaceTrust:async()=>{},runtimeEnvironment:()=>({}),
+    projectAuthority:{admit:async()=>({identity}),isCurrent:()=>true},ensureCliWorkspaceTrust:async()=>({revision:'original'}),inspectCliWorkspaceTrust:async()=>({trusted:true,revision:'original'}),runtimeEnvironment:()=>({}),
     resolveDesktopExecutionProfile:sessionId=>({profile:sessionId==='saved-docker'?'safe_repo':context.selectedProfile,recorded:true}),getInfo:async()=>({ready:true}),
     ownedCliEnvironment:async()=>({PATH:process.env.PATH,BABEL_EXECUTION_PROFILE:'host_native',BABEL_ALLOW_HOST_FALLBACK:'1',BABEL_DOCKER_DISABLE:'true'}),environmentForExecutionProfile,sharedBridgeRunBlockReason,
     officialRuntime:()=>({executable:process.execPath}),diagnostics:null,sharedDiagnostics:async()=>({ready:true}),packagedSandboxPrerequisiteMessage:()=> 'Docker unavailable',
@@ -92,10 +98,12 @@ test('native dispatch refuses a mismatched saved profile before claim and preser
   runInNewContext(region("  handle('babel:run'",'  createWindow();'),context);
   await assert.rejects(()=>submit({runId:'mismatch',mode:'chat',task:'Inspect',sessionId:'saved-docker'}),/Stop the remote bridge/);
   await assert.rejects(()=>submit({runId:'wrong-mode',mode:'deep',task:'Inspect'}),/Chat only/);
+  context.remoteBridge.workspaceTrustRevision='stale';
+  await assert.rejects(()=>submit({runId:'stale-bridge',mode:'chat',task:'Inspect'}),/Restart the remote bridge/);
   assert.equal(claims,0);assert.equal(providerReads,0);assert.equal(context.runAdmission,false);await assert.rejects(()=>readFile(receipt),{code:'ENOENT'});
   for(const shared of [true,false])for(const profile of ['host_native','safe_repo']){
     context.selectedProfile=profile;
-    context.remoteBridge=shared?{state:'ready',running:true,sharedSession:true,port:4545,desktopClientId:'fixture-controller',desktopProofKey:'fixture-proof',executionProfile:profile}:null;
+    context.remoteBridge=shared?{state:'ready',running:true,sharedSession:true,port:4545,desktopClientId:'fixture-controller',desktopProofKey:'fixture-proof',executionProfile:profile,workspaceTrustRevision:'original'}:null;
     let timer;const exited=new Promise((resolve,reject)=>{finish=resolve;timer=setTimeout(()=>reject(new Error('run did not exit')),5000);});
     try{
       const result=await submit({runId:`${shared?'shared':'local'}-${profile}`,mode:'chat',task:'Inspect'});
@@ -105,23 +113,23 @@ test('native dispatch refuses a mismatched saved profile before claim and preser
   const records=(await readFile(receipt,'utf8')).trim().split('\n').map(line=>JSON.parse(line));assert.equal(records.length,4);assert.equal(claims,4);
   for(let i=0;i<records.length;i++){
     const profile=i%2===0?'host_native':'safe_repo',record=records[i];
-    assert.equal(record.args[record.args.indexOf('--execution-profile')+1],profile);assert.equal(record.ambient,null);
+    assert.equal(record.args[record.args.indexOf('--execution-profile')+1],profile);assert.equal(record.ambient,null);assert.equal(record.trust,'original');
     assert.equal(record.args.includes('host-run'),i<2);assert.equal(record.args.includes('run'),i>=2);
     if(profile==='safe_repo'){assert.equal(record.fallback,null);assert.equal(record.disabled,null);}
   }
 });
 
-test('a CLI trust regrant replaces the resident worker before a new Host turn', async t=>{
+test('Desktop fences cancellation and regrants across resident and fallback Host runs', async t=>{
   const {base,project}=await fixture(t);
   const identity={id:'owned-project',root:project};
-  let submit,revision='first',afterClaim,afterShutdown;
-  const starts=[],stops=[];
+  let submit,revision='first',nativeRevision='native-first',afterClaim,afterShutdown;
+  const starts=[],stops=[],fallbackStarts=[];
   const status=()=>({identity,trusted:revision!==null,revision});
   const context={
     handle:(_channel,handler)=>submit=handler,emitSharedSessionTrace(){},assertRunAdmissionIdle(){},
     runAdmission:false,runAdmissionEpoch:0,remoteAdmissionEpoch:0,remoteBridge:null,
     activeCliEntry:()=>join(base,'cli.mjs'),app:{isPackaged:false,getPath:()=>base},preferences:{projectRoot:project},
-    projectAuthority:{admit:async()=>({identity}),isCurrent:()=>true},
+    projectAuthority:{admit:async()=>({identity,revision:nativeRevision}),isCurrent:admission=>admission.revision===nativeRevision},
     ensureCliWorkspaceTrust:async()=>{if(!revision)throw new Error('Trust revoked');return status();},
     inspectCliWorkspaceTrust:async()=>status(),runtimeEnvironment:()=>({}),
     resolveDesktopExecutionProfile:()=>({profile:'host_native',recorded:true}),getInfo:async()=>({ready:true}),
@@ -136,6 +144,7 @@ test('a CLI trust regrant replaces the resident worker before a new Host turn', 
       start(){starts.push(this.accepted);}
       async shutdown(){stops.push(this.accepted);afterShutdown?.();}
     },
+    BabelChild:class {start(request){fallbackStarts.push(request.runId);}},
     backgroundStatus:'',updateTray(){},
   };
   runInNewContext(region('async function retireResidentWorker()', '/**'),context);
@@ -158,6 +167,29 @@ test('a CLI trust regrant replaces the resident worker before a new Host turn', 
   assert.equal((await send('cancelled-during-shutdown')).started,false);
   assert.deepEqual(starts,['first','first','second']);
   assert.deepEqual(stops,['first','second']);
+
+  afterShutdown=null;
+  assert.equal((await send('resident-before-fallback')).started,true);
+  context.residentWorkerEligible=()=>false;
+  afterShutdown=()=>{context.runAdmissionEpoch++;};
+  assert.equal((await send('cancel-fallback-while-retiring')).started,false);
+  assert.deepEqual(fallbackStarts,[]);
+
+  context.residentWorkerEligible=()=>true;
+  afterShutdown=null;
+  assert.equal((await send('resident-before-regrant')).started,true);
+  context.residentWorkerEligible=()=>false;
+  afterShutdown=()=>{revision='fourth';};
+  await assert.rejects(()=>send('cli-regrant-while-retiring'),/trust changed/i);
+  assert.deepEqual(fallbackStarts,[]);
+
+  afterShutdown=null;
+  afterClaim=()=>{nativeRevision='native-second';};
+  assert.equal((await send('native-regrant-while-claiming')).started,false);
+  assert.deepEqual(fallbackStarts,[]);
+  afterClaim=null;
+  assert.equal((await send('fallback-under-current-trust')).started,true);
+  assert.deepEqual(fallbackStarts,['fallback-under-current-trust']);
 });
 
 test('bridge stop retains admission ownership until observed exit and after a timeout',async()=>{

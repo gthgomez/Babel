@@ -384,6 +384,13 @@ export class PrivateWorkerRun {
     return this.#threadId
   }
 
+  #canSubmitTurn(generation) {
+    if (!this.#busy || this.#runGeneration !== generation) return false
+    if (!this.#cancelRequested) return true
+    this.#onEvent({ type: 'cancelled' })
+    return false
+  }
+
   async start(request, onPacket) {
     if (this.#busy) throw new Error('A Babel worker turn is already running')
     if (!request || typeof request.runId !== 'string' || !isSafeId(request.runId)) throw new TypeError('Invalid run ID')
@@ -400,9 +407,9 @@ export class PrivateWorkerRun {
     this.#pendingTurnBytes = 0
     try {
       await this.#ensureStarted()
-      if (!this.#busy || this.#runGeneration !== generation) return
+      if (!this.#canSubmitTurn(generation)) return
       const threadId = await this.#ensureThread(request, generation)
-      if (!this.#busy || this.#runGeneration !== generation) return
+      if (!this.#canSubmitTurn(generation)) return
       this.#pendingTurnEvents = []
       const submitted = await this.#request('turn.submit', {
         thread_id: threadId, message: request.task, command_id: request.runId,
@@ -500,9 +507,8 @@ export class PrivateWorkerRun {
   cancel() {
     this.#pendingApprovals.clear()
     if (!this.#busy) return
-    // Cancellation can arrive while the worker is still starting or admitting
-    // the turn; send it as soon as the turn id exists instead of targeting a
-    // previous turn or silently doing nothing.
+    // Before submission, start settles locally. After submission we can cancel
+    // as soon as the worker returns this turn's identity.
     this.#cancelRequested = true
     this.#sendCancel()
   }
