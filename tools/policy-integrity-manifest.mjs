@@ -11,6 +11,7 @@ const manifestPath = join(repoRoot, "POLICY_MANIFEST.json");
 // Explicit snapshot reconciled with the promoted host-protected prefixes.
 // New protected files require a reviewed registration and regeneration.
 export const coveredPaths = [
+  ".github/workflows/desktop-install.yml",
   ".github/workflows/publish-npm.yml",
   ".github/workflows/release.yml",
   ".github/workflows/typecheck.yml",

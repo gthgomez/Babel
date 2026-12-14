@@ -5,13 +5,15 @@ last_verified: 2026-10-16
 # Babel PR Review
 
 Technical reference for review evidence. Contributor review/merge policy is owned
-only by [AGENTS.md](../AGENTS.md#independent-review-and-merge). This file adds no
+only by [AGENTS.md](../AGENTS.md#delivery). This file adds no
 startup checklist or authorization. The optional command surface is documented in
 [the review skill](../.agents/skills/babel-pr-review/SKILL.md).
 
 ## GitHub enforcement
 
 Use [Git operations](guides/AGENT_GIT_OPERATIONS.md) for repository delivery. GitHub's effective rules and required checks decide whether a PR can merge. Review evidence is advisory unless GitHub or an applicable change-specific instruction requires it. Babel's product review service does not authorize repository merges.
+
+For independent engineering review, give a fresh read-only reviewer the objective, exact base and head, complete diff, relevant source, tests and factual validation evidence. Record coverage, findings, limits and verdict. Resolve supported defects and refresh affected review after repairs. If authorized, attribute any relayed findings clearly. Preserve separate account and approval requirements wherever they apply.
 
 ## Optional product review
 
