@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { resolveCompletionVerificationContext, resolveHonestyRequiredVerifiers, taskAsksForVerifier } from './completionGatePolicy.js'
 import { extractVerifierCommand } from './chatEngineVerifierSession.js'
+import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js'
+import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
 
 test('documentation mentions cannot become verifier obligations', () => {
   for (const task of [
@@ -12,9 +14,28 @@ test('documentation mentions cannot become verifier obligations', () => {
   ]) assert.equal(extractVerifierCommand(task), null, task)
   assert.equal(extractVerifierCommand('Fix the bug and run npm test.'), 'npm test')
 })
-import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js'
-import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
 
+test('fresh verifier admission preserves the exact requested command and its protective arguments', () => {
+  const task = 'Run npm test in this folder and report the result. Do not create, modify, or delete any project files.'
+  assert.equal(extractVerifierCommand(task), 'npm test')
+  assert.deepEqual(resolveHonestyRequiredVerifiers({ task }), ['npm test'])
+  assert.equal(extractVerifierCommand('Run `npm test` in the current workspace.'), 'npm test')
+  assert.equal(extractVerifierCommand('Run `npm test in this folder` and report the result.'), 'npm test in this folder')
+  assert.equal(extractVerifierCommand('Run npm test -- in this folder.'), 'npm test -- in this folder')
+
+  for (const command of [
+    'npm test -- --grep "in this folder"',
+    'node --test "in this folder" -- --test-reporter spec',
+  ]) {
+    const exactTask = `Run \`${command}\` before completing.`
+    assert.equal(extractVerifierCommand(exactTask), command)
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task: exactTask }), [command])
+  }
+
+  const prohibited = 'Run npm test in this folder and report the result. Do not run tests.'
+  assert.equal(extractVerifierCommand(prohibited), null)
+  assert.deepEqual(resolveHonestyRequiredVerifiers({ task: prohibited }), [])
+})
 test('the frozen verifier contract keeps all required command criteria in declared order', () => {
   const projectTestCommands = ['npm test', 'npm run test:unit', 'npm run test:optional']
   for (const order of [projectTestCommands.slice(0, 2), projectTestCommands.slice(0, 2).reverse()]) {

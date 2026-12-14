@@ -3,7 +3,7 @@ import { mandatoryVerifierProse } from '../config/verifierIntent.js';
 import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js';
 import { splitProse } from '../utils/commandDenialProse.js';
 import { formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
-import { oneTimeOperationParts } from '../utils/oneTimeProcess.js';
+import { maskQuotedOperands, oneTimeOperationParts } from '../utils/oneTimeProcess.js';
 /**
  * Verifier command extraction + R9 tamper guard helpers (from ChatEngine).
  */
@@ -27,8 +27,17 @@ export function extractVerifierCommand(task: string | undefined): string | null 
   for (const clause of splitProse(active, /(?<!\.)[.!?;](?=\s|$)|\s+(?:and(?:\s+then)?|then)\s+/)) {
     const instruction = /^(?:please\s+)?(?:run|execute)\s+(.+)$/i.exec(clause)?.[1];
     if (!instruction) continue;
-    const operand = instruction.replace(/\s+(?:to verify|to check|after making changes|before completing)\b.*$/i, '').trim();
-    const argv = oneTimeOperationParts(clause)?.argv ?? parseForegroundCommandClause('Run ' + operand);
+    const mask = maskQuotedOperands(instruction);
+    // The current-workspace qualifier describes the already selected cwd.
+    // A command quoted as a literal or arguments after "--" remain exact.
+    const hasArgumentSeparator = /(?:^|\s)--(?=\s|$)/.test(mask);
+    const proseEnd = hasArgumentSeparator ? undefined
+      : /\s+(?:to verify|to check|after making changes|before completing)\b.*$/i.exec(mask)?.index;
+    const operand = instruction.slice(0, proseEnd).trimEnd();
+    const maskedOperand = mask.slice(0, proseEnd).trimEnd();
+    const location = /\s+(?:in|from)\s+(?:this|the current|the selected)\s+(?:working directory|project|workspace|folder|directory)$/i.exec(maskedOperand);
+    const commandText = location && !hasArgumentSeparator ? operand.slice(0, location.index) : operand;
+    const argv = oneTimeOperationParts(clause)?.argv ?? parseForegroundCommandClause('Run ' + commandText);
     if (!argv) continue;
     const command = formatArgvAsCommand(argv);
     if (/^(?:npm (?:test|run [\w:.-]+)|pytest|go test(?:\s+\S+)*|cargo test|make test|npx (?:jest|mocha))(?:\s+[^;]+)?$/i.test(command)) return command;

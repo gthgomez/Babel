@@ -15,8 +15,11 @@ export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'acti
   const prose = (tokens: Token[]): string => tokens.map(token => {
     if (token.type === 'code' || token.type === 'blockquote' || token.type === 'html') return '\n'
     // Keep command atoms (`npm run test`) intact, not imperative examples.
-    if (token.type === 'codespan') return commandStart.test(token.text) || !instruction.test(token.text)
-      ? protect(token.text) : ' '
+    if (token.type === 'codespan') {
+      const command = commandStart.test(token.text)
+      if (!command && instruction.test(token.text)) return ' '
+      return protect(command && purpose === 'active_commands' ? '`' + token.text + '`' : token.text)
+    }
     // Preserve structural boundaries in both projections. Otherwise the first
     // list item becomes part of its label, and a following heading can disappear.
     if (token.type === 'heading') return `\n${'#'.repeat(token.depth)} ${prose(token.tokens ?? [])}\n`
@@ -40,7 +43,7 @@ export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'acti
       quoteContext += text.slice(quoteEnd, offset)
       const prefix = (quoteContext.split(/[\n;]|[.!?](?=\s|$)/).at(-1) ?? '')
         .replace(/\uE000(\d+)\uE001/g, (_match, index: string) => {
-          const literal = literals[Number(index)] ?? ''
+          const literal = (literals[Number(index)] ?? '').replace(/^`+/, '')
           return commandStart.test(literal) ? literal.split(/\s/)[0]! : 'quoted_literal'
         })
       quoteEnd = offset + whole.length
