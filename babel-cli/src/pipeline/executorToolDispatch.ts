@@ -34,18 +34,18 @@ export function scopeVerificationExecutorKernel(kernel: ExecutorKernel, scope: {
   allowNewFiles: boolean;
   commands?: readonly string[];
   isCurrent: () => boolean;
-}): ExecutorKernel & { hasCompletedNewAsset(requireCheck: boolean): boolean } {
+}): ExecutorKernel & { requestedCheckCount: number; hasCompletedNewAsset(requireCheck: boolean): boolean } {
   const prose = foregroundRestrictionProse(scope.task);
   const restrictions = chatProcessRestrictions(prose);
   const ownerProse = inferFreshTaskAcceptance(scope.task).activeProse;
-  const requestedChecks = new Set(foregroundTaskClauses(ownerProse, true, 'keep-prefix').flatMap(clause => {
+  const requestedChecks = foregroundTaskClauses(ownerProse, true, 'keep-prefix').flatMap(clause => {
     const argv = parseProcessObservationRequest(clause);
     return argv ? [formatArgvAsCommand(argv)] : [];
-  }));
+  });
   const assets = scope.projectRoot && scope.allowNewFiles
     ? new VerificationAssetScope(scope.projectRoot, scope.isCurrent) : undefined;
   const checkedAssets = new Map<string, string>();
-  return { ...kernel, hasCompletedNewAsset(requireCheck) {
+  return { ...kernel, requestedCheckCount: requestedChecks.length, hasCompletedNewAsset(requireCheck) {
     return !!assets && (requireCheck
       ? [...checkedAssets].some(([path, content]) => assets.matchesCreation(path, content))
       : assets.hasCurrentCreation());
@@ -78,7 +78,7 @@ export function scopeVerificationExecutorKernel(kernel: ExecutorKernel, scope: {
       let checkedInputs: string[] = [];
       let expectedTestNames: string[] = [];
       if (constraint?.detail === 'task-path-limit' && req.tool === 'test_run' &&
-          requestedChecks.has(req.command) && matchesForegroundCommandLimit(req.command, req.command, root, req.working_directory)) {
+          requestedChecks.includes(req.command) && matchesForegroundCommandLimit(req.command, req.command, root, req.working_directory)) {
         try {
           const physicalRoot = realpathSync.native(root);
           const capture = () => readLocalNodeCheck(physicalRoot, req.command, { pathLimited: true });

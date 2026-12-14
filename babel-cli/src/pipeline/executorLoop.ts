@@ -186,7 +186,7 @@ import {
   isVerifierNotFoundFailure,
   shouldRecoverCommandFailure,
 } from './executorRecovery.js';
-import { areDirectoryPagesComplete, arePlannedActionsSatisfied, isEvidenceRequestPlanSatisfied } from './executorEvidenceRequests.js';
+import { areDirectoryPagesComplete, arePlannedActionsSatisfied, hasRepeatedPlannedActions, isEvidenceRequestPlanSatisfied } from './executorEvidenceRequests.js';
 import { isLocalVerificationCommand } from '../agent/verificationTask.js';
 import { resolveTaskShape } from '../config/chatTaskClass.js';
 import type { ExecutorLoopResult } from './executorLoopTypes.js';
@@ -1836,6 +1836,12 @@ async function runAdmittedExecutorLoop(
   // A red process has performed a checking step; it has not passed the check.
   // Keep the original row red and leave all criterion/proof decisions downstream.
   const requiredAsset = requestedTargetContract.verification?.requiredAsset;
+  const plannedAssetWrites = approvedPlan.minimal_action_set.filter(step => step.tool === 'file_write');
+  const plannedProcesses = approvedPlan.minimal_action_set.filter(step => step.tool === 'test_run' || step.tool === 'shell_exec');
+  const automaticAssetCompletion = requiredAsset !== undefined && !hasRepeatedPlannedActions(approvedPlan) &&
+    plannedAssetWrites.length === 1 &&
+    (requiredAsset === 'created' ? plannedProcesses.length === 0
+      : plannedProcesses.length === 1 && plannedProcesses[0]?.tool === 'test_run' && verificationKernel?.requestedCheckCount === 1);
   const missingNewAsset = (): boolean => !!requiredAsset && verificationKernel?.hasCompletedNewAsset(requiredAsset === 'checked') !== true;
   const verificationPlanSatisfied = (): boolean => !missingNewAsset() &&
     (requiredAsset === 'created' || verificationAttempted()) && arePlannedActionsSatisfied(approvedPlan,
@@ -1843,9 +1849,17 @@ async function runAdmittedExecutorLoop(
       entry.simulated !== true && !entry.denial && isLocalVerificationCommand(entry.target)
       ? { ...entry, verified: true } : entry));
 
-  const maybeCompleteEvidenceRequestPlan = async (nextTurnPrompt: string): Promise<ExecutorLoopResult | null> => {
+  const maybeCompleteVerificationOrEvidencePlan = async (nextTurnPrompt: string): Promise<ExecutorLoopResult | null> => {
     if (verification && !verificationPlanSatisfied()) return null;
-    if (!isEvidenceRequestPlanSatisfied(approvedPlan, toolCallLog) || !areDirectoryPagesComplete(toolCallLog)) return null;
+    if (!areDirectoryPagesComplete(toolCallLog)) return null;
+    // Multiple writes or checks still need the normal execution loop. A red
+    // assertion from the single requested case run can finish a new-test task.
+    if (requiredAsset) {
+      if (!automaticAssetCompletion) return null;
+      const actualWrites = toolCallLog.filter(row => row.tool === 'file_write' && row.effect_status === 'confirmed_change' &&
+        row.simulated !== true && !row.denial);
+      if (actualWrites.length !== 1 || !arePlannedActionsSatisfied({ ...approvedPlan, minimal_action_set: plannedAssetWrites }, actualWrites)) return null;
+    } else if (!isEvidenceRequestPlanSatisfied(approvedPlan, toolCallLog)) return null;
     return completeRecordedPlan(nextTurnPrompt);
   };
 
@@ -2744,6 +2758,10 @@ async function runAdmittedExecutorLoop(
       currentRepairAttemptInputCapsule = failureResult.currentRepairAttemptInputCapsule;
       latestFailureCapsuleArtifact = failureResult.latestFailureCapsuleArtifact;
       await persistExecutorContext('after_tool_call', failureResult.nextTurnPrompt);
+      if (automaticAssetCompletion) {
+        const recorded = await maybeCompleteVerificationOrEvidencePlan(failureResult.nextTurnPrompt);
+        if (recorded) return recorded;
+      }
       continue;
     }
     if (failureResult.kind === 'return') {
@@ -2799,7 +2817,7 @@ async function runAdmittedExecutorLoop(
       toolCallLog.length,
       fileReadCache,
     );
-    const evidenceRequestCompletion = await maybeCompleteEvidenceRequestPlan(nextTurnAfterTool);
+    const evidenceRequestCompletion = await maybeCompleteVerificationOrEvidencePlan(nextTurnAfterTool);
     if (evidenceRequestCompletion) {
       return evidenceRequestCompletion;
     }

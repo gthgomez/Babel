@@ -106,7 +106,7 @@ test('blank becomes empty', () => assert.equal(normalizeLabel('  '), ''))
         ...(!inspection ? [{ type: 'tool_call', thinking: 'Run the local diagnostic', tool: 'test_run', command }] : []),
         ...(corrected ? [{ type: 'tool_call', thinking: 'Correct only this task-created diagnostic', tool: 'file_write', path: diagnosticPath, content: diagnostic },
           { type: 'tool_call', thinking: 'Run the corrected local diagnostic', tool: 'test_run', command }] : []),
-        { type: 'completion', status: 'EXECUTION_COMPLETE', summary: 'Report the recorded evidence and its limits' }]
+        ...(!implementationPlan ? [{ type: 'completion', status: 'EXECUTION_COMPLETE', summary: 'Report the recorded evidence and its limits' }] : [])]
       let calls = 0
       t.mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
         assert.equal(String(url), 'https://openrouter.ai/api/v1/chat/completions')
@@ -176,7 +176,10 @@ test('blank becomes empty', () => assert.equal(normalizeLabel('  '), ''))
           assert.match(result.terminalSummary?.next_recommended_operator_action ?? '', /Verify the requested behavior/)
         }
       }
-      if (implementationPlan) return
+      if (implementationPlan) {
+        assert.equal(calls, 5, 'a recorded new test failure finalizes without a model completion reply')
+        return
+      }
       const finalizer = JSON.parse(readFileSync(join(evidence.runDir, 'report_finalizer.json'), 'utf8'))
       assert.doesNotMatch(finalizer.findings.join('\n'), /No source files were changed/)
       assert.match(finalizer.findings.join('\n'), new RegExp('Completed ' + (corrected ? 2 : 1) + ' local check\\(s\\): ' +

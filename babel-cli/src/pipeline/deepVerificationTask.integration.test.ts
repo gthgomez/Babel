@@ -244,6 +244,9 @@ test('blank input remains blank', () => assert.equal(normalizeLabel('  '), ''))
     const path = 'cart.quantity.test.js'
     const excluded = 'cart.excluded.test.js'
     const loadFailure = 'cart.import.test.mjs'
+    const repeated = 'cart.repeat.test.js'
+    const planned = 'cart.planned.test.js'
+    const unplanned = 'cart.unplanned.test.js'
     const common = `const test = require('node:test')
 const assert = require('node:assert/strict')
 const { total } = require('./cart')
@@ -255,7 +258,7 @@ const { total } = require('./cart')
     }
     for (const [name, text] of Object.entries(original)) writeFileSync(join(root, name), text)
     t.after(() => {
-      for (const name of [...Object.keys(original), path, excluded, loadFailure]) rmSync(join(root, name), { force: true })
+      for (const name of [...Object.keys(original), path, excluded, loadFailure, repeated, planned, unplanned]) rmSync(join(root, name), { force: true })
     })
     const content = common + "test('multiple quantities', () => assert.equal(total([{ price: 4, quantity: 3 }]), 12))\n"
     const actions = [{ tool: 'file_write', target: path }, { tool: 'test_run', target: 'npm test' }]
@@ -280,7 +283,7 @@ const { total } = require('./cart')
       assert.equal(denied.process_started, undefined)
     }
     const { result, requests } = await run(t, request, actions,
-      [{ ...create, path, content }, { ...check, command: 'npm test' }, complete])
+      [{ ...create, path, content }, { ...check, command: 'npm test' }])
     assert.equal(result.terminalStatus, 'EXECUTION_COMPLETE', JSON.stringify(result))
     const executed = result.toolCallLog.find(entry => entry.tool === 'test_run')
     assert.equal(executed?.processExecuted, true, JSON.stringify(executed))
@@ -291,7 +294,7 @@ const { total } = require('./cart')
     assert.match(executed?.stderr ?? '', /private snapshot/)
     assert.match(executed?.stderr ?? '', /Included new test files: cart\.quantity\.test\.js/)
     assert.equal(executed?.verifier_revision, undefined, 'a private snapshot is not an exact project cwd witness')
-    assert.match(requests.at(-1) ?? '', /Do not repair implementation code/)
+    assert.equal(requests.length, 2, 'the observed new test result needs no additional model turn')
     for (const [name, text] of Object.entries(original)) assert.equal(readFileSync(join(root, name), 'utf8'), text)
     assert.equal(readFileSync(join(root, path), 'utf8'), content)
 
@@ -318,6 +321,22 @@ test('${loadFailure}', () => missing())`
     assert.equal(failed.exit_code, 1)
     assert.match(failed.stdout, /does not provide an export named 'missing'/)
     assert.equal(brokenImport.hasCompletedNewAsset(true), false, 'a file-load failure with the same reported name is not an executed test case')
+
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ private: true, scripts: { test: 'node --test ' + repeated } }))
+    const repeatRequest = request + ' Run npm test.'
+    const attempt = { ...check, command: 'npm test' }
+    const repeatedRun = await run(t, repeatRequest, [{ tool: 'file_write', target: repeated }, actions[1]!, actions[1]!],
+      [{ ...create, path: repeated, content }, attempt, attempt, complete])
+    assert.equal(repeatedRun.result.terminalStatus, 'EXECUTION_COMPLETE')
+    const completedTests = repeatedRun.result.toolCallLog.filter(row => row.tool === 'test_run' && row.processCompleted === true)
+    assert.equal(completedTests.length, 2, 'one result cannot discharge two approved checks')
+    assert.equal(repeatedRun.requests.length, 4, 'the separate second check remains part of the model-led plan')
+
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ private: true, scripts: { test: 'node --test ' + unplanned } }))
+    const differentAsset = await run(t, request, [{ tool: 'file_write', target: planned }, actions[1]!],
+      [{ ...create, path: unplanned, content }, attempt, { ...create, path: planned, content }, complete])
+    assert.equal(differentAsset.result.terminalStatus, 'EXECUTION_COMPLETE')
+    assert.equal(differentAsset.requests.length, 4, 'a check that exercised a different asset cannot automatically finish this plan')
   })
 
   test('Deep inspection alone cannot complete a behavioral verification request', async t => {
