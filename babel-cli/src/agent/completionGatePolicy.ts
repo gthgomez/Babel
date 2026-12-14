@@ -159,8 +159,10 @@ const AUTHORITATIVE_VERIFIER_PREFIXES = [
 
 /** Exact built-in invocation only. Prefixes, script suffixes and extra options can change effects. */
 export function isBareBuiltInVerifier(command: string): boolean {
+  const identity = analyzeVerifierIdentity(command);
   return AUTHORITATIVE_VERIFIER_PREFIXES.some(prefix => prefix === command) && explicitNodeTestFileArgs(command) === null &&
-    analyzeVerifierIdentity(command)?.scope === 'full' && isAuthoritativeVerifierCommand(command);
+    // A Make recipe keeps its explicit foreground-operation scope.
+    identity?.scope === 'full' && identity.family !== 'make-test' && isAuthoritativeVerifierCommand(command);
 }
 
 /**
@@ -1191,8 +1193,8 @@ function evidenceOutput(entry: VerifierEvidence | GateToolLogEntry): string {
 
 function explicitExecutedTestCounts(
   entry: VerifierEvidence | GateToolLogEntry,
-): { tests_total: number; tests_skipped: number; tests_passed?: number } | null {
-  const counted = entry as { tests_total?: unknown; tests_skipped?: unknown; tests_passed?: unknown };
+): { tests_total: number; tests_skipped: number; tests_passed?: number; tests_failed?: number } | null {
+  const counted = entry as { tests_total?: unknown; tests_skipped?: unknown; tests_passed?: unknown; tests_failed?: unknown };
   if (typeof counted.tests_total !== 'number' || !Number.isFinite(counted.tests_total)) return null;
   const testsSkipped = typeof counted.tests_skipped === 'number' && Number.isFinite(counted.tests_skipped)
     ? counted.tests_skipped
@@ -1201,6 +1203,7 @@ function explicitExecutedTestCounts(
     tests_total: counted.tests_total,
     tests_skipped: testsSkipped,
     ...(typeof counted.tests_passed === 'number' ? { tests_passed: counted.tests_passed } : {}),
+    ...(typeof counted.tests_failed === 'number' ? { tests_failed: counted.tests_failed } : {}),
   };
 }
 
@@ -1218,6 +1221,9 @@ function receiptProvesExecutedTests(entry: VerifierEvidence | GateToolLogEntry):
     ?? parseExecutedTestCounts(evidenceOutput(entry), command);
   if (!counts || !Number.isFinite(counts.tests_total) || counts.tests_total <= 0) return false;
   if (counts.tests_skipped >= counts.tests_total) return false;
+  if (counts.tests_failed !== undefined && counts.tests_failed !== 0) return false;
+  if (command && analyzeVerifierIdentity(command)?.family === 'make-test' &&
+      (counts.tests_passed === undefined || counts.tests_failed === undefined)) return false;
   return !hasKnownNonPassingTests(counts);
 }
 
@@ -1343,6 +1349,8 @@ export function parseExecutedTestCounts(
   const text = output.replace(/\r/g, '').replace(/\u001b\[[0-9;]*m/g, '');
   const family = command ? analyzeVerifierIdentity(command)?.family : undefined;
   if (family === 'node-test') return parseNodeTestCounts(text);
+  // Make can mask the child status. Require the nested runner's settled accounting.
+  if (family === 'make-test') return parseNativeNodeFooter(text, true);
   if (family === 'pytest') return parsePytestCounts(text);
   if (family === 'unittest') return parseUnittestCounts(text);
   if (family === 'jest') return parseJestCounts(text);

@@ -870,6 +870,8 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
   trustedVerifierCommands: readonly string[]
   /** Exact point runner invocations already recognized in fresh user-authored task text. */
   preferredPointVerifiers?: readonly string[]
+  /** A fresh, whole-task request to run one exact verifier and observe its result. */
+  freshProcessObservation?: string
   defaultWorkingDirectory?: string
   /** Existing test input paths frozen at session admission; new tests cannot self-certify. */
   existingVerifierInputFiles?: readonly string[]
@@ -904,7 +906,10 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
   const bindingProvenance: TaskAcceptanceMeaning['provenance'] = []
   const pointModules = new Set<string>()
   const explicitBound = input.meaning.criteria.map((criterion) => {
-    const command = pickTrustedCommand(criterion, trusted, input.meaning.sources)
+    const observed = input.freshProcessObservation
+    const command = pickTrustedCommand(criterion, trusted, input.meaning.sources) ??
+      (observed && input.meaning.criteria.length === 1 && criterion.verification.verifier_id.startsWith('meaning:')
+        ? trusted.find(candidate => commandsMatchForExecutableBinding(candidate, observed)) : undefined)
     if (!command) return criterion
     const bound = bindCriterion(criterion, command, input.defaultWorkingDirectory, input.existingVerifierInputFiles)
     if (bound.verification.verifier_id === criterion.verification.verifier_id) return criterion

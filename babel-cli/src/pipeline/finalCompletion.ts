@@ -4,7 +4,7 @@ import { deriveDeliveryStatus } from '../executor/deliveryStatus.js'
 import { inferFreshTaskAcceptance } from '../agent/taskAcceptanceMeaning.js'
 import { extractPositiveCommandSuccessCriterion, commandsMatchForExecutableBinding } from '../agent/taskAcceptanceExecutableBinding.js'
 import { foregroundTaskClauses, formatArgvAsCommand } from '../utils/commandArgv.js'
-import { isProcessNoEditConstraint, parseProcessObservationRequest } from '../utils/processObservationRequest.js'
+import { isProcessNoEditConstraint, parseProcessObservationRequest, singleProcessObservationCommand } from '../utils/processObservationRequest.js'
 import { requestsImplementation, resolveTaskShape } from '../config/chatTaskClass.js'
 import { requestsProjectTests } from '../config/verifierIntent.js'
 import { extractInspectionFileTargets } from '../stages/taskShape.js'
@@ -47,6 +47,11 @@ export function taskOnlyRequiresCommands(task: string | undefined, commands: rea
   const required = meaning.criteria.filter(item => item.required)
   let observedCommands = 0
   const covered = meaning.structurallyComplete && !meaning.unresolved && required.length > 0 && required.every(item => {
+    const observation = singleProcessObservationCommand(item.description)
+    if (observation) {
+      observedCommands++
+      return commands.some(candidate => commandsMatchForExecutableBinding(observation, candidate))
+    }
     const clauses = foregroundTaskClauses([item.description]);
     return clauses.length > 0 && clauses.every(clause => {
       if (isProcessNoEditConstraint(clause)) return true

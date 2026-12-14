@@ -1,22 +1,8 @@
 import { Marked, type Token, type Tokens } from 'marked'
-import { hasArgumentSeparator, maskQuotedOperands } from '../utils/oneTimeProcess.js'
 
 const markdown = new Marked()
 const instruction = /\b(?:run|execute|verify|verifier\s+(?:commands?|is))\b/i
 const commandStart = /^(?:npm|npx|pnpm|yarn|node|pytest|python\d*|go|cargo|make|bash|sh|pwsh)\b/i
-
-/** The selected cwd is context. Quoted commands and operands after `--` are data. */
-export function stripVerifierWorkspaceQualifier(operand: string, allowNamedDirectory = false): string {
-  const masked = maskQuotedOperands(operand)
-  if (hasArgumentSeparator(masked)) return operand
-  const location = /\s+(?:in|from)\s+(?:this|the current|the selected)\s+(?:working directory|project|workspace|folder|directory)$/i.exec(masked)
-    ?? (allowNamedDirectory ? /\s+from\s+(?:the\s+)?[A-Za-z0-9_.\\/-]+(?:\s+(?:directory|folder|subdirectory))?$/i.exec(operand) : null)
-  return location ? operand.slice(0, location.index) : operand
-}
-
-export function unwrapVerifierCommandAtom(operand: string): string {
-  return operand.replace(/^`([^`]+)`(?=\s|$)/, '$1')
-}
 
 /**
  * Project task prose used to infer mandatory verification. Quoted instructions,

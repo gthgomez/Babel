@@ -4,6 +4,7 @@ import { resolveCompletionVerificationContext, resolveHonestyRequiredVerifiers, 
 import { extractVerifierCommand } from './chatEngineVerifierSession.js'
 import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js'
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
+import { resolveTaskShape } from '../config/chatTaskClass.js'
 
 test('documentation mentions cannot become verifier obligations', () => {
   for (const task of [
@@ -19,6 +20,31 @@ test('fresh verifier admission preserves the exact requested command and its pro
   const task = 'Run npm test in this folder and report the result. Do not create, modify, or delete any project files.'
   assert.equal(extractVerifierCommand(task), 'npm test')
   assert.deepEqual(resolveHonestyRequiredVerifiers({ task }), ['npm test'])
+  assert.deepEqual(resolveTaskShape(task).verificationOnly, ['npm test'])
+  const freeze = (task: string) => resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: '/project',
+    projectTestCommands: ['npm test'],
+  }).taskContract
+  assert.deepEqual(freeze(task).verifier_requirements, ['npm test'])
+  assert.equal(freeze(task).acceptance[0]?.verification.executable_id, 'npm')
+  assert.deepEqual(freeze(task).acceptance[0]?.verification.argv, ['test'])
+  for (const phrasing of [
+    'Run npm test in this folder. Do not create, modify, or delete any project files.',
+    'Run npm test in this folder. Report the result. Do not create, modify, or delete any project files.',
+    'Run npm test in this folder and report the result. Keep all project files unchanged.',
+  ]) {
+    const contract = freeze(phrasing)
+    assert.deepEqual(contract.verifier_requirements, ['npm test'], phrasing)
+    assert.equal(contract.acceptance.length, 1, phrasing)
+    assert.deepEqual(contract.acceptance[0]?.verification.argv, ['test'], phrasing)
+  }
+  assert.deepEqual(resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: null,
+    executionScope: { kind: 'conversation' },
+  }).taskContract.verifier_requirements, [])
+  for (const otherTask of [
+    'Run npm test in this folder and prove the tax calculation is correct.',
+    'Run npm test in this folder and report the result to report.txt.',
+    'Run npm test in this folder and report the result. Do not run any commands.',
+  ]) assert.deepEqual(freeze(otherTask).verifier_requirements, [], otherTask)
   assert.equal(extractVerifierCommand('Run `npm test` in the current workspace.'), 'npm test')
   assert.equal(extractVerifierCommand('Run `npm test in this folder` and report the result.'), 'npm test in this folder')
   assert.equal(extractVerifierCommand('Run npm test -- in this folder.'), 'npm test -- in this folder')

@@ -166,7 +166,9 @@ export function analyzeVerifierIdentity(command: string): VerifierIdentity | nul
 
   const executable = normalizeExecutable(stripped[0]!);
   const args = stripped.slice(1).map(normalizeArg);
-  const family = resolveFamily(executable, args);
+  // A Make override, alternate executable or dry run can change the recipe.
+  const makeTest = executable === 'make' && sameVerifierArgv(command, 'make test');
+  const family = makeTest ? 'make-test' : resolveFamily(executable, args);
   if (!family) {
     return identityOf('unknown', 'unknown', [], display);
   }
@@ -376,6 +378,7 @@ function argsAfterRunner(
   if (family === 'node-test') {
     return args.filter((a) => a !== '--test');
   }
+  if (family === 'make-test') return [];
   if (family === 'pytest' || family === 'unittest' || family === 'doctest') {
     const moduleIndex = pythonTestModuleIndex(executable, args);
     if (moduleIndex !== undefined) return args.slice(moduleIndex + 1);

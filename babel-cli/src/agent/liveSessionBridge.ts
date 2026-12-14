@@ -20,6 +20,7 @@ import {normalizeChatExecutionScope} from './chatExecutionScope.js';
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
 import { explicitNodeTestFileArgs, isBareBuiltInVerifier, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
+import { singleProcessObservationCommand } from '../utils/processObservationRequest.js';
 import { sameVerifierArgv, uniqueVerifierCommands } from '../services/verifierIdentity.js'
 import { isRepairWithSuite } from './task-edit-constraints.js'
 import { bindRequestedOutputLine } from './requested-output-line.js';
@@ -379,8 +380,13 @@ export function resolveLiveSessionAuthority(input: {
     ? declaredVerifiers.filter(command => (isExplicitPointEntry(command) || /^npm\s+run\s+test$/.test(command)) &&
         resolvedTaskVerifiers.some(resolved => commandsMatchForExecutableBinding(command, resolved)))
     : [];
+  const observation = scope.kind === 'project' && input.projectRoot && inferredMeaning.structurallyComplete && !inferredMeaning.unresolved &&
+    inferredMeaning.criteria.length === 1 ? singleProcessObservationCommand(input.task) : null;
+  const observedVerifier = observation === null ? undefined : resolvedTaskVerifiers.find(command =>
+    isBareBuiltInVerifier(command) && commandsMatchForExecutableBinding(command, observation));
   const trustedVerifierCommands = mergeTrustedVerifierCommands({
-    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...resolvedPointVerifiers],
+    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...resolvedPointVerifiers,
+      ...(observedVerifier ? [observedVerifier] : [])],
     projectTestCommands: input.projectTestCommands ?? [],
   }).filter(command => !taskProhibitsRequestedCommand(inferredMeaning.activeProse, command, input.projectRoot))
   const existingVerifierInputFiles = input.projectRoot
@@ -399,6 +405,7 @@ export function resolveLiveSessionAuthority(input: {
     trustedVerifierCommands,
     preferredPointVerifiers,
     existingVerifierInputFiles,
+    ...(observedVerifier ? { freshProcessObservation: observedVerifier } : {}),
     publicApiFrozen: publicApiRecords.length > 0,
     ...(input.projectRoot ? { defaultWorkingDirectory: '.', projectRoot: input.projectRoot } : {}),
   });
@@ -421,10 +428,11 @@ export function resolveLiveSessionAuthority(input: {
   }
   // Freeze every required executable criterion in order, including named
   // scripts. Discovery alone never contributes a completion obligation.
+  const boundRequiredCommands = contractVerifierCommands(meaning.criteria.filter(item => item.required));
   const requiredVerifierCommands = uniqueVerifierCommands([
     ...(input.verifierRequirements ?? []),
     ...routineChecks,
-    ...contractVerifierCommands(meaning.criteria.filter(item => item.required)),
+    ...boundRequiredCommands,
   ]).filter(command => !taskProhibitsRequestedCommand(meaning.activeProse, command, input.projectRoot))
   const amendmentInputRecords = input.projectRoot && scope.kind === 'project'
     ? requiredVerifierCommands.flatMap(command => {
@@ -434,7 +442,8 @@ export function resolveLiveSessionAuthority(input: {
     : [];
   // Only fresh project contracts acquire these criteria. Retained contracts
   // are loaded and continued with their original hashed acceptance rows.
-  const requestedExecution = scope.kind === 'project'
+  const observationBound = observedVerifier && boundRequiredCommands.some(command => sameVerifierArgv(command, observedVerifier));
+  const requestedExecution = scope.kind === 'project' && !observationBound
     ? requestedLocalExecutionAcceptance({
         request: input.task,
         activeProse: meaning.activeProse,

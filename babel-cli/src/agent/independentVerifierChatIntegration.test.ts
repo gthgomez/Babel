@@ -114,7 +114,14 @@ function makeFixture(): string {
   );
   writeFileSync(
     join(root, 'verify.mjs'),
-    "import { readFileSync } from 'node:fs';\nimport { test } from 'node:test';\nimport assert from 'node:assert/strict';\nconst s = readFileSync(new URL('./parser.ts', import.meta.url), 'utf8');\ntest('the operator is repaired', () => assert.ok(s.includes('+ Number(parts[1])')));\n",
+    [
+      "import { test } from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { parseExpression } from './parser.ts';",
+      "test('adds the requested operands', () => assert.equal(parseExpression('1+2'), 3));",
+      "test('adds different operands', () => assert.equal(parseExpression('7+4'), 11));",
+      '',
+    ].join('\n'),
     'utf8',
   );
   writeFileSync(
@@ -181,7 +188,7 @@ after(() => {
 });
 
 describe('Chat finalization with IndependentVerifier and absolute mutation_batch paths', { concurrency: false }, () => {
-  test('scripted write + npm test: baseline proof fails, production path verifies with structured test evidence', async () => {
+  test('a green check with absolute mutation paths supports independent verification of the patch', async () => {
     const root = makeFixture();
     const runId = 'iv-chat-integration-pass';
     const runtime = mkdtempSync(join(tmpdir(), 'babel-iv-chat-runtime-'));
@@ -246,12 +253,15 @@ describe('Chat finalization with IndependentVerifier and absolute mutation_batch
       for await (const event of engine.submitMessageStream(TASK)) streamEvents.push(event);
       const terminal = streamEvents.at(-1);
       assert.equal(terminal?.type, 'done', `expected completion stream: ${JSON.stringify(terminal)}`);
-      assert.equal(terminal.type === 'done' ? terminal.outcome : null, 'VERIFIED_COMPLETE',
-        `host terminal must carry verified completion authority, not a bare green command claim`);
+      assert.equal(terminal.type === 'done' ? terminal.outcome : null, 'UNVERIFIED_PATCH',
+        'the independently checked patch retains its unbound repair goal');
 
       assert.equal(readFileSync(join(root, 'parser.ts'), 'utf8').includes('+ Number(parts[1])'), true);
 
       const sessionEvents = readSessionEvents(runId);
+      const decision = sessionEvents.filter(event => event.kind === 'completion_decision').at(-1);
+      assert.ok(decision?.acceptance_evidence?.some(item =>
+        item.description === 'Investigate why parser_test fails and fix it.' && item.status !== 'satisfied'));
       const receipt = latestAuthoritativeVerifierReceipt(sessionEvents);
       assert.equal(receipt.stale, false);
       assert.equal(receipt.exit_code, 0);

@@ -1,9 +1,10 @@
 import { inlinePointCheck } from './taskBehaviorPoint.js'
-import { mandatoryVerifierProse, stripVerifierWorkspaceQualifier, unwrapVerifierCommandAtom } from '../config/verifierIntent.js';
+import { mandatoryVerifierProse } from '../config/verifierIntent.js';
 import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js';
 import { splitProse } from '../utils/commandDenialProse.js';
 import { formatArgvAsCommand, parseForegroundCommandClause, parseSingleProcessArgv } from '../utils/commandArgv.js';
 import { hasArgumentSeparator, maskQuotedOperands, oneTimeOperationParts } from '../utils/oneTimeProcess.js';
+import { stripVerifierWorkspaceQualifier, unwrapVerifierCommandAtom } from '../utils/processObservationRequest.js';
 /**
  * Verifier command extraction + R9 tamper guard helpers (from ChatEngine).
  */

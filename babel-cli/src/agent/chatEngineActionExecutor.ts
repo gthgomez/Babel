@@ -130,6 +130,11 @@ import type { ChatActionResult, ChatCallbacks, ChatEngineActionExecutorHost } fr
 import { captureRunArtifactAccess, executeReadArtifactAction, formatRegisteredToolObservation } from './codingLoop/readArtifactExecutor.js';
 export type { ChatEngineActionExecutorHost } from "./chatEngineContracts.js";
 
+function countFragmentLines(fragment: string): number {
+  const lines = fragment.split(/\r\n?|\n/);
+  return lines.length - Number(lines.at(-1) === "");
+}
+
 export class ChatEngineActionExecutor {
   /** Bounded reflection counter on failed edits — per file per turn (C2). */
   private readonly editReflection = new EditReflectionTracker();
@@ -939,8 +944,8 @@ export class ChatEngineActionExecutor {
             noteChatWorkspaceMutation(this.host as never);
             callbacks?.onFileChanged?.(
               gov.absolutePath,
-              (action.new_str.match(/\n/g) ?? []).length,
-              (action.old_str.match(/\n/g) ?? []).length,
+              countFragmentLines(action.new_str),
+              countFragmentLines(action.old_str),
             );
             appendPatchRecovery(
               this.host.patchRecoveryPath ?? "",
@@ -1084,8 +1089,8 @@ export class ChatEngineActionExecutor {
         callbacks?.onToolComplete?.(toolId, `line ${lineNumber}`, undefined, 0);
         callbacks.onFileChanged?.(
           gov.absolutePath,
-          (action.new_str.match(/\n/g) ?? []).length,
-          (action.old_str.match(/\n/g) ?? []).length,
+          countFragmentLines(action.new_str),
+          countFragmentLines(action.old_str),
         );
         let strObs = gov.observation;
         const tamperWarning = this.host.checkVerifierTamper(gov.absolutePath);

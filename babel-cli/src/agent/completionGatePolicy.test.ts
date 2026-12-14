@@ -19,6 +19,7 @@ import {
   matchesAuthoritativeVerifierAllowlist,
   requiresGreenVerifier,
   resolveVerificationPolicy,
+  parseExecutedTestCounts,
   parseStructuredVerifierCommand,
   taskAsksForVerifier,
 } from './completionGatePolicy.js';
@@ -1282,6 +1283,46 @@ test('bound gate feedback distinguishes a missing check from a different failed 
   assert.deepEqual(mixed.proof.unresolvedRelevantFailures.map(row => row.command), ['npm test'])
   assert.equal(mixed.testCountUnproven, undefined)
   assert.doesNotMatch(mixed.message, /pytest|tests failed|fix the code|exit code 1/i)
+})
+
+test('make test covers its exact requirement only with current executed-test evidence', () => {
+  const owner = { workspaceRoot: '/project', taskId: 'make-task', contractHash: 'contract', sessionId: 'session' }
+  const executionContext = { ...owner, workingDirectory: '/project', environmentFingerprint: 'env', targetSelectors: [] }
+  const requiredVerifiers = [{ command: 'make test', executionContext, requiredScope: 'full_suite' as const, greenRequired: true }]
+  const receipt: VerifierReceipt = {
+    command: 'make test', argv: ['make', 'test'], summary: 'observed test run', exit_code: 0,
+    authority: true, authoritySource: 'built_in_runner', scope: 'full_suite', stale: false, executionContext,
+    receiptId: 'make', order: { sessionId: owner.sessionId, seq: 1 },
+    boundRevision: { gitCommitHash: null, compositeTreeHash: 'rev', fileHashes: {}, capturedAt: 1 },
+    tests_total: 1, tests_passed: 1, tests_failed: 0, tests_skipped: 0,
+  }
+  const select = (value: VerifierReceipt) => selectCompletionProof({ owner, currentRevisionHash: 'rev',
+    requiredVerifiers, receipts: [value],
+  }).selectedCoveringReceipts.length
+  assert.equal(select(receipt), 1)
+  const footer = '# tests 2\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0'
+  const output = "ok 1 - addition control\n  ---\n  duration_ms: 1\n  type: 'test'\n  ...\n" +
+    'ok 2 - pending fixture # SKIP\n' + footer
+  assert.deepEqual(parseExecutedTestCounts(output, 'make test'),
+    { tests_total: 2, tests_skipped: 1, tests_passed: 1, tests_failed: 0 })
+  const withFailures = output.replace('fail 0', 'fail 1').replace('skipped 1', 'skipped 0')
+  for (const invalid of [
+    output.replace('cancelled 0\n# skipped 1', 'cancelled 1\n# skipped 0'),
+    output.replace('addition control', 'empty.test.cjs'),
+    output.replace("type: 'test'", "type: 'suite'"),
+    output.replace(/^ok 1[^\n]+\n  ---\n[\s\S]*?  \.\.\.\n/, '✔ empty.test.cjs (1ms)\n✔ suite only (2ms)\n'),
+    withFailures + '\n' + output,
+  ]) assert.equal(parseExecutedTestCounts(invalid, 'make test'), null)
+  const { tests_total: _total, tests_passed: _passed, tests_failed: _failed, tests_skipped: _skipped, ...summaryOnly } = receipt
+  assert.equal(select({ ...summaryOnly, summary: withFailures }), 0)
+  assert.equal(select({ ...summaryOnly, tests_total: 1, tests_skipped: 0 }), 0)
+  for (const value of [
+    { ...receipt, tests_total: 0, tests_passed: 0 },
+    { ...receipt, tests_passed: 0, tests_skipped: 1 },
+    { ...receipt, command: 'node --test', argv: ['node', '--test'] },
+    { ...receipt, command: 'make -n test', argv: ['make', '-n', 'test'] },
+    { ...receipt, stale: true },
+  ]) assert.equal(select(value), 0, value.command)
 })
 
 test('an empty verifier ledger explains a missing revision only when no other evidence is owed or invalid', () => {

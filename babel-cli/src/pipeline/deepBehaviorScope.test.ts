@@ -21,7 +21,8 @@ test('Deep retains broad behavioral goals when explicit test requirements follow
 test('whole process observation requests retain exact argv and every independent goal', () => {
   for (const request of ['Run npm test.', 'Run `npm test` and report whether it passes.',
     'Execute npm test then show its output.', 'Run npm test without modifying any files.',
-    'Run npm test. Do not modify files.']) {
+    'Run npm test. Do not modify files.',
+    'Run npm test in this folder. Report the result. Keep all project files unchanged.']) {
     assert.equal(taskOnlyRequiresCommands(request, ['npm test']), true, request)
     assert.equal(taskOnlyRequiresCommands(request, ['npm run other']), false, request)
   }

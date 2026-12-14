@@ -932,6 +932,10 @@ export function registerOrdinaryLoopCases(): void {
 
       assert.equal(o.effectiveOperation, 'HYBRID', 'mixed task resolves hybrid');
       assert.equal(readFileSync(join(fixture.root, 'parser.ts'), 'utf8'), PARSER_FIXED, 'the scoped fix was applied');
+      const change = o.events.find(event => event.type === 'file_changed');
+      assert.ok(change?.type === 'file_changed' && change.path.endsWith('parser.ts'));
+      assert.equal(change.additions, 1, 'inline replacement reports one touched new line');
+      assert.equal(change.deletions, 1, 'inline replacement reports one touched old line');
       assert.ok(o.writeToolCalls >= 1, 'an authorized mutation occurs');
       assert.ok(o.mutationBatches >= 1, 'mutation is durably recorded');
       assert.notEqual(o.outcome, 'NO_CHANGE_REQUIRED', 'a real mutation is not reported as no-change');

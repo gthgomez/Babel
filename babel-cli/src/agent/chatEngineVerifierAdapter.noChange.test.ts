@@ -86,9 +86,10 @@ function project(): string {
   return realpathSync.native(root)
 }
 
-test('declared npm Node tests preserve the runner pass count, including all-TODO results', async () => {
+test('declared npm and Make Node tests preserve the runner pass count, including all-TODO results', async () => {
   const root = project()
   writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test proof.test.cjs' } }))
+  writeFileSync(join(root, 'Makefile'), 'test:\n\tnode --test proof.test.cjs\n')
   writeFileSync(join(root, 'value.txt'), 'unchanged\n')
   for (const passed of [0, 1]) {
     writeFileSync(join(root, 'proof.test.cjs'), passed === 0
@@ -100,16 +101,18 @@ test('declared npm Node tests preserve the runner pass count, including all-TODO
       cwd: root, encoding: 'utf8', env: childEnv,
     })
     assert.equal(child.status, 0, child.stderr)
-    const receipt = await captureChatVerifierReceipt({
-      projectRoot: root, command: 'npm test', exitCode: child.status!, summary: child.stdout,
-      mutationPaths: ['value.txt'], stdout: child.stdout, stderr: child.stderr,
-    })
-    assert.ok(receipt)
-    assert.equal(receipt.tests_total, 1, `${child.stdout}\n${child.stderr}`)
-    assert.equal(receipt.tests_skipped, 0)
-    assert.equal(receipt.tests_passed, passed)
-    assert.equal(receipt.tests_failed, 0)
-    assert.equal(verifierEvidenceCaveats(receipt).some(message => message.includes('no passing tests')), passed === 0)
+    for (const command of ['npm test', 'make test']) {
+      const receipt = await captureChatVerifierReceipt({
+        projectRoot: root, command, exitCode: child.status!, summary: child.stdout,
+        mutationPaths: ['value.txt'], stdout: child.stdout, stderr: child.stderr,
+      })
+      assert.ok(receipt, command)
+      assert.equal(receipt.tests_total, 1, command)
+      assert.equal(receipt.tests_skipped, 0, command)
+      assert.equal(receipt.tests_passed, passed, command)
+      assert.equal(receipt.tests_failed, 0, command)
+      assert.equal(verifierEvidenceCaveats(receipt).some(message => message.includes('no passing tests')), passed === 0, command)
+    }
   }
 })
 

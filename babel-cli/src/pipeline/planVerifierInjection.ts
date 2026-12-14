@@ -1,5 +1,6 @@
 import { uniqueVerifierCommands } from '../services/verifierIdentity.js'
-import { mandatoryVerifierProse, stripVerifierWorkspaceQualifier, unwrapVerifierCommandAtom } from '../config/verifierIntent.js';
+import { mandatoryVerifierProse } from '../config/verifierIntent.js';
+import { stripVerifierWorkspaceQualifier, unwrapVerifierCommandAtom } from '../utils/processObservationRequest.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
