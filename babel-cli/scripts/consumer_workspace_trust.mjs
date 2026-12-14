@@ -13,9 +13,10 @@ export function trustSyntheticWorkspace(bin, project, env) {
   for (const [name, value] of Object.entries({ bin, project, HOME: env.HOME, BABEL_STATE_DIR: env.BABEL_STATE_DIR })) {
     assert.ok(typeof value === 'string' && isAbsolute(value), `Synthetic trust setup requires an absolute ${name}`)
   }
-  const projectRoot = realpathSync(project)
+  // Windows' native resolver expands a short-name alias to the same path the CLI records.
+  const projectRoot = realpathSync.native(project)
   const result = spawnSync(process.execPath, [
-    bin, 'trust', '--project-root', projectRoot, '--yes', '--json',
+    bin, 'trust', '--project-root', project, '--yes', '--json',
   ], { cwd: projectRoot, env, encoding: 'utf8', timeout: 30_000, windowsHide: true })
   assert.ifError(result.error)
   assert.equal(result.status, 0, 'The installed CLI must grant synthetic workspace trust')
