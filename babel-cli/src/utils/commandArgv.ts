@@ -12,10 +12,21 @@ export class CommandArgvParseError extends Error {
   }
 }
 
-/** Recognize a single, task-authored foreground command clause without shell composition. */
-export function parseForegroundCommandClause(clause: string): string[] | null {
-  const command = /^(?:please\s+)?(?:run|execute)\s+`([^`]+)`$/i.exec(clause)?.[1]
-  return command === undefined ? null : parseSingleProcessArgv(command)
+/** Bind a whole imperative to exact argv; no suffix is silently dropped. */
+export function parseForegroundCommandClause(clause: string, grammar: 'quoted' | 'argv' = 'argv'): string[] | null {
+  const quoted = /^(?:please\s+)?(?:run|execute)\s+`([^`]+)`$/i.exec(clause)?.[1]
+  if (quoted !== undefined) return parseSingleProcessArgv(quoted)
+  if (grammar === 'quoted') return null
+  const command = /^(?:please\s+)?(?:run|execute)\s+([^`]+)$/i.exec(clause)?.[1]
+  if (command === undefined || command.endsWith('?')) return null
+  // Quoted operands are literal data. Unquoted English objects, conditions and
+  // continuations are ambiguous, so they cannot become extra command arguments.
+  // This is syntax admission, not an executable-name or capability allowlist.
+  const unquoted = command.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""')
+  if (/^(?:an?|the|this|that|these|those|all|any|some|my|our|your|its)\s/i.test(unquoted) ||
+      /(?:^|\s)(?:and|or|but|if|unless|when|whenever|until|before|after|then|once|only|without|optionally|maybe|perhaps|to|using|with|from|as|for)(?=\s|$)/i.test(unquoted) ||
+      /[,;](?=\s)/.test(unquoted)) return null
+  return parseSingleProcessArgv(command)
 }
 
 /** Split active task prose outside code spans; examples cannot require execution. */
@@ -66,6 +77,7 @@ export function parseSingleProcessArgv(command: string): string[] | null {
 export function parseCommandArgv(
   command: string,
   platform: NodeJS.Platform = process.platform,
+  options: { rejectUnquotedOperators?: boolean } = {},
 ): string[] {
   const args: string[] = []
   let current = ''
@@ -80,6 +92,7 @@ export function parseCommandArgv(
 
   for (let index = 0; index < command.length; index++) {
     const char = command[index]!
+    if (options.rejectUnquotedOperators && char === '\0') throw new CommandArgvParseError('NUL is not a command argument')
     if (quote === 'single') {
       if (char === "'") quote = null
       else current += char
@@ -121,6 +134,9 @@ export function parseCommandArgv(
       continue
     }
 
+    if (options.rejectUnquotedOperators && /[;&|<>`$(){}!\r\n%^]/.test(char.normalize('NFKC'))) {
+      throw new CommandArgvParseError('Unquoted shell operators are not a single native process')
+    }
     if (/\s/.test(char)) {
       push()
       continue

@@ -6,7 +6,21 @@ export function hydrateArchivedMessage(message) {
   const blocks=message.activity?.kind==='context'||message.activity?.kind==='model_candidate'
     ? [{kind:'note',label:message.activity.label,text:message.text}]
     : [...(message.activity?.kind==='tools'?(message.assistantText?[{kind:'text',text:message.assistantText}]:[]):[{kind:'text',text:message.text}]),...tools.map(tool=>({kind:'tool',tool}))];
-  return {...base,role:'assistant',status:message.activity?null:message.status??'unverified',tools,blocks};
+  return {...base,role:'assistant',historical:true,status:message.activity?null:message.status??'unverified',tools,blocks};
+}
+
+/** Render the host's independent delivery facts; never derive proof from a green command. */
+export function deliveryStatusLabels(result, {historical=false} = {}) {
+  const facts=result?.delivery;
+  const valid=facts?.schema_version===1 && /^[a-f0-9]{64}$/.test(facts?.revision??'') &&
+    typeof facts.ready_for_review==='boolean' && typeof facts.behavior_verified==='boolean';
+  const settled=['VERIFIED_COMPLETE','UNVERIFIED_PATCH'].includes(result?.terminal_outcome??result?.outcome);
+  return {
+    review:!historical&&valid&&settled&&facts.ready_for_review?'Ready for review':'Review readiness not established',
+    behavior:!historical&&valid&&result?.terminal_outcome==='VERIFIED_COMPLETE'&&facts.behavior_verified
+      ?'Behavior verified':'Behavior verification not established',
+    historical,
+  };
 }
 /** Setup dialog Docker row. Windows conversation copy stays fixed. */
 export function setupDockerLabel({platform, conversationOnly, docker, dockerInstallation, executionProfile} = {}) {
@@ -29,12 +43,12 @@ export function runtimeProviderLabel({platform, providerConfigured, reported} = 
 }
 /**
  * The effective command boundary shown beside the selected profile.
- * Desktop currently receives only a selected profile, not the executor's
- * resolved boundary. A native profile has a stable host boundary; a container
- * profile alone does not prove Docker is the boundary actually in force.
+ * Selection states the required boundary, not proof that a process ran.
+ * Desktop removes host-fallback waivers when Docker is selected.
  */
 export function executionBoundaryLabel({executionProfile} = {}) {
   if (executionProfile === 'host_native') return 'Host · no OS sandbox';
+  if (executionProfile === 'safe_repo') return 'Docker required · no host fallback';
   return 'Not yet confirmed';
 }
 export function runtimeDockerLabel({platform, docker, dockerInstallation, executionProfile} = {}) {

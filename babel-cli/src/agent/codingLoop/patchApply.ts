@@ -86,7 +86,7 @@ export function parseHunkHeader(line: string): HunkHeaderCounts | null {
   const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
   if (!match) return null
   // Unified diff omits ",1" for single-line ranges; a missing count means 1.
-  // An explicit ",0" only appears for empty files and means 0.
+  // An explicit ",0" denotes an empty range, including context-free insertions.
   const values = [Number(match[1]), match[2] !== undefined ? Number(match[2]) : 1,
     Number(match[3]), match[4] !== undefined ? Number(match[4]) : 1]
   if (values.some((value) => !Number.isSafeInteger(value))) return null
@@ -332,7 +332,8 @@ function locateSequence(
   strategy: 'exact' | 'line_trim' | 'whitespace_normalized',
   hintIndex: number,
 ): LocateResult | LocateMiss | LocateAmbiguous {
-  if (seq.length === 0) return { kind: 'found', index: hintIndex, strategy }
+  // Only the explicit zero-context path in applyHunk can use a coordinate alone.
+  if (seq.length === 0) return { kind: 'not_found', strategy }
   const cmp = makeComparator(strategy)
   let firstMatch: number | null = null
   let matchCount = 0
@@ -365,39 +366,12 @@ function locateSequence(
 
 // ── Hunk application ───────────────────────────────────────────────────────
 
-function beforeLines(hunk: PatchHunk): string[] {
-  return hunk.lines.filter((l) => l.op === ' ' || l.op === '-').map((l) => l.text)
-}
-
-function afterLines(hunk: PatchHunk): string[] {
-  return hunk.lines.filter((l) => l.op === ' ' || l.op === '+').map((l) => l.text)
-}
-
-interface Section {
-  preceding: { op: ' ' | '-'; text: string }[]
-  changes: { op: ' ' | '-' | '+'; text: string }[]
-  following: { op: ' ' | '-'; text: string }[]
-}
-
-function splitSections(hunk: PatchHunk): Section {
-  const lines = hunk.lines
-  let firstChange = lines.findIndex((l) => l.op !== ' ')
-  if (firstChange < 0) firstChange = lines.length
-  let lastChange = -1
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i]
-    if (l && l.op !== ' ') {
-      lastChange = i
-      break
-    }
-  }
-  return {
-    preceding: lines.slice(0, firstChange).filter((l): l is { op: ' '; text: string } => l?.op === ' '),
-    changes: lines.slice(firstChange, lastChange + 1),
-    following: lines
-      .slice(lastChange + 1)
-      .filter((l): l is { op: ' '; text: string } => l?.op === ' '),
-  }
+function outerContext(lines: PatchHunk['lines']): { preceding: number; following: number } {
+  const preceding = lines.findIndex((l) => l.op !== ' ')
+  if (preceding < 0) return { preceding: 0, following: 0 }
+  let following = 0
+  while (lines[lines.length - 1 - following]?.op === ' ') following++
+  return { preceding, following }
 }
 
 export interface HunkApplyOutcome {
@@ -430,84 +404,102 @@ export function applyHunk(content: string, hunk: PatchHunk): HunkApplyResult {
   const contentLines = body.length === 0 ? [] : body.replace(/\r?\n$/, '').split(/\r?\n/)
   const hint = hunk.oldLines === 0 ? hunk.oldStart : hunk.oldStart - 1
 
-  const before = beforeLines(hunk)
-  const after = afterLines(hunk)
+  // Existing files supply their own line ending. Empty targets take it from
+  // the patch, whose body lines still carry the CR of a CRLF terminator.
+  const patchLine = (text: string): string => body.length > 0 ? text.replace(/\r$/, '') : text
+  const before = hunk.lines.filter((l) => l.op !== '+').map((l) => patchLine(l.text))
+
+  // Copy matched context from the file, including its original indentation
+  // when whitespace-tolerant comparisons were needed to locate the hunk.
+  const applyAt = (start: number, strategy: MatchStrategy, dropBefore = 0, dropAfter = 0): HunkApplyOutcome => {
+    const newLines = contentLines.slice(0, start)
+    let end = start
+    for (const line of hunk.lines.slice(dropBefore, hunk.lines.length - dropAfter)) {
+      if (line.op === '+') newLines.push(patchLine(line.text))
+      else {
+        if (line.op === ' ') newLines.push(contentLines[end]!)
+        end++
+      }
+    }
+    const finalNewline = end === contentLines.length ? eofNewlineState(trailingNewline, hunk) : trailingNewline
+    return { ok: true, content: bom + joinLines(newLines.concat(contentLines.slice(end)), lineEnding, finalNewline), strategy }
+  }
 
   // Context-free insertion position is defined by the number of old lines
   // preceding the insertion (oldStart), including zero for prepend.
-  if (before.length === 0) {
+  if (hunk.oldLines === 0 && before.length === 0) {
     if (hint < 0 || hint > contentLines.length) {
       return { ok: false, reason: 'not_found', strategy: 'append', message: 'insertion position is outside the file' }
     }
-    const newLines = [...contentLines]
-    newLines.splice(hint, 0, ...after)
-    const atEof = hint === contentLines.length
-    const finalNewline = atEof ? eofNewlineState(trailingNewline, hunk) : trailingNewline
-    return { ok: true, content: bom + joinLines(newLines, lineEnding, finalNewline), strategy: 'append' }
+    return applyAt(hint, 'append')
+  }
+
+  const isInsertion = hunk.lines.some((l) => l.op === '+') && !hunk.lines.some((l) => l.op === '-')
+  const hasAnchor = before.some((l) => l.trim() !== '')
+  if (isInsertion && !hasAnchor) {
+    return {
+      ok: false,
+      reason: 'not_found',
+      strategy: 'exact',
+      message: 'Insertion requires nonblank context. Reread the file and include a unique surrounding line.',
+    }
   }
 
   // Ladder levels 1–2: full before-sequence match at decreasing strictness.
   for (const strategy of ['exact', 'line_trim', 'whitespace_normalized'] as const) {
     const located = locateSequence(contentLines, before, strategy, hint)
-    if (located.kind === 'found') {
-      const newLines = [...contentLines]
-      newLines.splice(located.index, before.length, ...after)
-      const atEof = located.index + before.length === contentLines.length
-      return {
-        ok: true,
-        content: bom + joinLines(newLines, lineEnding, atEof ? eofNewlineState(trailingNewline, hunk) : trailingNewline),
-        strategy,
-      }
-    }
+    if (located.kind === 'found') return applyAt(located.index, strategy)
     if (located.kind === 'ambiguous') {
       return {
         ok: false,
         reason: 'ambiguous',
         strategy,
-        message: `hunk @@ -${hunk.oldStart},${hunk.oldLines} matches ${located.count} locations after ${strategy} comparison — add context to disambiguate`,
+        message: `hunk @@ -${hunk.oldStart},${hunk.oldLines} matches ${located.count} locations after ${strategy} comparison. Reread the file and add context to disambiguate.`,
       }
     }
   }
 
   // Level 3: fuzzy anchored apply — drop context lines (Aider
   // apply_partial_hunk). Requires a unique match of the reduced sequence.
-  if (before.some((l) => l.trim() !== '')) {
-    const section = splitSections(hunk)
-    const lenPrec = section.preceding.length
-    const lenFoll = section.following.length
-    const useAll = lenPrec + lenFoll
-    for (let drop = 0; drop <= useAll; drop++) {
-      const use = useAll - drop
-      for (let usePrec = Math.min(lenPrec, use); usePrec >= 0; usePrec--) {
-        const useFoll = use - usePrec
-        if (useFoll < 0 || useFoll > lenFoll) continue
-        if (usePrec === 0 && useFoll === 0 && before.every((l) => l.trim() === '')) continue
-        const prec = section.preceding.slice(lenPrec - usePrec).map((l) => l.text)
-        const foll = section.following.slice(0, useFoll).map((l) => l.text)
-        const reducedBefore = [...prec, ...section.changes.filter((l) => l.op !== '+').map((l) => l.text), ...foll]
-        const reducedAfter = [...prec, ...section.changes.filter((l) => l.op !== '-').map((l) => l.text), ...foll]
+  if (hasAnchor) {
+    const { preceding, following } = outerContext(hunk.lines)
+    // The full sequence was already tried. Equally long reductions on opposite
+    // sides of an insertion must agree on the position of the first addition.
+    for (let drop = 1; drop <= preceding + following; drop++) {
+      let candidate: { start: number; firstChange: number; dropBefore: number } | undefined
+      const minBefore = Math.max(0, drop - following)
+      const maxBefore = Math.min(preceding, drop)
+      for (let dropBefore = minBefore; dropBefore <= maxBefore; dropBefore++) {
+        const dropAfter = drop - dropBefore
+        const reducedBefore = before.slice(dropBefore, before.length - dropAfter)
+        if (!reducedBefore.some((l) => l.trim() !== '')) continue
         for (const strategy of ['exact', 'line_trim'] as const) {
           const located = locateSequence(contentLines, reducedBefore, strategy, hint)
           if (located.kind === 'found') {
-            const newLines = [...contentLines]
-            newLines.splice(located.index, reducedBefore.length, ...reducedAfter)
-            const atEof = located.index + reducedBefore.length === contentLines.length
-            return {
-              ok: true,
-              content: bom + joinLines(newLines, lineEnding, atEof ? eofNewlineState(trailingNewline, hunk) : trailingNewline),
-              strategy: 'fuzzy_anchored',
+            const firstChange = located.index + preceding - dropBefore
+            if (candidate && candidate.firstChange !== firstChange) {
+              return {
+                ok: false,
+                reason: 'ambiguous',
+                strategy: 'fuzzy_anchored',
+                message: 'Insertion anchors disagree. Reread the file and include more context.',
+              }
             }
+            candidate = { start: located.index, firstChange, dropBefore }
+            break
           }
           if (located.kind === 'ambiguous') {
             return {
               ok: false,
               reason: 'ambiguous',
               strategy: 'fuzzy_anchored',
-              message: `hunk @@ -${hunk.oldStart},${hunk.oldLines} reduced form matches ${located.count} locations — add context to disambiguate`,
+              message: `hunk @@ -${hunk.oldStart},${hunk.oldLines} reduced form matches ${located.count} locations. Reread the file and add context to disambiguate.`,
             }
           }
         }
+        if (candidate && !isInsertion) break
       }
+      if (candidate) return applyAt(candidate.start, 'fuzzy_anchored', candidate.dropBefore, drop - candidate.dropBefore)
     }
   }
 
@@ -516,7 +508,7 @@ export function applyHunk(content: string, hunk: PatchHunk): HunkApplyResult {
     reason: 'not_found',
     strategy: 'fuzzy_anchored',
     message:
-      `hunk @@ -${hunk.oldStart},${hunk.oldLines} does not apply: these ` +
+      `hunk @@ -${hunk.oldStart},${hunk.oldLines} does not apply. Reread the file for current context. These ` +
       `${before.length} lines are not present (exact, whitespace-stripped, or fuzzy-anchored):\n${before.map((l) => ' ' + l).join('\n')}`,
   }
 }

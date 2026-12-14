@@ -108,6 +108,14 @@ Maturity labels: **IMPLEMENTED** | **PARTIAL** | **PROTOTYPE** | **PLANNED** | *
 | **Gaps** | No single immutable envelope on every Chat path |
 | **Target** | One frozen `TaskContractV1` per run on all modes |
 
+**Chat admission and continuation.** Keep the accepted objective, execution limits
+and named checks together across status turns and resume. A scope or approval
+limit applies to the actions it governs. An explanation, a plan, and a request
+to verify existing work give no new edit authority. Native and text providers
+share the dispatch checks. Showing a model a tool does not authorize an effect.
+A conditional repair requires an observed qualifying failure of the requested
+check. A setup error, unavailable receipt or model report cannot establish it.
+
 ### 2. Context and Instruction Compiler
 
 | | |
@@ -174,7 +182,7 @@ V1; admission records, task allowances, and durable event logs remain independen
 | **Owner** | Workspace controllers |
 | **Sources** | `services/workspaceTransactions.ts`, `services/worktreeSafety.ts` |
 | **Maturity** | **IMPLEMENTED** for file writes; shell mutations weaker |
-| **Gaps** | Shell-side-effect transactions incomplete; `worktreeSafety` refuses destructive restoration/deletion without exclusive writer evidence, preserving current bytes and snapshots with an explicit failed rollback rather than asserting shared-writer atomicity |
+| **Gaps** | Shell-side-effect transactions incomplete. Existing-file Undo requires host-witnessed physical identity and a current postimage; absent or conflicting proof preserves current work with an explicit conflict. Atomic capture requires run evidence on the project volume. `worktreeSafety` refuses destructive restoration/deletion without exclusive writer evidence. Neither path asserts shared-writer atomicity. |
 | **Target** | All reconcilable mutations revision-linked |
 
 ### 7. Independent Verifier Kernel
@@ -200,6 +208,18 @@ MUST preserve trusted simulation and process lifecycle facts. Known zero-pass te
 results MUST NOT qualify as passing test evidence. Selected current receipts MUST
 survive terminal projection without changing the completion kernel's evidence requirements.
 
+**Chat evidence.** A passing command answers a command requirement. A separate
+behavior requirement remains open until it has relevant current support. New
+acceptance interpretations retain both obligations, including when a command
+appears in a bullet list. Preserve the stored interpretation of older runs.
+A supported point assertion may witness its matching input and expected
+result. It cannot prove a general implementation. A no-change result for a
+repair requires current evidence that the requested work is already satisfied.
+Offer an eligible missing check once at a safe boundary. A confirmed non-start
+may permit a private check under the original limits. Never substitute another
+check for a named requirement or repeat an unresolved effect. Publish the
+assessed project response after the completion decision.
+
 ### 8. Failure Classification and Repair
 
 | | |
@@ -211,6 +231,13 @@ survive terminal projection without changing the completion kernel's evidence re
 | **Maturity** | **PARTIAL** |
 | **Gaps** | Not one unified failure capsule taxonomy across surfaces |
 | **Target** | Typed `FailureClass` with infra vs implementation budgets |
+
+**Test-first recovery.** Keep the failed observation and its candidate identity.
+An eligible assertion may precede a sequence of repairs. Advance only along
+confirmed authorized edits with fresh preconditions. Preserve the assertions,
+original inputs and unrelated work. A conflicting external change invalidates
+the next transition. Distinguish unavailable identity from observed drift.
+Recheck the final candidate. Baseline and intermediate evidence remains history.
 
 ### 9. Evidence and Replay Protocol
 
@@ -323,8 +350,8 @@ Language: **MUST** / **MUST NOT** / **SHOULD** / **MAY** / **OWNS** / **SUPERSED
 | H4 | Mode-specific controllers MAY retain different orchestration policies. | **IMPLEMENTED** |
 | H5 | No model response may independently authorize `VERIFIED_COMPLETE`. | **IMPLEMENTED** (gate + kernel) |
 | H6 | Completion MUST be decided by controller-owned deterministic logic. | **IMPLEMENTED** |
-| H7 | Verification evidence SHOULD be bound to the workspace revision it evaluated. | **IMPLEMENTED** (Chat) — bind at verifier capture via `boundRevision`; residual when mutation paths empty |
-| H8 | Stale verification evidence MUST NOT authorize current verified completion once revision binding is enforced. | **IMPLEMENTED** (Chat) — mutation flag + hash recheck at finalize; honesty + proof + evidence graph |
+| H7 | Verification evidence SHOULD be bound to the workspace revision it evaluated. | **IMPLEMENTED FOR SUPPORTED CHECKS** — Chat binds at verifier capture. Deep records physical workspace measurements before and after each host check. |
+| H8 | Stale verification evidence MUST NOT authorize current verified completion once revision binding is enforced. | **IMPLEMENTED FOR SUPPORTED CHECKS** — Chat rechecks evidence at finalization. Deep remeasures the physical workspace after post-run hooks and rejects stale or unavailable proof. |
 | H9 | Prompt instructions MUST NOT override tool, mutation, isolation, or completion policy. | **IMPLEMENTED** (enforcement outside prompts) |
 | H10 | Tool effects MUST be classified before execution or conservatively treated as high risk. | **IMPLEMENTED** (`classifyToolEffect` default external) |
 | H11 | Interrupted non-idempotent effects MUST NOT be retried blindly. | **IMPLEMENTED** (effect ledger) |
@@ -398,7 +425,27 @@ Do not claim cross-surface support beyond the Chat path until the H3 parity exit
 
 1. **Chat completion honesty gate** — mid-loop refuse/continue/block (`completionGatePolicy.ts`).
 2. **Shared kernel decision** — accept/downgrade `VERIFIED_COMPLETE` (`kernel.ts` `decideCompletion`). Coarse honesty and proof alone cannot certify completion: the kernel also requires the current frozen acceptance contract and a private criterion context tied to the live engine run and physical project. Missing or unsupported evidence downgrades to `UNVERIFIED_PATCH`.
-3. **Pipeline required-verifier demotion** — post-run plan vs tool log (`requiredVerifierContract.ts`).
+3. **Pipeline required-verifier demotion** — `requiredVerifierContract.ts` reconciles the required plan against the execution log.
+
+### Deep required checks
+
+Deep evaluates the latest attempt for each exact argument vector against the live
+executor log. The host must observe that command running from the physical project
+root and settling normally. A later successful discovery run cannot clear an
+unresolved failure for a named file. The verifier summary and completion decision
+use the same physical measurement, including dirty and untracked inputs. Deep
+checks again after hooks, trace settlement and memory extraction. A missing,
+incomplete or changed measurement prevents verified completion and leaves the
+worktree intact.
+
+Required tests need a supported runner report with a positive executed count.
+Node file-only passes, empty runs, skipped-only runs and syntax checks under
+`npm test` are insufficient. An explicitly requested typecheck can succeed
+without test counts. Package scripts must resolve to a supported runner for a
+test report to count. These checks establish runner evidence for a measured
+workspace. They cannot prove the quality of test assertions or detect transient
+edits restored between measurements. Runners without trusted invocation data
+and workspaces outside the physical reader's limits remain unverified.
 
 ### Also present
 
@@ -539,3 +586,57 @@ owns construction. Protocol owners are `runners/protocol/openai-chat-completions
 and `runners/protocol/native-messages.ts`. Native adapters cannot grant tool or
 completion authority. Saved auto-apply enables only the transition between separate
 planning and implementation stages; it cannot override permissions or stale scope.
+
+## Execution and delivery contract (2026-12-12 amendment)
+
+| ID | Requirement | Primary implementation and checks |
+|----|-------------|-----------------------------------|
+| H23 | An unfamiliar CLI or Desktop workspace MUST receive a physical-identity-bound execution grant. Revocation and identity changes MUST prevent the next process start, including after asynchronous preparation. Inspection alone MUST NOT create a grant. Task-bound local execution grants MUST expire on invocation settlement; inherited asynchronous callbacks MUST NOT retain them. | `config/workspaceTrust.ts`, `sandbox.ts`, `workspaceTrust.test.ts`, `trustedLocalCode.test.ts`, native project authority |
+| H24 | Routing MUST NOT erase an exact user-authorized foreground operation or an admitted behavioral verification obligation. Operations MUST still satisfy frozen task constraints, mode, execution policy, workspace trust, budget and cancellation. Verification-only tasks may run scoped local checks and create verification assets; they MUST NOT overwrite pre-existing files or gain arbitrary-code authority. Exact check-only requests MUST retain exact command scope in Chat and Deep. | `requestedLocalExecution.ts`, `verificationTask.ts`, `verificationAssetScope.ts`, `chatReadOnly.ts`, task admission and action dispatch |
+| H25 | Ready for review and Behavior verified MUST be independent, host-derived facts. A passing command MUST NOT certify a broader feature. Late completion checks MUST settle before authoritative terminal publication. Historical facts MUST NOT become current proof on resume. | `executor/deliveryStatus.ts`, `pipeline/finalCompletion.ts`, `services/completionVerification.ts`, `completionDelivery.integration.test.ts` |
+| H26 | Native and text tool observations MUST retain bounded continuation instructions and process origin. Completed process or model prose MUST NOT impersonate a host launch failure or stop request. | `chatArtifactContinuationParity.test.ts`, `implementorEvidence.test.ts`, `controllerEvidenceIsolation.test.ts` |
+| H27 | Separate accepted responses MUST have distinct execution identities. Unknown effects remain unresolved across restart; only documented equivalent defaults may share reconciliation identity. | `chatRepeatedSubmissionIdentity.test.ts`, `sessionEventCausality.test.ts` |
+
+Execution trust is an additional boundary, not a replacement for isolation or
+authorization. It is scoped to the physical project, stored outside project
+content, shared by CLI and Desktop, and checked again immediately before launch.
+Trusted embeddings that do not enter the CLI trust scope retain responsibility
+for establishing their host boundary. Host Git and search helpers are pinned
+outside task-controlled roots; Git callbacks and ripgrep configuration cannot
+turn inspection into project-code execution.
+
+Review readiness means a current changed candidate is available for review with
+no known failed required check, unresolved effect or integrity error. It grants no
+merge permission and does not assert that every requested behavior is correct.
+Behavior verification additionally requires the authoritative verified outcome
+and current relevant inputs. CLI text, structured results, Desktop and resumed
+sessions consume these same facts. Missing metadata establishes neither fact.
+
+Automatic checks after individual edits are removed: models may complete coherent
+multi-file changes before requesting a check. Explicit checks and the final
+verification gates remain effective. Unavailable physical identity must produce a
+specific diagnostic; it must not be relabeled as observed workspace drift.
+
+Verification asset custody requires an authentic host creation receipt and a
+committed mutation. Output validation must preserve this private receipt without
+accepting lookalike model or subprocess metadata. Correction requires the same
+physical file and unchanged bytes, retains the previous inode, and exclusively
+creates the replacement. A live continuation may transfer custody only within the
+same accepted contract and physical root, while the previous submission remains
+retired. Cold-resume custody must not be invented from current dirty files.
+
+A fulfilled verification-approval condition MUST be bound to the latest pending
+structured decision, selected user option, task, contract, project root,
+original sources and exact restriction projection. The accepted input and
+canonical journal own that binding. Reopening MUST validate it again; cached
+runtime projections MUST NOT independently grant permission. All unrelated
+prohibitions, mode limits and explicit command scopes remain effective.
+
+Undo must not follow a substituted symlink or overwrite a later user edit. Stable
+pre/post images and physical entry witnesses govern existing-file restoration;
+missing witnesses require retained evidence and a reported conflict. Safe
+restoration stages bytes privately and publishes exclusively while retaining the
+captured prior inode. Creation removal retains its captured inode as well. A
+current observed target entry always wins over a conflicting restoration. These
+rules do not establish filesystem metadata or native-platform behavior beyond
+the executed qualification controls.

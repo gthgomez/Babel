@@ -61,6 +61,33 @@ test('extractRequiredVerifierCommandsFromTask parses run-before-completing wordi
   assert.deepEqual(commands, ['npm test']);
 });
 
+test('named npm scripts remain required in any list position and Markdown spelling', () => {
+  const commands = ['npm test', 'npm run test:unit', 'npm run test:integration']
+  for (const first of commands) for (const second of commands.filter(item => item !== first)) {
+    const ordered = [first, second, ...commands.filter(item => item !== first && item !== second)]
+    for (const heading of ['Requirements:', '## Acceptance criteria', '### Requirements:']) {
+      for (const quoted of [true, false]) {
+        const task = [heading, ...ordered.map(command => '- ' + (quoted ? '`' + command + '`' : command) + ' must pass.'),
+          '', '## Optional', '- npm run test:diagnostic must pass.'].join('\n')
+        assert.deepEqual(extractRequiredVerifierCommandsFromTask(task), ordered, task)
+        assert.deepEqual(injectVerificationStepsIntoPlan(basePlan(), task, null).commands, ordered, task)
+      }
+    }
+  }
+})
+
+test('named commands are recognized in explicit lists and do not open authorization for arbitrary scripts', () => {
+  const commands = ['npm test', 'npm run test:unit']
+  assert.deepEqual(extractRequiredVerifierCommandsFromTask('Verifier commands: npm test && npm run test:unit'), commands)
+  assert.deepEqual(extractRequiredVerifierCommandsFromTask('Verifier commands: npm run deploy'), [])
+  const task = [
+    'Requirements:', 'npm test must pass.', 'npm run test:unit must pass.',
+    'Do not run npm run test:denied.', 'npm run test:optional must pass if possible.',
+    'Notes:', 'npm run test:extra must pass.',
+  ].join('\n')
+  assert.deepEqual(extractRequiredVerifierCommandsFromTask(task), commands)
+})
+
 test('verifier commands shown inside a fenced example are not task requirements', () => {
   const task = [
     'Fix parser behavior.',

@@ -154,7 +154,7 @@ const ADAPTER_MODULE_OF_CLASS: Readonly<Record<string, { module: string }>> = Ob
 
 /** Adapter inheritance (OpenRouter/Ollama/OpenCode inherit the DeepInfra implementation). */
 const CLASS_EXTENDS: Readonly<Record<string, string | null>> = {
-  DeepSeekApiRunner: null,
+  DeepSeekApiRunner: 'OpenAiCompatibleRunner',
   DeepInfraApiRunner: 'OpenAiCompatibleRunner',
   OpenAiCompatibleRunner: 'OpenAiCompatibleRunnerBase',
   OpenAiCompatibleRunnerBase: null,

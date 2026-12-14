@@ -38,6 +38,7 @@ function asToolLifecycle(event: SessionEvent): SessionEventLifecycleMatch | null
   if (
     event.kind !== 'tool_proposed' &&
     event.kind !== 'tool_started' &&
+    event.kind !== 'background_acknowledged' &&
     event.kind !== 'tool_completed' &&
     event.kind !== 'tool_failed' &&
     event.kind !== 'tool_cancelled'

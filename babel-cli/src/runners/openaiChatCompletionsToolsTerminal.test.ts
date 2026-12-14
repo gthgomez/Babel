@@ -7,6 +7,7 @@ import type {
   ToolStreamEvent,
 } from './base.js';
 import { OpenAiCompatibleRunner } from './protocol/openai-chat-completions-tools.js';
+import { DeepSeekApiRunner } from './deepSeekApi.js';
 
 const tools: ToolDefinition[] = [{
   type: 'function',
@@ -205,6 +206,58 @@ test('a missing finish fails instead of completing or executing tools', async ()
   assert.equal(tool.completions[0]?.failure_receipt?.tool_call_count, 1);
 });
 
+test('direct DeepSeek dispatches only a coherent native tool completion and settles once', async () => {
+  const delta = { tool_calls: [{ index: 0, id: 'read', type: 'function', function: { name: 'read_file', arguments: '{"path":"a"}' } }] };
+  for (const [label, input, valid] of [
+    ['normal', frame(delta, 'tool_calls') + done, true],
+    ['unknown', frame(delta, 'gateway_magic') + done, false],
+    ['conflict', frame(delta, 'tool_calls') + frame({}, 'stop') + done, false],
+    ['cutoff', frame(delta, 'length') + done, false],
+    ['missing', frame(delta, null) + done, false],
+    ['no call', frame({}, 'tool_calls') + done, false],
+    ['filtered', frame(delta, 'content_filter') + done, false],
+    ['refused', frame({ ...delta, refusal: 'WITHHELD' }, 'stop') + done, false],
+  ] as const) {
+    let attempts = 0;
+    class Receiver extends DeepSeekApiRunner {
+      protected override async dispatchFetch(): Promise<Response> {
+        attempts++;
+        return new Response(input.replaceAll('fixture-model', 'deepseek-v4-flash'), {
+          status: 200, headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+    }
+    const runner = new Receiver('deepseek-v4-flash', { env: {}, explicitCredential: 'sk-fixture' });
+    const events: ToolStreamEvent[] = [];
+    const completions: ProviderInvocationCompleted[] = [];
+    for await (const event of runner.executeWithToolsStream(
+      [{ role: 'user', content: 'Inspect the fixture.' }], tools, undefined, undefined, 'auto',
+      { onInvocationCompleted: completion => completions.push(completion) },
+    )) events.push(event);
+    assert.equal(attempts, 1, label);
+    assert.equal(completions.length, 1, label);
+    assert.equal(completions[0]?.status === 'failed', !valid, label);
+    assert.equal(events.filter(event => event.type === 'tool_use').length, valid ? 1 : 0, label);
+    assert.equal(events.at(-1)?.type, valid ? 'done' : 'error', label);
+  }
+});
+
+test('an explicit refusal cannot deliver text or dispatch an otherwise complete tool call', async () => {
+  const call = { index: 0, id: 'call', type: 'function', function: { name: 'read_file', arguments: '{"path":"a"}' } };
+  for (const delta of [
+    { refusal: 'PRIVATE_REFUSAL', content: 'do not deliver' },
+    { refusal: 'PRIVATE_REFUSAL', tool_calls: [call] },
+  ]) {
+    const { events, completions } = await collect(frame(delta, 'stop') + done);
+    assert.deepEqual(events.map(e => e.type), ['error']);
+    assert.equal(completions.length, 1);
+    assert.equal(completions[0]?.status, 'failed');
+    assert.doesNotMatch(JSON.stringify({ events, completions }), /PRIVATE_REFUSAL/);
+  }
+  const ok = await collect(frame({ refusal: null, content: 'accepted' }, 'stop') + done);
+  assert.equal(ok.events.at(-1)?.type, 'done');
+});
+
 test('filtered, unknown and truncated finishes fail without a completed answer', async () => {
   for (const finish of ['content_filter', 'recitation', 'gateway_magic', 'length']) {
     const { events, completions } = await collect(`${frame({ content: 'diagnostic text' }, finish)}${done}`);
@@ -216,7 +269,7 @@ test('filtered, unknown and truncated finishes fail without a completed answer',
 });
 
 test('filtered and truncated tool payloads fail without yielding tool input', async () => {
-  for (const finish of ['content_filter', 'recitation', 'length']) {
+  for (const finish of ['content_filter', 'recitation', 'gateway_magic', 'length']) {
     const { events, completions } = await collect(
       `${frame({ tool_calls: [{ index: 0, id: 'call-1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a"}' } }] }, finish)}${done}`,
     );
@@ -228,7 +281,7 @@ test('filtered and truncated tool payloads fail without yielding tool input', as
     assert.equal(completions[0]?.failure_receipt?.partial_model_output, true, finish);
     assert.equal(
       completions[0]?.failure_receipt?.failure_class,
-      finish === 'length' ? 'INCOMPLETE_STREAM' : 'UNKNOWN_PROVIDER_FAILURE',
+      finish === 'length' ? 'INCOMPLETE_STREAM' : finish === 'gateway_magic' ? 'PROTOCOL_ERROR' : 'UNKNOWN_PROVIDER_FAILURE',
       finish,
     );
   }
@@ -372,6 +425,20 @@ test('a provider length finish preserves reported usage without attributing it t
     assert.equal(completions[0]?.failure_attribution, 'UNKNOWN', `reported completion tokens: ${completionTokens}`);
     assert.equal(completions[0]?.usage_metadata?.completion_tokens ?? null, completionTokens);
   }
+});
+
+test('a buffered message refusal takes precedence over a normal stop and partial content', async () => {
+  const runner = new FixtureRunner(JSON.stringify({
+    model: 'fixture-model',
+    choices: [{ message: { content: 'not an answer', refusal: 'PRIVATE_REFUSAL' }, finish_reason: 'stop' }],
+  }));
+  const completed: ProviderInvocationCompleted[] = [];
+  await assert.rejects(runner.executeRaw('Fixture prompt', {
+    onInvocationCompleted: completion => completed.push(completion),
+  }), /refused|content_filter/i);
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0]?.status, 'failed');
+  assert.doesNotMatch(JSON.stringify(completed), /PRIVATE_REFUSAL/);
 });
 
 test('non-streaming empty and truncated responses fail their invocation receipt', async () => {

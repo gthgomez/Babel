@@ -8,9 +8,9 @@ import {
   parseStructuredVerifierCommand,
 } from './completionGatePolicy.js'
 import type { AcceptanceRequirementV1, AcceptanceRequirementType, VerificationSpecV1 } from './taskContract.js'
-import { MAX_CRITERIA, MAX_CRITERION_CHARS, isQuantifiedArithmeticBehavior, labeledBehavioralGoalText, type AcceptanceMeaningSource, type TaskAcceptanceMeaning } from './taskAcceptanceMeaning.js'
+import { MAX_CRITERIA, MAX_CRITERION_CHARS, POSITIVE_SUCCESS_SUFFIX, isQuantifiedArithmeticBehavior, labeledBehavioralGoalText, type AcceptanceMeaningSource, type TaskAcceptanceMeaning } from './taskAcceptanceMeaning.js'
 import { finiteCallConjunction, inlinePointCheck, taskBehaviorPoint, taskBehaviorPointForVerification } from './taskBehaviorPoint.js'
-import { pointVerifierWitness } from './pointVerifierWitness.js'
+import { discoveredPointInputs, POINT_TARGET_PREFIX, pointVerifierWitness } from './pointVerifierWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
 import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
@@ -35,10 +35,6 @@ function isUnresolvedCriterion(criterion: AcceptanceRequirementV1): boolean {
 
 export const ACCEPTANCE_EXECUTABLE_BINDING_REF = 'babel:acceptance-exec-bind:v1'
 const CRITERION_VERIFIER_LINK_REF = 'babel:criterion-verifier-link:v1'
-
-/** Positive success tail matched as the entire remainder (no leading obligations). */
-const POSITIVE_SUCCESS_SUFFIX =
-  /(?:must\s+|shall\s+)?(?:pass|passes|succeed|succeeds|exit(?:s)?(?:\s+with)?(?:\s+code)?\s*0)\.?$/i
 
 const FULLY_ANCHORED_POSITIVE_SUCCESS_TAIL = new RegExp(
   `^${POSITIVE_SUCCESS_SUFFIX.source}$`,
@@ -730,7 +726,7 @@ function relevantTrustedCommands(input: {
   projectRoot: string
   fs: VerifierCommandInputOverrides
   meaningVersion: TaskAcceptanceMeaning['interpretation_version']
-}): { command: string; target?: string }[] {
+}): { command: string; target?: string; modulePath?: string }[] {
   if (isUnresolvedCriterion(input.criterion)) return []
   if (!input.criterion.verification.verifier_id.startsWith('meaning:')) return []
   const point = input.meaningVersion >= 6 ? acceptanceCriterionPoint(input.criterion) : undefined
@@ -742,7 +738,7 @@ function relevantTrustedCommands(input: {
     return input.trusted.flatMap(command => {
       if (!requested.every(preferred => commandsMatchForExecutableBinding(preferred, command))) return []
       const witness = pointVerifierWitness(input.projectRoot, command, point, input.fs)
-      return witness ? [{ command, target: witness.target }] : []
+      return witness ? [{ command, target: witness.target, modulePath: witness.modulePath }] : []
     })
   }
   const spec = relevanceSpec(input.criterion.description)
@@ -844,17 +840,6 @@ export function contractMeaningVerifierCommands(
   return [...commands].sort()
 }
 
-/** Commands frozen for relevance-bound inferred goals. */
-export function relevanceBoundVerifierCommands(meaning: TaskAcceptanceMeaning): string[] {
-  const commands = new Set<string>()
-  for (const criterion of meaning.criteria) {
-    if (!criterion.verification_strategy.includes(RELEVANCE_WITNESS_MARKER)) continue
-    const command = canonicalCommandFromFrozenVerification(criterion.verification)
-    if (command) commands.add(command)
-  }
-  return [...commands].sort()
-}
-
 /** Protected inputs contributed by relevance-bound inferred goals. */
 export function relevanceBoundVerifierInputFiles(
   projectRoot: string,
@@ -867,6 +852,9 @@ export function relevanceBoundVerifierInputFiles(
     const command = canonicalCommandFromFrozenVerification(criterion.verification)
     if (!command) continue
     for (const file of verifierCommandInputFiles(projectRoot, command, fs)) files.add(file)
+    if (criterion.verification.target?.startsWith(POINT_TARGET_PREFIX)) {
+      for (const file of discoveredPointInputs(projectRoot, command, fs)?.keys() ?? []) files.add(file)
+    }
   }
   return [...files].sort()
 }
@@ -914,6 +902,7 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
   if ((trusted.length === 0 && !input.publicApiFrozen) || input.meaning.unresolved) return input.meaning
 
   const bindingProvenance: TaskAcceptanceMeaning['provenance'] = []
+  const pointModules = new Set<string>()
   const explicitBound = input.meaning.criteria.map((criterion) => {
     const command = pickTrustedCommand(criterion, trusted, input.meaning.sources)
     if (!command) return criterion
@@ -1007,6 +996,7 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
         )
         if (bound.verification.verifier_id === criterion.verification.verifier_id) continue
         const existingIndex = explicitBound.findIndex(item => item.id === criterion.id)
+        if (pointWitness && bound.verification.target === pointWitness.target) pointModules.add(pointWitness.modulePath)
         if (existingIndex >= 0) explicitBound[existingIndex] = bound
         bindingProvenance.push({
           kind: 'derived_acceptance',
@@ -1092,7 +1082,7 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
         meaningVersion: input.meaning.interpretation_version,
       })
       if (matches.length !== 1) return criterion
-      const { command, target } = matches[0]!
+      const { command, target, modulePath } = matches[0]!
       const bound = bindRelevanceWitness(
         criterion,
         command,
@@ -1101,6 +1091,7 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
         target,
       )
       if (bound.verification.verifier_id === criterion.verification.verifier_id) return criterion
+      if (modulePath && bound.verification.target === target) pointModules.add(modulePath)
       bindingProvenance.push({
         kind: 'derived_acceptance',
         ref: `${ACCEPTANCE_RELEVANCE_BINDING_REF}:${sha256Canonical({
@@ -1164,9 +1155,18 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
   // Export-surface preservation is enforced separately from executable
   // witness binding. Keep its projected criteria even when no verifier bound.
   if (!bindingProvenance.length && explicitCriteria === explicitBound) return input.meaning
+  // "Fix <module>." alone scopes separately stated cases. Fold this framing
+  // only into an exact case witness for that same module. Any additional
+  // behavioral wording remains an independent obligation.
+  const first = criteria[0]
+  const scope = first && input.meaning.interpretation_version >= 8 && input.meaning.sources[0]?.status === 'inferred'
+    ? /^(?:fix|repair|update|change)\s+((?:[\w.-]+\/)*[\w.-]+\.[cm]?js)[.!]?$/i.exec(first.description)?.[1]
+    : undefined
+  const scoped = !!scope && pointModules.has(scope.replace(/^\.\//, ''))
   return {
     ...input.meaning,
-    criteria,
+    criteria: scoped ? criteria.slice(1) : criteria,
+    sources: scoped ? input.meaning.sources.filter(item => item.criterion_id !== first?.id) : input.meaning.sources,
     provenance: [...input.meaning.provenance, ...bindingProvenance],
   }
 }

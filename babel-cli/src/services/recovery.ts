@@ -5,7 +5,9 @@ import { SESSION_EVENTS_FILENAME } from '../agent/sessionEventSchema.js';
 import { THREAD_EVENT_LOG_FILENAME } from '../agent/threadEventLog.js';
 import { BABEL_RUNS_DIR } from '../cli/constants.js';
 import { chatSessionsDir } from '../cli/runsLayout.js';
-import { findLatestRunPointer } from '../pipeline/runPointers.js';
+import { findLatestRunPointer, runMatchesProjectScope } from '../pipeline/runPointers.js';
+import { inspectSessionEventLogFromDir } from '../agent/sessionEvents.js';
+import { loadThreadEventLogFromDir, resolveSavedRepoRootFromLog, validateRepoIdentityOnResume, resolveRepoIdentityOnResume } from '../agent/threadEventLog.js';
 import { resolveAgentTarget } from './targetResolver.js';
 import type { TerminalOutcome } from '../schemas/agentContracts.js';
 import type { UserFacingStatus } from '../cli/userFacingStatus.js';
@@ -125,7 +127,33 @@ interface LatestRunCandidate {
   activityMs: number;
 }
 
-function findLatestChatRun(runsDir: string): LatestRunCandidate | null {
+function chatRunMatchesProjectRoot(runDir: string, projectRoot: string): boolean {
+  let bound = false;
+  const session = inspectSessionEventLogFromDir(runDir);
+  if (session.kind === 'valid') {
+    const submitted = [...session.log.events].reverse().find(event => event.kind === 'user_submitted');
+    if (submitted?.kind === 'user_submitted' && submitted.project_root !== undefined) {
+      if (!resolveRepoIdentityOnResume(submitted.project_root, projectRoot).ok) return false;
+      bound = true;
+    }
+  }
+  try {
+    const thread = loadThreadEventLogFromDir(runDir);
+    if (thread) {
+      const savedRoot = resolveSavedRepoRootFromLog(thread);
+      if (savedRoot !== null) {
+        if (!validateRepoIdentityOnResume(thread, projectRoot).ok) return false;
+        bound = true;
+      } else if (thread.events.some(event => event.kind === 'turn_started')) return false;
+    }
+  } catch {
+    // Another valid journal can establish which project must inspect this
+    // corrupt run. Durable terminal truth still reports the corruption.
+  }
+  return bound;
+}
+
+function findLatestChatRun(runsDir: string, projectRoot?: string): LatestRunCandidate | null {
   const chatRoot = chatSessionsDir(runsDir);
   try {
     if (!lstatSync(chatRoot, { throwIfNoEntry: false })?.isDirectory()) return null;
@@ -144,13 +172,14 @@ function findLatestChatRun(runsDir: string): LatestRunCandidate | null {
     // An empty valid journal can exist before the first task (e.g. a branch).
     // Corrupt journals still carry fail-closed truth and must not expose an
     // older success merely because the newest journal is unreadable.
-    return candidates.find(({ runDir }) => readDurableTerminalTruth(runDir).turn_state !== 'none') ?? null;
+    return candidates.find(({ runDir }) => (!projectRoot || chatRunMatchesProjectRoot(runDir, projectRoot)) &&
+      readDurableTerminalTruth(runDir).turn_state !== 'none') ?? null;
   } catch {
     return null;
   }
 }
 
-function resolveLatestByMtime(runsDir: string): LatestRunCandidate | null {
+function resolveLatestByMtime(runsDir: string, projectRoot?: string): LatestRunCandidate | null {
   if (!existsSync(runsDir)) return null;
   const candidates = readdirSync(runsDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -160,14 +189,13 @@ function resolveLatestByMtime(runsDir: string): LatestRunCandidate | null {
       .some((name) => existsSync(join(path, name))))
     .map(runDir => ({ runDir, activityMs: statSync(runDir).mtimeMs }))
     .sort((a, b) => b.activityMs - a.activityMs || a.runDir.localeCompare(b.runDir));
-  return candidates[0] ?? null;
+  return candidates.find(({runDir}) => !projectRoot || runMatchesProjectScope(runDir, undefined, projectRoot)) ?? null;
 }
 
 /** Resolve the current workspace target for project-scoped recovery. */
 export function resolveRecoveryProjectRoot(project?: string, projectRoot?: string): string | undefined {
-  if (!project) return undefined;
   const root = projectRoot ?? process.env['BABEL_PROJECT_ROOT'];
-  return root === undefined ? resolveAgentTarget({ project }).targetRoot : resolve(root);
+  return root !== undefined ? resolve(root) : project ? resolveAgentTarget({ project }).targetRoot : undefined;
 }
 
 /** Select the canonical evidence run and its durable activity time. */
@@ -176,9 +204,9 @@ export function latestEvidenceRun(runsDir = BABEL_RUNS_DIR, project?: string, pr
   const pointer = retained ? { runDir: retained.pointer.run_dir, activityMs: retained.activityMs } : null;
   // A Chat journal on disk does not establish the caller's named project.
   if (project) return pointer;
-  const chat = findLatestChatRun(runsDir);
+  const chat = findLatestChatRun(runsDir, projectRoot);
   if (chat && (!pointer || chat.activityMs >= pointer.activityMs)) return chat;
-  return pointer ?? resolveLatestByMtime(runsDir);
+  return pointer ?? resolveLatestByMtime(runsDir, projectRoot);
 }
 
 export function resolveLatestEvidenceRunDir(runsDir: string, project?: string, projectRoot?: string): string | null {

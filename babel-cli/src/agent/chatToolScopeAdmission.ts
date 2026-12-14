@@ -4,6 +4,7 @@ import type {BlockedReport} from '../schemas/agentContracts.js'
 import {analyzeTaskShape,hasExplicitEditDenial,isReadOnlyTaskFrame,stripFencedCodeBodies,stripQuotedTaskEvidence,TASK_REQUEST_PREFIX_SOURCE,type TaskOperation} from '../config/chatTaskClass.js'
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
+import type { TaskShape } from '../config/chatTaskClass.js'
 
 export {requireProjectRoot} from './chatExecutionScope.js'
 export const PROJECT_REQUIRED_MESSAGE='PROJECT_REQUIRED: Select and authorize a project before using tools.'
@@ -17,6 +18,7 @@ export function readOnlyExecutionConflictReport(input:{
   executionProfile:string
   presentationOnly?:boolean
   foregroundCommands?:readonly string[]
+  verification?: TaskShape['verification']
 }):BlockedReport|null {
   if(input.operation!=='READ_ONLY'||input.executionProfile==='plan'||input.presentationOnly)return null
   const prose=stripFencedCodeBodies(input.taskText)
@@ -34,10 +36,13 @@ export function readOnlyExecutionConflictReport(input:{
   const executionDirective=new RegExp(`(?:^|[.;!?\\n]\\s*|${positiveClauseBoundary})${TASK_REQUEST_PREFIX_SOURCE}(?:(?:actually|really)\\s+)?(?:execute|run)\\b`,'i')
   // Execution words within a requested guide are topics, not imperatives.
   if(!executionDirective.test(executionProse))return null
-  if(analyzeTaskShape(prose).operation==='READ_ONLY'){
+  // Use the accepted diagnostic scope. A new test and its check do not
+  // require general write authority. Dispatch still enforces both limits.
+  const diagnostic = input.verification?.allowNewFiles === true
+  if(diagnostic || analyzeTaskShape(prose).operation==='READ_ONLY'){
     // A global no-edit clause can itself force READ_ONLY. Check for a conflicting
     // output in the active execution clause, without relaxing that denial.
-    if(!hasExplicitEditDenial(prose))return null
+    if(!diagnostic && !hasExplicitEditDenial(prose))return null
     const clauses=foregroundTaskClauses(inferFreshTaskAcceptance(executionProse).activeProse)
     const conflict=clauses.some(clause=>{
       // Preserve quoted filenames as targets, never quoted instructions.

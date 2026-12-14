@@ -31,6 +31,7 @@ import { requiredLocalExecutionBlock } from './requestedLocalExecution.js';
 export interface CompletionRecovery {
   countGapTurn?: number
   fileGapTurn?: number
+  criterionCommands?: Set<string>
 }
 
 /** Resolve completion gates and settle one completed streaming turn. */
@@ -82,6 +83,20 @@ export async function* settleStreamingCompletion(input: {
     host.conversation.push({ role: 'assistant', content: requiredOperation.answer });
     yield host.streamDone(requiredOperation.answer, { blockedReport: requiredOperation.blockedReport });
     return 'done';
+  }
+  if (effectiveExecutePolicy) {
+    const attempted = input.recovery.criterionCommands ??= new Set<string>();
+    const missing = (host.missingCriterionVerifierCommands?.() ?? []).filter(command => !attempted.has(command));
+    if (missing.length) {
+      for (const command of missing) attempted.add(command);
+      recordChatHarnessFeedback(host,
+        'The completion check lacks current evidence for these exact accepted commands: ' +
+        missing.map(command => JSON.stringify(command)).join(', ') +
+        '. If execution is permitted, request the matching tool call. Preserve all restrictions; if it cannot run, report the specific blocker and leave the result unverified.');
+      host.gateStrikes = Math.max(1, host.gateStrikes);
+      endSpan(turnSpan, SpanStatusCode.OK);
+      return 'continue';
+    }
   }
   // Execution gate: buffer streaming answer until gate check passes
   host.gatePolicy = syncEffectiveGatePolicyAtCompletion({

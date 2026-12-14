@@ -29,16 +29,16 @@ test('consumer inventory preserves required assets and rejects development or pr
   const files = ['package.json', 'README.md', 'LICENSE', 'bin/babel.js', 'bin/check-node-engine.mjs', 'resources/prompt_catalog.yaml',
     'dist/voice/audio-capture-worker.mjs', 'dist/voice/vad-worker.mjs',
     'dist/bridge/claude-agent-sdk-pin.json', 'dist/bridge/claudeCodeIsolatedResolveWorker.mjs',
-    'dist/cli/build-info.json',
+    'dist/cli/build-info.json', 'dist/authority/hostGit.mjs',
     // Runtime JSON asset read by dist/tools/toolManifest.js.
     'dist/tools/tool-manifest.json'].map(path => ({path}))
   verifyConsumerContents(files)
   for (const path of ['resources/.env.local', 'dist/example.test.js', 'dist/source.ts', 'resources/../outside', 'resources/logs/private.log',
     // The allowlist admits the one required manifest, not arbitrary dist JSON.
-    'dist/tools/other-config.json', 'dist/cli/other-config.json', 'dist/services/playbooks/../../private.json']) {
+    'dist/tools/other-config.json', 'dist/cli/other-config.json', 'dist/authority/other-helper.mjs', 'dist/services/playbooks/../../private.json']) {
     assert.throws(() => verifyConsumerContents([...files, {path}]), undefined, path)
   }
-  for (const required of ['resources/prompt_catalog.yaml', 'LICENSE', 'dist/voice/audio-capture-worker.mjs', 'dist/voice/vad-worker.mjs', 'dist/cli/build-info.json']) {
+  for (const required of ['resources/prompt_catalog.yaml', 'LICENSE', 'dist/voice/audio-capture-worker.mjs', 'dist/voice/vad-worker.mjs', 'dist/cli/build-info.json', 'dist/authority/hostGit.mjs']) {
     assert.throws(() => verifyConsumerContents(files.filter(file => file.path !== required)), undefined, required)
   }
 })
@@ -79,7 +79,7 @@ test('installed payload permits only the exact npm executable shebang transform'
   const normalized = Buffer.from('#!/usr/bin/env node\nconsole.log("fixture")\r\n')
   const files = [bin, 'resources/prompt_catalog.yaml', 'LICENSE', 'package.json', 'dist/voice/audio-capture-worker.mjs',
     'dist/voice/vad-worker.mjs', 'dist/bridge/claude-agent-sdk-pin.json',
-    'dist/bridge/claudeCodeIsolatedResolveWorker.mjs', 'dist/cli/build-info.json'].map(path => {
+    'dist/bridge/claudeCodeIsolatedResolveWorker.mjs', 'dist/cli/build-info.json', 'dist/authority/hostGit.mjs'].map(path => {
     const bytes = path === bin ? archivedBin : path === 'package.json'
       ? Buffer.from(JSON.stringify({ bin: { babel: bin } })) : Buffer.from('fixture\n')
     const npmShebangSha256 = npmNormalizedShebangDigest(bytes)

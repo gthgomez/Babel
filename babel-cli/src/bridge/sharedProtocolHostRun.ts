@@ -15,6 +15,7 @@ import {
 import { HttpProtocolClient } from './httpProtocolClient.js';
 import type { RemoteCatalogResult } from './remoteCatalog.js';
 import type { HistoryLookupResult, TurnTerminalRecord } from '../protocol/types.js';
+import { resolveExecutionProfile } from '../config/executionProfiles.js';
 
 export interface SharedProtocolHostRunOptions {
   port: number;
@@ -24,6 +25,8 @@ export interface SharedProtocolHostRunOptions {
   resumeThreadId?: string;
   model?: string;
   provider?: string;
+  /** Must match the native server-owned profile and any resumed thread. */
+  executionProfile?: string;
   desktopClientId: string;
   desktopProofKey: string;
   commandId?: string;
@@ -601,8 +604,11 @@ export async function executeSharedProtocolHostRun(
       const resumed = await client.call<
         'thread.resume',
         { thread_id: string; session_id: string },
-        { thread_id: string; provider?: string; model?: string }
+        { thread_id: string; provider?: string; model?: string; policy_profile?: string }
       >('thread.resume', { thread_id: threadId, session_id: transportSessionId });
+      if (options.executionProfile !== undefined && resumed.policy_profile !== resolveExecutionProfile(options.executionProfile).name) {
+        throw new Error('The resumed thread execution profile differs from the Desktop selection. Stop the bridge and resume with its recorded profile.');
+      }
       const savedRoute: { provider?: string; model?: string } = {};
       if (resumed.provider) savedRoute.provider = resumed.provider;
       if (resumed.model) savedRoute.model = resumed.model;
@@ -623,6 +629,7 @@ export async function executeSharedProtocolHostRun(
         session_id: transportSessionId,
         task: options.task,
         mode: 'chat',
+        ...(options.executionProfile !== undefined ? { policy_profile: resolveExecutionProfile(options.executionProfile).name } : {}),
         ...(model ? { model } : {}),
         ...(provider ? { provider } : {}),
         ...(options.harnessAdapterId === 'command-code'

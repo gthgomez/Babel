@@ -73,6 +73,7 @@
         "babel-cli/src/sandbox.ts",
         "babel-cli/src/sandboxCommands.ts",
         "babel-cli/src/sandboxContainerLifecycle.ts",
+        "babel-cli/src/ownedFileReplacement.ts",
         "babel-cli/src/sandboxFileWrites.ts",
         "babel-cli/src/sandboxForegroundFile.ts",
         "babel-cli/src/sandboxHostCheck.ts",

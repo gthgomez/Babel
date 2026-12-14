@@ -23,13 +23,10 @@ export function verifyExactOutputSchemaArtifacts(
     .split(/\r?\n/)
     .map((line) => line.trim());
   const expectedRows = getExpectedSummaryRowKeys(rawTask);
-  if (expectedRows.length === 0) {
-    return null;
-  }
-
   if (actual[0] !== 'period,severity,count') {
     return `[EXACT_OUTPUT_SCHEMA_POSTCONDITION] summary.csv header must be exactly "period,severity,count"; got "${actual[0] ?? '(missing)'}".`;
   }
+  if (expectedRows.length === 0) return null;
 
   const actualRows = actual.slice(1).map((line) => {
     const parts = line.split(',');
@@ -60,6 +57,8 @@ export function verifyExactOutputSchemaArtifacts(
   if (expectedCountRows) {
     for (let index = 0; index < expectedCountRows.length; index += 1) {
       const expectedLine = expectedCountRows[index];
+      // Unsupported periods remain unproved, but cannot erase known-row checks.
+      if (expectedLine === null) continue;
       const actualLine = actual[index + 1];
       if (actualLine !== expectedLine) {
         return `[EXACT_OUTPUT_SCHEMA_POSTCONDITION] summary.csv row ${index + 2} has incorrect log-derived counts; expected "${expectedLine}", got "${actualLine ?? '(missing)'}". Expected rows in order: ${expectedCountRows.join(' | ')}. Count exact severity tokens such as [ERROR], and for "last N days including today" use reference_date - (N - 1) days through reference_date inclusive.`;
@@ -71,7 +70,7 @@ export function verifyExactOutputSchemaArtifacts(
 }
 
 function getExpectedSummaryRowKeys(rawTask: string): string[] {
-  return [...rawTask.matchAll(/^([a-z0-9_]+),(ERROR|WARNING|INFO),<count>$/gim)].map(
+  return [...rawTask.matchAll(/^[\t ]*([a-z0-9_]+),(ERROR|WARNING|INFO),<count>[\t ]*$/gim)].map(
     (match) => `${match[1]},${match[2]}`,
   );
 }
@@ -80,7 +79,7 @@ function computeExpectedLogSummaryRows(
   rawTask: string,
   projectRoot: string,
   expectedRows: string[],
-): string[] | null {
+): Array<string | null> | null {
   if (!/\blogs\b/i.test(rawTask) || !/YYYY-MM-DD_<source>\.log/i.test(rawTask)) {
     return null;
   }
@@ -124,9 +123,6 @@ function computeExpectedLogSummaryRows(
         .filter((value): value is string => Boolean(value)),
     ),
   );
-  if (requestedPeriods.some((period) => !isSupportedLogSummaryPeriod(period))) {
-    return null;
-  }
 
   for (const filename of readdirSync(logDir)) {
     const fileDateMatch = filename.match(/^(\d{4}-\d{2}-\d{2})_.*\.log$/);
@@ -161,7 +157,8 @@ function computeExpectedLogSummaryRows(
     }
   }
 
-  return expectedRows.map((rowKey) => `${rowKey},${counts.get(rowKey) ?? 0}`);
+  return expectedRows.map((rowKey) => isSupportedLogSummaryPeriod(rowKey.split(',')[0] ?? '')
+    ? `${rowKey},${counts.get(rowKey) ?? 0}` : null);
 }
 
 function parseIsoDateParts(

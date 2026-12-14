@@ -66,6 +66,7 @@ export function deriveChildDelegationId(input: {
 
 /** S02: minimal shape of a text-tools log entry (see ChatEngine.toolCallLog). */
 export interface TextToolResultEntry {
+  index?: number
   tool: string
   target: string
   detail?: string
@@ -83,9 +84,18 @@ export interface TextToolResultEntry {
  */
 export function formatTextToolResults(
   entries: readonly TextToolResultEntry[],
+  observationsByActionIndex?: readonly string[],
 ): string {
   const parts: string[] = []
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
+    // Live actions already have a bounded, custody-aware observation. Rebuilding
+    // it from display logs discards continuation handles and meaningful output.
+    if (observationsByActionIndex) {
+      const observation = observationsByActionIndex[entry.index ?? index]
+      if (typeof observation !== 'string') throw new Error('TEXT_TOOL_OBSERVATION_MISSING')
+      parts.push(`[${entry.exit_code && entry.exit_code !== 0 ? 'ERROR' : 'RESULT'}] ${entry.tool}:${entry.target}\n${observation}`)
+      continue
+    }
     if (entry.error === 'blocked') {
       parts.push(`[ERROR] ${entry.tool}:${entry.target} blocked`)
       continue
@@ -117,7 +127,7 @@ export function formatTextToolResults(
     // Tools whose output content the model needs to ingest
     if (
       entry.stdout &&
-      ['read_file', 'read_range', 'grep', 'glob', 'list_dir'].includes(
+      ['read_file', 'read_range', 'read_artifact', 'grep', 'glob', 'list_dir'].includes(
         entry.tool,
       )
     ) {

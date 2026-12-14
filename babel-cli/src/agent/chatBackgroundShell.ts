@@ -187,6 +187,8 @@ export function executeChatAwaitCommandAction(
 ): Promise<BackgroundShellActionResult> {
   const { host, ownerGeneration } = ctx;
   const job = getBackgroundShellJob(action.task_id);
+  const awaitCallId = ctx.meta.idempotencyKey ??
+    host._streamNativeToolCallIds[ctx.index] ?? `tool_call_${host._turnIndex}_${ctx.index}`;
   const isCurrent = () => host.isSubmissionCurrent(ownerGeneration) &&
     (!job || isChatBackgroundOwnerCurrent(host, job, ownerGeneration));
   const settleStale = () => host.settleStaleActionResult(ctx.tool, ctx.target, ctx.index,
@@ -208,7 +210,7 @@ export function executeChatAwaitCommandAction(
     artifactAccess: ctx.artifactAccess,
     artifactCallId: String(ctx.meta.idempotencyKey ?? ctx.toolId),
     onResult: result => settleChatBackgroundVerifier({
-      host, job: getBackgroundShellJob(action.task_id), result,
+      host, job: getBackgroundShellJob(action.task_id), result, awaitCallId,
       generation: ownerGeneration, index: ctx.index,
     }),
   });
@@ -238,6 +240,12 @@ export function createChatBackgroundExecutor(
       }
       if (context.signal?.aborted || !host.isSubmissionCurrent(ownerGeneration)) {
         return { action: agentAction, terminal: false, results: [notStarted('BACKGROUND_DISPATCH_CANCELLED', 'Background dispatch cancelled before spawn.')] };
+      }
+      try {
+        const { authorizeWorkspaceExecution } = await import('../config/workspaceTrust.js');
+        await authorizeWorkspaceExecution(ctx.projectRoot);
+      } catch (error) {
+        return { action: agentAction, terminal: false, results: [notStarted('WORKSPACE_TRUST_REQUIRED', String(error instanceof Error ? error.message : error))] };
       }
       const startResult = startChatBackgroundCommand(action, ctx, job => { startedJob = job; }, context.signal);
       const job = startedJob;

@@ -25,6 +25,9 @@ export interface ToolCallRecord {
   effect_status?: MutationEffectStatus;
   effect_scope?: import('./mutationTools.js').MutationEffectScope;
   mutation_paths?: string[];
+  processExecuted?: boolean;
+  processCompleted?: boolean;
+  processUnsettled?: true;
 }
 
 export interface ToolCallAggregates {
@@ -58,6 +61,9 @@ export function enrichToolCallLog(
     effect_status?: MutationEffectStatus;
     effect_scope?: import('./mutationTools.js').MutationEffectScope;
     mutation_paths?: string[];
+    processExecuted?: boolean;
+    processCompleted?: boolean;
+    processUnsettled?: true;
   }>,
   turnMap: Map<number, number>,  // logIndex → turn number
   durationMap?: Map<number, number>,  // logIndex → duration_ms
@@ -74,6 +80,9 @@ export function enrichToolCallLog(
     ...(entry.effect_scope !== undefined ? { effect_scope: entry.effect_scope } : {}),
     ...(entry.effect_status !== undefined ? { effect_status: entry.effect_status } : {}),
     ...(entry.mutation_paths !== undefined ? { mutation_paths: [...entry.mutation_paths] } : {}),
+    ...(entry.processExecuted !== undefined ? { processExecuted: entry.processExecuted } : {}),
+    ...(entry.processCompleted !== undefined ? { processCompleted: entry.processCompleted } : {}),
+    ...(entry.processUnsettled === true ? { processUnsettled: true as const } : {}),
   }));
 }
 
@@ -125,6 +134,9 @@ export function exportEnrichedToolCallLog(
     effect_status?: MutationEffectStatus;
     effect_scope?: import('./mutationTools.js').MutationEffectScope;
     mutation_paths?: string[];
+    processExecuted?: boolean;
+    processCompleted?: boolean;
+    processUnsettled?: true;
   }>,
   turnMap: Map<number, number>,
   durationMap?: Map<number, number>,

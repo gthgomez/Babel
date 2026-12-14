@@ -1,4 +1,4 @@
-import test, { mock } from 'node:test';
+import test, { after, mock } from 'node:test';
 import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,11 +9,12 @@ import {
   buildMcpToolSearchPayload,
   buildMcpToolCallParams,
   isCanonicalMcpSuccessResult,
-  executeMcpMethod,
-  handleMcpRequest,
-  handleMcpToolSearch,
+  executeMcpMethod as executeMcpMethodInRoot,
+  handleMcpRequest as handleMcpRequestInRoot,
+  handleMcpToolSearch as handleMcpToolSearchInRoot,
   runWithApprovedMcpJit,
-  handleMcpToolCall,
+  runWithMcpExecutionRoot,
+  handleMcpToolCall as handleMcpToolCallInRoot,
   parseMcpToolCallResult,
 } from './mcpTransport.js';
 import {
@@ -23,6 +24,19 @@ import {
   parseFramedMessages,
 } from '../mcp/framing.js';
 import { formatChatToolObservation } from '../agent/chatToolDefinitions.js';
+
+// These protocol fixtures explicitly own a temporary host root. Production
+// missing-root and cross-project isolation are covered by mcpExecutionRoot.test.
+const executionRoot = mkdtempSync(join(tmpdir(), 'babel-mcp-transport-root-'));
+after(() => rmSync(executionRoot, { recursive: true, force: true }));
+const executeMcpMethod = (...args: Parameters<typeof executeMcpMethodInRoot>) =>
+  runWithMcpExecutionRoot(executionRoot, () => executeMcpMethodInRoot(...args));
+const handleMcpRequest = (...args: Parameters<typeof handleMcpRequestInRoot>) =>
+  runWithMcpExecutionRoot(executionRoot, () => handleMcpRequestInRoot(...args));
+const handleMcpToolSearch = (...args: Parameters<typeof handleMcpToolSearchInRoot>) =>
+  runWithMcpExecutionRoot(executionRoot, () => handleMcpToolSearchInRoot(...args));
+const handleMcpToolCall = (...args: Parameters<typeof handleMcpToolCallInRoot>) =>
+  runWithMcpExecutionRoot(executionRoot, () => handleMcpToolCallInRoot(...args));
 
 function createLocalMcpFixture(method: string, result: unknown) {
   const fixtureDir = mkdtempSync(join(tmpdir(), 'babel-mcp-projection-'));
@@ -1077,6 +1091,22 @@ test('shared MCP tools/call rejects invalid outbound params before server dispat
   assert.equal(result.mcp_lifecycle?.phase, 'write_request');
   assert.equal(result.mcp_lifecycle?.reason_code, 'invalid_request_payload');
   assert.match(result.stderr, /MCP_PAYLOAD_INVALID/);
+});
+
+test('MCP zero-argument calls accept absent arguments and reject non-object arguments before spawn', async () => {
+  const fixture = createLocalMcpFixture('tools/call', { content: [{ type: 'text', text: 'zero-argument result' }] });
+  try {
+    const accepted = await executeMcpMethod('fixture', 'tools/call', { name: 'index_status' }, 1000, fixture.servers);
+    assert.equal(accepted.exit_code, 0, accepted.stderr);
+    assert.match(accepted.stdout, /zero-argument result/);
+    for (const args of [null, [], 'invalid', 1]) {
+      const rejected = await executeMcpMethod('fixture', 'tools/call', { name: 'index_status', arguments: args }, 1000,
+        { fixture: { command: 'command-that-must-not-run', args: [] } });
+      assert.equal(rejected.exit_code, 1);
+      assert.equal(rejected.mcp_lifecycle?.reason_code, 'invalid_request_payload');
+      assert.equal(rejected.mcp_lifecycle?.phase, 'write_request');
+    }
+  } finally { rmSync(fixture.fixtureDir, { recursive: true, force: true }); }
 });
 
 test('shared MCP transport redacts id=1 JSON-RPC errors and suppresses child stderr', async () => {

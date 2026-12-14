@@ -9,6 +9,8 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { resolveHostTool, assertHostToolCurrent } from '../authority/hostGit.mjs';
 
 // ─── Types ──────────────────────────────────────────────────────────────────────
 
@@ -19,6 +21,8 @@ export interface RipgrepMatch {
   column: number;
   text: string;
   submatches: Array<{ start: number; end: number; text: string }>;
+  contextBefore?: string[];
+  contextAfter?: string[];
 }
 
 export interface RipgrepOptions {
@@ -51,33 +55,42 @@ export interface RipgrepResult {
 
 // ─── Detection cache ────────────────────────────────────────────────────────────
 
-let rgDetected: boolean | null = null;
+const rgDetected = new Map<string, boolean>();
+
+function hostRipgrep(projectRoot: string): string {
+  const executable = resolveHostTool('rg', projectRoot);
+  assertHostToolCurrent(executable);
+  return executable.path;
+}
 
 /**
  * Returns true if `rg --version` succeeds. Result is cached after first call.
  * Use `resetRipgrepDetection()` in tests to clear the cache.
  */
-export function detectRipgrep(): boolean {
-  if (rgDetected !== null) {
-    return rgDetected;
-  }
+export function detectRipgrep(projectRoot = process.cwd()): boolean {
+  const root = resolve(projectRoot);
+  const cached = rgDetected.get(root);
+  if (cached !== undefined) return cached;
+  let available = false;
   try {
-    const result = spawnSync('rg', ['--version'], {
+    const result = spawnSync(hostRipgrep(root), ['--no-config', '--version'], {
+      cwd: root,
       encoding: 'utf-8',
       timeout: 5000,
       shell: false,
       windowsHide: true,
     });
-    rgDetected = result.status === 0;
+    available = result.status === 0;
   } catch {
-    rgDetected = false;
+    // Pure filesystem search remains available without a trusted host helper.
   }
-  return rgDetected;
+  rgDetected.set(root, available);
+  return available;
 }
 
 /** Clear the cached ripgrep detection result. Useful in tests. */
 export function resetRipgrepDetection(): void {
-  rgDetected = null;
+  rgDetected.clear();
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────────
@@ -109,7 +122,7 @@ function runRipgrepProcess(
       reject(new RipgrepAbortedError());
       return;
     }
-    const child = spawn('rg', args, {
+    const child = spawn(hostRipgrep(projectRoot), ['--no-config', ...args], {
       cwd: projectRoot,
       shell: false,
       windowsHide: true,
@@ -165,7 +178,7 @@ export async function ripgrep(
   projectRoot: string,
   options: RipgrepOptions,
 ): Promise<RipgrepResult> {
-  if (!detectRipgrep()) {
+  if (!detectRipgrep(projectRoot)) {
     throw new Error('ripgrep (rg) is not available');
   }
 
@@ -181,7 +194,8 @@ export async function ripgrep(
     args.push('-F');
   }
   if (options.maxMatches) {
-    args.push('-m', String(options.maxMatches));
+    // One additional hit proves truncation; reaching the requested count alone does not.
+    args.push('-m', String(Math.max(1, options.maxMatches) + 1));
   }
   if (options.contextLines) {
     args.push('-C', String(options.contextLines));
@@ -219,7 +233,8 @@ export async function ripgrep(
 
   const matches: RipgrepMatch[] = [];
   let truncated = false;
-  const maxMatches = options.maxMatches ?? Number.POSITIVE_INFINITY;
+  const maxMatches = Math.max(1, options.maxMatches ?? Number.POSITIVE_INFINITY);
+  const contexts = new Map<string, Map<number, string>>();
 
   const stdout = result.stdout ?? '';
   const lines = stdout.split('\n');
@@ -230,7 +245,16 @@ export async function ripgrep(
     }
     try {
       const parsed = JSON.parse(line);
+      if (parsed.type === 'match' || parsed.type === 'context') {
+        const data = parsed.data;
+        const file = data.path?.text ?? '';
+        let context = contexts.get(file);
+        if (!context) { context = new Map(); contexts.set(file, context); }
+        const textLines = String(data.lines?.text ?? '').replace(/\r?\n$/, '').split(/\r?\n/);
+        textLines.forEach((text, offset) => context!.set((data.line_number ?? 0) + offset, text));
+      }
       if (parsed.type === 'match') {
+        if (matches.length >= maxMatches) { truncated = true; continue; }
         const data = parsed.data;
         const rawSubmatches: Array<Record<string, unknown>> = data.submatches ?? [];
         const firstSub = rawSubmatches[0];
@@ -249,13 +273,25 @@ export async function ripgrep(
           })),
         };
         matches.push(matchObj);
-        if (matches.length >= maxMatches) {
-          truncated = true;
-          break;
-        }
       }
     } catch {
       // Skip unparseable lines
+    }
+  }
+
+  const contextLines = options.contextLines ?? 0;
+  for (const match of matches) {
+    const context = contexts.get(match.path);
+    match.contextBefore = [];
+    match.contextAfter = [];
+    for (let n = Math.max(1, match.line - contextLines); n < match.line; n++) {
+      const text = context?.get(n);
+      if (text !== undefined) match.contextBefore.push(`${n}:${text}`);
+    }
+    const endLine = match.line + match.text.replace(/\r?\n$/, '').split(/\r?\n/).length - 1;
+    for (let n = endLine + 1; n <= endLine + contextLines; n++) {
+      const text = context?.get(n);
+      if (text !== undefined) match.contextAfter.push(`${n}:${text}`);
     }
   }
 
@@ -287,13 +323,13 @@ export function rgGlobFiles(
   globPattern: string,
   maxFiles: number,
 ): { paths: string[]; truncated: boolean } {
-  if (!detectRipgrep()) {
+  if (!detectRipgrep(projectRoot)) {
     throw new Error('ripgrep (rg) is not available');
   }
 
-  const args: string[] = ['--files', '--null', '--glob', normalizeRgGlob(globPattern), '--no-ignore-vcs'];
+  const args: string[] = ['--no-config', '--files', '--null', '--glob', normalizeRgGlob(globPattern), '--no-ignore-vcs'];
 
-  const result = spawnSync('rg', args, {
+  const result = spawnSync(hostRipgrep(projectRoot), args, {
     cwd: projectRoot,
     shell: false,
     windowsHide: true,
@@ -324,16 +360,16 @@ export function rgGlobFiles(
  * Used by buildWorkspaceMap.
  */
 export function rgListFiles(projectRoot: string, maxDepth?: number): string[] {
-  if (!detectRipgrep()) {
+  if (!detectRipgrep(projectRoot)) {
     throw new Error('ripgrep (rg) is not available');
   }
 
-  const args: string[] = ['--files'];
+  const args: string[] = ['--no-config', '--files', '--null'];
   if (maxDepth !== undefined) {
     args.push('--max-depth', String(maxDepth));
   }
 
-  const result = spawnSync('rg', args, {
+  const result = spawnSync(hostRipgrep(projectRoot), args, {
     cwd: projectRoot,
     shell: false,
     windowsHide: true,
@@ -347,8 +383,7 @@ export function rgListFiles(projectRoot: string, maxDepth?: number): string[] {
 
   const stdout = result.stdout ?? '';
   const allLines = stdout
-    .split('\n')
-    .map((l) => l.trim())
+    .split('\0')
     .filter((l) => l.length > 0)
     .map((p) => p.replace(/\\/g, '/'));
   sortPathsByDepth(allLines);

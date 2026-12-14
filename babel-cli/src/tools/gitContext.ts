@@ -40,7 +40,7 @@ export interface GitFileStatus {
 function runGit(args: string[], cwd: string): { stdout: string; stderr: string; exitCode: number } {
   const result = runGitCommand(args, cwd, { timeoutMs: 10_000 });
   return {
-    stdout: (result.stdout ?? '').trim(),
+    stdout: result.stdout ?? '',
     stderr: (result.stderr ?? '').trim(),
     exitCode: result.status ?? 1,
   };
@@ -53,19 +53,18 @@ function isGitRepo(cwd: string): boolean {
 
 function parsePorcelain(stdout: string): GitFileStatus[] {
   if (!stdout) return [];
-  return stdout
-    .split('\n')
-    .filter((line) => line.length >= 3)
-    .map((line) => {
-      const status = line.slice(0, 2).trim();
-      let filePath = line.slice(3).trim();
-      // Handle renamed files (R old -> new)
-      const arrowIndex = filePath.indexOf(' -> ');
-      if (arrowIndex >= 0) {
-        filePath = filePath.slice(arrowIndex + 4);
-      }
-      return { status: status || '?', path: filePath };
-    });
+  const entries = stdout.split('\0');
+  const files: GitFileStatus[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.length < 3) continue;
+    const status = entry.slice(0, 2);
+    files.push({ status: status.trim() || '?', path: entry.slice(3) });
+    // Porcelain -z emits the destination first, followed by the source as a
+    // separate NUL-terminated field. Neither path uses shell quoting.
+    if (/[RC]/.test(status)) i++;
+  }
+  return files;
 }
 
 function formatFilesHuman(files: GitFileStatus[]): string {
@@ -115,10 +114,10 @@ export function gitContext(projectRoot: string, input: GitContextInput = {}): Gi
 
   // Get current branch
   const branchResult = runGit(['rev-parse', '--abbrev-ref', 'HEAD'], root);
-  const branch = branchResult.exitCode === 0 ? branchResult.stdout : 'unknown';
+  const branch = branchResult.exitCode === 0 ? branchResult.stdout.trim() : 'unknown';
   emptyResult.branch = branch;
   const identity = runGit(['rev-parse', '--show-toplevel', 'HEAD'], root);
-  const [repositoryRoot, head] = identity.exitCode === 0 ? identity.stdout.split(/\r?\n/) : [];
+  const [repositoryRoot, head] = identity.exitCode === 0 ? identity.stdout.trimEnd().split(/\r?\n/) : [];
   emptyResult.repositoryRoot = repositoryRoot
     ? (() => {
         try {
@@ -135,14 +134,14 @@ export function gitContext(projectRoot: string, input: GitContextInput = {}): Gi
   emptyResult.head = head ?? null;
 
   // Get status
-  const statusResult = runGit(['status', '--porcelain'], root);
+  const statusResult = runGit(['status', '--porcelain=v1', '-z'], root);
   const files = parsePorcelain(statusResult.stdout);
 
   // Get diff stat
   const statArgs = ['diff', '--stat', '--ignore-submodules'];
   if (input.path) statArgs.push('--', input.path);
   const statResult = runGit(statArgs, root);
-  const diffStat = statResult.exitCode === 0 ? statResult.stdout : '';
+  const diffStat = statResult.exitCode === 0 ? statResult.stdout.trimEnd() : '';
 
   // Get full diff
   const format = input.format ?? 'summary';

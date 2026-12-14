@@ -2,7 +2,31 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { resolveCompletionVerificationContext, resolveHonestyRequiredVerifiers, taskAsksForVerifier } from './completionGatePolicy.js'
 import { extractVerifierCommand } from './chatEngineVerifierSession.js'
+
+test('documentation mentions cannot become verifier obligations', () => {
+  for (const task of [
+    'Update the README to mention npm test.',
+    'Explain why the documentation recommends pytest.',
+    'The issue says "run npm test". Describe the issue without running commands.',
+    'Do not run npm run verify. Explain the configuration.',
+  ]) assert.equal(extractVerifierCommand(task), null, task)
+  assert.equal(extractVerifierCommand('Fix the bug and run npm test.'), 'npm test')
+})
 import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js'
+import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
+
+test('the frozen verifier contract keeps all required command criteria in declared order', () => {
+  const projectTestCommands = ['npm test', 'npm run test:unit', 'npm run test:optional']
+  for (const order of [projectTestCommands.slice(0, 2), projectTestCommands.slice(0, 2).reverse()]) {
+    const task = 'Fix the addition bug in math.mjs.\nRequirements:\n' +
+      order.map(command => '- `' + command + '` must pass.').join('\n')
+    const { taskContract } = resolveLiveSessionAuthority({
+      mode: 'chat', task, projectRoot: '/project', projectTestCommands, verifierRequirements: ['npm run typecheck'],
+    })
+    assert.deepEqual(taskContract.verifier_requirements, ['npm run typecheck', ...order])
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task, projectTestCommands }), order)
+  }
+})
 
 const nonMandatory = [
   'Fix the bug. Do not run tests.',

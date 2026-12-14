@@ -9,7 +9,7 @@ const commandStart = /^(?:npm|npx|pnpm|yarn|node|pytest|python\d*|go|cargo|make|
  * examples, negations and explicitly availability-dependent requests are not
  * mandatory contracts. Explicit host-bound commands bypass this projection.
  */
-export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'intent' = 'commands'): string {
+export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'active_commands' | 'intent' | 'behavior' = 'commands'): string {
   const literals: string[] = []
   const protect = (text: string): string => `\uE000${literals.push(text) - 1}\uE001`
   const prose = (tokens: Token[]): string => tokens.map(token => {
@@ -17,18 +17,18 @@ export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'inte
     // Keep command atoms (`npm run test`) intact, not imperative examples.
     if (token.type === 'codespan') return commandStart.test(token.text) || !instruction.test(token.text)
       ? protect(token.text) : ' '
-    // Keep headings and list boundaries for the intent scan without altering
-    // exact command extraction, including quoted argv.
-    if (purpose === 'intent' && token.type === 'heading') return `\n${'#'.repeat(token.depth)} ${prose(token.tokens ?? [])}\n`
+    // Preserve structural boundaries in both projections. Otherwise the first
+    // list item becomes part of its label, and a following heading can disappear.
+    if (token.type === 'heading') return `\n${'#'.repeat(token.depth)} ${prose(token.tokens ?? [])}\n`
     if (token.type === 'list') {
       const items = token.items.map((item: Tokens.ListItem) => prose(item.tokens)).join('\n')
-      return purpose === 'intent' ? '\n' + items : items
+      return '\n' + items + '\n'
     }
     if ('tokens' in token && token.tokens) return prose(token.tokens)
     return token.raw
   }).join('')
   const projected = prose(markdown.lexer(task.replace(/\r\n?/g, '\n')))
-  const text = purpose === 'intent'
+  const text = purpose !== 'commands'
     ? activeVerifierLines(projected).replace(/‘(?:[^‘’\n]|’(?=\w))*’/g, ' ')
     : projected
   let quoteContext = ''
@@ -48,9 +48,12 @@ export function mandatoryVerifierProse(task: string, purpose: 'commands' | 'inte
       const commandArgument = /\b(?:verifier\s+commands?\s*:|verifier\s+(?:is|:)|(?:run|execute)\s+(?:npm|npx|pnpm|yarn|node|pytest|python\d*|go|cargo|make)\b)/i.test(prefix)
       return commandArgument || commandStart.test(content) || !instruction.test(content) ? protect(whole) : ' '
     })
-  if (purpose === 'intent' && noSuiteExecution.test(masked)) return ''
+  // An execution prohibition removes permission, not a positive behavioral
+  // verification obligation. Its absence of evidence must remain reportable.
+  if (purpose !== 'commands' && purpose !== 'behavior' && noSuiteExecution.test(masked)) return ''
   return masked.split(/(\n|;|[.!?](?=\s|$)|\b(?:but|however|and)\b)/i)
     .map(clause => {
+      if (/\b(?:must|should|has\s+to)\s+(?:pass|succeed)\s+(?:only\s+)?(?:if|when)\s+(?:available|possible|feasible)\b/i.test(clause)) return ''
       // Only an immediately qualified verifier request is optional. Availability
       // of documentation or a later action must never erase a mandatory test.
       clause = clause.replace(/\b(?:if|when)\s+(?:available|possible|feasible)\s*,?\s*(?:please\s+)?(?:run|execute|verify)\b[^,;\n.!?]*/gi, '')
@@ -117,5 +120,23 @@ export function requestsProjectTests(prose: string): boolean {
     if (review && !/\b(?:how|whether|why|if|to)\b/i.test(review[1]!)) return suiteRequest.test(review[2]!)
     if (/^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:if|unless|optionally|how|why|what|should we|explain|show me|describe|research|review|do not|don['’]t|never)\b/i.test(text)) return false
     return suiteRequest.test(text)
+  })
+}
+
+/**
+ * An affirmative request to exercise behavior is separate from permission to
+ * repair it. Reuse the active-prose projection: advice, quotations, examples
+ * and optional requests cannot acquire an execution facet.
+ */
+export function requestsBehaviorVerification(task: string): boolean {
+  const prose = mandatoryVerifierProse(task, 'behavior')
+  return prose.split(/\n|[.;!?](?=\s|$)|,\s+then\s+/i).some(sentence => {
+    const text = sentence.trim().replace(/^(?:task|goal|objective|instructions?|verification):\s*/i, '')
+      .replace(/^(?:(?:can|could|would)\s+you\s+|you\s+(?:must|should)\s+|please\s+)/i, '')
+    if (/^(?:how|why|what|should\s+we|explain|describe|plan|research|review|assess|evaluate|if|unless|optionally|do\s+not|don['’]t|never)\b/i.test(text)) return false
+    if (/^(?:test|exercise)\s+\S/i.test(text)) return true
+    const subject = /^(?:verify|validate|check|confirm|prove|demonstrate)\s+(.+)$/i.exec(text)?.[1]
+    if (subject && /\b(?:behaviou?r|correct(?:ness|ly)?|implementation|works?|handles?|returns?|produces?|conforms?|matches?|satisf(?:y|ies)|contract|specification|requirements?|rules|edge\s+cases?|boundary\s+(?:cases?|inputs?)|failure\s+modes?|semantics)\b/i.test(subject)) return true
+    return /(?:^|\b(?:and|then)\s+)(?:provide|supply|produce|gather|collect)\s+(?:(?:[\w-]+)\s+){0,5}(?:verification|validation|test\s+evidence|behavioral\s+evidence)\b/i.test(text)
   })
 }

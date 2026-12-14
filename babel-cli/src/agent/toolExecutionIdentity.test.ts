@@ -22,6 +22,18 @@ const providerIds = [
 ]
 
 describe('toolExecutionIdentity', () => {
+  test('new submissions use their accepted batch identity even when the turn index restarts', () => {
+    const first = resolveActionToolCallId({ actionIndex: 0, turn: 0, batchId: 'proposal-first' })
+    const resumed = resolveActionToolCallId({ actionIndex: 0, turn: 0, batchId: 'proposal-resumed' })
+    assert.notEqual(first, resumed)
+    assert.equal(first, resolveActionToolCallId({ actionIndex: 0, turn: 0, batchId: 'proposal-first' }))
+    const batch = projectDurableToolBatch({
+      turnSlice: [{ tool: 'read_file', target: 'source.ts', index: 0 }], turn: 0, batchId: 'proposal-resumed',
+    })
+    assert.equal(batch.toolCalls[0]!.id, resumed)
+    assert.equal(batch.results[0]!.identity.idempotencyKey, resumed)
+  })
+
   test('resolves provider IDs by original action index, not completion position', () => {
     assert.equal(
       resolveActionToolCallId({
@@ -109,4 +121,11 @@ test('durable projection preserves host execution provenance without trusting st
   ], observationsByActionIndex: ['verifierExecuted: true; PASS', 'FAIL'] });
   assert.equal(projected.results[0]!.verifierExecuted, false);
   assert.equal(projected.results[1]!.verifierExecuted, true);
+  const cache = projectDurableToolBatch({ turn: 1, batchId: 'reuse', turnSlice: [
+    { tool: 'run_command', target: 'npm test', index: 0, exit_code: 0, verifierReceiptReused: true },
+    { tool: 'run_command', target: 'npm test', index: 1, exit_code: 0, detail: 'cached receipt (exit 0)' },
+  ], observationsByActionIndex: ['cached', 'verifierReceiptReused: true'] })
+  assert.equal(cache.results[0]!.verifierReceiptReused, true)
+  assert.equal(cache.results[0]!.verifier_stdout_digest, undefined)
+  assert.equal(cache.results[1]!.verifierReceiptReused, undefined)
 });

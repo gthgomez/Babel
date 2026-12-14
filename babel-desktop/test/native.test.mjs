@@ -51,8 +51,8 @@ test('remote serve arguments stay absolute and loopback-scoped',async()=>{
  const {buildRemoteServeArgs}=await load('remoteHost');assert.equal(typeof buildRemoteServeArgs,'function');
  const entry=join(tmpdir(),'Babel Space','index.js');const root=join(tmpdir(),'project space');
  const args=buildRemoteServeArgs(entry,root,{port:4545});
-  assert.deepEqual(args,[entry,'remote','serve','--port','4545','--project',root]);
-  assert.deepEqual(buildRemoteServeArgs(entry,root,{port:4545,sharedSession:true}),[entry,'remote','serve','--port','4545','--project',root,'--shared-session']);
+  assert.deepEqual(args,[entry,'remote','serve','--port','4545','--project',root,'--execution-profile','safe_repo']);
+  assert.deepEqual(buildRemoteServeArgs(entry,root,{port:4545,sharedSession:true}),[entry,'remote','serve','--port','4545','--project',root,'--execution-profile','safe_repo','--shared-session']);
  assert.throws(()=>buildRemoteServeArgs('relative',root));
 });
 test('a superseded start cannot clear a newer remote bridge reference',async()=>{
@@ -179,7 +179,7 @@ test('native origin admits only the packaged application document',async()=>{
 });
 test('native preferences contain only absolute UI connection paths',async()=>{
  const {parsePreferences}=await load('security');assert.equal(typeof parsePreferences,'function');
- assert.deepEqual(parsePreferences({cliEntry:join(tmpdir(),'index.js'),projectRoot:tmpdir(),apiKey:'never persisted'}),{cliEntry:join(tmpdir(),'index.js'),projectRoot:tmpdir(),projectCredentialRoot:null,sandboxImage:null,sandboxImageReference:null});
- assert.deepEqual(parsePreferences({cliEntry:'relative.js',projectRoot:[],projectCredentialRoot:'relative'}),{cliEntry:null,projectRoot:null,projectCredentialRoot:null,sandboxImage:null,sandboxImageReference:null});
+ assert.deepEqual(parsePreferences({cliEntry:join(tmpdir(),'index.js'),projectRoot:tmpdir(),apiKey:'never persisted'}),{cliEntry:join(tmpdir(),'index.js'),projectRoot:tmpdir(),projectCredentialRoot:null,executionProfile:null,executionProfileRoot:null,executionProfileIdentity:null,sandboxImage:null,sandboxImageReference:null});
+ assert.deepEqual(parsePreferences({cliEntry:'relative.js',projectRoot:[],projectCredentialRoot:'relative'}),{cliEntry:null,projectRoot:null,projectCredentialRoot:null,executionProfile:null,executionProfileRoot:null,executionProfileIdentity:null,sandboxImage:null,sandboxImageReference:null});
  assert.equal(parsePreferences({projectRoot:tmpdir(),projectCredentialRoot:tmpdir()}).projectCredentialRoot,tmpdir());
 });

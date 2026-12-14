@@ -16,6 +16,8 @@ class CapturingRunner extends DeepInfraApiRunner {
   nativeFailures = 0
   announceNativeCall = false
   denyNativeWrite = false
+  refuseNativeAt = 0
+  errorFinish = false
   invalidNativeInput: 'arguments' | 'id' | 'duplicate' | null = null
   repairNativeArguments = false
   repeatInvalidArguments = false
@@ -41,6 +43,11 @@ class CapturingRunner extends DeepInfraApiRunner {
 
   override async *executeWithToolsStream(): AsyncGenerator<ToolStreamEvent, void, undefined> {
     this.nativeFailures++
+    if (this.nativeFailures === this.refuseNativeAt) {
+      if (this.errorFinish) yield { type: 'error', message: 'Provider filtered the response (finish_reason: content_filter)' }
+      else yield { type: 'done', finishReason: 'content_filter' }
+      return
+    }
     if (this.invalidNativeInput) {
       if (this.nativeFailures === 1 || this.repeatInvalidArguments) {
         // A valid call before the malformed call must remain undispatched too.
@@ -76,13 +83,13 @@ class CapturingRunner extends DeepInfraApiRunner {
   }
 }
 
-for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_refusal', 'announced_native_failure', 'denied_native_write', 'invalid_arguments', 'unbudgeted_arguments_repair', 'unbudgeted_arguments_repeated', 'unbudgeted_arguments_cancelled', 'missing_id', 'duplicate_id'] as const) {
+for (const route of ['refused_primary', 'refused_secondary', 'filtered_primary', 'filtered_secondary', 'ordinary_raw', 'legacy_fallback', 'native_downgrade', 'native_required', 'go_refusal', 'announced_native_failure', 'denied_native_write', 'invalid_arguments', 'unbudgeted_arguments_repair', 'unbudgeted_arguments_repeated', 'unbudgeted_arguments_cancelled', 'missing_id', 'duplicate_id'] as const) {
   test(`${route}: final HTTP body preserves policy and destination protocol`, async t => {
     const root = mkdtempSync(join(tmpdir(), 'babel-fallback-context-'))
     const keys = ['BABEL_NATIVE_TOOLS', 'BABEL_TOOL_PROFILE', 'BABEL_COMPACTION', 'BABEL_CHAT_MAX_COST']
     const prior = keys.map(key => process.env[key])
     process.env.BABEL_NATIVE_TOOLS = ['ordinary_raw', 'legacy_fallback', 'go_refusal'].includes(route) ? 'disabled' : 'enabled'
-    process.env.BABEL_TOOL_PROFILE = 'legacy'
+    process.env.BABEL_TOOL_PROFILE = route === 'native_required' ? 'native' : 'legacy'
     process.env.BABEL_COMPACTION = 'off'
     delete process.env.BABEL_CHAT_MAX_COST
     t.after(() => {
@@ -98,6 +105,8 @@ for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_
     const runner = new CapturingRunner()
     runner.failRaw = route === 'legacy_fallback' || route === 'go_refusal'
     runner.announceNativeCall = route === 'announced_native_failure'
+    runner.refuseNativeAt = route.endsWith('_primary') ? 1 : route.endsWith('_secondary') ? 2 : 0
+    runner.errorFinish = route.startsWith('filtered_')
     runner.denyNativeWrite = route === 'denied_native_write'
     runner.invalidNativeInput = route === 'invalid_arguments' || route.startsWith('unbudgeted_arguments_') ? 'arguments' : route === 'missing_id' ? 'id' : route === 'duplicate_id' ? 'duplicate' : null
     runner.repairNativeArguments = route === 'unbudgeted_arguments_repair'
@@ -108,6 +117,7 @@ for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_
     const engine = new ChatEngine({
       task: 'Inspect GOAL_SENTINEL without changing files', projectRoot: root,
       model: 'deepseek-v4-flash', providerRunner: runner,
+      ...(runner.refuseNativeAt || ['legacy_fallback', 'native_downgrade', 'native_required'].includes(route) ? { fallbackModel: 'deepseek-v4-flash' } : {}),
       ...(policy ? { providerPolicy: policy } : {}),
       systemContext: 'POLICY_COMPILED_SENTINEL', runtimeMode: 'direct',
       compiledChatStack: compileChatStack({ projectRoot: root, babelRoot: root }),
@@ -140,6 +150,15 @@ for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_
         settled.push(event.toolCallId)
       }
       if (event.type === 'tool_complete') completed.push(event.toolCallId!)
+    }
+    if (runner.refuseNativeAt) {
+      assert.equal(runner.nativeFailures, runner.refuseNativeAt, 'a refusal is final')
+      assert.equal(runner.bodies.length, 0, 'never retry a refusal as a raw request')
+      assert.deepEqual(announced, [])
+      assert.deepEqual(completed, [])
+      assert.equal(finalAnswer, undefined)
+      assert.ok(events.includes('failed'))
+      return
     }
     if (route === 'announced_native_failure') {
       assert.equal(runner.bodies.length, 0, 'a failed announced native batch cannot downgrade into another actionable response')
@@ -190,6 +209,13 @@ for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_
       assert.ok(events.includes('failed'))
       return
     }
+    if (route === 'native_required') {
+      assert.equal(runner.nativeFailures, 2)
+      assert.equal(runner.bodies.length, 0)
+      assert.ok(events.includes('failed'))
+      assert.deepEqual(announced, [])
+      return
+    }
     if (route === 'native_downgrade') assert.equal(runner.nativeFailures, 2)
     const body = runner.bodies.at(-1)!
     const system = body.messages.filter(message => message.role === 'system').map(message => message.content).join('\n')
@@ -204,3 +230,26 @@ for (const route of ['ordinary_raw', 'legacy_fallback', 'native_downgrade', 'go_
     assert.doesNotMatch(user, /Use tools as needed, then answer the user/)
   })
 }
+
+test('a pinned runner cannot impersonate a different fallback model after a native failure', async t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-fallback-pinned-'))
+  const prior = process.env.BABEL_NATIVE_TOOLS
+  process.env.BABEL_NATIVE_TOOLS = 'enabled'
+  t.after(() => {
+    if (prior === undefined) delete process.env.BABEL_NATIVE_TOOLS
+    else process.env.BABEL_NATIVE_TOOLS = prior
+    rmSync(projectRoot, { recursive: true, force: true })
+  })
+  const runner = new CapturingRunner()
+  const task = 'Inspect this project without editing files.'
+  const engine = new ChatEngine({
+    task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner,
+    fallbackModel: 'another-model', maxTurns: 3,
+  })
+  t.after(() => engine.closeAdmissionStore())
+  const events = []
+  for await (const event of engine.submitMessageStream(task)) events.push(event.type)
+  assert.equal(runner.nativeFailures, 1)
+  assert.equal(runner.bodies.length, 0)
+  assert.equal(events.at(-1), 'failed')
+})

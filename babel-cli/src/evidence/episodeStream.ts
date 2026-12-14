@@ -135,6 +135,8 @@ export function mapSessionKindToEpisode(
       return { kind: 'tool', type: 'tool_proposed' };
     case 'tool_started':
       return { kind: 'tool', type: 'tool_started' };
+    case 'background_acknowledged':
+      return { kind: 'tool', type: kind };
     case 'tool_completed':
       return { kind: 'tool', type: 'tool_completed' };
     case 'tool_failed':

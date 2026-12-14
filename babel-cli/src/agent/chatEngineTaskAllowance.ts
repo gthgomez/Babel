@@ -251,6 +251,16 @@ export class ChatEngineTaskAllowance {
   restorePersistedTaskBudget(
     persisted: ChatTaskAllowanceSnapshot | null,
   ): void {
+    if (persisted?.lastTurnRuntime?.verificationApproval) {
+      // The budget checkpoint is a cache, not the canonical decision journal.
+      // Reopening may restore this projection only after validating the bound
+      // user reply against its original pending task and exact condition.
+      const { verificationApproval: _cachedApproval, ...pending } = persisted.lastTurnRuntime;
+      persisted = { ...persisted, lastTurnRuntime: { ...pending,
+        ...(pending.taskShape?.verification ? { taskShape: { ...pending.taskShape,
+          verification: { allowNewFiles: false } } } : {}),
+      } };
+    }
     for (const fault of persisted?.accountingFaults ?? []) {
       const faults =
         this.host.ownerAccountingFaults.get(fault.taskOwnerId) ?? [];

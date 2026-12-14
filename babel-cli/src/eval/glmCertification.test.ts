@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  appendSessionEvent,
   createSessionEventLog,
   recordCapabilityBindingReceipt,
   recordCompletionDecision,
@@ -89,7 +90,11 @@ function addInference(
   });
 }
 
-function completeEvidenceLog(includeMutation = true) {
+function completeEvidenceLog(includeMutation = true, background?: {
+  verifierCall: string;
+  deliveredCalls: string[];
+  mutateAfterVerification?: boolean;
+}) {
   const log = createSessionEventLog("glm-cert");
   recordUserSubmitted(log, {
     turn_id: "turn-1",
@@ -125,6 +130,22 @@ function completeEvidenceLog(includeMutation = true) {
     tool_call_id: "tool-verify",
     tool_name: "run_command",
   });
+  if (background) {
+    appendSessionEvent(log, {
+      kind: "background_acknowledged",
+      turn_id: "turn-1",
+      tool_call_id: "tool-verify",
+      tool_name: "run_command",
+      idempotency_key: "tool-verify",
+    });
+    addInference(log, "inference-handle", ["tool-verify"]);
+    for (const id of ["await-verifier", "await-other-job"]) {
+      const call = { turn_id: "turn-1", tool_call_id: id, tool_name: "await_command" };
+      recordToolProposed(log, call);
+      recordToolStarted(log, call);
+      recordToolTerminal(log, { ...call, exit_code: 0, content: `result from ${id}` });
+    }
+  }
   recordToolTerminal(log, {
     turn_id: "turn-1",
     tool_call_id: "tool-verify",
@@ -145,9 +166,17 @@ function completeEvidenceLog(includeMutation = true) {
     command_preview: "npm test -- example",
     authoritative: true,
     exit_code: 0,
-    tool_call_id: "tool-verify",
+    tool_call_id: background?.verifierCall ?? "tool-verify",
   });
-  addInference(log, "inference-b", ["tool-1", "tool-verify"]);
+  if (background?.mutateAfterVerification) {
+    recordMutationBatch(log, "turn-1", {
+      paths: ["src/example.ts"],
+      pre_hash: "b".repeat(64),
+      post_hash: "c".repeat(64),
+      status: "applied",
+    });
+  }
+  addInference(log, "inference-b", background?.deliveredCalls ?? ["tool-1", "tool-verify"]);
   recordCompletionDecision(log, "turn-1", {
     requestedOutcome: "VERIFIED_COMPLETE",
     finalOutcome: "VERIFIED_COMPLETE",
@@ -278,6 +307,19 @@ describe("GLM certification ladder", () => {
       report.gates[4]!.missing.join("\n"),
       /verifier result delivered into a subsequent inference/,
     );
+  });
+
+  test("background verification requires delivery of the matching await result for the final changes", () => {
+    for (const [verifierCall, deliveredCalls, mutateAfterVerification, expected] of [
+      ["tool-verify", ["tool-verify"], false, "unknown"],
+      ["await-verifier", ["tool-verify", "await-other-job"], false, "unknown"],
+      ["await-verifier", ["tool-verify", "await-verifier"], true, "unknown"],
+      ["await-verifier", ["tool-verify", "await-verifier"], false, "pass"],
+    ] as const) {
+      const log = completeEvidenceLog(true, { verifierCall, deliveredCalls: [...deliveredCalls], mutateAfterVerification });
+      const report = evaluateGlmCertification({ stages: { C4: [log] } });
+      assert.equal(report.gates[4]!.status, expected, JSON.stringify({ verifierCall, deliveredCalls, mutateAfterVerification }));
+    }
   });
 
   test("read-only certification rejects mutation evidence", () => {

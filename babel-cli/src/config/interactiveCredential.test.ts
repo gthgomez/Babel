@@ -10,6 +10,19 @@ import { VirtualTerminal } from '../interactive/testing/ptyHarness.js';
 
 const fixtureTemp = realpathSync.native(tmpdir())
 
+test('credential setup ignores absent unused providers and unauthenticated routes', async t => {
+  const root = mkdtempSync(join(fixtureTemp, 'babel-selected-credential-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const env = { BABEL_CONFIG_DIR: root, BABEL_STATE_DIR: root, OPENROUTER_API_KEY: 'fixture-selected' }
+  for (const credentialEnvVar of [undefined, 'OPENROUTER_API_KEY']) {
+    const terminal = new VirtualTerminal({ isTTY: true })
+    await maybePromptForMissingProviderCredential(env, ['node', 'babel', 'run', 'task'], {
+      input: terminal.stdin, output: terminal.stderr, ...(credentialEnvVar ? { credentialEnvVar } : {}) })
+    assert.equal(terminal.getRawOutput(), '')
+  }
+  assert.equal(existsSync(join(root, '.env')), false)
+})
+
 test('maybePromptForMissingProviderCredential is a no-op for machine output', async () => {
   const root = mkdtempSync(join(fixtureTemp, 'babel-interactive-cred-'));
   const env: NodeJS.ProcessEnv = {
@@ -137,6 +150,7 @@ test('interactive credential entry masks API key and restores terminal mode', as
   const secret = 'sk-or-test-NEVER-PRINT-MASKED-INPUT';
 
   const promptPromise = maybePromptForMissingProviderCredential(env, ['node', 'babel', 'run', 'hello'], {
+    credentialEnvVar: 'OPENROUTER_API_KEY',
     input: term.stdin,
     output: term.stderr,
   });

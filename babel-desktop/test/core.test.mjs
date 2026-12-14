@@ -60,7 +60,7 @@ test('linux setup names a missing Docker engine and Windows conversation copy st
 
 test('execution boundary disclosure does not infer Docker from a selected profile', async () => {
   const {executionBoundaryLabel} = await load();
-  assert.equal(executionBoundaryLabel({executionProfile:'safe_repo'}), 'Not yet confirmed');
+  assert.equal(executionBoundaryLabel({executionProfile:'safe_repo'}), 'Docker required · no host fallback');
   assert.equal(executionBoundaryLabel({executionProfile:'host_native'}), 'Host · no OS sandbox');
   assert.equal(executionBoundaryLabel({executionProfile:'unknown'}), 'Not yet confirmed');
   assert.equal(executionBoundaryLabel(), 'Not yet confirmed');

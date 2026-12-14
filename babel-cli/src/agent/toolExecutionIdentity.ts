@@ -30,6 +30,7 @@ export interface DurableToolLogRow {
   exit_code?: number
   /** Host-origin execution provenance; never inferred from observation text. */
   verifierExecuted?: boolean
+  verifierReceiptReused?: true
   processCompleted?: boolean
   foregroundEffect?: ForegroundEffectReceipt
   verifierSemanticSignature?: string
@@ -53,6 +54,7 @@ export interface DurableToolResultProjection {
   exit_code?: number
   /** Host-origin execution provenance; never inferred from observation text. */
   verifierExecuted?: boolean
+  verifierReceiptReused?: true
   verifier_stdout_digest?: string
   verifier_command_digest?: string
   verifier_passed_case_digests?: string[]
@@ -78,6 +80,8 @@ export interface DurableToolBatchProjection {
 export function resolveActionToolCallId(input: {
   actionIndex: number
   turn: number
+  /** Host-generated identity unique to this accepted proposal, including after resume. */
+  batchId?: string
   providerToolCallIds?: ReadonlyArray<string | undefined>
   streamNativeToolCallIds?: ReadonlyArray<string | undefined>
 }): string {
@@ -85,7 +89,7 @@ export function resolveActionToolCallId(input: {
   if (fromProvider) return fromProvider
   const fromStream = input.streamNativeToolCallIds?.[input.actionIndex]
   if (fromStream) return fromStream
-  return `tool_call_${input.turn}_${input.actionIndex}`
+  return `tool_call_${input.batchId ?? input.turn}_${input.actionIndex}`
 }
 
 /** Count how many log rows appear before a lower original action index. */
@@ -128,6 +132,7 @@ export function projectDurableToolBatch(input: {
     const toolCallId = resolveActionToolCallId({
       actionIndex,
       turn: input.turn,
+      ...(input.batchId ? { batchId: input.batchId } : {}),
       ...(input.providerToolCallIds ? { providerToolCallIds: input.providerToolCallIds } : {}),
       ...(input.streamNativeToolCallIds
         ? { streamNativeToolCallIds: input.streamNativeToolCallIds }
@@ -169,6 +174,8 @@ export function projectDurableToolBatch(input: {
       content,
       target: row.target,
       ...(row.verifierExecuted !== undefined ? { verifierExecuted: row.verifierExecuted } : {}),
+      ...(row.verifierReceiptReused && !row.verifierExecuted && !row.processCompleted && !row.error
+        ? { verifierReceiptReused: true as const } : {}),
       ...verifierFacts,
       ...(foregroundArgv && row.foregroundEffect ? {
         command_digest: sha256Canonical(foregroundArgv), foreground_effect: row.foregroundEffect,

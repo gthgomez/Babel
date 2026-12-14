@@ -8,6 +8,7 @@ import { FailureDomainSchema, TerminalReasonCodeSchema, type TerminalOutcome } f
 import { classifyPolicySource, type TerminalReason } from './chatTerminalReason.js';
 import { projectChatTerminal, type ChatStatus } from './chatFailureClassification.js';
 import { classifyToolEffect } from '../executor/contracts.js';
+import { acknowledgeBackgroundStart, settleBackgroundStarts } from './chatBackgroundSettlement.js';
 import type { ChatTurn } from './chatToolDefinitions.js';
 import { discoveryObservationKey, hashDiscoveryContent, isDiscoveryTool } from './discoveryProgress.js';
 import type { ProviderMessage, ProviderToolCall } from '../runners/base.js';
@@ -157,6 +158,7 @@ export type ParityCompletionDecisionPayload = {
   reason: string;
   evidenceRefs: string[];
   policyVersion: string;
+  delivery?: import('../executor/deliveryStatus.js').DeliveryStatus;
   acceptanceEvidence?: import('../evidence/evidenceGraph.js').CriterionEvidenceResultV1[];
   acceptanceEvidenceOmitted?: number;
   reasonCode?: import('../schemas/agentContracts.js').TerminalReasonCode;
@@ -232,8 +234,10 @@ export function parityOnUserTurn(
     continuedTask?: boolean;
     requestedOperation?: import('../config/chatTaskClass.js').RequestedTaskOperation;
     objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
+    objectiveVerificationFiles?: boolean
     requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;
     requestedContinueTask?: boolean;
+    verificationDecisionReply?: import('./verificationDecisionApproval.js').VerificationDecisionReplyV1;
     taskAttempt?: TaskAttemptBinding;
   },
 ): void {
@@ -254,8 +258,10 @@ export function parityOnUserTurn(
     ...(input.continuedTask !== undefined ? { continuedTask: input.continuedTask } : {}),
     ...(input.requestedOperation !== undefined ? { requestedOperation: input.requestedOperation } : {}),
     ...(input.objectiveOperation !== undefined ? { objectiveOperation: input.objectiveOperation } : {}),
+    ...(input.objectiveVerificationFiles !== undefined ? { objectiveVerificationFiles: input.objectiveVerificationFiles } : {}),
     ...(input.requestedTaskIntent !== undefined ? { requestedTaskIntent: input.requestedTaskIntent } : {}),
     ...(input.requestedContinueTask !== undefined ? { requestedContinueTask: input.requestedContinueTask } : {}),
+    ...(input.verificationDecisionReply ? { verificationDecisionReply: input.verificationDecisionReply } : {}),
     ...input.taskAttempt,
   });
   // W2 PR-E dual-write: session event mirrors user submission.
@@ -543,8 +549,9 @@ export function paritySettleInterruptedOnResume(
   rt: ParityRuntime,
   runDir?: string,
   reason = 'interrupted_mid_tool',
+  only?: { turnId: string; toolCallId: string; toolName: string },
 ): number {
-  const marked = markInterruptedToolsOnResume(rt.sessionEvents, reason);
+  const marked = markInterruptedToolsOnResume(rt.sessionEvents, reason, only);
   if (runDir && marked.length > 0) {
     flushSessionEventsRequired(rt, runDir, 'settle-resume-interrupted');
   }
@@ -616,6 +623,7 @@ export function parityRecordToolBatch(
       command_digest?: string;
       foreground_effect?: import('./foregroundEffectReceipt.js').ForegroundEffectReceipt;
       preDispatchNoEffect?: true;
+      verifierReceiptReused?: true
       discoverySuppressed?: boolean;
       action_index?: number;
       batch_id?: string;
@@ -729,6 +737,10 @@ export function parityRecordToolBatch(
         event.tool_name === r.tool_name);
       if (!alreadyTerminal) {
         const dispatched = hasStart || materializeCompatibilityStart;
+        // The model receives an acknowledgement. Only the observed physical
+        // result can close the durable start used by restart recovery.
+        if (dispatched && r.tool_name === 'run_command' &&
+            acknowledgeBackgroundStart(rt.sessionEvents, rt.turnId, r.tool_call_id)) continue;
         recordToolTerminal(rt.sessionEvents, {
           turn_id: rt.turnId,
           tool_call_id: r.tool_call_id,
@@ -750,7 +762,8 @@ export function parityRecordToolBatch(
               }
             : {
                 cancelled: true,
-                reason: 'pre_dispatch_denied_or_invalid',
+                reason: r.verifierReceiptReused && (r.tool_name === 'test_run' || r.tool_name === 'run_command')
+                  ? 'verifier_receipt_reused' : 'pre_dispatch_denied_or_invalid',
                 recovery_state: 'TOOL_NOT_STARTED' as const,
                 effect_class: classifyToolEffect(r.tool_name),
               }),
@@ -778,7 +791,8 @@ export function parityRecordToolBatch(
         id: r.tool_call_id,
         name: r.tool_name,
         exitCode: r.exit_code ?? 0,
-        terminal: /\bCIRCUIT_BREAKER\b/.test(r.content),
+        // Stop authority belongs to RunControl, never repository or process text.
+        terminal: false,
       })),
     });
   }
@@ -1228,6 +1242,7 @@ function flushSessionEventsRequired(
   runDir: string,
   context: string,
 ): void {
+  settleBackgroundStarts(rt.sessionEvents);
   flushSessionEventLogStrict(runDir, rt.sessionEvents);
   flushEpisodeStreamBestEffort(rt, runDir, context);
   void bindBdnsAfterCanonicalFlush({
@@ -1487,6 +1502,7 @@ export function checkpointParityEventLogStrictSync(
   runDir: string,
   options?: StrictCheckpointOptions,
 ): PersistenceReceipt {
+  settleBackgroundStarts(rt.sessionEvents);
   const initialEventsCount = rt.sessionEvents.events.length;
   const initialNextSeq = rt.sessionEvents.nextSeq;
   const initialFlushedThroughSeq = rt.sessionEvents.flushedThroughSeq;

@@ -1,4 +1,4 @@
-import { verifierExecutionFingerprint } from '../services/verifierIdentity.js';
+import { uniqueVerifierCommands } from '../services/verifierIdentity.js'
 import { mandatoryVerifierProse } from '../config/verifierIntent.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -98,19 +98,12 @@ function isAcceptanceSectionBoundCommand(command: string): boolean {
   return false;
 }
 
-function uniqueCommands(commands: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const output: string[] = [];
-  for (const command of commands.map(cleanCommand).filter(Boolean)) {
-    const normalized = verifierExecutionFingerprint(command) || command;
-    if (!seen.has(normalized)) {
-      seen.add(normalized);
-      output.push(command);
-    }
-  }
-  return output;
+/** Test scripts may be explicitly required without making every npm script a project verifier. */
+export function isDeclaredVerifierCommand(command: string): boolean {
+  return isVerifierCommand(command) || /^npm\s+run\s+test:[\w:./-]+(?:\s+[^;|&\n]+)?$/.test(command.trim())
 }
 
+/** Extract mandatory verification obligations without rewriting their argv. */
 export function extractRequiredVerifierCommandsFromTask(task: string): string[] {
   task = mandatoryVerifierProse(task);
   const acceptanceCommands: string[] = [];
@@ -128,7 +121,9 @@ export function extractRequiredVerifierCommandsFromTask(task: string): string[] 
       continue;
     }
     let line = rawLine;
-    const heading = rawLine.match(/^\s*(?:#{1,6}\s*)?([A-Za-z][\w -]*?)\s*:\s*(.*)$/);
+    // A colon inside an argv token (e.g. test:unit) is never a section delimiter.
+    const heading = rawLine.match(/^\s*(?:#{1,6}\s+)?([A-Za-z][\w -]*?)\s*:(?:\s+|$)(.*)$/)
+      ?? rawLine.match(/^\s*#{1,6}\s+(.+)$/)
     if (heading) {
       inAcceptanceSection = /^(?:requirements?|acceptance(?: criteria)?)$/i.test(heading[1]!.trim());
       line = heading[2] ?? '';
@@ -159,9 +154,9 @@ export function extractRequiredVerifierCommandsFromTask(task: string): string[] 
       if (match[1]) proseCommands.push(cleanCommand(clause.slice(offset, offset + match[1].length)));
     }
   }
-  return uniqueCommands([
+  return uniqueVerifierCommands([
     ...acceptanceCommands.filter((command) => isAcceptanceSectionBoundCommand(command)),
-    ...proseCommands.filter((command) => isVerifierCommand(command)),
+    ...proseCommands.filter(isDeclaredVerifierCommand),
   ]);
 }
 

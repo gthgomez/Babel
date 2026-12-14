@@ -3,11 +3,53 @@ import { test } from 'node:test'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { applyWorkingStateEvent, createWorkingState, formatWorkingStateBlock, recordControllerRecoveryStrategy, restoreWorkingStateSnapshot } from './workingState.js'
 import { actualRecoveryEdit, admitObservedEdit, admitRecoveryPlan, formatRecoveryPlanRejection, recoveryObservationId } from './recoveryPlan.js'
 import { createSessionEventLog, parseSessionEventLog, recordWorkingStateSnapshot, serializeSessionEventLog } from '../sessionEvents.js'
 import { ChatToolActionSchema, buildChatToolDefinitions } from '../chatToolDefinitions.js'
 import { parseTextToolTurn } from '../textToolParser.js'
+
+const recoveryModule = new URL('./recoveryPlan.ts', import.meta.url).href
+const toolsModule = new URL('../chatToolDefinitions.ts', import.meta.url).href
+const decisionModule = new URL('../chatDecisionRequest.ts', import.meta.url).href
+const choiceModule = new URL('../decisionChoice.ts', import.meta.url).href
+
+for (const entry of ['./recoveryPlan.ts', '../sessionEvents.ts', '../taskObjectiveLifecycle.ts',
+  '../verificationDecisionApproval.ts', '../chatDecisionRequest.ts', '../chatToolDefinitions.ts']) {
+  test(`recovery schema initializes from ${entry} in a fresh process`, () => {
+    const script = `
+      import assert from 'node:assert/strict'
+      await import(${JSON.stringify(new URL(entry, import.meta.url).href)})
+      const { RecoveryPlanProposalSchema } = await import(${JSON.stringify(recoveryModule)})
+      const { ChatToolActionSchema } = await import(${JSON.stringify(toolsModule)})
+      const decision = await import(${JSON.stringify(decisionModule)})
+      const choice = await import(${JSON.stringify(choiceModule)})
+      assert.equal(decision.matchesDecisionChoice, choice.matchesDecisionChoice)
+      assert.equal(decision.decisionHasExecutionLimits, choice.decisionHasExecutionLimits)
+      const proposal = {
+        schemaVersion: 2, recoveryGateRef: 'a'.repeat(32), workspaceRevision: 'revision',
+        hypothesisClass: 'logic', targetIdentities: ['parser.ts'], actionFamily: 'write_file',
+        criterionId: 'node --test parser.test.mjs', supportingObservationIds: ['a'.repeat(16)],
+      }
+      assert.equal(RecoveryPlanProposalSchema.safeParse(proposal).success, true)
+      assert.equal(RecoveryPlanProposalSchema.safeParse({ ...proposal, targetIdentities: [] }).success, false)
+      const write = { type: 'write_file', path: 'parser.ts', content: 'change', repair_plan: proposal }
+      assert.equal(ChatToolActionSchema.safeParse(write).success, true)
+      assert.equal(ChatToolActionSchema.safeParse({ ...write, repair_plan: { ...proposal, recoveryGateRef: '' } }).success, false)
+      assert.equal(choice.matchesDecisionChoice(['Approve local checks', 'Stop'], 'Approve local checks'), true)
+      assert.equal(choice.matchesDecisionChoice(['Approve local checks', 'Stop'], 'Approve'), false)
+      assert.equal(choice.decisionHasExecutionLimits('Do not run checks', 'choice'), true)
+    `
+    const env = { ...process.env }
+    delete env.NODE_TEST_CONTEXT
+    const result = spawnSync(process.execPath, [
+      '--import', new URL('../../testinfra/register-no-ambient-inference.mjs', import.meta.url).href,
+      '--import', import.meta.resolve('tsx'), '--input-type=module', '--eval', script,
+    ], { encoding: 'utf8', env, timeout: 30_000, windowsHide: true })
+    assert.equal(result.status, 0, `${entry}: ${result.error?.message ?? ''}\n${result.stdout}\n${result.stderr}`)
+  })
+}
 
 const binding = {
   schemaVersion: 2 as const, taskId: 'task', contractHash: 'contract', sessionId: 'session',

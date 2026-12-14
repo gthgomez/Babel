@@ -1,5 +1,7 @@
 import type { WorkspaceVerifyReport } from './workspaceManager.js';
 import { normalizeExecutionProfile } from '../config/executionProfiles.js';
+import type { PipelineResult } from '../pipeline.js';
+import { deliveryForOutcome } from '../executor/deliveryStatus.js';
 
 export type CompletionVerificationStatus = 'not_required' | 'pass' | 'fail';
 
@@ -9,6 +11,31 @@ export interface CompletionVerificationGate {
   reason: string;
   required: boolean;
   verification: WorkspaceVerifyReport | null;
+}
+
+/** Apply the gate before terminal publication so every consumer receives the same decision. */
+export function applyCompletionVerification(
+  result: PipelineResult,
+  gate: CompletionVerificationGate,
+): PipelineResult {
+  if (gate.status !== 'fail') return { ...result, completionVerification: gate };
+  return {
+    ...result,
+    status: 'VERIFIER_FAILED',
+    terminalOutcome: 'AGENT_FAILURE',
+    completionVerification: gate,
+    ...(result.completionDecision ? {
+      completionDecision: {
+        ...result.completionDecision,
+        finalOutcome: 'AGENT_FAILURE',
+        allowed: false,
+        reason: gate.reason,
+        ...(result.completionDecision.delivery ? {
+          delivery: deliveryForOutcome(result.completionDecision.delivery, 'AGENT_FAILURE'),
+        } : {}),
+      },
+    } : {}),
+  };
 }
 
 export function evaluateCompletionVerification(input: {

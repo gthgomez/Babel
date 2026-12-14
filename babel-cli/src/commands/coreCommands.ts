@@ -4,6 +4,7 @@ import { Command } from "commander";
 import { renderProductBanner } from "../ui/renderers.js";
 import { warning, muted } from "../ui/theme.js";
 import { readRuntimeMode } from "../config/runtimeMode.js";
+import { isExplicitDryRunEnabled } from '../config/dryRun.js';
 import { resolveRuntimePaths } from '../config/runtimePaths.js';
 import { registerInternalTextProviderCommands } from "./liteCommands.js";
 
@@ -48,6 +49,7 @@ Settings:
   ${CLI_COMMAND} conversation resume <id>      Resume a conversation
   ${CLI_COMMAND} continue latest               Inspect recovery for the latest run
   ${CLI_COMMAND} doctor
+  ${CLI_COMMAND} trust --status                Inspect project code-execution trust
 
 The command name is babel-harness; babel and babel-agent are installed aliases for this same program.
 Plan stops by default. Only an explicitly saved plans.autoApply preference enables
@@ -244,7 +246,7 @@ Notes:
 
 export function printBanner(): void {
   const runtimeMode = readRuntimeMode();
-  const isDryRun = process.env["BABEL_DRY_RUN"] === "true";
+  const isDryRun = isExplicitDryRunEnabled();
 
   const modeTag = runtimeMode === "plan" ? warning(" [PLANNING]") : "";
   const dryTag = isDryRun ? muted(" [DRY RUN]") : "";

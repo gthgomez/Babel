@@ -11,7 +11,6 @@ import type {
   SwePlan,
   ToolCallLog,
 } from '../schemas/agentContracts.js';
-import { ExecutorReportSchema, PipelineErrorSchema } from '../schemas/agentContracts.js';
 import { FILE_READ_MAX_LENGTH, truncateLogs } from '../utils/truncate.js';
 import { getManifestSnapshot, type ToolManifestSnapshot } from '../tools/toolManifest.js';
 import { DEEP_EXECUTOR_TOOL_NAMES } from '../tools/toolContracts.js';
@@ -819,50 +818,7 @@ export function collectPlannedNewFileWrites(
 
 // ─── Execution report validation ──────────────────────────────────────────────
 
-export function writeValidatedExecutionReport(
-  evidence: EvidenceBundle,
-  report: unknown,
-  toolCallLog: ToolCallLog[],
-  warnings: string[] = [],
-): void {
-  const uniqueWarnings = [...new Set(warnings)];
-  const checkpointIds = [...new Set(toolCallLog.flatMap((entry) => entry.checkpoint_ids ?? []))];
-  const reportWithWarnings =
-    typeof report === 'object' && report !== null
-      ? {
-          ...(report as Record<string, unknown>),
-          ...(checkpointIds.length > 0 ? { checkpoint_ids: checkpointIds } : {}),
-          ...(uniqueWarnings.length > 0 ? { warnings: uniqueWarnings } : {}),
-        }
-      : report;
-
-  try {
-    const parsed = ExecutorReportSchema.parse(reportWithWarnings);
-    evidence.writeExecutionLog(parsed);
-    return;
-  } catch (err) {
-    const schemaError = err instanceof Error ? err.message : String(err);
-    const condition = `[PIPELINE_ERROR] ExecutorReportSchema validation failed: ${schemaError}`;
-
-    const pipelineError = PipelineErrorSchema.parse({
-      halt_tag: 'TOOL_CALL_ERROR',
-      halted_at_step: Math.max(1, toolCallLog.length),
-      condition,
-      ...(toolCallLog.length > 0 ? { last_tool_output: toolCallLog[toolCallLog.length - 1] } : {}),
-    });
-
-    const fallback = ExecutorReportSchema.parse({
-      status: 'EXECUTION_HALTED',
-      steps_executed: toolCallLog.length,
-      tool_call_log: toolCallLog,
-      pipeline_error: pipelineError,
-      ...(checkpointIds.length > 0 ? { checkpoint_ids: checkpointIds } : {}),
-      ...(uniqueWarnings.length > 0 ? { warnings: [...uniqueWarnings, condition] } : {}),
-    });
-
-    evidence.writeExecutionLog(fallback);
-  }
-}
+export { writeValidatedExecutionReport } from '../pipeline/executionReports.js';
 
 // ─── Reliability repair proof ─────────────────────────────────────────────────
 

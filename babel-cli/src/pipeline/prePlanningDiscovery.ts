@@ -187,6 +187,7 @@ export async function discoverProjectGuarded(projectRoot: string, signal?: Abort
             if (!childStat.isDirectory() || childStat.isSymbolicLink()) continue;
             fileTree.push(`${relPath}/`);
             if (depth < 2) pending.push({ path: join(item.path, entry.name), prefix: relPath, expected: childStat });
+            else truncated = true;
           } else if (entry.isFile()) fileTree.push(relPath);
         } } finally { directory.closeSync(); }
         await new Promise<void>(resolveYield => setImmediate(resolveYield));
@@ -242,7 +243,7 @@ export function formatDiscoveryForPlanner(inventory: DiscoveryInventory): string
     `Total files discovered: ${inventory.totalFiles}`,
     '',
   ];
-  if (inventory.truncated) lines.push('Discovery was bounded; use directory_list for additional entries.', '');
+  if (inventory.truncated || inventory.fileTree.length > 40) lines.push('Discovery is partial. Use directory_list, grep or symbol search to locate owners and tests beyond the displayed entries.', '');
 
   // Config files summary
   const foundConfigs = Object.entries(inventory.configFiles).filter(([, v]) => v !== undefined);
@@ -261,7 +262,7 @@ export function formatDiscoveryForPlanner(inventory: DiscoveryInventory): string
   }
 
   // File tree (limited)
-  lines.push('Project file tree (depth 2, top ${inventory.fileTree.length} entries):');
+  lines.push(`Project file tree (up to depth 3, showing ${Math.min(40, inventory.fileTree.length)} of ${inventory.fileTree.length} discovered entries):`);
   for (const entry of inventory.fileTree.slice(0, 40)) {
     lines.push(`  ${entry}`);
   }
@@ -293,7 +294,7 @@ export function formatDiscoveryForPlanner(inventory: DiscoveryInventory): string
   lines.push(
     'Use these discovered files and paths in your plan. Prefer exact paths from this inventory.',
   );
-  lines.push('Do not invent file names that are not listed above.');
+  lines.push('Confirm additional paths with discovery tools before planning edits; an omitted path is not evidence that the file does not exist.');
   lines.push('');
 
   return lines;

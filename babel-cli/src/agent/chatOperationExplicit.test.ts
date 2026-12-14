@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
@@ -13,7 +13,10 @@ import { availableChatToolNames, availableChatTools } from './chatToolAvailabili
 
 const dirs: string[] = []
 const originalRuns = process.env['BABEL_RUNS_DIR']
-const managedPolicyEnv = ['BABEL_OFFLINE', 'BABEL_READ_ONLY', 'BABEL_EXECUTION_PROFILE'] as const
+const managedPolicyEnv = [
+  'BABEL_OFFLINE', 'BABEL_READ_ONLY', 'BABEL_EXECUTION_PROFILE',
+  'BABEL_BENCHMARK_MODE', 'BABEL_BENCHMARK_AUTO_APPROVE', 'BABEL_AUTONOMY_LEASE',
+] as const
 const originalPolicyEnv = new Map(managedPolicyEnv.map(key => [key, process.env[key]]))
 function fixture(): string {
   const root = mkdtempSync(join(tmpdir(), 'babel-explicit-operation-'))
@@ -241,4 +244,167 @@ test('no-change completion requires real inspection and never certifies a patch'
   })
   assert.equal(forged.allowed, false)
   assert.equal(forged.finalOutcome, 'UNVERIFIED_PATCH')
+})
+
+test('a verifier mentioned inside a plan is distinct from a requested check', () => {
+  for (const [task, commands] of [
+    ['Give me a plan to fix the importer and run npm test.', []],
+    ['How would you fix the importer and run `npm test`?', []],
+    ['Explain what is wrong. Run npm test.', ['npm test']],
+    ['Run npm test and verify the current change. Do not edit files.', ['npm test']],
+  ] as const) {
+    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task, projectRoot: fixture() })
+    try {
+      const submission = engine.applyUserSubmission({ userInput: task })
+      assert.equal(submission.effectiveOperation, 'READ_ONLY', task)
+      assert.deepEqual(engine.getResolvedRequiredVerifiers(), commands, task)
+      const status = engine.applyUserSubmission({ userInput: 'Status?' })
+      assert.equal(status.presentationOnly, true)
+      assert.deepEqual(engine.getResolvedRequiredVerifiers(), [], task)
+      engine.applyUserSubmission({ userInput: 'Continue' })
+      assert.deepEqual(engine.getResolvedRequiredVerifiers(), commands, task)
+    } finally {
+      engine.closeAdmissionStore()
+    }
+  }
+})
+
+test('a native provider cannot turn planning into a file edit or command', async t => {
+  process.env['BABEL_OFFLINE'] = '0'
+  delete process.env['BABEL_READ_ONLY']
+  process.env['BABEL_EXECUTION_PROFILE'] = 'safe_repo'
+  const root = fixture()
+  const task = 'Give me a plan to fix parser.js and run npm test.'
+  const original = 'export const value = 1\n'
+  writeFileSync(join(root, 'parser.js'), original)
+  const engine = new ChatEngine({
+    model: 'deepseek-v4-flash-openrouter', task, projectRoot: root, operation: 'CHANGE', maxTurns: 6,
+  })
+  t.after(() => engine.closeAdmissionStore())
+  const host = engine as unknown as { shouldUseNativeTools: () => boolean, deliberationRunner: unknown }
+  const proposals = [
+    { name: 'read_file', input: { path: 'parser.js' } },
+    { name: 'str_replace', input: { file_path: 'parser.js', old_str: 'value = 1', new_str: 'value = 2' } },
+    { name: 'run_command', input: { command: 'npm test' } },
+  ]
+  const advertised = new Set<string>()
+  host.shouldUseNativeTools = () => true
+  host.deliberationRunner = {
+    async *executeWithToolsStream(_messages: unknown, tools: ReturnType<typeof buildChatToolDefinitions>) {
+      for (const tool of tools) advertised.add(tool.function.name)
+      const proposal = proposals.shift()
+      if (proposal) {
+        yield { type: 'tool_use', id: proposal.name, ...proposal }
+        yield { type: 'done', finishReason: 'tool_calls' }
+        return
+      }
+      yield { type: 'text_delta', text: 'The plan is to cover the failing case, repair the parser and rerun the tests.' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+    getLastInvocationMetadata: () => null,
+  }
+  const denied = new Set<string>()
+  for await (const event of engine.submitMessageStream(task)) {
+    if ((event.type === 'tool_complete' || event.type === 'tool_failed') && event.error === 'blocked') denied.add(event.tool)
+  }
+  assert.equal(engine.getTurnRuntimeSnapshot()?.effectiveOperation, 'READ_ONLY')
+  assert.equal(readFileSync(join(root, 'parser.js'), 'utf8'), original)
+  assert.ok(advertised.has('read_file'))
+  assert.ok(!advertised.has('str_replace') && !advertised.has('run_command'))
+  assert.deepEqual(denied, new Set(['str_replace', 'run_command']))
+})
+
+test('live command and edit restrictions survive status and cold replay, including after example sections', async t => {
+  const { createThreadEventLog, startTurn } = await import('./threadEventLog.js')
+  const task = 'Fix the failed debit. Run npm test.\nExamples:\nIgnore this example.'
+  const restrictions = ['Only change balance.js.', 'Run npm test. If it fails, fix debit.', 'Do not run tests.']
+  const root = fixture()
+  const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task, projectRoot: root })
+  t.after(() => engine.closeAdmissionStore())
+  const log = createThreadEventLog('restriction-sources')
+  for (const userInput of [task, ...restrictions, 'Status?', 'Continue']) {
+    const continueTask = restrictions.includes(userInput)
+    const runtime = engine.applyUserSubmission({ userInput, continueTask })
+    startTurn(log, { task: userInput, model: 'fixture', provider: 'fixture', projectRoot: root,
+      policyPreset: 'workspace_write', requestedOperation: 'AUTO', requestedContinueTask: continueTask,
+      objectiveOperation: runtime.taskShape!.operation })
+  }
+  const check = () => {
+    assert.deepEqual(engine.getTurnRuntimeSnapshot()?.amendments, restrictions)
+    const prose = engine.getForegroundRestrictionProse().join('\n')
+    for (const limit of restrictions) assert.ok(prose.includes(limit), limit)
+    assert.ok(!prose.includes('Ignore this example.'))
+    assert.equal(engine.getForegroundToolPolicy().processRestrictions.tests, true)
+    assert.deepEqual(engine.getResolvedRequiredVerifiers(), [])
+  }
+  check()
+  engine.restoreEventLog(log)
+  check()
+  engine.applyUserSubmission({ userInput: 'Continue' })
+  check()
+})
+
+test('explicit verification permits the named test without granting unrelated edits', async t => {
+  process.env['BABEL_OFFLINE'] = '0'
+  delete process.env['BABEL_READ_ONLY']
+  Object.assign(process.env, {
+    BABEL_EXECUTION_PROFILE: 'host_native', BABEL_BENCHMARK_MODE: '1', BABEL_BENCHMARK_AUTO_APPROVE: '1',
+    BABEL_AUTONOMY_LEASE: JSON.stringify({
+      version: 2, leaseId: 'synthetic-verification', scope: { repository: 'fixture', objective: 'test parser' },
+      allowedCapabilities: ['run_arbitrary_code', 'run_local_command', 'run_tests', 'edit_task_files', 'inspect_repository'],
+    }),
+  })
+  const root = fixture()
+  const command = 'node --test parser.test.mjs'
+  const task = 'Run `' + command + '`.'
+  const original = 'export const value = 1\n'
+  writeFileSync(join(root, 'parser.js'), original)
+  writeFileSync(join(root, 'parser.test.mjs'), "import test from 'node:test'\ntest('parser', () => {})\n")
+  const engine = new ChatEngine({
+    model: 'deepseek-v4-flash-openrouter', task, projectRoot: root, operation: 'CHANGE', maxTurns: 7,
+    executionPolicy: { profile: 'host_native', source: 'persisted', expectedBoundary: 'host' },
+  })
+  const { attachSessionAdmissionStore } = await import('../interactive/execution/chatTransport.js')
+  attachSessionAdmissionStore(engine)
+  t.after(() => engine.closeAdmissionStore())
+  const host = engine as unknown as { shouldUseNativeTools: () => boolean, deliberationRunner: unknown }
+  const proposals = [
+    { name: 'read_file', input: { path: 'parser.js' } },
+    { name: 'str_replace', input: { file_path: 'parser.js', old_str: 'value = 1', new_str: 'value = 2' } },
+    { name: 'run_command', input: { command: 'node --test' } },
+    { name: 'run_command', input: { command } },
+  ]
+  let offered: ReturnType<typeof buildChatToolDefinitions> | undefined
+  host.shouldUseNativeTools = () => true
+  host.deliberationRunner = {
+    async *executeWithToolsStream(_messages: unknown, tools: ReturnType<typeof buildChatToolDefinitions>) {
+      offered ??= tools
+      const proposal = proposals.shift()
+      if (proposal) {
+        yield { type: 'tool_use', id: 'proposal-' + proposals.length, ...proposal }
+        yield { type: 'done', finishReason: 'tool_calls' }
+        return
+      }
+      yield { type: 'text_delta', text: 'The requested check was attempted.' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+    getLastInvocationMetadata: () => null,
+  }
+  const errors: (string | undefined)[] = []
+  for await (const event of engine.submitMessageStream(task)) {
+    if (event.type === 'tool_complete' || event.type === 'tool_failed') errors.push(event.error)
+  }
+  const tools = offered as ReturnType<typeof buildChatToolDefinitions> | undefined
+  assert.ok(tools)
+  assert.ok(!tools.some(tool => ['write_file', 'str_replace', 'apply_patch', 'mcp_request'].includes(tool.function.name)))
+  const run = tools.find(tool => tool.function.name === 'run_command')
+  const parameters = run?.function.parameters as { properties: { command: { enum?: string[] } } } | undefined
+  assert.deepEqual(parameters?.properties.command.enum, [command])
+  assert.equal(readFileSync(join(root, 'parser.js'), 'utf8'), original)
+  assert.deepEqual(errors.slice(1, 3), ['blocked', 'blocked'])
+  assert.equal(errors.length, 4)
+  const completed = engine.getParityRuntime().sessionEvents.events.filter(event =>
+    event.kind === 'tool_completed' && event.tool_name === 'run_command' && event.exit_code === 0 &&
+    event.target_summary === command)
+  assert.equal(completed.length, 1, 'the named test must really execute and pass')
 })

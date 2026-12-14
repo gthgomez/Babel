@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { hardenGitHostEnvironment } from '../authority/unprivilegedChildEnv.js';
+import { resolveHostGit, assertHostGitCurrent } from '../authority/hostGit.mjs';
 
 const FIXTURE_GIT_CONFIG_OVERRIDES = [
   '-c', 'core.hooksPath=/dev/null',
@@ -54,12 +55,23 @@ export function getGitCommand(env: NodeJS.ProcessEnv = process.env): string {
 
 export function buildGitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const next = { ...env };
+  for (const name of Object.keys(next)) {
+    if (/^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG_PARAMETERS)$/i.test(name)) delete next[name];
+  }
   const pathValue = next['PATH'] ?? next['Path'];
   if (pathValue) {
     next['PATH'] = pathValue;
     next['Path'] = pathValue;
   }
-  return hardenGitHostEnvironment(next);
+  return hardenGitHostEnvironment({ ...next, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' });
+}
+
+/** Metadata never invokes repository fsmonitor, pagers, diff drivers or textconv. */
+function safeGitArgs(args: string[]): string[] {
+  const command = args[0];
+  const body = command === 'diff' || command === 'show' || command === 'log'
+    ? [command, '--no-ext-diff', '--no-textconv', ...args.slice(1)] : args;
+  return ['--no-pager', '-c', 'core.fsmonitor=false', ...body];
 }
 
 export function runGitCommand(
@@ -89,7 +101,10 @@ export function runGitCommandBytes(
   } = {},
 ): GitCommandBytesResult {
   const env = buildGitEnv(options.env);
-  const result = spawnSync(getGitCommand(env), args, {
+  let executable;
+  try { executable = resolveHostGit(cwd, env); assertHostGitCurrent(executable); }
+  catch (error) { return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.from(String(error instanceof Error ? error.message : error)) }; }
+  const result = spawnSync(executable.path, safeGitArgs(args), {
     cwd,
     env,
     timeout: options.timeoutMs ?? 15_000,
@@ -120,8 +135,10 @@ export function runGitCommandAsync(
 ): Promise<GitCommandResult> {
   return new Promise((resolve) => {
     const env = buildGitEnv(options.env);
-    const cmd = getGitCommand(env);
-    const proc = spawn(cmd, args, {
+    let executable;
+    try { executable = resolveHostGit(cwd, env); assertHostGitCurrent(executable); }
+    catch (error) { resolve({ status: null, stdout: '', stderr: String(error instanceof Error ? error.message : error) }); return; }
+    const proc = spawn(executable.path, safeGitArgs(args), {
       cwd,
       env,
       windowsHide: true,
@@ -189,7 +206,8 @@ function spawnFixtureGit(
   options: { timeoutMs?: number; maxBuffer?: number; encoding: 'utf8' | 'buffer' },
 ): { status: number | null; stdout: string | Buffer; stderr: string | Buffer } {
   const env = benchmarkGitObserveEnv();
-  const result = spawnSync(getGitCommand(env), [
+  const executable = resolveHostGit(root, env); assertHostGitCurrent(executable);
+  const result = spawnSync(executable.path, [
     ...FIXTURE_GIT_CONFIG_OVERRIDES,
     '--git-dir', join(root, '.git'),
     '--work-tree', root,

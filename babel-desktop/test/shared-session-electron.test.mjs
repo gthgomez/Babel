@@ -280,6 +280,7 @@ test('shared-session Electron run uses host-run child and preserves thread acros
       );
     }
     markStage('ipc:trustProject', { trusted: true });
+    await bounded(page.evaluate(projectRoot=>window.babelDesktop.setExecutionProfile({profile:'host_native',projectRoot}),project),10_000,'ipc:setExecutionProfile');
 
     const bridgePort = 4600 + Math.floor(Math.random() * 400);
     await bounded(page.evaluate(EVAL_START_REMOTE_BRIDGE, bridgePort), 45_000, 'ipc:startRemoteBridge');

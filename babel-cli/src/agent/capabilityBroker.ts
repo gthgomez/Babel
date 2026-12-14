@@ -7,8 +7,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { observeBenchmarkWorkingTreeDirty } from '../utils/gitExec.js';
+import { observeBenchmarkWorkingTreeDirty, runGitCommand } from '../utils/gitExec.js';
 import { readdirSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import { join, posix, relative } from 'node:path';
 import {
@@ -52,12 +51,7 @@ export function detectWorkingTreeDirty(
     return observeBenchmarkWorkingTreeDirty(projectRoot);
   }
   try {
-    const result = spawnSync('git', ['status', '--porcelain'], {
-      cwd: projectRoot,
-      encoding: 'utf-8',
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const result = runGitCommand(['status', '--porcelain'], projectRoot, { timeoutMs: 5000 });
     if (result.status !== 0) return false;
     // Babel's own project-local state directory is never user work. Counting it
     // made every interactive session dirty and denied the first reconcilable
@@ -77,29 +71,15 @@ export function detectWorkingTreeDirty(
 export function captureWorkspaceRevisionIdentity(projectRoot: string): WorkspaceRevisionIdentity {
   const capturedAt = Date.now()
   try {
-    const head = spawnSync('git', ['rev-parse', 'HEAD'], {
-      cwd: projectRoot,
-      encoding: 'utf-8',
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    const files = spawnSync(
-      'git',
-      ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
-      {
-        cwd: projectRoot,
-        env: { ...process.env, LC_ALL: 'C' },
-        encoding: 'utf-8',
-        timeout: 5000,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    )
+    const head = runGitCommand(['rev-parse', 'HEAD'], projectRoot, { timeoutMs: 5000 })
+    const files = runGitCommand(['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+      projectRoot, { env: { ...process.env, LC_ALL: 'C' }, timeoutMs: 5000 })
     const listing = String(files.stdout ?? '')
     // Git can exit 0 with a partial list. Only the known C-locale startup
     // deprecation for an object-write setting is independent of enumeration.
     const listingDiagnosticsClear = String(files.stderr ?? '').split(/\r?\n/).every(line =>
       !line.trim() || line === 'warning: core.fsyncObjectFiles is deprecated; use core.fsync instead')
-    const listingComplete = files.status === 0 && !files.error && listingDiagnosticsClear &&
+    const listingComplete = files.status === 0 && listingDiagnosticsClear &&
       (listing === '' || listing.endsWith('\0'))
     if (head.status === 0 || (files.status === 0 && !listingComplete)) {
       const gitCommitHash = head.status === 0 ? String(head.stdout ?? '').trim() || null : null

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "kind": "synthetic_contract_golden",
+  "cases": [
+    { "outcome": "UNVERIFIED_PATCH", "hasChanges": true, "revisionStatus": "verified", "ready_for_review": true, "behavior_verified": false },
+    { "outcome": "VERIFIED_COMPLETE", "hasChanges": true, "revisionStatus": "verified", "ready_for_review": true, "behavior_verified": true },
+    { "outcome": "VERIFIED_COMPLETE", "hasChanges": true, "revisionStatus": "stale", "ready_for_review": false, "behavior_verified": false },
+    { "outcome": "CANCELLED", "hasChanges": true, "revisionStatus": "verified", "ready_for_review": false, "behavior_verified": false },
+    { "outcome": "NO_CHANGE_REQUIRED", "hasChanges": false, "revisionStatus": "verified", "ready_for_review": false, "behavior_verified": false }
+  ]
+}

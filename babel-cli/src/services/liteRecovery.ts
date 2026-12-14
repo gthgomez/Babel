@@ -41,6 +41,8 @@ export interface LiteContinueAssessment {
   next_command: string | null;
   manifest: WorkerChainManifest | null;
   recovery: RecoveryAssessment | null;
+  terminal_outcome?: RecoveryAssessment['terminal_outcome'];
+  user_status?: RecoveryAssessment['user_status'];
 }
 
 export interface LiteContinueOptions {
@@ -318,7 +320,7 @@ export function buildLiteContinueAssessment(
     : buildRecoveryAssessment({ run: reference });
   return {
     status:
-      recovery.status === 'CONTINUE_READY' && recovery.classification === null
+      recovery.status === 'CONTINUE_READY' && recovery.classification === null && recovery.user_status === 'success'
         ? 'CHAIN_COMPLETE'
         : recovery.status,
     source: 'babel_run',
@@ -332,6 +334,8 @@ export function buildLiteContinueAssessment(
     next_command: recovery.next_command,
     manifest: null,
     recovery,
+    terminal_outcome: recovery.terminal_outcome,
+    user_status: recovery.user_status,
   };
 }
 
@@ -339,6 +343,7 @@ export function formatLiteContinueAssessmentHuman(assessment: LiteContinueAssess
   const lines = [
     'Babel Lite Continue',
     `Status: ${assessment.status}`,
+    ...(assessment.terminal_outcome ? [`Outcome: ${assessment.terminal_outcome}`] : []),
     `Source: ${assessment.source}`,
   ];
   if (assessment.session_run_dir) {

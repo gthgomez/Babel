@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { consumerEnvironment } from './consumer_environment.mjs'
+import { trustSyntheticWorkspace } from './consumer_workspace_trust.mjs'
 
 const model = 'deepseek-v4.1-flash-openrouter'
 const original = 'export const add = (a, b) => a - b\n'
@@ -112,6 +113,7 @@ function fixture(bin, root, { useDefaults = false, files, sequence } = {}) {
   }
   return {
     project,
+    trustExecution: () => trustSyntheticWorkspace(bin, project, env),
     run: (mode, task, extra = []) => JSON.parse(exec(process.execPath, [
       bin, 'run', '--mode', 'chat-headless', '--json', '--project-root', project, '--execution-profile', 'host_native', ...extra, task,
     ], mode, recordedChatOutcomes)),
@@ -158,12 +160,14 @@ export function verifyInstalledExplanationScope(bin, root) {
   assertReadOnly(fixture(bin, join(root, 'explicit denial'), { useDefaults: true }),
     'Don’t edit any files. Explain how to add a button.')
   const explicit = fixture(bin, join(root, 'explicit multi-file task'))
+  explicit.trustExecution()
   explicit.run('explicit', 'The parser and formatter disagree. Fix math.js to add the numbers, and update format.js to uppercase trimmed labels.')
   assert.ok(explicit.requests().some(row => row.stream && row.tools.includes('str_replace')))
   assert.equal(readFileSync(join(explicit.project, 'math.js'), 'utf8'), repaired)
   assert.equal(readFileSync(join(explicit.project, 'format.js'), 'utf8'), upperLabel)
 
   const ordinary = fixture(bin, join(root, 'ordinary request'), { useDefaults: true })
+  ordinary.trustExecution()
   const notes = join(ordinary.project, 'notes.txt')
   writeFileSync(notes, 'developer notes')
   const delivered = ordinary.run('explicit', 'Let the team preview uppercase labels and accurate sums.')
@@ -176,6 +180,7 @@ export function verifyInstalledExplanationScope(bin, root) {
 
   // The integer example passes, but addition alone does not round a fractional sum.
   const partial = fixture(bin, join(root, 'partial proof'))
+  partial.trustExecution()
   const result = partial.run('fresh', 'Fix math.js so add rounds every sum down to a whole number.\nRequirements:\n- npm test must pass.')
   assert.equal(readFileSync(join(partial.project, 'math.js'), 'utf8'), repaired)
   assert.ok(partial.events().some(event => event.kind === 'tool_completed' && event.tool_name === 'test_run' && event.exit_code === 0))
@@ -194,6 +199,7 @@ export function verifyInstalledResumeCustody(bin, root) {
   for (const { route, testContents } of routes) {
     const changed = testContents !== originalTest
     const f = fixture(bin, join(root, `${route}-${changed ? 'changed' : 'unchanged'}`))
+    f.trustExecution()
     const fresh = f.run('fresh', acceptedTask)
     assert.equal(fresh.terminal_outcome, 'VERIFIED_COMPLETE')
     assert.equal(readFileSync(join(f.project, 'math.js'), 'utf8'), repaired)
@@ -252,6 +258,7 @@ export function verifyInstalledResumeCustody(bin, root) {
   assert.equal(continued.terminal_outcome, 'NO_CHANGE_REQUIRED')
 
   const replacement = fixture(bin, join(root, 'replacement'))
+  replacement.trustExecution()
   const oldTask = replacement.run('fresh', acceptedTask)
   const admissions = ['--resume-chat', oldTask.session_id]
   replacement.run('resume', 'Continue', admissions)
@@ -293,6 +300,7 @@ export function verifyInstalledCodingLoop(bin, root) {
     // The provider stops without proposing either test. The host must drive both checks.
     const sequence = [...patch, answer, ...(repair ? [...fix, answer] : [])]
     const f = fixture(bin, join(root, repair ? 'repair' : 'wrong'), { useDefaults: true, files: pricing, sequence })
+    f.trustExecution()
     const notes = join(f.project, 'notes.txt')
     writeFileSync(notes, 'uncommitted text\n')
     const report = f.run('feature', 'Let customers see the full price with shipping at checkout.')

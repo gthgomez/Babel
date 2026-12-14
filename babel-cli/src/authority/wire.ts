@@ -56,6 +56,7 @@ const NO_LEASE_DENIED_SEMANTICS = new Set<CommandSemanticClass>([
 import { extractPatchRawTargets } from './patchTargets.js';
 import { markSessionInvalidated, type AuthoritySessionContext } from './sessionContext.js';
 import { parseSingleProcessArgv } from '../utils/commandArgv.js';
+import { isWorkspaceExecutionGrantCurrent, type WorkspaceExecutionGrant } from '../config/workspaceTrust.js';
 
 export interface LeaseContext {
   lease: AutonomyLease | null;
@@ -81,6 +82,8 @@ export interface LeaseContext {
    * arbitrary-code invocation remains denied.
    */
   taskAuthoredForegroundExecution?: { argv: readonly string[] };
+  /** Runtime-owned local-code default; never augments an explicit lease. */
+  localCodeGrant?: WorkspaceExecutionGrant;
 }
 
 export { actionRequestFromAction } from './actionRequest.js';
@@ -229,6 +232,11 @@ export function decideWithLease(
 
   if (!ctx.lease) {
     const privilegedReq = actionRequestFromAction(action);
+    const trustedLocalCode = privilegedReq?.capability === 'run_arbitrary_code' &&
+      ctx.localCodeGrant !== undefined && ctx.cwd !== undefined &&
+      (action.type === 'run_command' || action.type === 'test_run') &&
+      decodeCommand(action.command).requiresSeparateAuthority !== true &&
+      isWorkspaceExecutionGrantCurrent(ctx.localCodeGrant, ctx.cwd, action.command);
     if (privilegedReq) {
       const kind = CAPABILITY_KINDS[privilegedReq.capability];
       // The exact foreground operation the user wrote in the frozen task is
@@ -236,7 +244,7 @@ export function decideWithLease(
       // subject to the isolation/host-fallback check below.
       const taskAuthoredForeground =
         taskAuthoredExact && privilegedReq.capability === 'run_arbitrary_code';
-      if (!taskAuthoredForeground && (kind === 'forbidden' || isPrivilegedCapability(privilegedReq.capability))) {
+      if (!taskAuthoredForeground && !trustedLocalCode && (kind === 'forbidden' || isPrivilegedCapability(privilegedReq.capability))) {
         return {
           decision: 'deny',
           reasonCode:
@@ -255,7 +263,7 @@ export function decideWithLease(
         return { decision: 'deny', reasonCode: 'DENY_MISSING_AUTHORITY' };
       }
       const decoded = decodeCommand(action.command);
-      if (decoded.capability === 'run_arbitrary_code' && !taskAuthoredExact) {
+      if (decoded.capability === 'run_arbitrary_code' && !taskAuthoredExact && !trustedLocalCode) {
         return { decision: 'deny', reasonCode: 'DENY_MISSING_AUTHORITY' };
       }
       if (

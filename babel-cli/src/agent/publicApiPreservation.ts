@@ -17,7 +17,8 @@ import { join, posix } from 'node:path'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import type { TaskContractProvenanceRecord } from './taskContract.js'
 import { stripJsComments } from './verifierBehaviorEvidence.js'
-import { stripFencedCodeBodies } from '../config/chatTaskClass.js'
+import { scopedEditProhibitions, stripFencedCodeBodies, stripQuotedTaskEvidence } from '../config/chatTaskClass.js'
+import { API_SURFACE_OBJECT } from '../config/api-surface.js'
 
 export const PUBLIC_API_FREEZE_REF_PREFIX = 'babel:public-api-freeze:v1:'
 export const PUBLIC_API_FREEZE_REF_PREFIX_V2 = 'babel:public-api-freeze:v2:'
@@ -103,51 +104,72 @@ export function computePublicApiSurface(projectRoot: string): PublicApiSurface |
  * "keep ... unchanged" forms count; unrelated ordinary wording does not.
  */
 export function hasPublicApiPreservationClause(rawTaskText: string): boolean {
-  return isPublicApiPreservationStatement(stripFencedCodeBodies(rawTaskText))
+  const prose = stripQuotedTaskEvidence(stripFencedCodeBodies(rawTaskText))
+  return hasSharedSurfaceClause(prose) || EXACT_PRESERVATION.test(prose) || COMPATIBLE_PRESERVATION.test(prose)
 }
 
-const PUBLIC_SURFACE_NOUN = String.raw`(?:(?:public|exported)\s+(?:api|apis|interface|interfaces|surface|contract|contracts|exports?)|existing\s+exports?)`
+// Use the same bounded clause grammar for detection, criterion splitting
+// and freeze mode. Never consume an intervening behavior to reach "API".
+const SURFACE = String.raw`(?:(?:the|any|its|this|our|your)\s+)?${API_SURFACE_OBJECT}`
+const NEGATION = String.raw`(?:do\s+not|don['’]?t|never|must\s+not|should\s+not)`
+const KEEP = String.raw`(?:keep|preserve|maintain|leave)`
+const INVARIANT = String.raw`(?:${KEEP}\s+${SURFACE}\s+|${SURFACE}\s+(?:must|should)\s+(?:be|remain|stay)\s+)`
+const NO_CHANGE = String.raw`(?:no|without(?:\s+(?:making\s+)?any)?)`
 
-function preservationPatterns(): RegExp[] {
-  return [
-    new RegExp(String.raw`\b(?:do\s+not|don'?t|never|must\s+not|should\s+not)\s+(?:change|modify|break|alter|touch|remove|rename)\b[^.\n;]{0,80}\b${PUBLIC_SURFACE_NOUN}\b`, 'i'),
-    new RegExp(String.raw`\b(?:keep|preserve|maintain)\b[^.\n;]{0,40}\b${PUBLIC_SURFACE_NOUN}\b[^.\n;]{0,30}\b(?:unchanged|stable|compatible|intact)`, 'i'),
-    new RegExp(String.raw`\b(?:without|no)\s+(?:public\s+)?(?:api|interface)\s+(?:changes?|breaks?)`, 'i'),
-  ]
+function clausePattern(...forms: string[]): RegExp {
+  // Without the object boundary, "preserve the API key" would be downgraded
+  // from a mandatory behavior to an export-name invariant.
+  return new RegExp(String.raw`\b(?:${forms.join('|')})(?=[ \t]*(?:$|[\r\n.,;:!?]|\b(?:and|or|but|then|while|yet)\b))`, 'i')
+}
+
+const EXACT_PRESERVATION = clausePattern(
+  String.raw`${NEGATION}\s+(?:change|modify|edit|alter|touch|remove|rename)\s+${SURFACE}`,
+  String.raw`without\s+(?:changing|modifying|editing|altering|touching|removing|renaming)\s+${SURFACE}`,
+  String.raw`${INVARIANT}(?:unchanged|stable|intact|untouched)`,
+  String.raw`(?:preserve|maintain|keep)\s+${SURFACE}`,
+  String.raw`${NO_CHANGE}\s+(?:${SURFACE}\s+changes?|(?:changes?|edits?|modifications?)\s+to\s+${SURFACE})`,
+)
+const COMPATIBLE_PRESERVATION = clausePattern(
+  String.raw`${NEGATION}\s+break\s+${SURFACE}`,
+  String.raw`without\s+breaking\s+${SURFACE}`,
+  String.raw`${INVARIANT}(?:backwards?[-\s]?)?compatible`,
+  String.raw`${NO_CHANGE}\s+${SURFACE}\s+breaks?`,
+)
+
+// With one verb governing multiple protected objects, freeze the API but
+// keep the complete clause mandatory. Removing the verb would orphan the
+// other objects and could turn a prohibition into a positive requirement.
+const SHARED_SURFACE = new RegExp(
+  String.raw`(?:^|,\s*|\b(?:and|or|nor)\s+)${SURFACE}(?=$|,|\s+(?:and|or|nor)\b)`, 'i',
+)
+
+function hasSharedSurfaceClause(prose: string): boolean {
+  for (const { object } of scopedEditProhibitions(prose)) {
+    if (/(?:,|\b(?:and|or|nor)\b)/i.test(object) && SHARED_SURFACE.test(object)) return true
+  }
+  return false
 }
 
 /** True when this text is itself a public-surface preservation constraint. */
 export function isPublicApiPreservationStatement(taskText: string): boolean {
-  return preservationPatterns().some(pattern => pattern.test(taskText))
+  return preservationMatch(taskText) !== null
 }
 
 function preservationMatch(sentence: string): { start: number; end: number } | null {
-  for (const pattern of preservationPatterns()) {
-    const match = pattern.exec(sentence)
+  const prose = stripQuotedTaskEvidence(sentence, true)
+  if (hasSharedSurfaceClause(prose)) return null
+  for (const pattern of [EXACT_PRESERVATION, COMPATIBLE_PRESERVATION]) {
+    const match = pattern.exec(prose)
     if (match) return { start: match.index, end: match.index + match[0].length }
   }
   return null
 }
 
-/**
- * Preservation semantics named by the task text. Exact wording ("do not
- * change", "keep ... unchanged") forbids additions; compatibility wording
- * ("do not break", "backward compatible") permits additive exports. Any
- * unclassified text defaults to exact.
- */
+/** Exact clauses take precedence over compatibility, including on mixed tasks. */
 export function publicApiPreservationMode(rawTaskText: string): PublicApiPreservationMode {
-  const text = stripFencedCodeBodies(rawTaskText)
-  const surface = PUBLIC_SURFACE_NOUN
-  const exact = new RegExp(String.raw`\b(?:do\s+not|don'?t|never|must\s+not|should\s+not)\s+(?:change|modify|alter|touch|remove|rename)\b[^.\n;]{0,80}\b${surface}`, 'i').test(text) ||
-    new RegExp(String.raw`\b(?:keep|preserve|maintain)\b[^.\n;]{0,40}\b${surface}\b[^.\n;]{0,30}\b(?:unchanged|stable|intact)`, 'i').test(text) ||
-    new RegExp(String.raw`\b(?:without|no)\s+(?:public\s+)?(?:api|interface)\s+changes?\b`, 'i').test(text)
-  if (exact) return 'exact'
-  const compatible = /\b(?:backward|backwards)[-\s]?compatible\b/i.test(text) ||
-    new RegExp(String.raw`\bwithout\s+breaking\b[^.\n;]{0,40}\b${surface}`, 'i').test(text) ||
-    new RegExp(String.raw`\b(?:without|no)\s+(?:public\s+)?(?:api|interface)\s+breaks?\b`, 'i').test(text) ||
-    new RegExp(String.raw`\b(?:do\s+not|don'?t|never|must\s+not|should\s+not)\s+break\b[^.\n;]{0,80}\b${surface}`, 'i').test(text) ||
-    new RegExp(String.raw`\b(?:keep|preserve|maintain)\b[^.\n;]{0,40}\b${surface}\b[^.\n;]{0,30}\bcompatible`, 'i').test(text)
-  return compatible ? 'compatible' : 'exact'
+  const text = stripQuotedTaskEvidence(stripFencedCodeBodies(rawTaskText))
+  if (EXACT_PRESERVATION.test(text) || hasSharedSurfaceClause(text)) return 'exact'
+  return COMPATIBLE_PRESERVATION.test(text) ? 'compatible' : 'exact'
 }
 
 /** Exports the task explicitly asks to add; only these may extend an exact surface. */
@@ -207,7 +229,7 @@ function clauseText(sentence: string, match: { start: number; end: number }): st
   return `${sentence.slice(match.start, match.end).trim()}${terminal}`
 }
 
-const CLAUSE_STARTER = String.raw`(?:please\s+)?(?:do\s+not|don'?t|never|must\s+not|should\s+not|keep|preserve|maintain|without|no\s+(?:public\s+)?(?:api|interface))`
+const CLAUSE_STARTER = String.raw`(?:please\s+)?(?:${NEGATION}|${KEEP}|without|no\s+(?:${SURFACE}|changes?\s+to))`
 const CLAUSE_SEPARATOR = new RegExp(
   String.raw`\s*(?:(?:[,;]\s*)?(?:and|but)\b\s+|[,;]\s+)(?=${CLAUSE_STARTER})`,
   'gi',

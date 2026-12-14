@@ -15,7 +15,8 @@ export const DEEPSEEK_CHAT_NATIVE_SYSTEM_PROMPT =
 
 const VALID_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'max']);
 
-function resolveReasoningEffort(): string | undefined {
+/** DeepSeek accepts the same reasoning effort values on native and text requests. */
+export function resolveDeepSeekReasoningEffort(): string | undefined {
   const raw = process.env['BABEL_REASONING_EFFORT']?.trim().toLowerCase();
   return raw && VALID_REASONING_EFFORTS.has(raw) ? raw : undefined;
 }
@@ -32,7 +33,7 @@ export interface DeepSeekNativeToolsWireInput {
 
 /** Serialize the exact JSON POSTed for DeepSeek native tool streams. */
 export function buildDeepSeekNativeToolsWireBody(input: DeepSeekNativeToolsWireInput): string {
-  const effort = resolveReasoningEffort();
+  const effort = resolveDeepSeekReasoningEffort();
   const wantThinking = process.env['BABEL_DEEPSEEK_THINKING'] !== 'disabled';
   const allowThinkingWithTools = process.env['BABEL_DEEPSEEK_THINKING_WITH_TOOLS'] === '1';
   const thinkingEnabled = wantThinking && allowThinkingWithTools;

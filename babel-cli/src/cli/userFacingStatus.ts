@@ -52,6 +52,17 @@ export function exitCodeFromOutcome(outcome: TerminalOutcome): number {
   return outcome === 'VERIFIED_COMPLETE' || outcome === 'NO_CHANGE_REQUIRED' ? 0 : 1;
 }
 
+/** Deep and Chat expose the same completion decision at the shell boundary. */
+export function exitCodeForPipelineResult(result: {
+  status: string;
+  terminalOutcome?: TerminalOutcome;
+  completionDecision?: { finalOutcome: TerminalOutcome | 'PLAN_COMPLETE' };
+}): number {
+  const outcome = result.terminalOutcome ?? result.completionDecision?.finalOutcome;
+  if (outcome && outcome !== 'PLAN_COMPLETE') return exitCodeFromOutcome(outcome);
+  return ['COMPLETE', 'COMPLETE_NO_MODIFICATION', 'READ_ONLY_NO_MODIFICATION'].includes(result.status) ? 0 : 1;
+}
+
 /** Maps runtime status + optional TerminalOutcome to a user-facing status label.
  *  Two-phase design:
  *  1. When `outcome` is provided (honest terminal outcome), it is the

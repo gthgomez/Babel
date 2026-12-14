@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { consumerEnvironment } from './consumer_environment.mjs'
+import { trustSyntheticWorkspace } from './consumer_workspace_trust.mjs'
 
 const [executable, scenario, evidenceDir] = process.argv.slice(2)
 const scenarios = ['warehouse', 'warehouse-recovery', 'warehouse-stale', 'wrong-add', 'wrong-domain', 'right-add', 'headless-add', 'prohibited', 'resume']
@@ -164,6 +165,7 @@ try {
   git('init', '-q')
   git('add', '--all')
   git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'Replay input')
+  if (scenario !== 'prohibited') trustSyntheticWorkspace(babel, workspace, controlledEnv)
 
   const replay = join(root, 'provider.mjs')
   writeFileSync(replay, `

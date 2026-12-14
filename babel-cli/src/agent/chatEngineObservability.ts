@@ -173,6 +173,9 @@ export type ExportedToolCall = {
   /** Chat turn that executed this tool (from engine logIndexToTurn). */
   turn?: number;
   exit_code?: number;
+  processExecuted?: boolean;
+  processCompleted?: boolean;
+  processUnsettled?: true;
   effect_status?: MutationEffectStatus;
   effect_scope?: import('./mutationTools.js').MutationEffectScope;
   mutation_paths?: string[];
@@ -307,6 +310,9 @@ export function exportToolCallsWithTurns(
     if (entry.detail !== undefined) out.detail = entry.detail;
     if (entry.error !== undefined) out.error = entry.error;
     if (entry.exit_code !== undefined) out.exit_code = entry.exit_code;
+    if (entry.processExecuted !== undefined) out.processExecuted = entry.processExecuted;
+    if (entry.processCompleted !== undefined) out.processCompleted = entry.processCompleted;
+    if (entry.processUnsettled === true) out.processUnsettled = true;
     if (entry.effect_status !== undefined) out.effect_status = entry.effect_status;
     if (entry.effect_scope !== undefined) out.effect_scope = entry.effect_scope;
     if (entry.mutation_paths !== undefined) out.mutation_paths = [...entry.mutation_paths];
@@ -334,6 +340,7 @@ export function buildStreamDone(
     status?: ChatStatus;
     planOutcome?: 'PLAN_COMPLETE';
     foregroundExecutionObserved?: true;
+    dedupeHitCount?: number;
     budgetExceeded?: boolean;
     blockedReport?: BlockedReport | null;
     verifierTampered?: boolean;
@@ -363,6 +370,7 @@ export function buildStreamDone(
     toolCallAggregates: computeToolCallAggregates(h.toolCallLog),
     runDir: h.engineRunDir,
     outcome: extra.outcome,
+    ...(extra.dedupeHitCount !== undefined ? { dedupeHitCount: extra.dedupeHitCount } : {}),
     ...(extra.foregroundExecutionObserved ? { foregroundExecutionObserved: true } : {}),
     verifierReceipt: h.lastVerifierReceipt ?? null,
     policyEvents: h.policyEventLog.last(50),

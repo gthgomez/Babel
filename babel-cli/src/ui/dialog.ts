@@ -198,12 +198,10 @@ export class DialogManager {
   }
 
   async open<T>(dialog: Dialog<T>): Promise<DialogResult<T>> {
-    // Use PaneManager integration when enabled
-    if (this._usePaneManager) {
-      return this.openWithPaneManager(dialog);
-    }
-
-    // Save screen state before first dialog
+    const usePaneManager = this._usePaneManager;
+    // Rendering through a pane does not install an input owner. Exclusive
+    // overlays suspend the shell's handler, so both rendering paths need the
+    // same dialog stack, keyboard listener and lifecycle cleanup.
     if (this.stack.length === 0) {
       this.activate();
     }
@@ -212,7 +210,7 @@ export class DialogManager {
     dialog.mountRecursive();
 
     try {
-      const result = await dialog.run();
+      const result = await (usePaneManager ? this.openWithPaneManager(dialog) : dialog.run());
       return result;
     } finally {
       // Remove from stack
@@ -223,7 +221,7 @@ export class DialogManager {
       // Deactivate when stack is empty
       if (this.stack.length === 0) {
         this.deactivate();
-      } else {
+      } else if (!usePaneManager) {
         // Re-render the now-top dialog
         this.renderTop();
       }

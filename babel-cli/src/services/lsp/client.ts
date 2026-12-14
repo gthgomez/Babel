@@ -14,6 +14,7 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { resolve } from 'node:path';
 
 import { frameLspMessage, parseLspMessages } from './framing.js';
 import { getSafeEnv } from '../../utils/safeEnv.js';
@@ -200,10 +201,14 @@ export function createLspClient(
       options?: { env?: Record<string, string>; cwd?: string },
     ): Promise<void> {
       try {
+        const { authorizeWorkspaceExecution, assertWorkspaceExecutionTrust } = await import('../../config/workspaceTrust.js');
+        const executionRoot = resolve(options?.cwd ?? process.cwd());
+        await authorizeWorkspaceExecution(executionRoot);
+        assertWorkspaceExecutionTrust(executionRoot);
         childProcess = spawn(command, args, {
           stdio: ['pipe', 'pipe', 'pipe'],
           env: getSafeEnv({ ...process.env, ...options?.env }),
-          cwd: options?.cwd,
+          cwd: executionRoot,
           windowsHide: true,
         });
 

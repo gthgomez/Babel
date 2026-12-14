@@ -97,7 +97,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 35 }}
+    # Windows runtime and Chat alone can exhaust 45 minutes before the
+    # installed artifact runs. Keep all per-test limits and checks intact.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 35 }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -128,6 +130,12 @@ jobs:
           echo 'c0649af18e6a24f6fe5535a3e86b341dd49a8e71117c8b68bde973ef834f16f2  node.tar.xz' | sha256sum --check -
           tar -xJf node.tar.xz --strip-components=1
           echo "$prefix/bin" >> "$GITHUB_PATH"
+      - name: Install pinned ripgrep outside the checkout
+        shell: pwsh
+        run: |
+          $base = if ($IsWindows) { Join-Path $env:LOCALAPPDATA 'Programs' } else { $HOME }
+          $destination = Join-Path $base ("babel-rg-" + [Guid]::NewGuid().ToString('N'))
+          ./tools/install-ci-ripgrep.ps1 -Destination $destination
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: consumer-candidate

@@ -4,7 +4,6 @@ import {
   evaluateCompletionVerification,
   type CompletionVerificationGate,
 } from './completionVerification.js'
-import { verifyWorkspaceProject } from './workspaceManager.js'
 import { resolveAgentJobModel, type AgentJob, type AgentJobStatus } from './agentJobs.js'
 import { withAgentJobEnv } from './agentJobEnv.js'
 
@@ -19,7 +18,7 @@ export interface AgentJobPipelineRun {
 
 /**
  * Run the authorized pipeline for a job and derive truthful terminal status,
- * including post-completion workspace verification when the pipeline succeeds.
+ * including the workspace verification settled before terminal publication.
  */
 export async function runAgentJobThroughPipeline(job: AgentJob): Promise<AgentJobPipelineRun> {
   const resolvedModel = resolveAgentJobModel(job)
@@ -34,6 +33,7 @@ export async function runAgentJobThroughPipeline(job: AgentJob): Promise<AgentJo
         ...(resolvedModel ? { modelOverride: resolvedModel } : {}),
         ...(job.model_tier ? { modelTier: job.model_tier } : {}),
         ...(job.execution_profile ? { executionProfile: job.execution_profile as never } : {}),
+        ...(job.verify_commands.length > 0 ? { completionVerifyCommands: job.verify_commands } : {}),
         ...(job.model_tier === 'escalation' ? { allowExpensive: true } : {}),
         eventBus,
       }),
@@ -59,17 +59,10 @@ export async function runAgentJobThroughPipeline(job: AgentJob): Promise<AgentJo
     }
   }
 
-  const verification =
-    result.status === 'COMPLETE' && job.project_root
-      ? verifyWorkspaceProject(job.project_root, {
-          ...(job.verify_commands.length > 0 ? { commands: job.verify_commands } : {}),
-        })
-      : null
-  const completionVerification = evaluateCompletionVerification({
+  const completionVerification = result.completionVerification ?? evaluateCompletionVerification({
     pipelineStatus: result.status,
     executionProfile: job.execution_profile,
     projectRoot: job.project_root,
-    verification,
   })
   const diagnosis = diagnoseRun({
     runDir: result.runDir,

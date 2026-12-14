@@ -10,6 +10,7 @@ import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ChatEngine } from './chatEngine.js';
+import { sha256Canonical } from '../acceptance/canonical.js';
 import {
   createSessionEventLog,
   recordUserSubmitted,
@@ -63,6 +64,7 @@ import {
   parityOnUserTurn,
   paritySettleProposeTools,
   paritySettleToolStarted,
+  parityRecordToolBatch,
   finalizeParityTurnSync,
   checkpointParityEventLog,
 } from './chatEngineParityBridge.js';
@@ -86,6 +88,9 @@ import {
 import { executeActionWithPolicy } from './toolExecutor.js';
 import { checkToolCapability } from './capabilityBroker.js';
 import { startBackgroundShell } from './backgroundShell.js';
+import { prepareChatBackgroundDispatch } from './chatBackgroundVerifier.js';
+import { acknowledgeBackgroundStart, bindBackgroundStart } from './chatBackgroundSettlement.js';
+import type { ChatEngineActionExecutorHost } from './chatEngineContracts.js';
 
 describe('H2 ChatEngine live authority freeze', () => {
   it('constructor freezes InstructionManifestV1 + TaskContractV1 and persists them', () => {
@@ -941,6 +946,188 @@ describe('H2 forced-termination at controller-visible boundaries', () => {
       );
     }
   });
+  it('a background acknowledgement leaves the durable start open until physical exit is observed', async t => {
+    const task = 'Inspect the runtime.';
+    const root = mkdtempSync(join(tmpdir(), 'babel-background-restart-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const engine = new ChatEngine({ task, model: 'deepseek-v4-flash-openrouter', projectRoot: root });
+    const runtime = engine.getParityRuntime();
+    parityOnUserTurn(runtime, { task, model: 'fixture', provider: 'fixture', projectRoot: root });
+    const command = 'node -e "process.exitCode=7"';
+    const action = { type: 'run_command' as const, command, background: true };
+    const tool = { name: action.type, id: 'bg-1', argsDigest: operationFingerprint(action.type, action) };
+    const dir = engine['engineRunDir'];
+    paritySettleProposeTools(runtime, [tool], dir);
+    assert.equal(paritySettleToolStarted(runtime, tool, dir), true);
+    const register = prepareChatBackgroundDispatch(engine as unknown as ChatEngineActionExecutorHost,
+      command, undefined, 0, tool.id);
+    const job = startBackgroundShell({ command, cwd: root, projectRoot: root, timeoutMs: 10_000,
+      ownerId: engine.getEngineRunId(), toolCallId: tool.id });
+    register(job);
+    const wrong = createSessionEventLog('foreign-owner');
+    bindBackgroundStart(wrong, 't', tool.id, 'another-owner', job);
+    assert.throws(() => acknowledgeBackgroundStart(wrong, 't', tool.id), /original job owner/);
+    assert.throws(() => acknowledgeBackgroundStart(runtime.sessionEvents, 'other', tool.id), /original job owner/);
+    assert.equal(acknowledgeBackgroundStart(runtime.sessionEvents, runtime.turnId!, 'other'), false);
+    const reload = () => {
+      checkpointParityEventLog(runtime, dir);
+      const saved = loadSessionEventLogFromDir(dir);
+      assert.ok(saved);
+      return saved;
+    };
+    try {
+      parityRecordToolBatch(runtime, {
+        at_turn: 1, settleAlreadyProposed: true,
+        toolCalls: [{ id: tool.id, type: 'function', function: { name: tool.name, arguments: JSON.stringify(action) } }],
+        results: [{ tool_call_id: tool.id, tool_name: tool.name, content: 'Started background job.', exit_code: 0 }],
+      });
+      // The provider sees the acknowledgement before the physical command
+      // finishes. Recording that next input must not close the operation.
+      const deliver = engine['providerRetryCallbacks']({ deliveryMode: 'native' }).onInvocationStarted!;
+      const input = {
+        inference_id: 'after-start', provider: 'openrouter' as const,
+        requested_model_id: 'fixture', normalized_model_id: 'fixture', sent_model_id: 'fixture',
+        input_digest: 'a'.repeat(64), delivered_tool_call_ids: [tool.id],
+      };
+      deliver(input);
+      const prior = reload();
+      const receipt = prior.events.find(e => e.kind === 'model_input_receipt');
+      assert.ok(receipt?.kind === 'model_input_receipt');
+      assert.deepEqual(receipt.context_manifest?.delivered_prior_event_ids, [tool.id]);
+      assert.deepEqual(receipt.context_manifest?.expected_prior_event_ids, [tool.id]);
+      assert.deepEqual(receipt.delivered_tool_call_ids, [tool.id]);
+      assert.equal(prior.events.filter(e => e.kind === 'background_acknowledged').length, 1);
+      assert.equal(prior.events.some(e => e.kind === 'tool_completed' || e.kind === 'tool_failed'), false);
+      assert.throws(() => deliver({ ...input, inference_id: 'fabricated', delivered_tool_call_ids: ['unknown'] }),
+        /no prior terminal result/);
+      assert.equal(interruptedToolRecoveries(prior)[0]?.state, 'TOOL_OUTCOME_UNKNOWN');
+      const cold = new ChatEngine({ task, model: 'deepseek-v4-flash-openrouter', projectRoot: root });
+      cold.restoreSessionEvents(prior);
+      assert.equal(cold['recoveredOperationDispatchAuthorization']({ type: 'test_run', command: 'npm test' }).allowed, false);
+    } finally {
+      await job.done;
+    }
+    const settled = reload();
+    if (process.platform === 'win32') {
+      assert.equal(interruptedToolRecoveries(settled)[0]?.state, 'TOOL_OUTCOME_UNKNOWN');
+    } else {
+      assert.deepEqual(interruptedToolRecoveries(settled), []);
+      assert.equal(settled.events.filter(e => e.kind === 'tool_failed' && e.exit_code === 7 && e.tool_call_id === tool.id).length, 1);
+    }
+  });
+
+  it('historical command and child names keep the original digest through restart and explicit review', () => {
+    for (const [name, type, effect_class] of [
+      ['shell_exec', 'run_command', 'non_idempotent_local_effect'],
+      ['shell', 'run_command', 'external_side_effect'],
+      ['test', 'test_run', 'idempotent'],
+      ['pytest', 'test_run', 'idempotent'],
+      ['run_tests', 'test_run', 'external_side_effect'],
+      ['subagent', 'sub_agent', 'external_side_effect'],
+    ] as const) {
+      const task = 'Fix the balance.';
+      const engine = new ChatEngine({ task, model: 'deepseek-v4-flash-openrouter', projectRoot: process.cwd() });
+      const log = createSessionEventLog('interrupted-' + name);
+      const action = type === 'sub_agent' ? { type, mutation: true, task } : { type, command: 'npm test' };
+      const digest = operationFingerprint(name, { ...action, type: name });
+      const call = { turn_id: 't', tool_call_id: 'old', tool_name: name, idempotency_key: 'old', effect_class };
+      recordUserSubmitted(log, { turn_id: 't', task });
+      recordToolProposed(log, { ...call, args_digest: digest });
+      recordToolStarted(log, call);
+      flushSessionEventLogStrict(engine['engineRunDir'], log);
+      const restored = loadSessionEventLogFromDir(engine['engineRunDir']);
+      assert.ok(restored);
+      engine.restoreSessionEvents(restored);
+      const authorize = engine['recoveredOperationDispatchAuthorization'].bind(engine);
+      const different = { type: 'run_command' as const, command: 'node tools/test.js' };
+      assert.equal(authorize(different).allowed, false, name);
+      assert.throws(() => engine.authorizeRecoveredOutcomeRetry(different, 'old', 'wrong-action'));
+      engine.authorizeRecoveredOutcomeRetry(action, 'old', 'operator-reviewed-original');
+      const saved = loadSessionEventLogFromDir(engine['engineRunDir']);
+      assert.ok(saved?.events.some(e => e.kind === 'recovery_reconciled' && e.operation_fingerprint === digest));
+      assert.equal(authorize(different).allowed, true, name);
+    }
+  });
+
+  it('an unknown child can hold a command across restart while typed inspection stays available', () => {
+    for (const name of ['sub_agent', 'read_file'] as const) {
+      const task = 'Fix the balance.';
+      const engine = new ChatEngine({ task, model: 'deepseek-v4-flash-openrouter', projectRoot: process.cwd() });
+      const log = createSessionEventLog('interrupted-' + name);
+      const child = { type: 'sub_agent' as const, mutation: true, task: 'repair the balance' };
+      const call = { turn_id: 't', tool_call_id: 'interrupted', tool_name: name, idempotency_key: 'interrupted',
+        effect_class: name === 'sub_agent' ? 'external_side_effect' as const : 'read_only' as const };
+      recordUserSubmitted(log, { turn_id: 't', task });
+      recordToolProposed(log, { ...call, args_digest: operationFingerprint(name,
+        name === 'sub_agent' ? child : { type: 'read_file', path: 'balance.js' }) });
+      recordToolStarted(log, call);
+      flushSessionEventLogStrict(engine['engineRunDir'], log);
+      const restored = loadSessionEventLogFromDir(engine['engineRunDir']);
+      assert.ok(restored);
+      engine.restoreSessionEvents(restored);
+      const authorize = engine['recoveredOperationDispatchAuthorization'].bind(engine);
+      assert.equal(authorize({ type: 'test_run', command: 'npm test' }).allowed, name === 'read_file');
+      assert.equal(authorize({ ...child, task: 'use different wording' }).allowed, name === 'read_file');
+      assert.equal(authorize({ type: 'read_file', path: 'package.json' }).allowed, true);
+      if (name === 'sub_agent') {
+        engine.authorizeRecoveredOutcomeRetry(child, 'interrupted', 'reviewed-child-receipts');
+        assert.equal(authorize({ type: 'run_command', command: 'npm test' }).allowed, true);
+      }
+    }
+  });
+
+  it('an unsettled command cannot be replayed through either shell tool after reload', () => {
+    const task = 'Fix the balance. Run npm test.';
+    const command = 'npm test';
+    const digest = sha256Canonical(['npm', 'test']);
+    const makeEngine = () => new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task, projectRoot: process.cwd() });
+    for (const type of ['test_run', 'run_command'] as const) {
+      const action = { type, command };
+      const other = { type: type === 'test_run' ? 'run_command' as const : 'test_run' as const, command: 'npm  test' };
+      const engine = makeEngine();
+      const log = createSessionEventLog('recovered-command-' + type);
+      recordUserSubmitted(log, { turn_id: 't', task });
+      const start = { turn_id: 't', tool_call_id: 'original', tool_name: type, idempotency_key: 'original',
+        effect_class: type === 'test_run' ? 'idempotent' as const : 'non_idempotent_local_effect' as const };
+      recordToolProposed(log, { ...start, args_digest: operationFingerprint(type, action) });
+      // Also cover a historical dispatch without a parsed argv digest.
+      recordToolStarted(log, { ...start, ...(type === 'test_run' ? { command_digest: digest } : {}) });
+      const copy = () => parseSessionEventLog(serializeSessionEventLog(log));
+      flushSessionEventLogStrict(engine['engineRunDir'], log);
+      const unsettled = loadSessionEventLogFromDir(engine['engineRunDir']);
+      assert.ok(unsettled);
+      engine.restoreSessionEvents(unsettled);
+      assert.equal(engine['recoveredOperationDispatchAuthorization'](other).allowed, false, type + ' cross-tool retry');
+      assert.equal(engine['recoveredOperationDispatchAuthorization'](action).allowed, false, type + ' repeat');
+      for (const alias of ['npm run test', 'npm test -- --quiet', 'node tools/wrapper.mjs', 'npm run lint']) {
+        assert.equal(engine['recoveredOperationDispatchAuthorization']({ ...other, command: alias }).allowed, false, alias);
+      }
+      const authorize = engine['recoveredOperationDispatchAuthorization'].bind(engine);
+      assert.equal(authorize({ type: 'run_command', command: 'npm test', background: true, detached: true }).allowed, false);
+      assert.equal(authorize({ type: 'sub_agent', mutation: true, task: 'run checks' }).allowed, false);
+      assert.equal(authorize({ type: 'sub_agent', mutation: false, task: 'inspect' }).allowed, true);
+      assert.equal(authorize({ type: 'read_file', path: 'package.json' }).allowed, true);
+      assert.equal(authorize({ type: 'await_command', task_id: 'background-id' }).allowed, true);
+      assert.throws(() => engine.authorizeRecoveredOutcomeRetry(other, 'original', 'wrong-operation'));
+      engine.authorizeRecoveredOutcomeRetry(action, 'original', 'operator-reviewed-original');
+      const durable = loadSessionEventLogFromDir(engine['engineRunDir']);
+      assert.ok(durable);
+      assert.ok(durable.events.some(event => event.kind === 'recovery_reconciled'));
+      const resumed = makeEngine();
+      resumed.restoreSessionEvents(durable);
+      assert.equal(resumed['recoveredOperationDispatchAuthorization'](other).allowed, true);
+      assert.throws(() => resumed.authorizeRecoveredOutcomeRetry(action, 'original', 'already-reconciled'));
+      for (const outcome of [{ exit_code: 1 }, { exit_code: 0 }, { failed: true, preDispatchNoEffect: true as const },
+        { cancelled: true, preDispatchNoEffect: true as const }]) {
+        const settled = copy();
+        recordToolTerminal(settled, { ...start, ...outcome });
+        const known = makeEngine();
+        known.restoreSessionEvents(settled);
+        assert.equal(known['recoveredOperationDispatchAuthorization'](other).allowed, true, JSON.stringify(outcome));
+      }
+    }
+  });
+
   it('requires and durably audits explicit reconciliation before an equivalent fresh-id retry', async () => {
     const action = { type: 'run_command' as const, command: 'echo guarded' };
     const fingerprint = operationFingerprint('run_command', action);

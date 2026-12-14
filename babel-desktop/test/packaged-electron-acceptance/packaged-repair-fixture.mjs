@@ -1,13 +1,88 @@
 // License: Apache-2.0
 // Independent oracle for the same small arithmetic repair used by installed_mechanics.mjs.
 import {spawnSync} from 'node:child_process';
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 
 export const BUGGY_PARSER = 'export const add = (a, b) => a - b\n';
 export const FIXED_PARSER = 'export const add = (a, b) => a + b\n';
+// Each behavior in the request must have a matching, inspectable assertion.
+// The installed CLI also exercises the broader investigation as an unverified patch.
+export const REPAIR_TASK = 'Fix parser.mjs so add(1,2) returns 3, add(7,4) returns 11, ' +
+  'add(-2,5) returns 3 and add(0,9) returns 9.\nRequirements:\n- `npm test` passes.';
 const TEST_SOURCE = "import assert from 'node:assert/strict'\nimport test from 'node:test'\nimport { add } from './parser.mjs'\n" +
-  'for (const [a,b] of [[1,2],[7,4],[-2,5],[0,9]]) test(`add(${a},${b})`, () => assert.equal(add(a,b),a+b))\n';
+  "test('add(1,2)', () => assert.equal(add(1,2),3))\n" +
+  "test('add(7,4)', () => assert.equal(add(7,4),11))\n" +
+  "test('add(-2,5)', () => assert.equal(add(-2,5),3))\n" +
+  "test('add(0,9)', () => assert.equal(add(0,9),9))\n";
+
+// Read only the isolated profile. Never use a path supplied by a renderer or a model.
+export async function assertRepairEvidence(project, sessionsRoot, delivery) {
+  assert.equal(delivery?.behavior_verified, true);
+  assert.equal(delivery.ready_for_review, true);
+  assert.match(delivery.revision, /^[0-9a-f]{64}$/);
+  const matches = [];
+  for (const entry of await readdir(sessionsRoot, {withFileTypes: true})) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const session = join(sessionsRoot, entry.name);
+    if (!(await readdir(session)).includes('session-events.jsonl')) continue;
+    const log = await readFile(join(session, 'session-events.jsonl'), 'utf8');
+    const events = log.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+    const decision = events.findLast(event => event.kind === 'completion_decision');
+    if (decision?.delivery?.revision === delivery.revision) matches.push({events, decision, session});
+  }
+  assert.equal(matches.length, 1, 'the displayed revision needs one matching completion decision');
+  const [{events, decision, session}] = matches;
+  const contract = JSON.parse(await readFile(join(session, 'task-contract.json'), 'utf8'));
+  assert.equal(contract.user_request, REPAIR_TASK);
+  assert.equal(decision.allowed, true);
+  assert.equal(decision.final_outcome, 'VERIFIED_COMPLETE');
+  assert.equal(decision.delivery.behavior_verified, true);
+  const claims = decision.acceptance_evidence.filter(item => item.required);
+  assert.equal(claims.length, 5);
+  assert.equal(new Set(claims.map(item => item.requirement_id)).size, 5);
+  const attempt = events.findLast(e => e.kind === 'verifier_attempt' && e.turn_id === decision.turn_id);
+  assert.ok(attempt?.authoritative && attempt.seq < decision.seq && attempt.exit_code === 0);
+  assert.equal(attempt.receipt.command, 'npm test');
+  assert.equal(attempt.receipt.stale, false);
+  assert.equal(attempt.receipt.executionContext.contractHash, contract.contract_hash);
+  assert.equal(attempt.receipt.executionContext.taskId, contract.task_id);
+  const required = contract.acceptance.filter(item => item.required);
+  assert.equal(required.length, claims.length);
+  for (const requirement of required) {
+    const claim = claims.find(item => item.requirement_id === requirement.id);
+    assert.equal(claim?.status, 'satisfied');
+    assert.equal(claim.description, requirement.description);
+    assert.deepEqual(claim.evidence_refs, ['criterion:' + requirement.id]);
+    const check = requirement.verification;
+    assert.equal(check.verifier_id, attempt.receipt.verifier_id);
+    assert.deepEqual([check.executable_id, ...check.argv], attempt.receipt.argv);
+  }
+  const cases = attempt.point_execution.cases;
+  assert.equal(new Set(cases.map(item => item.target)).size, 4);
+  const observed = cases.map(({point, case: testCase, target}) => {
+    assert.equal(testCase.testPath, 'verify.mjs');
+    assert.equal(point.modulePath, 'parser.mjs');
+    assert.equal(point.symbol, 'add');
+    const call = 'add(' + point.args.join(',') + ')';
+    assert.equal(testCase.test, call);
+    assert.ok(required.some(item => item.verification.target === target &&
+      item.description.includes(call + ' returns ' + point.expected)));
+    return [...point.args, point.expected];
+  });
+  assert.deepEqual(observed, [[1, 2, 3], [7, 4, 11], [-2, 5, 3], [0, 9, 9]]);
+  const closure = attempt.receipt.inputClosure;
+  assert.equal(closure.mode, 'bound');
+  const files = ['README.md', 'package.json', 'parser.mjs', 'verify.mjs'];
+  assert.deepEqual([...closure.paths].sort(), files);
+  for (const path of files) {
+    const digest = createHash('sha256').update(await readFile(join(project, path))).digest('hex');
+    assert.equal(closure.digests[path], digest, 'stale verification input ' + path);
+  }
+  return {cases: observed, inputs: files, revision: delivery.revision};
+}
 
 function fixtureEnvironment(project) {
   const home = join(dirname(project), 'repair-fixture-home');

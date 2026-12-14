@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { approvalForSeparateCheck, isExclusiveTestCreation, isStandaloneCommandApproval } from '../config/chatTaskClass.js'
 import { canonicalizeContained } from '../bridge/workspaceBound.js'
 import { acceptedObjectiveInputDigest } from './taskObjectiveLifecycle.js'
 import type { ParityRuntime } from './chatEngineParityBridge.js'
@@ -9,6 +10,7 @@ import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClaus
 import { redactSecrets } from '../utils/redaction.js'
 import { resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { foregroundDenialTargets, GENERAL_COMMANDS, splitProse, TESTS } from '../utils/commandDenialProse.js'
+import { requestsBehaviorVerification } from '../config/verifierIntent.js'
 
 export interface ForegroundCommitment extends RequestedForegroundEffect {
   readonly command: string
@@ -22,6 +24,10 @@ export interface ForegroundCommitment extends RequestedForegroundEffect {
 export interface ChatProcessRestrictions {
   readonly commands: boolean
   readonly tests: boolean
+  /** Limit tool proposals to inspection, these frozen checks and named foreground effects. */
+  readonly verificationOnly?: readonly string[]
+  /** The user requested behavioral checking, without requesting implementation edits. */
+  readonly verification?: { readonly allowNewFiles: boolean }
   /** Undefined leaves normal admission in place. Null means no exact command can satisfy the limit. */
   readonly onlyCommand?: string | null
 }
@@ -65,10 +71,14 @@ export function foregroundRestrictionProse(request: string): string[] {
   const clauses = [...prose, ...explicitDenials].flatMap(line =>
     foregroundTaskClauses([line], true, 'keep-prefix').flatMap(clause =>
       splitProse(clause, /,\s+(?=(?:please\s+)?(?:skip|defer|no|hold off)\b)/)))
-  const approvalRequired = clauses.some(clause =>
-    /^(?:please\s+)?(?:(?:ask|check with) me first|(?:only )?after (?:my )?(?:approval|confirmation|consent)|wait for my (?:approval|go[- ]ahead))$/i.test(clause))
-  const declaredBans = clauses.flatMap(clause => declaredProcessBans(clause, approvalRequired))
-  return [...prose, ...explicitDenials, ...declaredBans]
+  const approvalRequired = clauses.some(isStandaloneCommandApproval)
+  const behaviorApprovalRequired = requestsBehaviorVerification(request) && clauses.some((clause, index) =>
+    !approvalForSeparateCheck(clause, clauses[index - 1]) &&
+    (isStandaloneCommandApproval(clause) || approvalForSeparateCheck(clause, clauses[index - 1], true)))
+  const declaredBans = clauses.flatMap((clause, index) =>
+    approvalForSeparateCheck(clause, clauses[index - 1])
+      ? ['Do not run tests.'] : declaredProcessBans(clause, approvalRequired))
+  return [...prose, ...explicitDenials, ...declaredBans, ...(behaviorApprovalRequired ? ['Do not run commands.'] : [])]
 }
 
 export function canonicalScopedCommand(command: string): string | null {
@@ -88,7 +98,9 @@ export function chatProcessRestrictions(prose: readonly string[]): ChatProcessRe
     const bareClause = splitProse(target, /\s+(?:and|or|as|after|before|if|unless|when|to|for)\s+/).length === 1
     return [literal !== undefined || bareClause ? canonicalScopedCommand(literal ?? target) : null]
   }))
-  if (clauses.some(clause => otherCommandBan.test(clause))) {
+  // Permission only to create a test is not permission to execute arbitrary
+  // project tests. A separately named command can still be offered exactly.
+  if (clauses.some(clause => otherCommandBan.test(clause) || isExclusiveTestCreation(clause))) {
     const literals = new Set(clauses.flatMap(clause => {
       const argv = parseForegroundCommandClause(clause)
       return argv ? [canonicalScopedCommand(formatArgvAsCommand(argv))] : []

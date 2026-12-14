@@ -10,7 +10,9 @@ import { requireProjectRoot } from './chatExecutionScope.js'
 import { captureAndRecordVerifierReceipt, resolveVerifierCacheIdentity } from './chatEngineVerifierAdapter.js'
 import { mutationPathsFromSessionEvents } from '../evidence/chatRevisionBinding.js'
 import { formatVerifierReceiptSummary, applyWorkingStateEvent } from './codingLoop/index.js'
+import { reproductionEdited } from './codingLoop/workingState.js'
 import { ingestVerifierResult } from './codingLoop/chatBindings.js'
+import { observeTestFirstReproduction } from './codingLoop/assertionRecovery.js'
 import { invalidateVerifierLedger } from './chatEngineSupport.js'
 import { isFatalWindowsProcessExit } from './verifierFailFast.js'
 import { makeFailureCapsule } from './taskContract.js'
@@ -51,26 +53,15 @@ export async function settleChatVerifierResult(input: {
   const dispatch = input.foregroundDispatch;
   const toolCallId = meta.idempotencyKey ?? host._streamNativeToolCallIds[meta.index] ?? `tool_call_${host._turnIndex}_${meta.index}`;
   const started = host.parity.sessionEvents.events.some(event => event.kind === 'tool_started' && event.tool_call_id === toolCallId);
+  let failure: SettledFailedVerifierExecution | undefined
   if (isOwnerCurrent() && !dispatch?.signal?.aborted && lastResult.process_termination === 'exited' && lastResult.exit_code !== 0 && lastResult.denial === undefined &&
       isAuthoritativeVerifierCommand(target) && dispatch?.owner && dispatch.candidate && started) {
     const pending = { schemaVersion: 1 as const, command: target, argv: parseCommandArgv(target),
       executionFingerprint: failedVerifierContextKey(target, dispatch.owner, dispatch.identity.cwd, dispatch.identity.envKey),
       owner: dispatch.owner, cwd: dispatch.identity.cwd, environmentFingerprint: dispatch.identity.envKey, candidate: dispatch.candidate,
       toolCallId, processStarted: true as const, exitCode: lastResult.exit_code, termination: 'exited' as const };
-    // An actual append supplies event order; no predicted sequence grants replay.
-    const candidate = { ...pending, order: { sessionId: host.parity.sessionEvents.session_id, seq: host.parity.sessionEvents.nextSeq } };
-    if (validFailedVerifierExecution(candidate)) {
-      const event = recordVerifierAttempt(host.parity.sessionEvents, { turn_id: String(host.parity.turnId ?? host._turnIndex),
-        command_preview: target, authoritative: false, exit_code: lastResult.exit_code, tool_call_id: toolCallId });
-      const descriptor: SettledFailedVerifierExecution = { ...pending, order: { sessionId: event.session_id, seq: event.seq } };
-      if (event.kind === 'verifier_attempt') event.failed_execution = structuredClone(descriptor);
-      const history = (host.workingState.failedVerifierHistory ?? []).filter(item => item.executionFingerprint !== descriptor.executionFingerprint);
-      const overflow = history.length >= 64 || host.workingState.failedVerifierHistoryOverflow === true;
-      if (history.length < 64) history.push(descriptor);
-      host.workingState = { ...host.workingState, settledFailedVerifier: descriptor, failedVerifierHistory: history,
-        ...(overflow ? { failedVerifierHistoryOverflow: true as const } : {}) };
-      host.persistRecoveryWorkingState();
-    }
+    const candidate = { ...pending, order: { sessionId: host.parity.sessionEvents.session_id, seq: host.parity.sessionEvents.nextSeq } }
+    if (validFailedVerifierExecution(candidate)) failure = candidate
   }
   // B1/B2: only authoritative verifier commands update the completion receipt.
   if (isFatalWindowsProcessExit(lastResult.exit_code) && target) {
@@ -110,6 +101,7 @@ export async function settleChatVerifierResult(input: {
       projectRoot,
       canPublish: () => isOwnerCurrent() && (input.canPublish?.() ?? true),
       command: target,
+      ...(failure ? { failedExecution: failure } : {}),
       ...(input.verifierOwner ? { verifierOwner: input.verifierOwner } : {}),
       exitCode: lastResult.exit_code,
       summary: formatVerifierReceiptSummary({
@@ -143,10 +135,7 @@ export async function settleChatVerifierResult(input: {
           ? { cwd: action.cwd }
           : {}),
       }),
-      toolCallId:
-        meta.idempotencyKey ??
-        host._streamNativeToolCallIds[meta.index] ??
-        `tool_call_${host._turnIndex}_${meta.index}`,
+      toolCallId,
     });
   } catch (verifierErr) {
     // R0-7/R0-8: a superseded submission must not invalidate the live
@@ -186,15 +175,43 @@ export async function settleChatVerifierResult(input: {
       "parent submission superseded before the verifier settled",
     );
   }
+  if (failure) {
+    // A current receipt and the physical red share one journal event. Keep
+    // the red without receipt authority when workspace capture was unavailable.
+    const log = host.parity.sessionEvents
+    const settled = log.events.find(event => event.kind === 'verifier_attempt' &&
+      event.seq >= failure.order.seq && event.tool_call_id === toolCallId && event.failed_execution)
+    const attempt = settled ?? recordVerifierAttempt(log, {
+      turn_id: String(host.parity.turnId ?? host._turnIndex), command_preview: target,
+      authoritative: false, exit_code: lastResult.exit_code, tool_call_id: toolCallId,
+      failed_execution: { ...failure, order: { sessionId: log.session_id, seq: log.nextSeq } },
+    })
+    const descriptor = attempt.kind === 'verifier_attempt' ? attempt.failed_execution : undefined
+    if (descriptor && descriptor.order.seq === attempt.seq && descriptor.order.sessionId === attempt.session_id) {
+      const history = (host.workingState.failedVerifierHistory ?? []).filter(item => item.executionFingerprint !== descriptor.executionFingerprint)
+      const overflow = history.length >= 64 || host.workingState.failedVerifierHistoryOverflow === true
+      if (history.length < 64) history.push(descriptor)
+      host.workingState = { ...host.workingState, settledFailedVerifier: descriptor, failedVerifierHistory: history,
+        ...(overflow ? { failedVerifierHistoryOverflow: true as const } : {}) }
+      host.persistRecoveryWorkingState()
+    }
+  }
   if (receipt) {
     host.lastVerifierReceipt = receipt;
-    const previousFailureSignature =
-      host.workingState.failureSurface?.errorSignature;
+    // Reproducing a new failing check did not spend the implementation
+    // budget. Charge the first actual failed repair even if its error repeats.
+    const previousFailureSignature = reproductionEdited(host.workingState)
+      ? undefined : host.workingState.failureSurface?.errorSignature
     const recoveryBinding =
       lastResult.exit_code !== 0
         ? host.currentRecoveryBinding()
         : null;
+    const reproduction = recoveryBinding && dispatch?.candidate && lastResult.process_termination === 'exited' &&
+      host.workingState.settledFailedVerifier?.toolCallId === toolCallId
+      ? observeTestFirstReproduction(host, projectRoot, receipt, recoveryBinding, lastResult.stdout + '\n' + lastResult.stderr)
+      : undefined
     const ingested = ingestVerifierResult({
+      ...(reproduction ? { reproduction } : {}),
       state: host.workingState,
       tool: action.type,
       target,
@@ -230,6 +247,7 @@ export async function settleChatVerifierResult(input: {
       surfaceKind === "RUNTIME_FAILURE";
     if (
       implementationRepairSurface &&
+      !host.workingState.recoveryGate?.reproduction &&
       host.workingState.lastMutation &&
       host.workingState.failureSurface &&
       host.workingState.failureSurface.causality !==

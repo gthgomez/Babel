@@ -27,6 +27,8 @@ import { uniqueList, plannedFileWriteTargets, plannedVerificationCommands } from
 import { inferProjectRoot } from './manifestContext.js';
 import type { BabelIntentContract } from '../services/liteFullRouter.js';
 import { OBJECTIVE_PREFIX } from './paths.js';
+import { confirmedMutationPaths } from '../agent/mutationTools.js';
+import { isLocalVerificationCommand } from '../agent/verificationTask.js';
 
 // ─── Orchestrator output parser ──────────────────────────────────────────────
 
@@ -139,6 +141,7 @@ export function buildEvidenceReportFinalizerArtifact(input: {
   intent: BabelIntentContract;
   runDir: string;
   answer: string;
+  verificationTask?: boolean;
 }): Record<string, unknown> & { answer: string } {
   const targets = uniqueList(input.toolCallLog.map((entry) => String(entry.target ?? '')));
   const readCount = input.toolCallLog.filter((entry) =>
@@ -158,10 +161,24 @@ export function buildEvidenceReportFinalizerArtifact(input: {
     targets.length > 0
       ? `Inspected ${Math.min(targets.length, 6)} target(s): ${targets.slice(0, 6).join(', ')}.`
       : 'Inspected available run evidence without recording a concrete file target.';
+  const changedPaths = uniqueList(input.toolCallLog.flatMap(entry => confirmedMutationPaths({
+    tool: entry.tool, target: entry.target, effectStatus: entry.effect_status,
+    effectScope: entry.effect_scope, mutationPaths: entry.mutation_paths,
+    ...(entry.exit_code !== 0 ? { error: entry.stderr || 'execution_failed' } : {}),
+  })));
+  const completedChecks = input.toolCallLog.filter(entry =>
+    (entry.tool === 'test_run' || entry.tool === 'shell_exec') && entry.processExecuted === true &&
+    entry.processCompleted === true && entry.simulated !== true && !entry.denial && isLocalVerificationCommand(entry.target));
   const findings = uniqueList([
     `Evidence gathering completed with ${readCount} read-only evidence step(s).`,
     targetSummary,
-    'No source files were changed because the original intent resolved to a read-only task.',
+    changedPaths.length
+      ? `Confirmed file changes: ${changedPaths.join(', ')}.`
+      : 'No file changes were confirmed by the recorded effect evidence.',
+    ...(input.verificationTask ? [
+      `Completed ${completedChecks.length} local check(s): ${completedChecks.filter(entry => entry.exit_code === 0).length} green, ${completedChecks.filter(entry => entry.exit_code !== 0).length} red.`,
+      'These process results retain their observed coverage; diagnostic success alone does not establish the complete behavioral contract.',
+    ] : []),
   ]);
   const limitations = [
     'The answer was synthesized from recorded tool results; no additional tools were invoked by the finalizer.',
@@ -177,7 +194,9 @@ export function buildEvidenceReportFinalizerArtifact(input: {
     inspected_targets: targets,
     findings,
     limitations,
-    suggested_verification: [
+    suggested_verification: input.verificationTask ? [
+      'Review the recorded diagnostic coverage before making a broader behavioral claim.',
+    ] : [
       'Run a targeted verification command only after an implementation task produces changes.',
     ],
     run_dir: input.runDir,

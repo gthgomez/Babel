@@ -395,6 +395,7 @@ export type ChatEvent =
       planOutcome?: 'PLAN_COMPLETE'
       foregroundExecutionObserved?: true
       focusedVerificationNeeded?: true
+      delivery?: import('../executor/deliveryStatus.js').DeliveryStatus
       budgetExceeded?: boolean
       toolCalls?: Array<{
         toolCallId?: string
@@ -403,11 +404,15 @@ export type ChatEvent =
         detail?: string
         error?: string
         exit_code?: number
+        processExecuted?: boolean
+        processCompleted?: boolean
+        processUnsettled?: true
         effect_status?: MutationEffectStatus
         effect_scope?: import('./mutationTools.js').MutationEffectScope
         mutation_paths?: string[]
       }>
       toolCallAggregates?: import('./toolCallExport.js').ToolCallAggregates
+      dedupeHitCount?: number
       runDir?: string
       verifierReceipt?: BoundChatVerifierReceipt | null
       blockedReport?: BlockedReport | null
@@ -456,6 +461,9 @@ export type ChatEvent =
         detail?: string
         error?: string
         exit_code?: number
+        processExecuted?: boolean
+        processCompleted?: boolean
+        processUnsettled?: true
         effect_status?: MutationEffectStatus
         effect_scope?: import('./mutationTools.js').MutationEffectScope
         mutation_paths?: string[]
@@ -513,6 +521,7 @@ export interface ChatResult {
   planOutcome?: 'PLAN_COMPLETE'
   foregroundExecutionObserved?: true
   focusedVerificationNeeded?: true
+  delivery?: import('../executor/deliveryStatus.js').DeliveryStatus
   answer: string
   usage: SessionUsageSummary
   conversation: ChatMessage[]
@@ -523,6 +532,9 @@ export interface ChatResult {
     detail?: string
     error?: string
     exit_code?: number
+    processExecuted?: boolean
+    processCompleted?: boolean
+    processUnsettled?: true
     effect_status?: MutationEffectStatus
     effect_scope?: import('./mutationTools.js').MutationEffectScope
     mutation_paths?: string[]
@@ -630,7 +642,7 @@ export interface ChatEngineStreamingLoopHost {
   readonly buildGateFeedback: () => import('./completionGatePolicy.js').GateFeedback
   readonly buildRejectionMessage: () => string
   readonly buildTamperBlockedReport: () => BlockedReport
-  readonly buildTextToolResults: (startIndex: number) => string
+  readonly buildTextToolResults: (startIndex: number, observationsByActionIndex?: readonly string[]) => string
   readonly buildVerifierBlockedReport: (reason: string) => BlockedReport
   readonly checkBudgets: (skipTurnLimit?: boolean) => {
     ok: boolean
@@ -687,6 +699,7 @@ export interface ChatEngineStreamingLoopHost {
     mode?: 'native' | 'legacy' | 'text',
   ) => string
   readonly getResolvedRequiredVerifiers: () => string[]
+  readonly missingCriterionVerifierCommands?: () => string[]
   readonly getReadOnlyForegroundCommands: () => string[]
   readonly getForegroundToolPolicy: () => {
     foregroundCommands: string[]
@@ -821,6 +834,7 @@ export interface ChatEngineStreamingLoopHost {
     stderr?: string
     verified?: boolean
     verifierExecuted?: boolean
+    verifierReceiptReused?: true
     verifierSemanticSignature?: string
     processExecutionId?: string
     working_directory?: string
@@ -855,6 +869,7 @@ export interface ChatEngineStreamingLoopHost {
 
 /** @internal Host port for single-action execution lifecycle. */
 export interface ChatEngineActionExecutorHost {
+  readonly verifierTampered?: boolean
   _lastPhase: ChatPhase | null
   _streamNativeToolCallIds: string[]
   _turnIndex: number
@@ -961,6 +976,7 @@ export interface ChatEngineActionExecutorHost {
     stderr?: string
     verified?: boolean
     verifierExecuted?: boolean
+    verifierReceiptReused?: true
     verifierSemanticSignature?: string
     processExecutionId?: string
     working_directory?: string

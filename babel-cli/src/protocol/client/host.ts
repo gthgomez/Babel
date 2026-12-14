@@ -4,7 +4,11 @@
  */
 
 import { ChatEngine, type ChatEngineOptions, type ChatEvent } from '../../agent/chatEngine.js';
-import { openSessionAdmissionStore } from '../../cli/runsLayout.js';
+import { mkdirSync } from 'node:fs';
+import { historicalDeliveryStatus, isDeliveryStatus } from '../../executor/deliveryStatus.js';
+import { persistRequiredExecutionPolicyRecord, type ExecutionPolicyChoice } from '../../config/executionPolicySelection.js';
+import { recordNewSessionPolicy } from '../../config/sessionExecutionPolicy.js';
+import { chatSessionDir, openSessionAdmissionStore } from '../../cli/runsLayout.js';
 import type { AdmissionStore } from '../../runtime/admission.js';
 import type { BabelMode, SessionDescriptor } from '../../executor/contracts.js';
 import {
@@ -101,6 +105,8 @@ export interface ActiveLaunch {
 }
 
 export interface ProtocolHostState {
+  /** Trusted server configuration, never copied from client request parameters. */
+  nativeExecutionPolicy?: Readonly<ExecutionPolicyChoice>;
   engines: Map<string, ChatEngine>;
   activeTurns: Map<string, ActiveLaunch>;
   /** Per-thread monotonic generation counter for active launches. */
@@ -143,6 +149,7 @@ export interface ProtocolHostState {
 }
 
 export function createProtocolHostState(options: {
+  nativeExecutionPolicy?: Readonly<ExecutionPolicyChoice>;
   engineFactory?: (descriptor: SessionDescriptor) => ChatEngine;
   executeWithoutNotifications?: boolean;
   projectRootGuard?: (projectRoot: string) => string;
@@ -154,11 +161,12 @@ export function createProtocolHostState(options: {
   claudeCodeHostLaunchRegistry?: ClaudeCodeHostLaunchRegistry;
 } = {}): ProtocolHostState {
   return {
+    ...(options.nativeExecutionPolicy ? { nativeExecutionPolicy: Object.freeze({ ...options.nativeExecutionPolicy }) } : {}),
     engines: new Map(),
     activeTurns: new Map(),
     launchCounters: new Map(),
     descriptors: new Map(),
-    engineFactory: options.engineFactory ?? defaultEngineFactory,
+    engineFactory: options.engineFactory ?? createNativeProtocolEngine,
     executeWithoutNotifications: options.executeWithoutNotifications ?? false,
     ...(options.projectRootGuard ? { projectRootGuard: options.projectRootGuard } : {}),
     ...(options.openCodeInstallProbe ? { openCodeInstallProbe: options.openCodeInstallProbe } : {}),
@@ -199,6 +207,7 @@ function recordTurnTerminalFromChatEvent(
       turn_id: turnId,
       event_type: 'done',
       answer: event.answer,
+      ...(event.delivery ? { delivery: event.delivery } : {}),
       ...(event.status !== undefined ? { status: event.status } : {}),
       ...(event.outcome !== undefined ? { outcome: event.outcome } : {}),
       ...(event.reason_code !== undefined ? { reason_code: event.reason_code } : {}),
@@ -247,6 +256,9 @@ function resolveTurnTerminalRecord(
   const cached = state.turnTerminals.get(key);
   if (cached) return cached;
   const durable = loadTurnTerminalRecord(threadId, turnId);
+  if (durable && isDeliveryStatus(durable.delivery)) {
+    durable.delivery = historicalDeliveryStatus(durable.delivery);
+  }
   if (durable) state.turnTerminals.set(key, durable);
   return durable ?? null;
 }
@@ -255,25 +267,31 @@ function modeExecutionProfile(mode: BabelMode): 'chat' | 'plan' | 'deep' {
   return mode;
 }
 
-function defaultEngineFactory(descriptor: SessionDescriptor, retained = false): ChatEngine {
+/** Shared native construction keeps resumed authority and the final run identity. */
+export function createNativeProtocolEngine(
+  descriptor: SessionDescriptor, retained = false, executionPolicy?: ExecutionPolicyChoice,
+): ChatEngine {
   const prepared = buildPreparedTurn(descriptor);
   const options: ChatEngineOptions = {
     task: prepared.task,
     projectRoot: prepared.projectRoot,
     runtimeMode: 'direct',
+    ...(executionPolicy ? { executionPolicy } : {}),
+    executionProfile: modeExecutionProfile(prepared.mode),
+    hardPlanMode: prepared.mode === 'plan',
     ...(prepared.model !== 'default' ? { model: prepared.model } : {}),
     ...(prepared.provider !== 'default' ? { provider: prepared.provider } : {}),
   };
   if (retained) {
     const resumed = restoreEngineWithRetainedAuthority(descriptor.threadId, options);
     if (resumed) return resumed;
+    if (executionPolicy) throw new Error('Retained shared-session authority is unavailable; start a new session.');
   }
   const engine = new ChatEngine({
     ...options,
-    executionProfile: modeExecutionProfile(prepared.mode),
-    hardPlanMode: prepared.mode === 'plan',
+    runId: descriptor.threadId,
   });
-  engine.assignRunId(descriptor.threadId);
+  if (executionPolicy && executionPolicy.source !== 'persisted') recordNewSessionPolicy(engine);
   return engine;
 }
 
@@ -491,6 +509,12 @@ export async function handleProtocolRequest(
         if (!params) {
           return errorResponse(id, BabelProtocolErrorCode.INVALID_PARAMS, 'Missing params');
         }
+        if (state.nativeExecutionPolicy && (!params.harness_adapter_id || params.harness_adapter_id === 'babel-native')) {
+          if (params.policy_profile !== undefined && params.policy_profile !== state.nativeExecutionPolicy.profile) {
+            return errorResponse(id, BabelProtocolErrorCode.INVALID_PARAMS, 'The requested execution profile differs from the bridge owner selection.');
+          }
+          params = { ...params, policy_profile: state.nativeExecutionPolicy.profile };
+        }
         if (scopedCreate && (params.project_root !== scopedCreate.projectRoot ||
             params.session_id !== scopedCreate.transportSessionId || params.harness_adapter_id !== 'babel-native' ||
             request.id !== scopedCreate.commandId)) {
@@ -612,6 +636,10 @@ export async function handleProtocolRequest(
         const persistThread = (): JsonRpcResponse => {
           ensureThread(threadId, { project_root: descriptor.projectRoot });
           writeSessionDescriptor(descriptor);
+          if (state.nativeExecutionPolicy && (!descriptor.harness_adapter_id || descriptor.harness_adapter_id === 'babel-native')) {
+            mkdirSync(chatSessionDir(threadId), { recursive: true });
+            persistRequiredExecutionPolicyRecord(chatSessionDir(threadId), { ...state.nativeExecutionPolicy });
+          }
           state.descriptors.set(threadId, descriptor);
           const result: ThreadCreateResult = { thread_id: threadId };
           return { jsonrpc: '2.0', id, result };
@@ -746,6 +774,7 @@ export async function handleProtocolRequest(
           restore: report,
           provider: descriptor.provider,
           model: descriptor.model,
+          policy_profile: descriptor.policyProfile,
         };
         return { jsonrpc: '2.0', id, result };
       }

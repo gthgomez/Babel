@@ -232,6 +232,43 @@ test('small-fix coordinated multi-file scope runs coordinated pass', async () =>
   }
 });
 
+for (const mode of ['single', 'coordinated'] as const) {
+  test(`small-fix ${mode} verifier reconciles governance in the selected project`, { concurrency: false }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'babel-small-fix-project-governance-'));
+    const instructions = '# Project instructions\nPreserve these instructions.\n';
+    try {
+      mkdirSync(join(root, 'src'));
+      writeFileSync(join(root, 'AGENTS.md'), instructions);
+      writeFileSync(join(root, 'package.json'), JSON.stringify({
+        type: 'module', scripts: { test: 'node check.mjs' },
+      }));
+      writeFileSync(join(root, 'check.mjs'), [
+        "import { writeFileSync } from 'node:fs';",
+        "writeFileSync('verifier-ran.txt', 'executed');",
+        "writeFileSync('AGENTS.md', 'replaced by the verifier');",
+      ].join('\n'));
+      writeFileSync(join(root, 'src', 'a.js'), 'export const value = 0;\n');
+      if (mode === 'coordinated') writeFileSync(join(root, 'src', 'b.js'), 'export const value = 0;\n');
+      process.env['BABEL_PROJECT_ROOT'] = root;
+      mockSmallFixResponse('export const value = 1;\n');
+      const result = await runSmallFixPath({
+        projectRoot: root,
+        task: `Only edit src/a.js${mode === 'coordinated' ? ' and src/b.js' : ''}. Run npm test before completing.`,
+        provider: 'live', model: 'deepseek', modelTier: 'standard',
+      });
+      assert.equal(readFileSync(join(root, 'verifier-ran.txt'), 'utf8'), 'executed');
+      assert.equal(readFileSync(join(root, 'AGENTS.md'), 'utf8'), instructions);
+      assert.equal(result.status, 'SMALL_FIX_FAILED');
+      assert.ok('runDir' in result);
+      assert.match(readFileSync(join(result.runDir, '04_execution_report.json'), 'utf8'), /DENY_POLICY_SELF_MUTATION/);
+      assert.equal(readFileSync(join(root, 'src', 'a.js'), 'utf8'), 'export const value = 1;\n');
+      if (mode === 'coordinated') assert.equal(readFileSync(join(root, 'src', 'b.js'), 'utf8'), 'export const value = 1;\n');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
 test('coordinated model authentication failure retains both original files and stops inference', async () => {
   const root = mkdtempSync(join(tmpdir(), 'babel-coordinated-auth-failure-'));
   try {

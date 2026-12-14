@@ -342,6 +342,7 @@ export async function executeChatTask(
       nextActions: chatLengthStopActions(result),
       foregroundExecutionObserved: result.foregroundExecutionObserved,
       focusedVerificationNeeded: result.focusedVerificationNeeded,
+      delivery: result.delivery,
       verifierReportedNoPasses: result.verifierReceipt?.tests_passed === 0 ||
         result.verifierReceipt?.tests_total === 0 ||
         (result.verifierReceipt?.tests_total !== undefined &&

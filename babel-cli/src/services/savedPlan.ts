@@ -7,9 +7,10 @@ import { runGitCommand, runGitCommandBytes } from '../utils/gitExec.js'
 import { z } from 'zod'
 import { resolveRuntimeRunsDir, resolveRuntimeUserStateRoot } from '../config/runtimePaths.js'
 import { readRuntimeMode } from '../config/runtimeMode.js'
+import { isExplicitDryRunEnabled } from '../config/dryRun.js'
 import { isReadOnlyChat } from '../agent/chatReadOnly.js'
 import { assertFiniteBudgetSupported } from '../config/laneBudget.js'
-import { hasExplicitEditDenial } from '../config/chatTaskClass.js'
+import { hasExplicitEditDenial, resolveTaskShape } from '../config/chatTaskClass.js'
 import { checkedPlanFileBytes, loadPlanHandoff, loadPlanHandoffGuarded } from '../agent/planHandoff.js'
 import { acquireEffectDirectoryAnchors } from '../executor/effectDirectoryAnchors.js'
 import { writeNewPlanWithDirectoryGuard } from './guardedPlanWriter.js'
@@ -181,7 +182,7 @@ export function loadSavedPlan(id: string, env: NodeJS.ProcessEnv = process.env):
 }
 
 export function shouldAutoApplyPlan(task: string, preference: boolean, planOnly = false): boolean {
-  return preference && !planOnly && !hasExplicitEditDenial(task) && !/\b(?:plan[- ]only|read[- ]only|do not (?:apply|implement|change|edit)|don['’]t (?:apply|implement|change|edit))\b/i.test(task)
+  return preference && !planOnly && resolveTaskShape(task).operation !== 'READ_ONLY' && !hasExplicitEditDenial(task) && !/\b(?:plan[- ]only|read[- ]only|do not (?:apply|implement|change|edit)|don['’]t (?:apply|implement|change|edit))\b/i.test(task)
 }
 
 /** Serialize application and recheck scope; the existing executor still owns all permissions and budgets. */
@@ -198,7 +199,7 @@ export async function withSavedPlanApplication<T>(id: string, options: {
     if (realpathSync(resolve(options.projectRoot)) !== plan.projectRoot) throw new Error('Plan belongs to another project; scope was not approved for this target.')
     if (plan.state !== 'ready') throw new Error('Plan has already started. Inspect or resume the associated run rather than applying it again.')
     if (projectFingerprint(plan.projectRoot, env) !== plan.fingerprint) throw new Error('Project changed after planning; create a fresh plan before application.')
-    if (isReadOnlyChat(env) || /^(?:1|true)$/i.test(env['BABEL_DRY_RUN'] ?? '') || readRuntimeMode(env) === 'plan') throw new Error('Current read-only permissions block plan application.')
+    if (isReadOnlyChat(env) || isExplicitDryRunEnabled(env) || readRuntimeMode(env) === 'plan') throw new Error('Current read-only permissions block plan application.')
     const source = plan.sourceRunId ? loadPlanHandoff({ repoPath: plan.projectRoot, task: plan.task, planRunId: plan.sourceRunId }) : null
     if (!source) throw new Error('The saved plan source is unavailable or unsafe; inspect the retained plan and create a fresh plan before applying.')
     if (!source.contract) throw new Error('The saved plan contract is missing or unavailable; inspect the retained artifact and create a fresh plan before applying.')

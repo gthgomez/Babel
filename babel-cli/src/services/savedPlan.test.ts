@@ -153,7 +153,10 @@ test('saved preference cannot override current read-only policy and application 
   writeFixtureContract(source)
   const plan = savePlan({ projectRoot, task: 'Implement requested edit', body: 'Implement it', sourceRunId }, env)
   let calls = 0
-  await assert.rejects(withSavedPlanApplication(plan.id, { projectRoot, env: { ...env, BABEL_DRY_RUN: '1' }, execute: async () => { calls++ } }), /read-only/)
+  for (const value of ['true', '1', 'yes', 'on', 'TRUE', ' On ']) {
+    await assert.rejects(withSavedPlanApplication(plan.id, { projectRoot, env: { ...env, BABEL_DRY_RUN: value }, execute: async () => { calls++ } }), /read-only/)
+    assert.equal(calls, 0, `Explicit simulation ${value} must never enter plan execution`)
+  }
   assert.equal(loadSavedPlan(plan.id, env).state, 'ready')
   await assert.rejects(withSavedPlanApplication(plan.id, { projectRoot, env, operatorMode: 'hard_plan', execute: async () => { calls++ } }), /read-only/)
   assert.equal(loadSavedPlan(plan.id, env).state, 'ready')

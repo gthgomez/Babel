@@ -281,7 +281,7 @@ describe('governed mutation lock ownership and path root', { concurrency: false 
     }
   });
 
-  test('failed mutation rolls back the project-root file and releases the lock', async () => {
+  test('failed unwitnessed mutation preserves current bytes and releases the project-root lock', async () => {
     resetCircuitBreaker();
     const dir = tmpRoot('babel-gov-lock-rollback-');
     const decoyName = `gov-rollback-${randomUUID()}.ts`;
@@ -304,12 +304,14 @@ describe('governed mutation lock ownership and path root', { concurrency: false 
       );
       assert.equal(failed.exit_code, 1);
       assert.equal(failed.policyBlocked, false);
-      assert.equal(readFileSync(join(dir, decoyName), 'utf8'), 'original\n');
+      assert.match(failed.error ?? failed.observation, /ROLLBACK_CONFLICT/);
+      assert.equal(failed.effectTransaction?.rollback_result, 'partial');
+      assert.equal(readFileSync(join(dir, decoyName), 'utf8'), 'mutated\n');
       assert.equal(readFileSync(decoyPath, 'utf8'), 'DECOY\n');
 
       const recovered = await withTimeout(
         governedStrReplace(
-          { file_path: decoyName, old_str: 'original', new_str: 'recovered' },
+          { file_path: decoyName, old_str: 'mutated', new_str: 'recovered' },
           {
             projectRoot: dir,
             context: ctx(dir),
@@ -471,11 +473,13 @@ describe('governed mutation lock ownership and path root', { concurrency: false 
       await competingPromise;
       assert.equal(competingFinished, true);
 
-      // 6. Now deferred undo acquires lock, executes, and restores initial content
+      // 6. Deferred undo acquires the lock, observes the competing edit, and preserves it.
       const undoResult = await withTimeout(undoPromise, DEADLOCK_MS, 'deferred undo completion');
-      assert.equal(undoResult.verification, true);
+      assert.equal(undoResult.verification, false);
+      assert.deepEqual(undoResult.restoredPaths, []);
+      assert.ok(undoResult.conflicts.length > 0);
       assert.equal(undoFinished, true);
-      assert.equal(readFileSync(targetPath, 'utf8'), 'initial_content\n');
+      assert.equal(readFileSync(targetPath, 'utf8'), 'competing_mutation\n');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

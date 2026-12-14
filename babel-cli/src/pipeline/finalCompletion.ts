@@ -1,7 +1,20 @@
 import type { CompletionDecision } from '../executor/contracts.js'
 import { createExecutorKernel } from '../executor/kernel.js'
+import { deriveDeliveryStatus } from '../executor/deliveryStatus.js'
+import { inferFreshTaskAcceptance } from '../agent/taskAcceptanceMeaning.js'
+import { extractPositiveCommandSuccessCriterion, commandsMatchForExecutableBinding } from '../agent/taskAcceptanceExecutableBinding.js'
+import { foregroundTaskClauses, formatArgvAsCommand } from '../utils/commandArgv.js'
+import { isProcessNoEditConstraint, parseProcessObservationRequest } from '../utils/processObservationRequest.js'
+import { requestsImplementation, resolveTaskShape } from '../config/chatTaskClass.js'
+import { requestsProjectTests } from '../config/verifierIntent.js'
+import { extractInspectionFileTargets } from '../stages/taskShape.js'
+import { hasUnresolvedOperationEffect, isConfirmedMutation } from '../agent/mutationTools.js'
 import type { ToolCallLog } from '../schemas/agentContracts.js'
 import type { TerminalStatus } from '../services/terminalStatus.js'
+import {
+  buildVerifierContractArtifacts, buildVerifierPlan, reconcileVerifierPlan, summarizeVerifierContract,
+  type VerifierContractArtifacts,
+} from '../services/requiredVerifierContract.js'
 import {
   evaluateFinalRevisionWitness,
   type FinalRevisionWitnessV1,
@@ -21,6 +34,30 @@ export interface PipelineFinalCompletionInput {
   toolCallLog: readonly ToolCallLog[]
   /** Host/plan-required verifier commands; extraction stays in the pipeline. */
   requiredVerifierCommands: readonly string[]
+  /** The original objective is needed to distinguish command proof from feature proof. */
+  task?: string
+  /** Only the completed read-only evidence lane can supply this answer. */
+  inspectionAnswer?: string
+}
+
+/** A passing command can fulfill a command-only task; it cannot silently replace a feature. */
+export function taskOnlyRequiresCommands(task: string | undefined, commands: readonly string[]): boolean {
+  if (!task || commands.length === 0) return false
+  const meaning = inferFreshTaskAcceptance(task)
+  const required = meaning.criteria.filter(item => item.required)
+  let observedCommands = 0
+  const covered = meaning.structurallyComplete && !meaning.unresolved && required.length > 0 && required.every(item => {
+    const clauses = foregroundTaskClauses([item.description]);
+    return clauses.length > 0 && clauses.every(clause => {
+      if (isProcessNoEditConstraint(clause)) return true
+      const argv = parseProcessObservationRequest(clause)
+      const command = argv ? formatArgvAsCommand(argv) : extractPositiveCommandSuccessCriterion(clause)
+      if (command === null || !commands.some(candidate => commandsMatchForExecutableBinding(command, candidate))) return false
+      observedCommands++
+      return true
+    })
+  })
+  return covered && observedCommands > 0
 }
 
 export interface PipelineFinalCompletionResult {
@@ -30,6 +67,33 @@ export interface PipelineFinalCompletionResult {
   finalRevision: FinalRevisionWitnessV1
   /** Visible reason when stale proof revokes a completion claim. */
   condition: string | null
+}
+
+function isCurrentInspection(input: PipelineFinalCompletionInput, witness: FinalRevisionWitnessV1): boolean {
+  const scope = witness.candidate?.scope
+  if (input.status !== 'READ_ONLY_NO_MODIFICATION' || !input.inspectionAnswer?.trim() || !input.task ||
+      input.requiredVerifierCommands.length || witness.status !== 'verified' ||
+      witness.verified_against !== 'inspection_reads' || scope?.kind !== 'files') return false
+  const shape = resolveTaskShape(input.task)
+  if (shape.operation !== 'READ_ONLY' || shape.verification || shape.verificationOnly ||
+      requestsImplementation(input.task) || requestsProjectTests(input.task)) return false
+  const targets = extractInspectionFileTargets(input.task)
+  if (!targets.length) return false
+  const inspected = new Set<string>()
+  for (const row of input.toolCallLog) {
+    if (!row.verified || row.exit_code !== 0 || row.denial || row.simulated || row.processExecuted ||
+        row.mutation_paths?.length || row.effect_status ||
+        ('preDispatchNoEffect' in row && row.preDispatchNoEffect)) return false
+    if (row.tool === 'directory_list' || row.tool === 'glob' || row.tool === 'grep') continue
+    if (row.tool !== 'file_read' || !row.read_revision_hash) return false
+    inspected.add(row.target.replaceAll('\\', '/').replace(/^\.\//, ''))
+  }
+  // The final-revision evaluator bounds its read set. A log entry beyond
+  // that bound cannot stand in for a re-hashed file.
+  return targets.every(target => {
+    const path = target.replaceAll('\\', '/').replace(/^\.\//, '')
+    return inspected.has(path) && scope.paths.includes(path)
+  })
 }
 
 /**
@@ -52,6 +116,7 @@ export function decidePipelineFinalCompletion(
     projectRoot: input.projectRoot,
     toolCallLog: input.toolCallLog,
     requiredVerifierCommands: input.requiredVerifierCommands,
+    deep: input.mode === 'deep',
   })
   const readOnlyStatus = input.status === 'READ_ONLY_NO_MODIFICATION' ||
     input.status === 'COMPLETE_NO_MODIFICATION'
@@ -81,15 +146,38 @@ export function decidePipelineFinalCompletion(
     }
     return { status: input.status, decision: null, finalRevision, condition: null }
   }
-  const verifiedClaim = input.requiredVerifierCommands.length > 0
+  const requiresChecks = input.requiredVerifierCommands.length > 0
+  const unresolvedEffects = input.toolCallLog.some(hasUnresolvedOperationEffect)
+  if (!unresolvedEffects && isCurrentInspection(input, finalRevision)) {
+    const decision = createExecutorKernel('deep').completion.decide({
+      mode: 'deep', requestedOutcome: 'NO_CHANGE_REQUIRED', hasWrite: false, verificationPolicy: 'none',
+      toolCallLog: input.toolCallLog.map(({ tool, target, exit_code, read_revision_hash }) => ({
+        tool, target, exit_code, ...(read_revision_hash ? { read_revision_hash } : {}),
+      })),
+      finalRevision,
+    })
+    return { status: input.status, decision, finalRevision, condition: null }
+  }
+  const verifiedClaim = !unresolvedEffects && taskOnlyRequiresCommands(input.task, input.requiredVerifierCommands)
   const decision = createExecutorKernel('deep').completion.decideFinalRevision({
     verifiedClaim,
     finalRevision,
   })
-  if (!verifiedClaim && finalRevision.status !== 'stale') {
+  if (unresolvedEffects) decision.reason = 'completion_downgraded:unresolved_operation_effect'
+  else if (!verifiedClaim && finalRevision.status === 'verified') decision.reason = 'completion_downgraded:behavioral_requirements_unproven'
+  decision.delivery = deriveDeliveryStatus({
+    outcome: decision.finalOutcome,
+    hasChanges: input.toolCallLog.some(row => isConfirmedMutation({ tool: row.tool,
+      effectStatus: row.effect_status, effectScope: row.effect_scope, mutationPaths: row.mutation_paths,
+      ...(row.exit_code !== 0 ? { error: row.stderr || 'execution_failed' } : {}) })),
+    finalRevision, reason: unresolvedEffects ? 'unresolved_operation_effect' : verifiedClaim ? decision.reason : 'behavioral_requirements_unproven',
+    failedRequiredCheck: finalRevision.reason?.startsWith('required_verifier_red') === true,
+    unresolvedEffects,
+  })
+  if (!requiresChecks && finalRevision.status !== 'stale') {
     return { status: input.status, decision, finalRevision, condition: null }
   }
-  if (finalRevision.status === 'stale' && !verifiedClaim) {
+  if (finalRevision.status === 'stale' && !requiresChecks) {
     return {
       status: 'EXECUTOR_HALTED',
       decision,
@@ -107,8 +195,9 @@ export function decidePipelineFinalCompletion(
       condition: 'Post-verifier git inspection is effect-unproven: repository config can execute diff/textconv/fsmonitor programs that are invisible in argv. Completion is published as UNVERIFIED_PATCH; use --no-ext-diff --no-textconv and -c core.fsmonitor=false to harden.',
     }
   }
-  if (!verifiedClaim || decision.finalOutcome === 'VERIFIED_COMPLETE') {
-    return { status: input.status, decision, finalRevision, condition: null }
+  if (finalRevision.status === 'verified') {
+    return { status: input.status, decision, finalRevision, condition: verifiedClaim ? null
+      : 'The required commands passed on the current inputs. Behavioral coverage of the requested change remains unproven.' }
   }
   const reason = finalRevision.status === 'stale'
     ? `Final-revision proof is stale: ${finalRevision.reason ?? 'bytes changed after verification'}. ` +
@@ -122,4 +211,28 @@ export function decidePipelineFinalCompletion(
     finalRevision,
     condition: reason,
   }
+}
+
+/** Reconcile the published verifier summary and the kernel decision against one measurement. */
+export function assessPipelineVerification(
+  input: Omit<PipelineFinalCompletionInput, 'requiredVerifierCommands'> & { task: string; runDir: string; directVerifier?: string | null },
+): { finalCompletion: PipelineFinalCompletionResult; verifierContract: Pick<VerifierContractArtifacts, 'plan' | 'summary'> } {
+  const explicitlyRequested = [...(input.directVerifier ? [input.directVerifier] : []),
+    ...(resolveTaskShape(input.task).verificationOnly ?? [])]
+  const legacy = input.mode === 'deep' ? null : buildVerifierContractArtifacts({
+    ...input, additionalRequiredVerifiers: explicitlyRequested, requirePostMutationVerification: true,
+  })
+  const plan: VerifierContractArtifacts['plan'] = legacy?.plan ?? {
+    schema_version: 1,
+    artifact_type: 'babel_verifier_plan',
+    verifiers: buildVerifierPlan(input.task, explicitlyRequested),
+  }
+  const requiredVerifierCommands = plan.verifiers.filter(entry => entry.required).map(entry => entry.command)
+  const finalCompletion = decidePipelineFinalCompletion({ ...input, requiredVerifierCommands })
+  const summary = legacy?.summary ?? summarizeVerifierContract(reconcileVerifierPlan(
+    plan.verifiers, input.toolCallLog, {
+      projectRoot: input.projectRoot, revision: finalCompletion.finalRevision.candidate?.composite_tree_hash ?? null,
+    },
+  ))
+  return { finalCompletion, verifierContract: { plan, summary } }
 }

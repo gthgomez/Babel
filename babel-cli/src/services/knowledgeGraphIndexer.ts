@@ -97,6 +97,10 @@ async function runIndexing(): Promise<void> {
   const taskId = backgroundTaskRegistry.register('Indexing knowledge graph');
 
   try {
+    // Opportunistic indexing must not execute project-local launchers or open
+    // a trust prompt while the user is only inspecting an unfamiliar folder.
+    const { assertWorkspaceExecutionTrust } = await import('../config/workspaceTrust.js');
+    assertWorkspaceExecutionTrust(process.cwd());
     const invocation = buildSpawnInvocation('npx', [
       '-y',
       'codebase-memory-mcp',

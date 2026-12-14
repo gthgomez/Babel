@@ -247,7 +247,9 @@ export function admitObjectiveSubmission(
     requestedOperation,
     ...(input.taskIntent !== undefined ? { requestedTaskIntent: input.taskIntent } : {}),
     requestedContinueTask: input.continueTask === true || prepared.decisionContinuation === true,
+    ...(prepared.verificationDecisionReply ? { verificationDecisionReply: prepared.verificationDecisionReply } : {}),
     ...(objectiveOperation ? { objectiveOperation } : {}),
+    ...(runtime.taskShape?.verification ? { objectiveVerificationFiles: runtime.taskShape.verification.allowNewFiles } : {}),
   }
   const inputDigest = acceptedObjectiveInputDigest({ task: input.userInput, ...acceptedOperation })
   const attemptId = objective.attemptId

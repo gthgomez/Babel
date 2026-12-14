@@ -22,6 +22,8 @@ import { settleStreamingCompletion, type CompletionRecovery } from "./chatEngine
 import { requiredLocalExecutionBlock } from './requestedLocalExecution.js';
 import { normalizeChatAnswer, requestedChatJsonKind } from './chatResponseContract.js';
 import { recordChatHarnessFeedback } from "./chatHarnessFeedback.js";
+import { withSessionRecoveryGuidance } from "./chatRecoveryGuidance.js";
+import { retainInterruptedModelOutput } from "./chatInterruptedOutput.js";
 import { writeFileSync } from "node:fs";
 import { join } from 'node:path';
 import { describeNativeToolRejection, nativeSchemaRepairFeedback } from './nativeToolRejection.js';
@@ -43,9 +45,9 @@ import {
   extractToolEnvBlockedSignal,
 } from "./implementorPolicy.js";
 
-import { nativeTurnFromStream } from "./chatNativeTurn.js";
+import { isRejectedProviderResponse, nativeStreamFailure, nativeTurnFromStream } from "./chatNativeTurn.js";
 import { buildDecisionRequestDeferral, findDecisionRequest, streamDecisionRequestOutcomes } from './chatDecisionRequest.js';
-import { buildScopedTextProtocolRejectMessage, handleMalformedDecisionProtocol } from './chatMalformedDecisionProtocol.js';
+import { handleMalformedDecisionProtocol } from './chatMalformedDecisionProtocol.js';
 
 import {
   applyWorkingStateEvent,
@@ -83,7 +85,7 @@ import {
 } from "./sessionEvents.js";
 import { projectDurableToolBatch } from "./toolExecutionIdentity.js";
 import { captureSessionEventAppendFailure } from "./sessionEventDiagnostics.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   updateStallState,
 } from "./stallDetector.js";
@@ -167,6 +169,7 @@ export class ChatEngineStreamingLoop {
     const responseEvidenceRetry = beginResponseEvidenceSession(this.host);
     let nativeProtocolRepairUsed = false;
     const bufferContractAnswer = requestedChatJsonKind(userInput) !== null;
+    try {
     for (let turn = 0; turn < maxTurns; turn++) {
       // R0-8: a superseded generator must stop before it executes another
       // turn, settles execution, or emits a terminal for the new owner.
@@ -257,7 +260,7 @@ export class ChatEngineStreamingLoop {
 
       // ── OTel chat turn span ──
       const _tracer = trace.getTracer("babel-cli", "1.0.0");
-      let _turnSpan: Span | null = _tracer.startSpan("babel.chat.turn");
+      _turnSpan = _tracer.startSpan("babel.chat.turn");
 
       // Compact if needed; user-visible notice via stream event
       const compactionSpan =
@@ -306,6 +309,7 @@ export class ChatEngineStreamingLoop {
 
       const runner = this.host.resolveRoutedRunner();
       const useNativeTools = this.host.shouldUseNativeTools(runner);
+      const requireNativeTools = useNativeTools && process.env['BABEL_TOOL_PROFILE'] === 'native';
       const useTextTools = !useNativeTools && this.host.shouldUseTextTools();
       const activeSystemPrompt = this.host.getOrBuildSystemPrompt(
         useNativeTools ? "native" : useTextTools ? "text" : "legacy",
@@ -381,7 +385,7 @@ export class ChatEngineStreamingLoop {
           ? turnCheckpointCandidate.checkpoint
           : this.host.parity.contextCheckpoint;
       let providerMessages = useNativeTools
-        ? this.host.services.conversation.rebuildProviderMessages(
+        ? withSessionRecoveryGuidance(this.host.services.conversation.rebuildProviderMessages(
             this.host.parity.eventLog,
             {
               systemPrompt: activeSystemPrompt,
@@ -389,7 +393,7 @@ export class ChatEngineStreamingLoop {
                  ? { installedContextCheckpoint: rebuildRoot ?? null }
                 : {}),
             },
-          )
+          ), this.host.parity.sessionEvents)
         : [];
       const preparedRoute = {
         compiled_request_identity: createHash("sha256")
@@ -437,13 +441,13 @@ export class ChatEngineStreamingLoop {
         this.host.parity.contextCheckpoint
       ) {
         providerMessages =
-          this.host.services.conversation.rebuildProviderMessages(
+          withSessionRecoveryGuidance(this.host.services.conversation.rebuildProviderMessages(
             this.host.parity.eventLog,
             {
               systemPrompt: activeSystemPrompt,
               installedContextCheckpoint: this.host.parity.contextCheckpoint,
             },
-          );
+          ), this.host.parity.sessionEvents);
       }
       if (
         useNativeTools &&
@@ -562,6 +566,7 @@ export class ChatEngineStreamingLoop {
             settleRetiredUsage(runner);
             return;
           }
+          retainInterruptedModelOutput(this.host, rawText);
           const providerEnd = performance.now();
           this.host.currentTurnTelemetry?.recordProviderSpan(
             Math.max(0, providerEnd - providerStart),
@@ -597,7 +602,11 @@ export class ChatEngineStreamingLoop {
       } else if (useNativeTools) {
         const nativeActions: ChatToolAction[] = [];
         const nativeToolCallIds: string[] = [];
-        const seenToolCallIds = new Set<string>();
+        // Provider IDs are scoped to a response, while execution IDs survive
+        // submissions and resume. Reuse wire IDs only when they are unused in
+        // this session; canonicalization keeps assistant/results paired.
+        const seenToolCallIds = new Set(this.host.parity.sessionEvents.events.flatMap(event =>
+          'tool_call_id' in event && typeof event.tool_call_id === 'string' ? [event.tool_call_id] : []));
         const receivedToolCallIds = new Set<string>();
         let nativeProtocolInvalid = false;
         let nativeRejectionCode = 'unknown';
@@ -746,7 +755,7 @@ export class ChatEngineStreamingLoop {
                   writeFileSync(join(this.host.engineRunDir, 'native-tool-rejection.json'), JSON.stringify(nativeRejectionState.current, null, 2));
                   break;
                 }
-                throw event.failure ?? new Error(event.message);
+                throw nativeStreamFailure(event);
               case "done":
                 nativeFinishReason = event.finishReason;
                 break;
@@ -796,6 +805,7 @@ export class ChatEngineStreamingLoop {
             settleRetiredUsage(runner);
             return;
           }
+          if (!isNativeControllerCompletion(answerText)) retainInterruptedModelOutput(this.host, answerText);
           const providerEnd = performance.now();
           this.host.currentTurnTelemetry?.recordProviderSpan(
             Math.max(0, providerEnd - providerStart),
@@ -810,6 +820,7 @@ export class ChatEngineStreamingLoop {
             yield this.host.streamFailed(err.message, { code: 'provider_failure', cause_class: 'provider', detail: err.status === 401 ? 'authentication' : 'authorization' });
             return;
           }
+          if (!nativeStreamExhausted && isRejectedProviderResponse(err)) this.host.trackRunnerUsage(runner, usageScope);
           if (nativeProtocolInvalid || nativeToolCallIds.length > 0) {
             yield* settleUnexecutedNativeCalls();
             endSpan(_turnSpan, SpanStatusCode.ERROR);
@@ -914,6 +925,7 @@ export class ChatEngineStreamingLoop {
             undefined,
           );
           const fbStart = performance.now();
+          let fallbackUsageSettled = false;
           this.host.markProviderDispatchStarted?.();
           try {
             for await (const event of fb.executeWithToolsStream(
@@ -970,7 +982,7 @@ export class ChatEngineStreamingLoop {
                   break;
                 }
                 case "error":
-                  throw event.failure ?? new Error(event.message);
+                  throw nativeStreamFailure(event);
                 case "done":
                   nativeFinishReason = event.finishReason;
                   break;
@@ -987,6 +999,7 @@ export class ChatEngineStreamingLoop {
               fbEnd,
             );
             this.host.trackRunnerUsage(fb, usageScope);
+            fallbackUsageSettled = true;
             if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
             if (nativeProtocolInvalid) throw new Error("NATIVE_TOOL_PROTOCOL_INVALID");
             if (nativeActions.length === 0 && isNativeControllerCompletion(answerText)) throw new Error('NATIVE_TOOL_PROTOCOL_INVALID: internal controller completion from fallback.');
@@ -1002,6 +1015,7 @@ export class ChatEngineStreamingLoop {
               settleRetiredUsage(fb);
               return;
             }
+            if (!isNativeControllerCompletion(answerText)) retainInterruptedModelOutput(this.host, answerText);
             const fbEnd = performance.now();
             this.host.currentTurnTelemetry?.recordProviderSpan(
               Math.max(0, fbEnd - fbStart),
@@ -1020,6 +1034,13 @@ export class ChatEngineStreamingLoop {
               yield this.host.streamFailed(fbErr.message, { code: 'provider_failure', cause_class: 'provider', detail: fbErr.status === 401 ? 'authentication' : 'authorization' });
               return;
             }
+            if (isRejectedProviderResponse(fbErr)) {
+              if (!fallbackUsageSettled) this.host.trackRunnerUsage(fb, usageScope);
+              if (nativeToolCallIds.length > 0) yield* settleUnexecutedNativeCalls();
+              endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
+              yield this.host.streamFailed(fbErr.message);
+              return;
+            }
             if (nativeProtocolInvalid || nativeToolCallIds.length > 0) {
               yield* settleUnexecutedNativeCalls();
               endSpan(_turnSpan, SpanStatusCode.ERROR);
@@ -1033,6 +1054,14 @@ export class ChatEngineStreamingLoop {
               endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
               if (yield* settleStreamingTokenExplosion(this.host, effectiveIntent, submissionGeneration, _turnSpan, false)) return;
               yield this.host.streamFailed('NATIVE_TOOL_PROTOCOL_INVALID: internal controller completion from fallback.');
+              return;
+            }
+            if (requireNativeTools) {
+              this.host.trackRunnerUsage(fb, usageScope);
+              endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
+              yield this.host.streamFailed('Native tool streaming failed on both routes. No tools were dispatched.', {
+                code: 'provider_failure', cause_class: 'provider',
+              });
               return;
             }
             // If tools still fail, degrade to raw-text (buffered — the lenient
@@ -1089,6 +1118,7 @@ export class ChatEngineStreamingLoop {
                 settleRetiredUsage(fb);
                 return;
               }
+              retainInterruptedModelOutput(this.host, rawText);
               const rawFbEnd = performance.now();
               this.host.currentTurnTelemetry?.recordProviderSpan(
                 Math.max(0, rawFbEnd - rawFbStart),
@@ -1153,6 +1183,7 @@ export class ChatEngineStreamingLoop {
             settleRetiredUsage(runner);
             return;
           }
+          retainInterruptedModelOutput(this.host, rawText);
           const legacyEnd = performance.now();
           this.host.currentTurnTelemetry?.recordProviderSpan(
             Math.max(0, legacyEnd - legacyStart),
@@ -1216,6 +1247,7 @@ export class ChatEngineStreamingLoop {
               settleRetiredUsage(fb);
               return;
             }
+            retainInterruptedModelOutput(this.host, rawText);
             endSpan(_turnSpan, SpanStatusCode.ERROR);
             _turnSpan = null;
             if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
@@ -1297,14 +1329,14 @@ export class ChatEngineStreamingLoop {
         // Capture toolCallLog start index BEFORE execution so the
         // per-turn slice is correct even as the log grows across turns.
         this.host._turnToolCallLogStart = this.host.toolCallLog.length;
-        this.host._activeToolBatchId = `batch_${turn}_${this.host._turnToolCallLogStart}`;
+        this.host._activeToolBatchId = `batch_${randomUUID()}`;
 
         // W2.2 settle: assign stable call ids, persist tool_proposed+tool_started
         // to session-events.jsonl BEFORE any side effects (kill/resume safety).
         const settleCallIds = turnResult.actions.map((_, idx) => {
           if (this.host._streamNativeToolCallIds[idx])
             return this.host._streamNativeToolCallIds[idx]!;
-          return `tool_call_${turn}_${idx}`;
+          return `tool_call_${this.host._activeToolBatchId}_${idx}`;
         });
         if (
           this.host._streamNativeToolCallIds.length === 0 &&
@@ -1472,6 +1504,7 @@ export class ChatEngineStreamingLoop {
               role: "user",
               content: this.host.buildTextToolResults(
                 this.host._turnToolCallLogStart,
+                observationList,
               ),
             });
           } else {
@@ -1488,7 +1521,7 @@ export class ChatEngineStreamingLoop {
             ) {
               return this.host._streamNativeToolCallIds[idx]!;
             }
-            return `tool_call_${this.host._turnIndex}_${idx}`;
+            return settleCallIds[idx]!;
           });
         }
 
@@ -1624,6 +1657,9 @@ export class ChatEngineStreamingLoop {
         // Only reset gate strikes when this turn includes a mutation —
         // read-only turns don't reset the counter.
         if (this.host.currentTurnHasMutation()) {
+          // A later malformed proposal concerns a new candidate. A read,
+          // denial or no-op cannot buy another correction on the same one.
+          textToolProtocolRepairUsed = false;
           this.host.gateStrikes = 0;
           this.host.criticStrikes = 0;
           this.host.turnsWithoutWrite = 0;
@@ -1784,7 +1820,7 @@ export class ChatEngineStreamingLoop {
             intervention: pcResult.intervention,
             score: pcResult.score,
             signals: progressSignals,
-            reason: "turn_scored",
+            reason: "turn_scored_advisory",
           },
         );
         if (pcResult.transitioned) {
@@ -1794,7 +1830,7 @@ export class ChatEngineStreamingLoop {
             intervention: pcResult.intervention,
             source: "progress_controller",
             score: pcResult.score,
-            message: `Transitioned to ${pcResult.intervention}`,
+            message: `Progress assessment: ${pcResult.intervention}; dispatch remains governed by the active task and execution policy`,
           };
           if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
         }
@@ -1981,18 +2017,11 @@ export class ChatEngineStreamingLoop {
       }
 
       if (turnResult.type === "completion") {
-        if (useTextTools && turnResult.protocolError === 'malformed_decision_request') {
-          const disposition = yield* handleMalformedDecisionProtocol({
-            host: this.host, generation: submissionGeneration, turnSpan: _turnSpan,
-            alreadyRetried: textToolProtocolRepairUsed, operation: effectiveOperation, isReadOnlyInspection,
-          })
-          _turnSpan = null
-          if (disposition === 'retry') { textToolProtocolRepairUsed = true; continue }
-          return
-        }
+        const malformedText = useTextTools && (turnResult.protocolError === 'malformed_decision_request' ||
+          isUnresolvedTextToolAttempt(turnResult.answer))
         const answer = normalizeChatAnswer(turnResult.answer, userInput);
 
-        if (this.host.parity.turnId) {
+        if (!malformedText && this.host.parity.turnId) {
           this.host.services.conversation.recordAssistantMessage(
             this.host.parity.eventLog,
             this.host.parity.turnId,
@@ -2042,6 +2071,18 @@ export class ChatEngineStreamingLoop {
           return;
         }
 
+        if (malformedText) {
+          const disposition = yield* handleMalformedDecisionProtocol({
+            decision: turnResult.protocolError === 'malformed_decision_request',
+            suppliedRepairPlan: /^repair_plan:/im.test(turnResult.answer),
+            host: this.host, generation: submissionGeneration, turnSpan: _turnSpan,
+            alreadyRetried: textToolProtocolRepairUsed, operation: effectiveOperation, isReadOnlyInspection,
+          })
+          _turnSpan = null
+          if (disposition === 'retry') { textToolProtocolRepairUsed = true; continue }
+          return
+        }
+
         const correction = inspectResponseEvidence({ host: this.host, retry: responseEvidenceRetry, answer, turn, maxTurns });
         if (correction) {
           endSpan(_turnSpan, SpanStatusCode.ERROR);
@@ -2074,31 +2115,6 @@ export class ChatEngineStreamingLoop {
           return;
         }
 
-        // Text-tool protocol: a reply that contains a [TOOL:] marker but no
-        // recognized tool is not a valid final answer. Feed it back once so the
-        // model can correct the call instead of terminating with raw marker text.
-        if (
-          useTextTools &&
-          !textToolProtocolRepairUsed &&
-          isUnresolvedTextToolAttempt(answer)
-        ) {
-          textToolProtocolRepairUsed = true;
-          this.host.conversation.push({ role: "assistant", content: answer });
-          recordChatHarnessFeedback(
-            this.host,
-            buildScopedTextProtocolRejectMessage(this.host, effectiveOperation, isReadOnlyInspection),
-          );
-          _turnSpan?.setAttribute("babel.chat.text_tool_protocol_repair", true);
-          endSpan(_turnSpan, SpanStatusCode.OK);
-          _turnSpan = null;
-          yield {
-            type: "thought",
-            text: "[Text tool protocol: unrecognized tool call]",
-          };
-          if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
-          continue;
-        }
-
         // Unsupported final answers use the same bounded completion recovery
         // as missing verifier evidence. Successful inspection may finish with
         // no change; a parallel write-count/text-only escalation is unnecessary.
@@ -2129,5 +2145,10 @@ export class ChatEngineStreamingLoop {
       effectiveIntent,
       maxTurns,
     });
+    } finally {
+      // Generator return, cancellation and a thrown provider/consumer error
+      // all retire the same owned span. Normal settlement already ended it.
+      endSpan(_turnSpan, SpanStatusCode.UNSET);
+    }
   }
 }

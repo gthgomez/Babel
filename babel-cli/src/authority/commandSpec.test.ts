@@ -744,10 +744,6 @@ const HOST_PROCESS_SURFACE = new Set([
   'services/outcomeCollector.ts',
   'agent/backgroundShell.ts',
   'agent/breakerContract.ts',
-  // Recovery identity binds the live worktree using fixed-argument Git queries.
-  'agent/codingLoop/recoveryIdentity.ts',
-  // Verifier receipt capture uses bounded fixed-argument Git queries for unborn worktrees.
-  'agent/chatEngineVerifierAdapter.ts',
   // Final-revision witness binds the workspace with a fixed-argument `git rev-parse HEAD` query,
   // cwd=project root, stdio ignored, bounded 10s timeout, no caller argv.
   'authority/finalRevision.ts',

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import type { ToolCallRequest, ToolContext } from '../localTools.js';
+import { getTrustedFileCreationEvidence, SafeExecutor } from '../sandbox.js';
 import { createExecutorToolRegistry, type ExecutorToolDefinition } from './executorRegistry.js';
-import { handleMcpRequest, handleMcpToolSearch } from './mcpTransport.js';
+import { handleMcpRequest, handleMcpToolSearch, runWithMcpExecutionRoot } from './mcpTransport.js';
 
 const context: ToolContext = {
   agentId: 'test-agent',
@@ -88,6 +89,27 @@ describe('executor tool registry', () => {
     assert.equal(result.exit_code, 1);
     assert.equal(result.failure?.code, 'invalid_tool_result');
     assert.equal(result.render_intent, 'tool_failure');
+  });
+
+  it('retains genuine file-creation custody through output validation without trusting copied fields', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'babel-registry-creation-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const path = join(root, 'check.test.mjs');
+    const definition = makeDefinition('file_write');
+    definition.mutating = true;
+    definition.handler = () => new SafeExecutor(root).fileWrite('check.test.mjs', 'check body\n', { createOnly: true });
+    const registry = createExecutorToolRegistry([definition]);
+    const actual = await registry.dispatch({ tool: 'file_write', path: 'check.test.mjs', content: 'check body\n', createOnly: true }, context);
+    assert.equal(actual.exit_code, 0);
+    assert.equal(actual.render_intent, 'mutation_receipt');
+    assert.equal(readFileSync(path, 'utf8'), 'check body\n');
+    const evidence = getTrustedFileCreationEvidence(actual);
+    const identity = lstatSync(path, { bigint: true });
+    assert.deepEqual(evidence, { path, device: String(identity.dev), inode: String(identity.ino) });
+    definition.handler = () => ({ ...actual, creationEvidence: evidence });
+    const copied = await registry.dispatch({ tool: 'file_write', path: 'check.test.mjs', content: 'check body\n' }, context);
+    assert.equal(copied.exit_code, 0);
+    assert.equal(getTrustedFileCreationEvidence(copied), undefined, 'plain metadata cannot manufacture host custody');
   });
 
   it('keeps successful silent git reset output compatible', async () => {
@@ -172,10 +194,10 @@ describe('executor tool registry', () => {
       "});",
     ].join('\n');
     const definition = makeDefinition('mcp_tool_search');
-    definition.handler = (req) => handleMcpToolSearch(
+    definition.handler = (req) => runWithMcpExecutionRoot(fixtureDir, () => handleMcpToolSearch(
       req as Extract<ToolCallRequest, { tool: 'mcp_tool_search' }>,
       { fixture: { command: 'node', args: [serverPath] } },
-    );
+    ));
 
     try {
       writeFileSync(serverPath, fixture, 'utf8');
@@ -241,10 +263,10 @@ describe('executor tool registry', () => {
       "});",
     ].join('\n');
     const definition = makeDefinition('mcp_request');
-    definition.handler = (req) => handleMcpRequest(
+    definition.handler = (req) => runWithMcpExecutionRoot(fixtureDir, () => handleMcpRequest(
       req as Extract<ToolCallRequest, { tool: 'mcp_request' }>,
       { fixture: { command: 'node', args: [serverPath] } },
-    );
+    ));
 
     try {
       writeFileSync(serverPath, fixture, 'utf8');

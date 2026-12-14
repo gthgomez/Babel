@@ -77,7 +77,7 @@ export function parseSessionEventLog(
   let maxSeq = -1;
   const knownKinds = new Set<SessionEventKind>([
     'user_submitted', 'model_started', 'model_input_receipt', 'model_invocation_phase', 'capability_binding_receipt', 'model_result_delivery', 'provider_failure_receipt', 'provider_retry_scheduled', 'provider_retry_settled', 'tool_proposed', 'tool_started',
-    'tool_completed', 'tool_failed', 'tool_cancelled', 'recovery_reconciled', 'mutation_batch',
+    'background_acknowledged', 'tool_completed', 'tool_failed', 'tool_cancelled', 'recovery_reconciled', 'mutation_batch',
     'verifier_attempt', 'gate_decision', 'policy_intervened', 'progress_recovery',
     'completion_decision', 'model_failover', 'compaction_started', 'compaction_summary', 'compaction_committed', 'compaction_created', 'turn_ended',
     'budget_snapshot', 'approval_decision', 'repair_attempt', 'working_state_snapshot',
@@ -124,6 +124,7 @@ export function parseSessionEventLog(
       provider_retry_scheduled: ['provider', 'model', 'attempt', 'reason', 'backoff_ms'],
       provider_retry_settled: ['provider', 'model', 'attempt', 'outcome'],
       tool_proposed: ['tool_call_id', 'tool_name', 'idempotency_key'],
+      background_acknowledged: ['tool_call_id', 'tool_name', 'idempotency_key'],
       tool_started: ['tool_call_id', 'tool_name', 'idempotency_key'], tool_completed: ['tool_call_id', 'tool_name', 'idempotency_key'],
       tool_failed: ['tool_call_id', 'tool_name', 'idempotency_key'], tool_cancelled: ['tool_call_id', 'tool_name', 'idempotency_key'],
       recovery_reconciled: ['recovered_idempotency_key', 'operation_fingerprint', 'reconciliation_ref'],
@@ -538,7 +539,7 @@ export function parseSessionEventLog(
       )
     }
     if (
-      ev.kind === 'tool_proposed' || ev.kind === 'tool_started' || ev.kind === 'tool_completed' ||
+      ev.kind === 'tool_proposed' || ev.kind === 'tool_started' || ev.kind === 'background_acknowledged' || ev.kind === 'tool_completed' ||
       ev.kind === 'tool_failed' || ev.kind === 'tool_cancelled'
     ) {
       assertSessionEventToolLifecycleCausality(

@@ -70,6 +70,7 @@ export function workerEventToDesktop(event, {threadId, unverified = false} = {})
       type: 'run_complete',
       result: {
         ...(typeof event.outcome === 'string' ? { terminal_outcome: event.outcome } : {}),
+        ...(event.delivery && typeof event.delivery === 'object' ? { delivery: event.delivery } : {}),
         ...(typeof event.status === 'string' ? { user_status: event.status } : {}),
         answer: { answer: String(event.answer ?? '') },
         ...(event.usage ? { usage: event.usage } : {}),

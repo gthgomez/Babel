@@ -7,6 +7,7 @@ import { contextAwareOperatorCheck } from './utils/cmdTokenizer.js';
 import { CommandArgvParseError, parseCommandArgv } from './utils/commandArgv.js';
 import { classifyExecutionRisk } from './authority/commandSpec.js';
 import { decodeCommand } from './authority/commandDecoder.js';
+import { hasWorkspaceExecutionGrant } from './config/workspaceTrust.js';
 
 export interface ShellCommandValidationIssue {
   reason_code: string;
@@ -155,6 +156,8 @@ export function validateExecutorShellCommand(
 
   const profile = resolveExecutionProfile(executionProfile);
   const benchmarkContainerShellSyntaxAllowed = shouldUseDockerSandbox(executionProfile);
+  const grantedNativeArguments = profile.name === 'host_native' && options.projectRoot !== undefined &&
+    options.projectRoot !== null && hasWorkspaceExecutionGrant(options.projectRoot, trimmed);
 
   if (
     profile.name === 'workspace_manager' &&
@@ -214,7 +217,7 @@ export function validateExecutorShellCommand(
 
   if (
     SHELL_OPERATOR_RE.test(operatorCheckCmd.normalize('NFKC')) &&
-    !benchmarkContainerShellSyntaxAllowed
+    !benchmarkContainerShellSyntaxAllowed && !grantedNativeArguments
   ) {
     // Second-pass context-aware check for Windows cmd.exe.
     // The regex pre-check matches all operator characters; the tokenizer
@@ -349,6 +352,7 @@ export function validateExecutorShellCommand(
   // (e.g., SWE-bench verification needs python -c for quick test scripts).
   // This is opt-in: the benchmark harness sets BABEL_ALLOW_INTERPRETER_EVAL=1.
   const allowInterpreterEval =
+    grantedNativeArguments ||
     process.env['BABEL_ALLOW_INTERPRETER_EVAL'] === '1' ||
     process.env['BABEL_ALLOW_INTERPRETER_EVAL'] === 'true';
 

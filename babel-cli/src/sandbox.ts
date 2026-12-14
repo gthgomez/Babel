@@ -75,6 +75,7 @@ import {
   resolveExecutionProfile,
 } from './config/executionProfiles.js';
 import { getScopedExecutionProfile } from './config/executionPolicySelection.js';
+import { assertWorkspaceExecutionTrust, authorizeWorkspaceExecution, hasWorkspaceExecutionGrant } from './config/workspaceTrust.js'
 import {
   getDependencyInstallApprovalDecision,
   isDependencyInstallApproved,
@@ -92,10 +93,11 @@ import {
 import { classifyExecutionRisk, requiresDockerIsolation } from './authority/commandSpec.js';
 import { isCredentialTargetPath } from './authority/protectedPath.js';
 import { isPythonTestCommand } from './authority/commandDecoder.js';
-import { classifyResolvedCommand, commandControlledRoots, hostWindowsSystem32Directory, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, resolveLinuxSystemPython3, type ResolvedCommandExecutable } from './authority/commandResolver.js';
+import { classifyResolvedCommand, commandControlledRoots, hostWindowsSystem32Directory, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, resolveLinuxHostPython3, type ResolvedCommandExecutable } from './authority/commandResolver.js';
 import { isCanonicalMcpSuccessResult } from './tools/mcpTransport.js';
 import { OutputBuffer } from './ui/outputBuffer.js';
-import { isSandboxReadableTestPath, workbookExtension, workbookTextWriteError, writeUtf8FileSafely, type TrustedFileCreationEvidence } from './sandboxFileWrites.js';
+import { createCapturedFileSafely, isSandboxReadableTestPath, workbookExtension, workbookTextWriteError, writeUtf8FileSafely, type TrustedFileCreationEvidence } from './sandboxFileWrites.js';
+import { getOwnedFileReplacementCapturePaths, replaceOwnedFileIfScoped } from './ownedFileReplacement.js';
 export type { TrustedFileCreationEvidence } from './sandboxFileWrites.js';
 import type { ProcessWitness, ProcessWitnessInput } from './diagnostics/bdns/processWitness.js';
 import { MAX_SHELL_OUTPUT_BYTES, normalizeShellOutput } from './shellOutputNormalize.js';
@@ -410,7 +412,8 @@ export function validateHighRiskToolResult(
         ? 'mutation_receipt'
         : 'shell_output';
   const validated = { ...(result as ToolResult), render_intent };
-  return preserveTrustedShellExecutionBackend(result as object, validated);
+  return preserveTrustedFileCreationEvidence(result as object,
+    preserveTrustedShellExecutionBackend(result as object, validated));
 }
 
 // ─── Configuration ────────────────────────────────────────────────────────────
@@ -619,8 +622,32 @@ export type ExecutorMode = 'plan' | 'act';
 
 const MAX_FILE_READ_SOURCE_BYTES = 1024 * 1024;
 
+interface DirectoryIdentity {
+  path: string
+  dev: bigint
+  ino: bigint
+}
+
+function directoryIdentity(path: string): DirectoryIdentity | undefined {
+  try {
+    const physical = realpathSync.native(path)
+    const entry = lstatSync(path, { bigint: true })
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      return { path: physical, dev: entry.dev, ino: entry.ino }
+    }
+  } catch {
+    // Keep inspection available. Host execution requires a pinned directory.
+  }
+  return undefined
+}
+
+function sameDirectory(previous: DirectoryIdentity, current: DirectoryIdentity | undefined): boolean {
+  return current !== undefined && previous.path === current.path && previous.dev === current.dev && previous.ino === current.ino
+}
+
 export class SafeExecutor {
   private readonly projectRoot: string;
+  private readonly nativeProjectRoot: DirectoryIdentity | undefined
   private readonly shadowRoot: string | null;
   private readonly mode: ExecutorMode;
   private readonly processWitness: ProcessWitness | undefined;
@@ -683,6 +710,10 @@ export class SafeExecutor {
       }
     }
     this.projectRoot = resolvedRoot;
+    // Windows realpathSync can retain a short (8.3) component. A native
+    // working directory must be compared to the same native root, pinned
+    // before any confirmation can yield to a directory replacement.
+    this.nativeProjectRoot = directoryIdentity(resolvedRoot)
 
     // VCS: build approved read roots list
     const openclawRoots = process.env['BABEL_OPENCLAW_APPROVED_ROOTS']?.trim();
@@ -705,8 +736,7 @@ export class SafeExecutor {
     return resolveSandboxProjectPath(this.projectRoot, inputPath, profile.name === 'benchmark_container');
   }
 
-  private isWithinProjectRoot(candidatePath: string): boolean {
-    const root = this.projectRoot;
+  private isWithinProjectRoot(candidatePath: string, root = this.projectRoot): boolean {
     const target = candidatePath;
 
     if (process.platform === 'win32') {
@@ -1193,6 +1223,10 @@ export class SafeExecutor {
   }
 
   fileWrite(inputPath: string, content: string, options?: { createOnly?: true }): ToolResult {
+    return this.writeWorkspaceFile(inputPath, content, options);
+  }
+
+  private writeWorkspaceFile(inputPath: string, content: string | Buffer, options?: { createOnly?: true }): ToolResult {
     const planDenial = this.checkPlanModeDenial('file_write');
     if (planDenial) return planDenial;
     const profileDenial = this.checkExecutionProfileToolDenial('file_write');
@@ -1205,7 +1239,8 @@ export class SafeExecutor {
       // Check the caller's final target before resolveSafe follows an in-root alias.
       this.assertSafeWritableTarget(inputPath, requestedPath, true);
       const safePath = this.resolveSafe(inputPath)
-      const error = workbookTextWriteError(safePath)
+      if (Buffer.isBuffer(content) && !options?.createOnly) throw new Error('Captured process output requires exclusive creation.');
+      const error = typeof content === 'string' ? workbookTextWriteError(safePath) : undefined
       if (error) return { exit_code: 1, stdout: '', stderr: error }
       this.ensureWritableParentExists(inputPath, safePath)
 
@@ -1232,14 +1267,21 @@ export class SafeExecutor {
       const runtimeIdentity = sandboxReadableTestEligible ? getDockerImageRuntimeIdentity(dockerImage) : null;
       const sandboxReadableTest = sandboxReadableTestEligible && runtimeIdentity?.uid === 0 &&
         rootfulContainerHasStableReadPath(this.projectRoot, targetPath, runtimeIdentity);
-      this.writeUtf8FileSafely(inputPath, targetPath, content, targetPath === safePath, {
+      if (Buffer.isBuffer(content)) {
+        createCapturedFileSafely(inputPath, targetPath, content, targetPath === safePath,
+          (input, target, enforceRoot) => this.assertSafeWritableTarget(input, target, enforceRoot),
+          evidence => { creationEvidence = evidence; });
+      } else if (!replaceOwnedFileIfScoped(targetPath, content,
+        () => this.assertSafeWritableTarget(inputPath, targetPath, targetPath === safePath),
+        evidence => { creationEvidence = evidence; })) this.writeUtf8FileSafely(inputPath, targetPath, content, targetPath === safePath, {
         ...(options?.createOnly ? { createOnly: true as const } : {}),
         ...(sandboxReadableTest ? { sandboxReadableTest: true as const } : {}),
         onCreated: evidence => { creationEvidence = evidence; },
       });
       return attachTrustedFileCreationEvidence({
         exit_code: 0,
-        stdout: `Written: ${inputPath}${targetPath === safePath ? '' : ' (shadowed)'}`,
+        stdout: `Written: ${inputPath}${targetPath === safePath ? '' : ' (shadowed)'}` +
+          getOwnedFileReplacementCapturePaths().map(path => `\nPrevious verification file retained at: ${path}`).join(''),
         stderr: '',
       }, creationEvidence);
     } catch (err) {
@@ -1361,10 +1403,8 @@ export class SafeExecutor {
       // a symlink swap between resolveSafe() and realpathSync() from escaping
       // the sandbox.
       this.ensureWithinProjectRoot(cwd, resolvedCwd);
-    } catch {
-      // If realpath fails (e.g., directory was deleted between check and spawn),
-      // fall back to the already-validated safeCwd.
-      resolvedCwd = safeCwd;
+    } catch (error) {
+      return policyDeniedResult('working_directory_changed', `[sandbox] Unable to verify command working directory: ${String(error instanceof Error ? error.message : error)}`, toolName, [cwd]);
     }
     const isWin = process.platform === 'win32';
 
@@ -1396,8 +1436,8 @@ export class SafeExecutor {
     let resolvedExecutable = useDockerSandbox ? null : resolveCommandExecutable(rawCmd, resolverOptions);
     if (captureDeclaredOutput && toolName === 'shell_exec' && rawCmd === 'python3' &&
         isolation.kind === 'host_profile' && isolation.profile === 'host_native' &&
-        resolvedExecutable && !resolvedExecutable.trusted) {
-      resolvedExecutable = resolveLinuxSystemPython3(resolverOptions) ?? resolvedExecutable;
+        !resolvedExecutable?.trusted) {
+      resolvedExecutable = resolveLinuxHostPython3(resolverOptions) ?? resolvedExecutable;
     }
     if (!useDockerSandbox && !resolvedExecutable) {
       return policyDeniedResult(
@@ -1469,6 +1509,7 @@ export class SafeExecutor {
     // checked it earlier. This catches any code path that reaches spawn
     // without going through the normal validation chain.
     const benchmarkContainerShellSyntaxAllowed = useDockerSandbox;
+    const grantedNativeArguments = !useDockerSandbox && hasWorkspaceExecutionGrant(this.projectRoot, command);
     // Normalize Windows path backslashes before operator check (same as above)
     const operatorCheckCmd2 = isWin
       ? command
@@ -1480,7 +1521,7 @@ export class SafeExecutor {
       : command.trim();
     if (
       SHELL_OPERATOR_RE.test(operatorCheckCmd2.normalize('NFKC')) &&
-      !benchmarkContainerShellSyntaxAllowed
+      !benchmarkContainerShellSyntaxAllowed && !grantedNativeArguments
     ) {
       // Second-pass context-aware check (defense-in-depth M12)
       const contextCheck2 = contextAwareOperatorCheck(command, process.platform);
@@ -1508,7 +1549,10 @@ export class SafeExecutor {
     let commandShell: ResolvedCommandExecutable | undefined;
     // Launch the validated native runtime directly so a shell cannot
     // reinterpret the executable path.
-    if (isWin && !useDockerSandbox && !readonlyRuntimeQuery) {
+    if (isWin && grantedNativeArguments && (!resolvedExecutable?.trusted || !/\.exe$/i.test(resolvedExecutable.path))) {
+      return policyDeniedResult('native_code_executable_required', '[sandbox] Granted code requires a pinned native executable; Windows command shims are not supported for this invocation.', toolName, [rawCmd]);
+    }
+    if (isWin && !useDockerSandbox && !readonlyRuntimeQuery && !grantedNativeArguments) {
       const hostSystem32 = hostWindowsSystem32Directory();
       const expectedShell = hostSystem32 ? resolve(hostSystem32, 'cmd.exe') : undefined;
       const resolvedShell = expectedShell ? resolveCommandExecutable(expectedShell, {
@@ -1536,16 +1580,9 @@ export class SafeExecutor {
     // Match container verification: imported tests and source should not create
     // bytecode that changes the candidate during a governed test run.
     if (toolName === 'test_run' && isPythonTestCommand(command)) env['PYTHONDONTWRITEBYTECODE'] = '1';
-    // Keep the spawn cwd unchanged, but retain a native physical identity for
-    // foreground custody.  A failed probe is represented as absent and makes
-    // capture ineligible rather than certifying an unproved workspace.
-    let canonicalHostCwd: string | undefined;
-    try {
-      canonicalHostCwd = realpathSync.native(resolvedCwd);
-    } catch {
-      // The child may still run as an ordinary host process; no capture receipt
-      // may be issued without this identity.
-    }
+    // Keep the spawn spelling. Pin the directory object as well as its name.
+    const pinnedCwd = directoryIdentity(resolvedCwd)
+    const canonicalHostCwd = pinnedCwd?.path
     return {
       executable: hostExecutable,
       args: hostArgs,
@@ -1554,9 +1591,18 @@ export class SafeExecutor {
       ...(resolvedExecutable?.trusted ? { nativeHostExecutable: resolvedExecutable.path } : {}),
       ...(canonicalHostCwd === undefined ? {} : { canonicalHostCwd }),
       env,
-      validateExecutable: () =>
-        isResolvedCommandCurrent(resolvedExecutable!) &&
-        (commandShell === undefined || isResolvedCommandCurrent(commandShell)),
+      validateExecutable: () => {
+        // Confirmation may yield to other work. A child directory replaced by
+        // an outside symlink must not inherit the already-checked root grant.
+        try {
+          return this.nativeProjectRoot !== undefined && pinnedCwd !== undefined &&
+            this.isWithinProjectRoot(pinnedCwd.path, this.nativeProjectRoot.path) &&
+            sameDirectory(pinnedCwd, directoryIdentity(resolvedCwd)) &&
+            sameDirectory(this.nativeProjectRoot, directoryIdentity(this.projectRoot)) &&
+            isResolvedCommandCurrent(resolvedExecutable!) &&
+            (commandShell === undefined || isResolvedCommandCurrent(commandShell));
+        } catch { return false; }
+      },
     };
   }
 
@@ -1572,6 +1618,9 @@ export class SafeExecutor {
     let transientRetryCount = 0;
     let result: SpawnSyncReturns<string>;
     while (true) {
+      try { assertWorkspaceExecutionTrust(this.projectRoot, prepared.commandArgv) } catch (error) {
+        return policyDeniedResult('workspace_trust_required', String(error instanceof Error ? error.message : error), toolName, [])
+      }
       if (prepared.validateExecutable && !prepared.validateExecutable()) {
         return policyDeniedResult('executable_identity_changed', '[sandbox] Command rejected — executable identity changed before spawn.', toolName, [prepared.executable]);
       }
@@ -1655,6 +1704,10 @@ export class SafeExecutor {
     if (signal?.aborted) return cancelledBeforeSpawnShellResult();
     const prepared = this.prepareShellExecution(command, cwd, toolName, readonlyRuntimeQuery, capture !== undefined);
     if ('exit_code' in prepared) return prepared;
+    try { await authorizeWorkspaceExecution(this.projectRoot) } catch (error) {
+      return policyDeniedResult('workspace_trust_required', String(error instanceof Error ? error.message : error), toolName, [])
+    }
+    if (signal?.aborted) return cancelledBeforeSpawnShellResult();
     const check = activeHostCheck();
     if (check) {
       const staged = !capture && !this.shadowRoot && toolName === 'test_run'
@@ -1721,6 +1774,9 @@ export class SafeExecutor {
     let result: AsyncSpawnResult;
     const sessionId = processContext?.sessionId ?? process.env['BABEL_SESSION_ID'];
     while (true) {
+      try { assertWorkspaceExecutionTrust(this.projectRoot, prepared.commandArgv) } catch (error) {
+        return policyDeniedResult('workspace_trust_required', String(error instanceof Error ? error.message : error), toolName, [])
+      }
       if (prepared.validateExecutable && !prepared.validateExecutable()) {
         return policyDeniedResult('executable_identity_changed', '[sandbox] Command rejected — executable identity changed before spawn.', toolName, [prepared.executable]);
       }
@@ -1729,7 +1785,10 @@ export class SafeExecutor {
         timeoutMs,
         env: hostCapture ? { ...prepared.env, BABEL_FOREGROUND_OUTPUT_PATH: stage?.path ?? hostCapture.path } : prepared.env,
         ...(hostCapture ? { captureStdout: true as const } : {}),
-        ...(prepared.validateExecutable ? { validateExecutable: prepared.validateExecutable } : {}),
+        validateExecutable: () => {
+          assertWorkspaceExecutionTrust(this.projectRoot, prepared.commandArgv);
+          return prepared.validateExecutable?.() ?? true;
+        },
         ...(release ? { release } : {}),
         ...(signal ? { signal } : {}),
         ...(this.processWitness ? { processWitness: this.processWitness } : {}),
@@ -1839,8 +1898,11 @@ export class SafeExecutor {
     if (output && stageCleared && result.processStarted &&
         settled.process_termination === 'exited' && !signal?.aborted) {
       const text = output.toString('utf8');
-      if (Buffer.from(text, 'utf8').equals(output)) {
-        const written = hostCapture.publish(() => this.fileWrite(hostCapture.path, text, { createOnly: true }));
+      {
+        // Preserve the established text writer (and its partial-write receipts)
+        // for text. Binary formats retain their exact captured bytes.
+        const content = Buffer.from(text, 'utf8').equals(output) && !workbookExtension(hostCapture.path) ? text : output;
+        const written = hostCapture.publish(() => this.writeWorkspaceFile(hostCapture.path, content, { createOnly: true }));
         const ownership = written && getTrustedFileCreationEvidence(written);
         if (written?.exit_code === 0 && ownership && !ownership.settlementIncomplete) {
           return attachExecutionBackend(fileOutput ? settled : { ...settled, stdout: written.stdout }, prepared, {

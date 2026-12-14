@@ -19,6 +19,16 @@ function fakeEnv(overrides: Record<string, string | undefined>): NodeJS.ProcessE
   return { ...process.env, ...overrides };
 }
 
+test('heuristic plans keep negative instructions as constraints, never as check commands', () => {
+  const plan = heuristicIntentPlan('Fix src/math.ts. Do not run npm test. Preserve the public API.')
+  assert.equal(plan.test_command, undefined)
+  assert.ok(plan.constraints.some(value => /Do not run npm test/i.test(value)))
+  assert.ok(plan.constraints.some(value => /Preserve the public API/i.test(value)))
+  assert.ok(plan.success_criteria.every(value => !/^Do not|^Preserve/i.test(value)))
+  const allowed = heuristicIntentPlan('Fix src/math.ts. Run npm test.')
+  assert.equal(allowed.test_command, 'npm test')
+})
+
 // ── parseIntentPlanJson ────────────────────────────────────────────────────
 
 describe('parseIntentPlanJson', () => {

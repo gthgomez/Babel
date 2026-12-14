@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { runGitCommand } from '../utils/gitExec.js';
 
 export type WorktreeRollbackStatus =
   | 'rollback_applied'
@@ -463,10 +463,7 @@ function scanGitSummary(projectRoot: string | null): WorktreeGitSummary {
   if (!projectRoot || !existsSync(projectRoot)) {
     return base;
   }
-  const gitRootResult = spawnSync('git', ['-C', projectRoot, 'rev-parse', '--show-toplevel'], {
-    encoding: 'utf8',
-    timeout: 10_000,
-  });
+  const gitRootResult = runGitCommand(['rev-parse', '--show-toplevel'], projectRoot, { timeoutMs: 10_000 });
   if (gitRootResult.status !== 0) {
     return base;
   }
@@ -474,27 +471,14 @@ function scanGitSummary(projectRoot: string | null): WorktreeGitSummary {
   if (!gitRoot) {
     return base;
   }
-  const prefixResult = spawnSync('git', ['-C', projectRoot, 'rev-parse', '--show-prefix'], {
-    encoding: 'utf8',
-    timeout: 10_000,
-  });
+  const prefixResult = runGitCommand(['rev-parse', '--show-prefix'], projectRoot, { timeoutMs: 10_000 });
   const projectPrefix = normalizeRelativePath(String(prefixResult.stdout ?? '').trim()).replace(
     /\/+$/,
     '',
   );
-  const branchResult = spawnSync(
-    'git',
-    ['-C', projectRoot, 'symbolic-ref', '--short', '-q', 'HEAD'],
-    {
-      encoding: 'utf8',
-      timeout: 10_000,
-    },
-  );
+  const branchResult = runGitCommand(['symbolic-ref', '--short', '-q', 'HEAD'], projectRoot, { timeoutMs: 10_000 });
   const branch = String(branchResult.stdout ?? '').trim() || null;
-  const statusResult = spawnSync('git', ['-C', projectRoot, 'status', '--porcelain=v1'], {
-    encoding: 'utf8',
-    timeout: 10_000,
-  });
+  const statusResult = runGitCommand(['status', '--porcelain=v1'], projectRoot, { timeoutMs: 10_000 });
   const statusLines = String(statusResult.stdout ?? '')
     .split(/\r?\n/)
     .map((line) => line.trimEnd())

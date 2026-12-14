@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
 import { acceptanceCriterionPoint } from './taskAcceptanceExecutableBinding.js'
 import { nodePointExecuted, pointVerifierWitness } from './pointVerifierWitness.js'
@@ -84,9 +84,13 @@ function fixture(task: string, options: { readme?: string; publicClause?: boolea
   return { root, contract }
 }
 
-test('P2-3 positive: a relevance-bound witness certifies VERIFIED_COMPLETE', async t => {
-  const { root, contract } = fixture(GOAL)
+async function checkPointWitness(t: TestContext, hasMutation: boolean, broadRepair = false): Promise<void> {
+  const requested = hasMutation ? 'VERIFIED_COMPLETE' : 'NO_CHANGE_REQUIRED'
+  const objective = 'Fix the parser bug in src/parser.js.'
+  const task = broadRepair ? [objective, 'Requirements:', '- ' + GOAL, '- `' + VERIFIER + '` must pass.'].join('\n') : GOAL
+  const { root, contract } = fixture(task)
   t.after(() => rmSync(root, { recursive: true, force: true }))
+  if (broadRepair) writeFileSync(join(root, 'src/parser.js'), 'export function parseSum() { return 5 }\n')
   const goal = contract.acceptance.find(item => item.description === GOAL)!
   assert.equal(goal.verification.verifier_id, 'verifier:node')
   const sessionId = 'round2-positive'
@@ -117,7 +121,8 @@ test('P2-3 positive: a relevance-bound witness certifies VERIFIED_COMPLETE', asy
     exitCode: 0,
     summary: 'parseSum passed',
     stdout: child.stdout,
-    mutationPaths: ['src/parser.js'],
+    mutationPaths: hasMutation ? ['src/parser.js'] : [],
+    allowRepositoryScopeForGreenNoChange: !hasMutation,
     executionContext: requiredVerifiers[0]!.executionContext,
     execution: { working_directory: '.', environment_policy: 'host-process', target: witness.target },
   })
@@ -130,19 +135,25 @@ test('P2-3 positive: a relevance-bound witness certifies VERIFIED_COMPLETE', asy
     proof: { compliant: true },
     receipts: [receipt],
     candidate_sha: candidate,
-    has_mutation: true,
+    has_mutation: hasMutation,
   })
   assert.ok(receipt)
   const prepared = prepareKernelVerifierInput(receipt, [receipt])
   const kernelReceipt = prepared.executedVerifierLedger?.[0] as ExecutorVerifierReceipt | undefined
   assert.ok(kernelReceipt)
-  const decision = createExecutorKernel('chat').completion.decide({
-    mode: 'chat',
-    requestedOutcome: 'VERIFIED_COMPLETE',
-    hasWrite: true,
-    verificationPolicy: 'none',
-    toolCallLog: [],
-    proof: { compliant: true },
+  const toolCallLog = hasMutation ? [] : [{
+    tool: 'read_file', target: 'src/parser.js', exit_code: 0, detail: 'Read parser',
+    read_revision_hash: hashFinalRevisionFile(root, 'src/parser.js')!,
+  }]
+  const kernel = createExecutorKernel('chat')
+  const input = {
+    mode: 'chat' as const,
+    requestedOutcome: requested,
+    hasWrite: hasMutation,
+    verificationPolicy: 'none' as const,
+    toolCallLog,
+    proof: { compliant: hasMutation },
+    ...(!hasMutation ? { finalRevision: chatFinalRevisionWitness(root, toolCallLog)! } : {}),
     acceptance: service.currentRequest(),
     requiredVerifierCommands: [VERIFIER],
     requiredVerifiers,
@@ -152,10 +163,60 @@ test('P2-3 positive: a relevance-bound witness certifies VERIFIED_COMPLETE', asy
     verifierEvidenceErrors: prepared.verifierEvidenceErrors,
     currentReceiptRevisionHashes: kernelReceipt.receiptId ? { [kernelReceipt.receiptId]: candidate } : {},
     currentWorkspaceRevisionHash: candidate,
-  })
+  } as const
+  const decision = kernel.completion.decide(input)
+  if (broadRepair) {
+    assert.equal(decision.finalOutcome, 'UNVERIFIED_PATCH', JSON.stringify(decision))
+    assert.equal(decision.allowed, false)
+    const rows = service.reportAdvisoryEvidence()
+    const satisfied = new Set(rows.filter(row => row.status === 'satisfied').map(row => row.requirement_id))
+    assert.deepEqual(contract.acceptance.filter(row => !satisfied.has(row.id)).map(row => row.description), [objective])
+    return
+  }
   assert.equal(decision.allowed, true, JSON.stringify(decision))
-  assert.equal(decision.finalOutcome, 'VERIFIED_COMPLETE', JSON.stringify(decision))
-})
+  assert.equal(decision.finalOutcome, requested, JSON.stringify(decision))
+  assert.equal(service.reportAdvisoryEvidence().find(item => item.requirement_id === goal.id)?.status, 'satisfied')
+  if (!hasMutation) {
+    const withRed = (seq: number, { foreign = false, checkOnly = false } = {}) => {
+      const red = {
+        ...kernelReceipt, exitCode: 1, receiptId: 'red-attempt',
+        order: { sessionId: foreign ? 'different-session' : sessionId, seq },
+      }
+      // The display receipt and array order may differ from the durable order.
+      return kernel.completion.decide({
+        ...input, executedVerifierLedger: [kernelReceipt, red],
+        ...(checkOnly ? { requestedOutcome: 'UNVERIFIED_PATCH' as const, requireNoChangeAcceptance: false } : {}),
+        lastVerifierReceipt: seq > 1 && !foreign ? kernelReceipt : red,
+        currentReceiptRevisionHashes: { ...input.currentReceiptRevisionHashes, [red.receiptId]: candidate },
+      })
+    }
+    assert.equal(withRed(0).finalOutcome, 'NO_CHANGE_REQUIRED', 'older red was superseded')
+    assert.equal(withRed(2, { foreign: true }).finalOutcome, 'NO_CHANGE_REQUIRED', 'a different session cannot veto')
+    assert.deepEqual(withRed(2).requiredVerifierFailure, { command: VERIFIER, exitCode: 1 })
+    assert.equal(withRed(0, { checkOnly: true }).finalOutcome, 'UNVERIFIED_PATCH', 'an older red cannot fail a current check')
+    assert.equal(withRed(2, { checkOnly: true, foreign: true }).finalOutcome, 'UNVERIFIED_PATCH', 'a foreign red cannot fail a current check')
+    const failedCheck = withRed(2, { checkOnly: true })
+    assert.equal(failedCheck.finalOutcome, 'AGENT_FAILURE')
+    assert.deepEqual(failedCheck.requiredVerifierFailure, { command: VERIFIER, exitCode: 1 })
+    const untrusted = kernel.completion.decide({ ...input, verifierEvidenceErrors: ['receipt owner missing'] })
+    assert.equal(untrusted.allowed, false)
+    assert.equal(untrusted.finalOutcome, 'UNVERIFIED_PATCH')
+    // Same real passing command on the same bytes, but no evidence for the requested case.
+    const { target: _case, ...ordinaryPass } = receipt
+    service.refreshPrivateEvidence({
+      proof: { compliant: false }, allowPartialEvidence: true,
+      receipts: [ordinaryPass], candidate_sha: candidate, has_mutation: false,
+    })
+    const unrelated = kernel.completion.decide(input)
+    assert.equal(unrelated.allowed, false)
+    assert.equal(unrelated.finalOutcome, 'UNVERIFIED_PATCH')
+    assert.match(unrelated.reason, /acceptance/)
+  }
+}
+
+test('P2-3 positive: a relevance-bound witness certifies VERIFIED_COMPLETE', t => checkPointWitness(t, true))
+test('NO_CHANGE_REQUIRED needs current, trusted evidence of the requested behavior', t => checkPointWitness(t, false))
+test('a constant answer passing a requested case cannot verify a broader repair', t => checkPointWitness(t, true, true))
 
 test('P1-3: documentation admission retains its required goal and target provenance', t => {
   const { root, contract } = fixture([GOAL, DOC_GOAL, 'Requirements:', `- \`${VERIFIER}\` must pass.`].join('\n'))

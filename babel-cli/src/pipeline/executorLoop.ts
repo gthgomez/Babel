@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { compileContext } from '../compiler.js';
 import { buildToolCapabilityPromptLines } from '../config/toolCapabilities.js';
 import { resolveExecutionProfile } from '../config/executionProfiles.js';
+import type { WorkspaceExecutionOwner } from '../config/workspaceTrust.js';
 import { EvidenceBundle } from '../evidence.js';
 import { runWithFallback, type TargetModel } from '../execute.js';
 import {
@@ -167,6 +168,7 @@ import {
   buildTruncationArtifactConditions,
   executeExecutorTool,
   scopeExecutorKernel,
+  scopeVerificationExecutorKernel,
   getSuccessfulFileReadCacheEntry,
 } from './executorToolDispatch.js';
 import { getRunAbortSignal, throwIfRunAborted } from '../runtime/runCancellation.js';
@@ -182,6 +184,8 @@ import {
   shouldRecoverCommandFailure,
 } from './executorRecovery.js';
 import { areDirectoryPagesComplete, arePlannedActionsSatisfied, isEvidenceRequestPlanSatisfied } from './executorEvidenceRequests.js';
+import { isLocalVerificationCommand } from '../agent/verificationTask.js';
+import { resolveTaskShape } from '../config/chatTaskClass.js';
 import type { ExecutorLoopResult } from './executorLoopTypes.js';
 import {
   isExecutorToolShapePlaceholder,
@@ -287,18 +291,12 @@ async function runDirectBoundedWritePlan(
       kernel,
     );
 
-    const entry: ToolCallLog = {
+    const entry = buildExecutorToolCallEntry({
       step: stepNum,
-      tool: 'file_write',
+      req: { tool: 'file_write', path: write.target, content: write.content },
       target: canonicalizeExecutorTargetForLog(write.target, 'file_write'),
-      exit_code: toolResult.exit_code,
-      stdout: toolResult.stdout,
-      stderr: toolResult.stderr,
-      ...(toolResult.denial ? { denial: toolResult.denial } : {}),
-      ...(toolResult.mcp_lifecycle ? { mcp_lifecycle: toolResult.mcp_lifecycle } : {}),
-      ...(toolResult.checkpoint_ids ? { checkpoint_ids: toolResult.checkpoint_ids } : {}),
-      verified: toolResult.exit_code === 0,
-    };
+      toolResult,
+    });
     appendExecutorToolLog(toolCallLog, entry, episodeSink);
 
     const writeVerificationFailure =
@@ -749,6 +747,23 @@ async function handleToolFailure(
   // executor can inspect stderr, patch a helper script, and retry. Policy
   // denials and integration lifecycle failures still halt immediately.
   if (!DRY_RUN && toolResult.exit_code !== 0) {
+    const taskContract = getRequestedTargetContract(rawTask);
+    if ((taskContract.verification || taskContract.verificationOnly) &&
+        (req.tool === 'shell_exec' || req.tool === 'test_run') &&
+        isLocalVerificationCommand(req.command) && !toolResult.denial && !toolResult.simulated &&
+        !toolResult.launch_failure && toolResult.process_started === true && toolResult.process_termination === 'exited') {
+      // Checking existing behavior does not authorize repairing the implementation.
+      // Keep the red observation and let the model inspect its diagnostic or
+      // report the result; normal command-repair rollback/retry machinery must
+      // not invent an implementation obligation here.
+      executionHistory += (executionHistory ? '\n\n' : '') + formatHistoryEntry(entry) +
+        '\n\nThe local check completed with a failing result. This is a verification-only task: preserve the implementation and existing tests. ' +
+        'Inspect the observed failure, correct only authorized task-owned verification assets, or report the result and its coverage limits. Do not repair implementation code without a new request.';
+      return { kind: 'continue', executionHistory, recoverableCommandFailures,
+        currentRepairAttemptChangedFiles, currentRepairAttemptFileHashes,
+        currentRepairAttemptInputCapsule, latestFailureCapsuleArtifact,
+        nextTurnPrompt: buildExecutorTurnPromptLegacy(baseContext, executionHistory, toolCallLog.length, fileReadCache) };
+    }
     const denialSummary = toolResult.denial
       ? `${toolResult.denial.category}/${toolResult.denial.reason_code}: ${toolResult.denial.message}`
       : null;
@@ -1288,6 +1303,33 @@ export async function runExecutorLoop(
   services?: ChatEngineServices, episodeSink?: { recordExecutorToolCall(entry: ToolCallLog): void } | null,
   planScope?: { projectRoot: string; allowedPaths: string[] },
 ): Promise<ExecutorLoopResult> {
+  const root = getExecutorProjectRoot();
+  const signal = getRunAbortSignal();
+  let current = true;
+  const localCodeTask = root ? {
+    taskId: evidence.runId,
+    root,
+    isCurrent: () => current && !signal?.aborted && getExecutorProjectRoot() === root,
+  } : undefined;
+  try {
+    return await runAdmittedExecutorLoop(approvedPlan, evidence, targetModel, reportWarnings,
+      initialToolCallLog, rawTask, pruningStubs, services, episodeSink, planScope, localCodeTask);
+  } finally { current = false; }
+}
+
+async function runAdmittedExecutorLoop(
+  approvedPlan: SwePlan,
+  evidence: EvidenceBundle,
+  targetModel: TargetModel,
+  reportWarnings: string[],
+  initialToolCallLog: ToolCallLog[],
+  rawTask: string,
+  pruningStubs: Map<string, string> | undefined,
+  services: ChatEngineServices | undefined,
+  episodeSink: { recordExecutorToolCall(entry: ToolCallLog): void } | null | undefined,
+  planScope: { projectRoot: string; allowedPaths: string[] } | undefined,
+  localCodeTask: WorkspaceExecutionOwner | undefined,
+): Promise<ExecutorLoopResult> {
   throwIfRunAborted();
   assertExecutorGate(evidence.runDir);
 
@@ -1301,8 +1343,17 @@ export async function runExecutorLoop(
 
   const reliabilityRepairProofEnabled = isReliabilityRepairProofEnabled(rawTask);
   const requestedTargetContract = getRequestedTargetContract(rawTask);
-  const baseKernel = createExecutorKernel(requestedTargetContract.readOnly ? 'plan' : 'deep', services);
-  const kernel = planScope ? scopeExecutorKernel(baseKernel, planScope) : baseKernel;
+  const verification = requestedTargetContract.verification ??
+    (requestedTargetContract.verificationOnly ? { allowNewFiles: false } : undefined);
+  const taskShape = resolveTaskShape(rawTask);
+  const baseKernel = createExecutorKernel(requestedTargetContract.readOnly && !verification ? 'plan' : 'deep', services,
+    verification || taskShape.operation === 'READ_ONLY' || taskShape.verificationOnly ? undefined : localCodeTask);
+  const taskKernel = verification ? scopeVerificationExecutorKernel(baseKernel, {
+    projectRoot: getExecutorProjectRoot(), task: rawTask, allowNewFiles: verification.allowNewFiles,
+    ...(requestedTargetContract.verificationOnly ? { commands: requestedTargetContract.verificationOnly } : {}),
+    isCurrent: () => localCodeTask?.isCurrent() === true,
+  }) : baseKernel;
+  const kernel = planScope ? scopeExecutorKernel(taskKernel, planScope) : taskKernel;
   const compactFileOnlyExecutor =
     !isExternalBenchmarkTask(rawTask) &&
     requestedTargetContract.bounded &&
@@ -1330,7 +1381,7 @@ export async function runExecutorLoop(
     abs(EXECUTOR_PATHS),
     buildExecutorTask(approvedPlan, rawTask, executorRuntimeLines, {
       compactFileOnly: compactFileOnlyExecutor,
-      allowCommandRecovery: true,
+      allowCommandRecovery: !verification,
     }),
     undefined,
     pruningStubs,
@@ -1775,7 +1826,18 @@ export async function runExecutorLoop(
     };
   };
 
+  const verificationAttempted = (): boolean => toolCallLog.some(entry =>
+    entry.processExecuted === true && entry.processCompleted === true && entry.simulated !== true &&
+    !entry.denial && isLocalVerificationCommand(entry.target));
+  // A red process has performed a checking step; it has not passed the check.
+  // Keep the original row red and leave all criterion/proof decisions downstream.
+  const verificationPlanSatisfied = (): boolean => verificationAttempted() && arePlannedActionsSatisfied(approvedPlan,
+    toolCallLog.map(entry => entry.processExecuted === true && entry.processCompleted === true &&
+      entry.simulated !== true && !entry.denial && isLocalVerificationCommand(entry.target)
+      ? { ...entry, verified: true } : entry));
+
   const maybeCompleteEvidenceRequestPlan = async (nextTurnPrompt: string): Promise<ExecutorLoopResult | null> => {
+    if (verification && !verificationPlanSatisfied()) return null;
     if (!isEvidenceRequestPlanSatisfied(approvedPlan, toolCallLog) || !areDirectoryPagesComplete(toolCallLog)) return null;
     return completeRecordedPlan(nextTurnPrompt);
   };
@@ -2179,6 +2241,10 @@ export async function runExecutorLoop(
     });
 
     if (requestedTargetContract.readOnly && executorTurn.type === 'completion' && executorTurn.status === 'EXECUTION_COMPLETE') {
+      if (verification) {
+        if (verificationPlanSatisfied()) return completeRecordedPlan(turnPrompt);
+        return haltForIncompletePlan(turnPrompt, 'Requested behavioral verification has no completed relevant local check, or planned inspection/setup remains incomplete. No implementation repair is authorized.');
+      }
       if (arePlannedActionsSatisfied(approvedPlan, toolCallLog)) return completeRecordedPlan(turnPrompt);
       return haltForIncompletePlan(turnPrompt, `Executor reported EXECUTION_COMPLETE before satisfying the ${approvedPlan.plan_type} minimal_action_set.`);
     }
@@ -2548,23 +2614,7 @@ export async function runExecutorLoop(
       }, kernel));
 
     const entry: ToolCallLog = {
-      step: stepNum,
-      tool: req.tool,
-      target: getTarget(req),
-      exit_code: toolResult.exit_code,
-      stdout: toolResult.stdout,
-      stderr: toolResult.stderr,
-      ...(toolResult.denial ? { denial: toolResult.denial } : {}),
-      ...(toolResult.mcp_lifecycle ? { mcp_lifecycle: toolResult.mcp_lifecycle } : {}),
-      ...(toolResult.checkpoint_ids ? { checkpoint_ids: toolResult.checkpoint_ids } : {}),
-      ...(toolResult.directory_page ? { directory_page: toolResult.directory_page } : {}),
-      ...(toolResult.glob_result ? { glob_result: toolResult.glob_result } : {}),
-      verified: toolResult.exit_code === 0,
-      ...(toolResult.simulated === true ? { simulated: true as const } : {}),
-      ...(toolResult.process_started !== undefined ? { processExecuted: toolResult.process_started } : {}),
-      ...(toolResult.process_termination !== undefined
-        ? { processCompleted: toolResult.process_termination === 'exited' }
-        : {}),
+      ...buildExecutorToolCallEntry({ step: stepNum, req, toolResult }),
       ...(req.tool === 'file_read' ? { read_revision_hash: hashProjectFileForEvidence(getExecutorProjectRoot(), String(req.path ?? '')) ?? '' } : {}),
     };
     appendExecutorToolLog(toolCallLog, entry, episodeSink);

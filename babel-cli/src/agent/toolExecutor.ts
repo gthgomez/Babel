@@ -22,7 +22,11 @@ import { resolveIsolationBrokerFlags } from './chatEngineIsolationFlags.js';
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { isAbsolute, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
+import { getActiveExecutionPolicyChoice } from '../config/executionPolicySelection.js';
+import { captureWorkspaceExecutionGrant, isWorkspaceExecutionGrantCurrent, withWorkspaceExecutionGrant,
+  WorkspaceExecutionChangedError, type WorkspaceExecutionGrant, type WorkspaceExecutionOwner } from '../config/workspaceTrust.js';
 import { type FileLockContext } from '../services/editReliability.js';
 import { WorkspaceTransactionManager, type MutationBatchReceipt, type MutationBatchTransaction } from '../services/workspaceTransactions.js';
 import { classifyToolEffect } from '../executor/contracts.js';
@@ -50,6 +54,7 @@ import { resolveExecutorDryRun } from '../config/dryRun.js';
 import { awaitPendingProcessTerminations, getTrustedFileCreationEvidence, getTrustedHostShellInvocation,
   creationOwnershipFromTrustedEvidence, type ForegroundOutputCapture } from '../sandbox.js';
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js';
+import { isLocalVerificationCommand } from './verificationTask.js';
 import { isPathInside } from '../services/targetResolver.js';
 import type { AgentAction } from './actions.js';
 import { modelToolNameToExecutor } from './canonicalToolMapping.js';
@@ -747,9 +752,10 @@ function readOnlyEffectViolation(action: AgentAction, preset: PermissionPreset):
 async function rollbackBatchTx(
   batchTx: MutationBatchTransaction,
   lockContext: FileLockContext | undefined,
+  runDir: string | undefined,
 ): Promise<'success' | 'failed' | 'partial'> {
   try {
-    const undo = await WorkspaceTransactionManager.undoLastMutationBatch(batchTx, { lockContext });
+    const undo = await WorkspaceTransactionManager.undoLastMutationBatch(batchTx, { lockContext, runDir });
     return undo.verification ? 'success' : 'partial';
   } catch {
     return 'failed';
@@ -835,6 +841,8 @@ export async function executeActionWithPolicy(
     readonlyRuntimeQuery?: true;
     /** H4: task / plan-step linkage for effect transaction records. */
     taskId?: string;
+    /** An implementation-capable task admitted by the owning controller. */
+    localCodeTask?: WorkspaceExecutionOwner;
     planStepId?: string;
     /** Canonical root for write_file transaction snapshots. */
     mutationRoot?: string;
@@ -904,8 +912,8 @@ export async function executeActionWithPolicy(
   const leaseCtx: LeaseContext = {
     lease,
     ...(baseline ? { baseline } : {}),
-    ...(session?.repoRoot || context.babelRoot
-      ? { cwd: session?.repoRoot || context.babelRoot }
+    ...(session?.repoRoot || context.projectRoot || context.babelRoot
+      ? { cwd: session?.repoRoot || context.projectRoot || context.babelRoot }
       : {}),
     ...(session ? { authoritySession: session } : {}),
     ...(deps.now !== undefined ? { now: deps.now } : {}),
@@ -930,6 +938,37 @@ export async function executeActionWithPolicy(
       return r.decision;
     });
   const budget = deps.budget ?? DEFAULT_TOOL_BUDGET;
+
+  // ── Circuit-breaker: entry check (before the A–D layer — a tripped
+  // session must terminate, not re-enter per-class denial paths) ────────
+  const limit = getCircuitBreakerLimit();
+  const currentBlocks = sessionBlocks.get(context.runId) ?? 0;
+  if (currentBlocks >= limit) {
+    emitAgentEvent({
+      type: 'circuit_breaker',
+      reason: `Session terminated: ${limit} consecutive policy blocks`,
+      consecutiveBlocks: currentBlocks,
+    });
+    const control = context.runControl;
+    if (control) control.requestStop({ owner: control.owner, kind: 'blocked', reasonCode: 'permission_denied', source: 'executor' });
+    return {
+      action,
+      terminal: true,
+      ...(control?.stop() ? { stopRequest: control.stop()! } : {}),
+      results: [
+        {
+          exit_code: 1,
+          stdout: '',
+          stderr:
+            `[CIRCUIT_BREAKER] Session terminated: ${currentBlocks} consecutive policy blocks. ` +
+            'This indicates the model is persistently attempting actions that policy disallows. ' +
+            'Restart the session to reset the circuit breaker.',
+        },
+      ],
+      policyDecision: 'deny',
+      policyBlocked: true, preDispatchNoEffect: true,
+    };
+  }
 
   // ── H4 capability broker: classify + authorize before policy decide ──
   // Skip non-tool terminal/control actions (finish, ask_approval).
@@ -1005,34 +1044,6 @@ export async function executeActionWithPolicy(
     }
   }
 
-  // ── Circuit-breaker: entry check (before the A–D layer — a tripped
-  // session must terminate, not re-enter per-class denial paths) ────────
-  const limit = getCircuitBreakerLimit();
-  const currentBlocks = sessionBlocks.get(context.runId) ?? 0;
-  if (currentBlocks >= limit) {
-    emitAgentEvent({
-      type: 'circuit_breaker',
-      reason: `Session terminated: ${limit} consecutive policy blocks`,
-      consecutiveBlocks: currentBlocks,
-    });
-    return {
-      action,
-      terminal: true,
-      results: [
-        {
-          exit_code: 1,
-          stdout: '',
-          stderr:
-            `[CIRCUIT_BREAKER] Session terminated: ${currentBlocks} consecutive policy blocks. ` +
-            'This indicates the model is persistently attempting actions that policy disallows. ' +
-            'Restart the session to reset the circuit breaker.',
-        },
-      ],
-      policyDecision: 'deny',
-      policyBlocked: true, preDispatchNoEffect: true,
-    };
-  }
-
   // ── Autonomy A–D classification (P0-A/C/D) ────────────────────────────
   // The capability broker above classifies by tool NAME. This layer classifies
   // by command SEMANTICS (run_command/test_run text) and by target PATH for
@@ -1084,6 +1095,48 @@ export async function executeActionWithPolicy(
     }
     // Privileged (Class C) actions fall through to decideWithLease.
     // Missing lease membership is DENY_MISSING_AUTHORITY, not ASK.
+  }
+
+  // Physical trust authorizes ordinary project code within an admitted Host
+  // task. Keep the decoder's risk class, every explicit lease, and all earlier
+  // mode/task/path checks. A profile alone or a model tool argument is no grant.
+  let localCodeGrant: WorkspaceExecutionGrant | null = null;
+  const localTask = deps.localCodeTask;
+  const executionPolicy = getActiveExecutionPolicyChoice();
+  const localCode = action.type === 'run_command' || action.type === 'test_run'
+    ? decodeCommand(action.command, { repoRoot: ownedRoot, cwd: ownedRoot }) : null;
+  if (!lease && localTask && executionPolicy?.profile === 'host_native' &&
+      (action.type === 'run_command' || action.type === 'test_run') &&
+      localCode?.capability === 'run_arbitrary_code' && localCode.requiresSeparateAuthority !== true &&
+      preset !== 'read_only' && deps.mode !== 'plan' && decideAction(action, preset) !== 'deny') {
+    const taskId = localTask.taskId;
+    const taskRoot = localTask.root;
+    const taskIsCurrent = localTask.isCurrent;
+    const admittedContext = getExecutionContext();
+    const taskCurrent = (): boolean => {
+      if (!taskId || !context.projectRoot || getActiveExecutionPolicyChoice()?.profile !== 'host_native' ||
+          signal?.aborted || context.runControl?.stop() || process.env['BABEL_READ_ONLY'] === 'true' ||
+          getExecutionContext() !== admittedContext || admittedContext?.indexWritePolicy === 'deny' ||
+          admittedContext?.executionScope?.kind === 'conversation' ||
+          (admittedContext?.approvalSession && (!admittedContext.approvalSession.parentScopeCeiling.includes('shell') ||
+            !admittedContext.approvalSession.parentScopeCeiling.includes('write'))) || !taskIsCurrent()) return false;
+      try {
+        const physicalRoot = realpathSync.native(ownedRoot);
+        return relative(physicalRoot, realpathSync.native(taskRoot)) === '' &&
+          relative(physicalRoot, realpathSync.native(context.projectRoot)) === '' &&
+          (!admittedContext?.root || relative(physicalRoot, realpathSync.native(admittedContext.root)) === '') &&
+          (!mutationOwnership || mutationOwnership.matchesRoot(ownedRoot));
+      } catch { return false; }
+    };
+    try {
+      localCodeGrant = await captureWorkspaceExecutionGrant({ taskId, root: taskRoot, isCurrent: taskCurrent }, action.command);
+      if (localCodeGrant) leaseCtx.localCodeGrant = localCodeGrant;
+    } catch (error) {
+      incrementBlocks(context.runId);
+      return { action, terminal: false, policyDecision: 'deny', policyBlocked: true, preDispatchNoEffect: true,
+        reasonCode: 'DENY_MISSING_AUTHORITY',
+        results: [policyBlockedToolResult(action, 'deny', error instanceof Error ? error.message : String(error))] };
+    }
   }
 
   let policyDecision = decide(action, preset);
@@ -1270,10 +1323,12 @@ export async function executeActionWithPolicy(
       };
     }
   } else if (
+    action.type === 'test_run' ||
     effectClass === 'non_idempotent_local_effect' ||
     effectClass === 'external_side_effect'
   ) {
-    // Shell / external: still open a reconciliation record (no file pre-images).
+    // A test process can change workspace files even though its capability is
+    // idempotent. Record actual pre/post state just as for other shell effects.
     const preRevision = captureWorkspaceRevisionIdentity(workspaceRoot);
     effectTx = beginEffectTransaction({
       tool_name: action.type,
@@ -1301,7 +1356,7 @@ export async function executeActionWithPolicy(
 
   const mayMutateViaSubprocess =
     action.type === 'run_command' || action.type === 'test_run' || action.type === 'apply_patch';
-  const governanceRepoRoot = session?.repoRoot || context.babelRoot;
+  const governanceRepoRoot = session?.repoRoot || context.projectRoot || context.babelRoot;
   let governanceSnapshot: ReturnType<typeof snapshotGovernanceBytes> | null = null;
   if (mayMutateViaSubprocess && governanceRepoRoot) {
     try {
@@ -1414,9 +1469,17 @@ export async function executeActionWithPolicy(
       const prevented = context.runControl?.stop();
       if (prevented) throw new RunStoppedError(prevented);
       signal?.throwIfAborted();
+      if (localCodeGrant && !isWorkspaceExecutionGrantCurrent(localCodeGrant, workspaceRoot)) {
+        throw new WorkspaceExecutionChangedError();
+      }
       if (effectIntentInput) dispatchEffect.intent = recordEffectIntent(effectIntentInput);
-      executionStarted = true;
-      return executor.execute(action, executionContext, budget);
+      const runTool = () => {
+        executionStarted = true;
+        return executor.execute(action, executionContext, budget);
+      };
+      return localCodeGrant
+        ? withWorkspaceExecutionGrant(localCodeGrant, runTool)
+        : runTool();
     });
     const execution = isolateLocal
       ? await runWithUnprivilegedChildEnv(() =>
@@ -1433,7 +1496,7 @@ export async function executeActionWithPolicy(
           target,
           action.content,
         );
-        if (ownership) {
+        if (ownership && batchTx.preImages[target] === null) {
           WorkspaceTransactionManager.recordCreatedFileOwnership(batchTx, target, ownership);
           break;
         }
@@ -1502,10 +1565,25 @@ export async function executeActionWithPolicy(
     // callers cannot turn a pre-spawn denial into authoritative verifier data.
     const toolDenied = execution.results.some((result) => result.denial !== undefined);
     const toolFailed = toolDenied || execution.results.some((result) => result.exit_code !== 0);
+    // Tool aliases do not change whether a completed local verifier has a known
+    // workspace effect. Keep compound/unknown/external command semantics out of
+    // this settlement path; this is not evidence of any external effect.
+    const localVerifierEffect = (action.type === 'test_run' || action.type === 'run_command') &&
+      isLocalVerificationCommand(action.command);
+    const verifierProcessSettled = localVerifierEffect && execution.results.length === 1 &&
+      execution.results.every(result => result.process_started === true && result.simulated !== true &&
+        result.launch_failure === undefined && result.process_termination === 'exited' &&
+        Number.isInteger(result.exit_code)) && !toolDenied;
+    const verifierWorkspaceEffectObserved = (postRevision: ReturnType<typeof captureWorkspaceRevisionIdentity>): boolean => {
+      const preRevision = effectTx?.pre_revision;
+      return verifierProcessSettled && preRevision !== undefined &&
+        'snapshotComplete' in preRevision && preRevision.snapshotComplete === true &&
+        postRevision.snapshotComplete === true;
+    };
 
     if (toolFailed) {
       let rollbackConflicts: string[] = [];
-      const foregroundDeniedBeforeStart = deps.requestedForegroundEffect === true &&
+      const foregroundDeniedBeforeStart = (deps.requestedForegroundEffect === true || localCodeGrant !== null) &&
         execution.results.length === 1 && toolDenied && execution.results[0]?.process_started !== true;
       if (effectIntent && context.runDir) {
         effectIntent = recordEffectTerminal(context.runDir, effectIntent, {
@@ -1519,6 +1597,7 @@ export async function executeActionWithPolicy(
           try {
             const undo = await WorkspaceTransactionManager.undoLastMutationBatch(batchTx, {
               lockContext: deps.lockContext,
+              runDir: context.runDir,
             });
             rollbackResult = undo.verification ? 'success' : 'partial';
             rollbackConflicts = undo.conflicts;
@@ -1535,9 +1614,12 @@ export async function executeActionWithPolicy(
           };
         } else {
           const postRevision = captureWorkspaceRevisionIdentity(workspaceRoot);
-          effectTx = {
-            ...reconcileEffectTransaction(effectTx),
-            post_revision: postRevision,
+          // A completed red check stays red. Complete workspace snapshots can
+          // nevertheless settle its actual changed or unchanged local state.
+          // Missing capture or uncertain processes still need reconciliation;
+          // an exit code alone proves none of these facts.
+          effectTx = verifierWorkspaceEffectObserved(postRevision) ? commitEffectTransaction(effectTx, postRevision) : {
+            ...reconcileEffectTransaction(effectTx), post_revision: postRevision,
           };
         }
       }
@@ -1598,7 +1680,7 @@ export async function executeActionWithPolicy(
         const message =
           `[MUTATION_POSTIMAGE_NOT_CONFIRMED] ${action.type} reported success but ` +
           `${failureDetail}. The effect is not marked completed.`;
-        const undone = await rollbackBatchTx(batchTx, deps.lockContext);
+        const undone = await rollbackBatchTx(batchTx, deps.lockContext, context.runDir);
         if (effectIntent && context.runDir) {
           recordEffectTerminal(context.runDir, effectIntent, {
             status: 'failed',
@@ -1641,7 +1723,7 @@ export async function executeActionWithPolicy(
       if (applyPatchNoEffect) {
         const message =
           '[MUTATION_POSTIMAGE_NOT_CONFIRMED] apply_patch reported success but no target file bytes changed.';
-        const undone = await rollbackBatchTx(batchTx, deps.lockContext);
+        const undone = await rollbackBatchTx(batchTx, deps.lockContext, context.runDir);
         if (effectIntent && context.runDir) {
           recordEffectTerminal(context.runDir, effectIntent, {
             status: 'failed',
@@ -1697,15 +1779,20 @@ export async function executeActionWithPolicy(
       }
     } else if (effectTx) {
       const postRevision = captureWorkspaceRevisionIdentity(workspaceRoot);
-      effectTx = commitEffectTransaction(effectTx, postRevision);
+      const unresolvedVerifierEffect = (action.type === 'test_run' || localVerifierEffect) &&
+        !verifierWorkspaceEffectObserved(postRevision);
+      effectTx = unresolvedVerifierEffect
+        ? { ...reconcileEffectTransaction(effectTx), post_revision: postRevision }
+        : commitEffectTransaction(effectTx, postRevision);
       if (effectIntent && context.runDir) {
         const captured = execution.results.length === 1 && execution.results[0]
           ? getTrustedHostShellInvocation(execution.results[0])?.capturedOutput : undefined;
         const intent = effectIntent;
         const runDir = context.runDir;
         const recordTerminal = (): true => {
-          recordEffectTerminal(runDir, intent, {
-            status: 'completed',
+          effectIntent = recordEffectTerminal(runDir, intent, {
+            status: unresolvedVerifierEffect ? 'failed' : 'completed',
+            ...(unresolvedVerifierEffect ? { error: 'verifier workspace effect settlement was not confirmed' } : {}),
             postImageHashes: {
               workspace: postRevision.compositeTreeHash,
               ...(captured ? { [`output:${captured.path}`]: captured.digest,
@@ -1752,7 +1839,8 @@ export async function executeActionWithPolicy(
     if (effectIntent && context.runDir) {
       try {
         recordEffectTerminal(context.runDir, effectIntent, {
-          status: context.signal?.aborted || error instanceof RunStoppedError ? 'cancelled' : 'failed',
+          status: context.signal?.aborted || error instanceof RunStoppedError ||
+            (error instanceof WorkspaceExecutionChangedError && !executionStarted) ? 'cancelled' : 'failed',
           error: error instanceof Error ? error.message : String(error),
         });
       } catch (ledgerError) {
@@ -1763,6 +1851,10 @@ export async function executeActionWithPolicy(
       const prevented = stoppedBeforeDispatch(policyDecision);
       if (prevented) return prevented;
     }
+    if (errorToThrow === error && error instanceof WorkspaceExecutionChangedError && !executionStarted) {
+      return { action, terminal: false, policyDecision: 'deny', policyBlocked: true, preDispatchNoEffect: true,
+        reasonCode: 'DENY_MISSING_AUTHORITY', results: [policyBlockedToolResult(action, 'deny', error.message)] };
+    }
     if (effectTx) {
       // True rollback result — never assume success.
       let rollbackResult: 'success' | 'failed' | 'partial' = 'failed';
@@ -1770,6 +1862,7 @@ export async function executeActionWithPolicy(
         try {
           const undo = await WorkspaceTransactionManager.undoLastMutationBatch(batchTx, {
             lockContext: deps.lockContext,
+            runDir: context.runDir,
           });
           rollbackResult = undo.verification ? 'success' : 'partial';
           rollbackConflicts = undo.conflicts;

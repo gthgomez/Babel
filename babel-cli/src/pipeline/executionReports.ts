@@ -2,6 +2,7 @@ import { EvidenceBundle } from '../evidence.js';
 import {
   ExecutorReportSchema,
   PipelineErrorSchema,
+  type ExecutorReport,
   type ToolCallLog,
 } from '../schemas/agentContracts.js';
 
@@ -22,10 +23,9 @@ export function writeValidatedExecutionReport(
         }
       : report;
 
+  let parsed: ExecutorReport;
   try {
-    const parsed = ExecutorReportSchema.parse(reportWithWarnings);
-    evidence.writeExecutionLog(parsed);
-    return;
+    parsed = ExecutorReportSchema.parse(reportWithWarnings);
   } catch (err) {
     const schemaError = err instanceof Error ? err.message : String(err);
     const condition = `[PIPELINE_ERROR] ExecutorReportSchema validation failed: ${schemaError}`;
@@ -37,7 +37,7 @@ export function writeValidatedExecutionReport(
       ...(toolCallLog.length > 0 ? { last_tool_output: toolCallLog[toolCallLog.length - 1] } : {}),
     });
 
-    const fallback = ExecutorReportSchema.parse({
+    parsed = ExecutorReportSchema.parse({
       status: 'EXECUTION_HALTED',
       steps_executed: toolCallLog.length,
       tool_call_log: toolCallLog,
@@ -45,7 +45,8 @@ export function writeValidatedExecutionReport(
       ...(checkpointIds.length > 0 ? { checkpoint_ids: checkpointIds } : {}),
       ...(uniqueWarnings.length > 0 ? { warnings: [...uniqueWarnings, condition] } : {}),
     });
-
-    evidence.writeExecutionLog(fallback);
   }
+  // A publication failure is an infrastructure failure, not an invalid report.
+  // Preserve it for the caller; never retry with a fabricated terminal status.
+  evidence.writeExecutionLog(parsed);
 }

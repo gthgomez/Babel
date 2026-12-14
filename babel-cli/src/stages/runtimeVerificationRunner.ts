@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { ToolCallLog } from '../schemas/agentContracts.js';
+import { assertWorkspaceExecutionTrust } from '../config/workspaceTrust.js';
 
 export type RuntimeVerificationStatus =
   | 'PASS'
@@ -225,6 +226,10 @@ export function runRuntimeVerification(
   }
 
   const command = buildGodotCommand(wrapperPath, projectPath);
+  try { assertWorkspaceExecutionTrust(projectPath); }
+  catch (error) {
+    return toolUnavailableResult(targetType, projectPath, String(error instanceof Error ? error.message : error), timestamp);
+  }
   const started = Date.now();
   const runner =
     input.commandRunner ??

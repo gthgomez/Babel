@@ -130,7 +130,15 @@ test('cold completion can use a committed, current effect before the mutation ev
     allowRepositoryScopeForGreenNoChange: true, sessionEvents: log, turnId: input.turnId,
     ledger: [], cache: new Map(), writeCount: 0, executionBackend: 'host-process' as const,
   }
-  assert.equal(await captureAndRecordVerifierReceipt({ ...capture, mutationPaths: [] }), null)
+  const noEdit = await captureAndRecordVerifierReceipt({ ...capture, mutationPaths: [] })
+  assert.ok(noEdit, 'a plain workspace can bind the command independently of its mutation history')
+  const missingEffect = evaluateChatCompletionProof({
+    projectRoot, hasMutation: true, verifierTampered: false, receipt: noEdit, events: log.events,
+    isAuthoritativeCommand: () => true, env: {}, executionProfile: 'safe_repo',
+  })
+  assert.equal(missingEffect.compliant, false)
+  assert.ok(missingEffect.errors?.includes('missing mutation transaction evidence'),
+    'a passing check cannot replace a missing effect witness')
   const receipt = await captureAndRecordVerifierReceipt({
     ...capture,
     mutationPaths: recoverCurrentTaskMutationPaths(input),

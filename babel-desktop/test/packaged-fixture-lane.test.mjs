@@ -2,7 +2,7 @@
 // Resolver/history fixture controls use inert files, not installed engine execution.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, writeFile, readFile, rm} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, readFile, realpath, rm, symlink} from 'node:fs/promises';
 import {join, dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {assertAcceptanceSource, assertFixtureTaskReceipt, assertReadOnlyDenial, buildPackagedLaunchEnvironment, writePackagedAcceptanceProfile, MISSING_INSTALL_ID, HISTORY_SESSION_ID} from './packaged-electron-acceptance/packaged-fixture-lane.mjs';
@@ -49,6 +49,26 @@ test('installed acceptance refuses unknown BUILD provenance even without an expe
   assert.throws(() => assertAcceptanceSource({sourceSha: 'a'.repeat(40)}), /expected source/);
   assert.throws(() => assertAcceptanceSource({sourceSha: 'a'.repeat(40)}, 'b'.repeat(40)), /does not match/);
   assert.doesNotThrow(() => assertAcceptanceSource({sourceSha: 'a'.repeat(40)}, 'a'.repeat(40)));
+});
+
+test('an aliased profile selects the same physical project as the native picker and grant', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'babel-packaged-alias-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const physical = join(root, 'physical profile');
+  const profile = join(root, 'alias');
+  await mkdir(physical);
+  await symlink(physical, profile, process.platform === 'win32' ? 'junction' : 'dir');
+  const fixture = await writePackagedAcceptanceProfile(profile);
+  const selected = JSON.parse(await readFile(join(physical, 'ui-connection.json'), 'utf8'));
+  const {grants} = JSON.parse(await readFile(join(physical, 'project-authority.json'), 'utf8'));
+  const canonical = await realpath(fixture.projectRoot);
+  assert.equal(selected.projectRoot, canonical);
+  assert.equal(fixture.projectRoot, canonical);
+  assert.equal(grants[0].identity.root, canonical);
+  assert.equal(grants[0].identity.id, fixture.projectIdentityId);
+  assert.equal(selected.executionProfile, null);
+  assert.equal(selected.executionProfileRoot, null);
+  assert.equal(selected.executionProfileIdentity, null);
 });
 
 test('missing installed selection stays on disk while real resolvers and history readers use bundled fallback fixtures', async () => {

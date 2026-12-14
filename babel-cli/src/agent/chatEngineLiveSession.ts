@@ -226,9 +226,8 @@ export function refreshTaskAuthorityGate(
     ...(usePending && pending ? { pending } : {}),
   });
   parity.taskAuthorityGate = gate;
-  if (gate.kind === 'clarification' && gate.clarity.outcome === 'needs_clarification') {
-    const capability =
-      /deploy/i.test(task) ? 'production_deploy' : /force[-\s]?push/i.test(task) ? 'force_push' : 'merge';
+  if (gate.kind === 'clarification' && gate.clarity.outcome === 'needs_clarification' && gate.intendedCapability) {
+    const capability = gate.intendedCapability;
     parity.pendingTaskClarification = {
       capability,
       ...(gate.clarity.options ? { options: gate.clarity.options } : {}),
@@ -245,7 +244,7 @@ export function taskAuthorityHaltMessage(gate: HumanEscalationResult | undefined
   message: string;
 } | null {
   if (!gate) return null;
-  if (gate.kind === 'clarification' && gate.clarity.outcome === 'needs_clarification') {
+  if (gate.kind === 'clarification' && gate.clarity.outcome === 'needs_clarification' && gate.intendedCapability) {
     return { kind: 'clarification', message: gate.clarity.question };
   }
   if (gate.kind === 'deny') {

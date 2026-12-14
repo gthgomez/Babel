@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 import { EvidenceBundle } from '../evidence.js';
 import { ToolCallRequestSchema, type ToolResult } from '../localTools.js';
-import { executeExecutorTool } from './executorToolDispatch.js';
+import { buildExecutorToolCallEntry, executeExecutorTool } from './executorToolDispatch.js';
 import type { OrchestratorManifest, ToolCallLog } from '../schemas/agentContracts.js';
 import {
   buildHaltReport,
@@ -153,18 +153,9 @@ export async function runDeterministicGradleBootstrapLane(
       babelRoot: BABEL_ROOT,
     });
     throwIfRunAborted();
-    const entry: ToolCallLog = {
-      step: stepNum,
-      tool: req.tool,
-      target: canonicalizeExecutorTargetForLog(getTarget(req), req.tool),
-      exit_code: toolResult.exit_code,
-      stdout: toolResult.stdout,
-      stderr: toolResult.stderr,
-      ...(toolResult.denial ? { denial: toolResult.denial } : {}),
-      ...(toolResult.mcp_lifecycle ? { mcp_lifecycle: toolResult.mcp_lifecycle } : {}),
-      ...(toolResult.checkpoint_ids ? { checkpoint_ids: toolResult.checkpoint_ids } : {}),
-      verified: toolResult.exit_code === 0,
-    };
+    const entry = buildExecutorToolCallEntry({
+      step: stepNum, req, toolResult, target: canonicalizeExecutorTargetForLog(getTarget(req), req.tool),
+    })
     toolCallLog.push(entry);
     return toolResult;
   };

@@ -213,6 +213,9 @@ export function terminalReasonFromFailureText(
   error: string | null | undefined,
 ): TerminalReason | undefined {
   if (!error) return undefined;
+  if (/^OBJECTIVE_BUDGET_UNAVAILABLE:/.test(error)) {
+    return { code: 'context_preparation_failed', cause_class: 'harness', detail: 'retained_task_allowance_unavailable' };
+  }
   const providerDetail = providerFailureDetail(error);
   if (providerDetail) return { code: providerDetail === 'credential_missing' ? 'external_dependency' : 'provider_failure', cause_class: providerDetail === 'credential_missing' ? 'environment' : 'provider', detail: providerDetail };
   // Compatibility for durable failures recorded before the typed producer.

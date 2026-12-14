@@ -559,6 +559,70 @@ describe('PRODUCTION PATH: ChatEngine.checkBudgets / repair budgets', () => {
     assert.equal(h.postWriteRepairRestrict, true);
   });
 
+  it('a red check followed by progress preserves the granted wall and the repair cost ceiling', () => {
+    const h = harness(makeEngine({ maxWallMs: 900_000, maxCostUsd: 10, maxTurns: 20 }));
+    assert.ok(h.taskAllowance);
+    h.currentTurnHasMutation = () => true;
+    h.taskAllowance.consumed.activeWallMs = 70_000;
+    h.lastVerifierFailed = true;
+    h.applyPostWriteRepairBudget();
+    const cost = h.criticRepairCostCapUsd;
+    assert.ok(cost !== null && cost <= 10);
+
+    h.lastVerifierFailed = false;
+    h.progressController.scoreTurn(['implementation_mutation', 'verifier_advanced'], false, 0);
+    h.taskAllowance.consumed.activeWallMs = 340_000;
+    const productive = h.checkBudgets();
+    assert.equal(productive.ok, true, productive.reason);
+    assert.equal(h.criticRepairCostCapUsd, cost);
+    assert.equal(h.postWriteRepairWallCapMs, 900_000);
+
+    h.taskAllowance.consumed.activeWallMs = 900_001;
+    assert.equal(h.checkBudgets().limiter, 'wall');
+  });
+
+  it('a later stall can tighten the remaining wall once without renewing time or cost', () => {
+    const h = harness(makeEngine({ maxWallMs: 900_000, maxCostUsd: 10 }));
+    assert.ok(h.taskAllowance);
+    h.currentTurnHasMutation = () => true;
+    h.lastVerifierFailed = true;
+    h.taskAllowance.consumed.activeWallMs = 70_000;
+    h.applyPostWriteRepairBudget();
+    const cost = h.criticRepairCostCapUsd;
+
+    h.taskAllowance.consumed.activeWallMs = 340_000;
+    for (let i = 0; i < 9; i++) h.progressController.scoreTurn([], false, 0);
+    assert.equal(h.progressController.InterventionLevel, 'last_chance_repair');
+    h.applyPostWriteRepairBudget();
+    const closed = h.postWriteRepairWallCapMs;
+    assert.ok(closed !== null && closed >= 430_000 && closed <= 521_000);
+    h.taskAllowance.consumed.activeWallMs = 360_000;
+    h.applyPostWriteRepairBudget();
+    assert.equal(h.postWriteRepairWallCapMs, closed);
+    assert.equal(h.criticRepairCostCapUsd, cost);
+    h.taskAllowance.consumed.activeWallMs = closed + 1;
+    assert.equal(h.checkBudgets().limiter, 'wall_repair');
+  });
+
+  it('critic rejection after a red tightens once and preserves a shorter restored deadline', () => {
+    const h = harness(makeEngine({ maxWallMs: 900_000, maxCostUsd: 10 }));
+    assert.ok(h.taskAllowance);
+    h.currentTurnHasMutation = () => true;
+    h.lastVerifierFailed = true;
+    h.applyPostWriteRepairBudget();
+    const cost = h.criticRepairCostCapUsd;
+    h.lastVerifierFailed = false;
+    h.lastCriticReceipt = { verdict: 'reject' };
+    h.taskAllowance.consumed.activeWallMs = 100_000;
+    h.applyPostWriteRepairBudget();
+    assert.ok(h.postWriteRepairWallCapMs !== null && h.postWriteRepairWallCapMs <= 281_000);
+    h.postWriteRepairWallCapMs = 170_000;
+    h.taskAllowance.consumed.activeWallMs = 120_000;
+    h.applyPostWriteRepairBudget();
+    assert.equal(h.postWriteRepairWallCapMs, 170_000);
+    assert.equal(h.criticRepairCostCapUsd, cost);
+  });
+
   it('repeated non-progress intervention enters the repair window', () => {
     const engine = makeEngine({ maxCostUsd: 10.0, maxWallMs: 600_000 });
     const h = harness(engine);

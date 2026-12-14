@@ -1,5 +1,6 @@
 import { selectedConnectionModel } from './connectionSettings.js';
 import { assertFiniteBudgetSupported } from '../config/laneBudget.js';
+import { resolveTaskShape } from '../config/chatTaskClass.js';
 import { createProviderRunner, type ProviderEngine } from '../runners/providerEngine.js'
 import { isProviderId } from '../runners/providerRegistry.js'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -260,9 +261,10 @@ export function applyAskGroundingReview(
       answer,
       review: {
         schema_version: 1,
-        status: 'pass',
+        status: 'unverified',
         target_root: projectRoot,
-        local_evidence_count: 1,
+        local_evidence_count: 0,
+        reason: 'No independent check of the answer claims was performed. Project existence does not verify file contents or computed facts.',
       },
     };
   }
@@ -499,15 +501,18 @@ async function runDirectAsk(
 function withAskReadTask(
   lane: string,
   options: RunAskAnswerPathOptions,
-  run: (task?: OpenCodeGoReadTask) => Promise<AskAnswerPathResult>,
+  run: (selected: RunAskAnswerPathOptions, task?: OpenCodeGoReadTask) => Promise<AskAnswerPathResult>,
 ): Promise<AskAnswerPathResult> {
   if (!askUsesLiveProvider(options) || process.env['BABEL_LITE_OFFLINE'] === '1') {
     assertFiniteBudgetSupported(lane, options.projectRoot);
-    return run();
+    return run(options);
   }
   const model = options.model?.startsWith('connection/') ? options.model
     : selectedConnectionModel(options.model ? { model: options.model } : {}, options.projectRoot);
-  return withOpenCodeGoReadTask(lane, { ...options, ...(model ? { model } : {}) }, run);
+  // Keep the same admitted connection for discovery and synthesis. Dropping
+  // it here would make discovery resolve an unrelated stage default.
+  const selected = model ? { ...options, model } : options
+  return withOpenCodeGoReadTask(lane, selected, task => run(selected, task))
 }
 
 function runGoAsk(
@@ -588,7 +593,7 @@ function writeFastPathErrorArtifacts(runDir: string, error: unknown, goFailure?:
 export async function runAskAnswerFastPath(
   options: RunAskAnswerPathOptions,
 ): Promise<AskAnswerPathResult> {
-  return withAskReadTask('Fast Ask compatibility lane', options, task => runAdmittedFastAsk(options, task));
+  return withAskReadTask('Fast Ask compatibility lane', options, runAdmittedFastAsk)
 }
 
 async function runAdmittedFastAsk(
@@ -735,7 +740,7 @@ function writeAskUsageEvidence(evidence: EvidenceBundle, task: string, goTask?: 
 export async function runAskAnswerPath(
   options: RunAskAnswerPathOptions,
 ): Promise<AskAnswerPathResult> {
-  return withAskReadTask('Ask compatibility lane', options, task => runAdmittedAsk(options, task));
+  return withAskReadTask('Ask compatibility lane', options, runAdmittedAsk)
 }
 
 async function runAdmittedAsk(
@@ -920,17 +925,24 @@ async function runAdmittedAsk(
     recordLatestRunPointers(evidence.runDir, options.project);
     throw makeRecoverableRunError(message, evidence.runDir);
   }
-  const actStatus: 'pass' | 'fail' | 'blocked' =
-    answer.status === 'ANSWER_READY'
-      ? 'pass'
-      : answer.status === 'NEEDS_MORE_CONTEXT'
-        ? 'blocked'
-        : 'fail';
   const grounding = applyAskGroundingReview(answer, {
     ...options,
     projectRoot: repoPath,
   });
   answer = ensureUsableAskAnswer(grounding.answer);
+  // Ground the answer once, before writing any user-visible representation.
+  // Discovery cannot execute project code or stage a patch for acceptance.
+  const changeRequested = answer.status === 'ANSWER_READY' && resolveTaskShape(options.task).operation !== 'READ_ONLY'
+  if (changeRequested) {
+    const scope = 'Ask is read-only. This session has no isolated build workspace, so Babel made no edits and ran no project commands.'
+    answer = {
+      ...answer,
+      summary: scope,
+      answer: scope + '\n\nModel advice (unverified)\n' + answer.answer,
+      next: ['Review the findings. Use babel plan --plan-only for a read-only implementation plan.'],
+    }
+  }
+  const actStatus = answer.status === 'ANSWER_READY' ? 'pass' : answer.status === 'NEEDS_MORE_CONTEXT' ? 'blocked' : 'fail'
   const verifyStatus: 'pass' | 'fail' | 'blocked' =
     grounding.review.status === 'repaired' || grounding.review.status === 'pass'
       ? 'pass'
@@ -966,8 +978,8 @@ async function runAdmittedAsk(
     `${JSON.stringify(answer, null, 2)}\n`,
   );
   evidence.writeExecutionLog({
-    status: 'ANSWER_READY',
-    stage_status: 'ASK_COMPLETE',
+    status: answer.status,
+    stage_status: answer.status === 'ANSWER_READY' ? 'ASK_COMPLETE' : 'ASK_INCOMPLETE',
     steps_executed: discovery.stepsExecuted,
     tool_call_log: discovery.toolCallLog,
     answer_path: join(evidence.runDir, 'ask_answer.json'),
@@ -986,7 +998,7 @@ async function runAdmittedAsk(
         rollback_mode: 'none',
         failure_capsule_path: null,
         next_recommended_operator_action:
-          answer.status === 'ANSWER_READY'
+          changeRequested ? answer.next[0] : answer.status === 'ANSWER_READY'
             ? 'No operator action required; read-only answer completed.'
             : 'Provide more context, then rerun ask.',
         parseable_json_stdout_required: true,

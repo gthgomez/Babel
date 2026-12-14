@@ -226,11 +226,13 @@ describe('repoMap isolation and budgets', () => {
     const root = mkdtempSync(join(tmpdir(), 'babel-repomap-budget-'));
     try {
       for (let i = 0; i < 4; i++) {
-        writeFileSync(join(root, `file${i}.ts`), 'export function sharedName() { return sharedName(); }\n');
+        writeFileSync(join(root, `file${i}.ts`), 'export function sharedName() { return 1; }\n');
       }
-      const allowed = await buildRepoMapGraph(root, { budgetTokens: 1_000, maxEdges: 16 });
+      writeFileSync(join(root, 'consumer.ts'), 'export function consume() { return sharedName(); }\n');
+      // Four possible external definition edges plus the consumer's self edge.
+      const allowed = await buildRepoMapGraph(root, { budgetTokens: 1_000, maxEdges: 5 });
       assert.ok(allowed);
-      const tooMany = await buildRepoMapGraph(root, { budgetTokens: 1_000, maxEdges: 15 });
+      const tooMany = await buildRepoMapGraph(root, { budgetTokens: 1_000, maxEdges: 4 });
       assert.equal(tooMany, null);
       const tooMuchInput = await buildRepoMapGraph(root, { budgetTokens: 1_000, maxSourceBytes: 10 });
       assert.equal(tooMuchInput, null);

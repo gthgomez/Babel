@@ -421,6 +421,7 @@ export async function consumeChatStream(
   let doneOutcome: ChatResult['outcome'];
   let foregroundExecutionObserved: true | undefined;
   let focusedVerificationNeeded: true | undefined;
+  let delivery: ChatResult['delivery'];
   let doneBudgetExceeded = false;
   let doneTurnTelemetry: import('../../agent/chatTurnTelemetry.js').ChatTurnTelemetryRecord | undefined;
   let doneAccountingWarnings: string[] | undefined;
@@ -513,6 +514,7 @@ export async function consumeChatStream(
         doneOutcome = event.outcome;
         foregroundExecutionObserved = event.foregroundExecutionObserved;
         focusedVerificationNeeded = event.focusedVerificationNeeded;
+        delivery = event.delivery;
         doneStatus = event.status;
         doneBudgetExceeded = event.budgetExceeded === true;
         doneTurnTelemetry = event.turnTelemetry ?? doneTurnTelemetry;
@@ -586,6 +588,7 @@ export async function consumeChatStream(
     ...(doneGatePolicy != null ? { gatePolicy: doneGatePolicy } : {}),
     ...(foregroundExecutionObserved ? { foregroundExecutionObserved } : {}),
     ...(focusedVerificationNeeded ? { focusedVerificationNeeded } : {}),
+    ...(delivery ? { delivery } : {}),
     ...(doneToolCallAggregates !== undefined ? { toolCallAggregates: doneToolCallAggregates } : {}),
   });
 }
@@ -1335,6 +1338,7 @@ export function buildChatRunPayload(
     : displayedCheck ? [displayedCheck.command] : [];
   payload['verifier_receipt_settlement_count'] = turnEvents.length > 0 ? recordedChecks.length : null;
   // Ensure terminal_outcome is always visible on the run payload when known.
+  if (result.delivery) payload['delivery'] = result.delivery;
   if (result.outcome !== undefined) {
     payload['terminal_outcome'] = result.outcome;
   }
@@ -1884,7 +1888,7 @@ export async function runCliChatTask(input: {
   sessionId?: string;
   sessionLease?: SessionPolicyLease;
   onSessionLeaseAdopted?: () => void;
-}): Promise<{ payload: Record<string, unknown>; exitCode: number }> {
+}): Promise<{ payload: Record<string, unknown>; exitCode: number; answerRendered: boolean }> {
   const outputFormat = input.outputFormat ?? 'text';
   const scope=normalizeChatExecutionScope(input);
   if(scope.kind==='conversation'&&(input.project||input.workspaceRoot||input.instructionRoot))throw new Error('Conflicting project context in conversation scope');
@@ -1901,6 +1905,7 @@ export async function runCliChatTask(input: {
 
   const useConversational = shouldUseConversationalRenderer(outputFormat);
   const convRenderer = useConversational ? new ConversationalRenderer() : null;
+  let answerRendered = false;
 
   const preRunCost = globalCostTracker.getSessionSummary().totalCostUSD;
 
@@ -1958,6 +1963,9 @@ export async function runCliChatTask(input: {
     ...(input.allowExpensive === true ? { allowExpensive: true } : {}),
     ...(input.lockedFiles && input.lockedFiles.length > 0 ? { lockedFiles: input.lockedFiles } : {}),
     convRenderer,
+    onChatEvent: event => {
+      if (convRenderer && event.type === 'answer_chunk' && event.text.length > 0) answerRendered = true;
+    },
     ...(input.onStreamEvent ? { onStreamEvent: input.onStreamEvent } : {}),
     ...(resumedEngine ? { engine: resumedEngine } : {}),
     ...(input.engineFactory ? { engineFactory: input.engineFactory } : {}),
@@ -1989,6 +1997,7 @@ export async function runCliChatTask(input: {
   return {
     payload,
     exitCode: exitCodeForChatResult(result),
+    answerRendered,
   };
 }
 

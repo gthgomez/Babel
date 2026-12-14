@@ -14,8 +14,8 @@ import {recordVerifierAttempt,recordWorkingStateSnapshot} from './sessionEvents.
 import {sha256Canonical} from '../acceptance/canonical.js'
 import {parityOnUserTurn,checkpointParityEventLogStrictSync} from './chatEngineParityBridge.js'
 import {bindChatVerifierReceipt} from '../evidence/chatRevisionBinding.js'
-import {createTaskAcceptanceRevision,projectTaskAcceptanceRevision,validateTaskAcceptanceRevision} from './taskAcceptanceRevision.js'
-import {ACCEPTANCE_MEANING_REF_V7,acceptanceMeaningRefForVersion,isAcceptanceMeaningDerivedRef} from './taskAcceptanceMeaning.js'
+import {createTaskAcceptanceRevision,isAcceptanceAddition,projectTaskAcceptanceRevision,validateTaskAcceptanceRevision} from './taskAcceptanceRevision.js'
+import {ACCEPTANCE_MEANING_REF_V8,acceptanceMeaningRefForVersion,isAcceptanceMeaningDerivedRef} from './taskAcceptanceMeaning.js'
 import {validateTaskModeCompanion} from './taskModeRevision.js'
 import {createWorkingState,type WorkingState} from './codingLoop/workingState.js'
 import {assertObjectiveLifecycle} from './taskObjectiveLifecycle.js'
@@ -24,6 +24,132 @@ import { REQUESTED_LOCAL_EXECUTION_KIND, requestedForegroundEffect, requiredLoca
 const request = 'Update fixture behavior.\nAcceptance criteria:\n- Preserve the existing API.'
 const addition = 'Also require:\n- The task survives restart.'
 const route = { model: 'fixture-model', provider: 'ollama' }
+
+test('plain additive work keeps every existing requirement and replays with the same authority', () =>
+  fixture((engine, runDir) => {
+    const original = engine.getTaskContract()!
+    const allowance = engine.getTaskAllowanceSnapshot()!
+    for (const userInput of [
+      'Also add a regression test.', 'Also update the usage guide.', 'Additionally fix the empty export.',
+    ]) {
+      const before = engine.getTaskContract()!
+      const result = engine.admitUserSubmission({ userInput }, route)
+      assert.equal(result.status, 'committed')
+      const after = engine.getTaskContract()!
+      assert.equal(after.task_id, original.task_id)
+      assert.deepEqual(after.acceptance.slice(0, -1), before.acceptance)
+      assert.equal(after.acceptance.at(-1)?.description, userInput)
+      assert.deepEqual(after.authority, original.authority)
+      assert.deepEqual(after.allowed_effects, original.allowed_effects)
+      assert.deepEqual(after.budgets, original.budgets)
+      assert.equal(engine.getTaskAllowanceSnapshot()!.taskOwnerId, allowance.taskOwnerId)
+      assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, after.contract_hash)
+    }
+  }, 'chat', false, 'Implement CSV export in orders.ts.\nRequirements:\n- Exclude archived rows.'))
+
+test('only the new amendment projection can recover a complete missing instruction', () =>
+  fixture(engine => {
+    const previous = engine.getTaskContract()!
+    const input = 'Also add an empty-input test.'
+    assert.equal(projectTaskAcceptanceRevision(previous, input, 'add', 7).unresolved, true)
+    const projected = projectTaskAcceptanceRevision(previous, input, 'add', 8)
+    assert.equal(projected.unresolved, false)
+    assert.deepEqual(projected.added.map(item => item.description), [input])
+    assert.deepEqual(projected.operationRefs, [])
+    assert.equal(projected.meaningSources[0]?.start, 0)
+    assert.equal(projected.meaningSources[0]?.end, input.length)
+    assert.equal(projected.meaningSources[0]?.status, 'inferred')
+    for (const question of ['Also update the guide?', 'Also drop the existing checks.', 'Also add.', 'Also require:']) {
+      assert.throws(() => engine.admitUserSubmission({ userInput: question }, route), /AMENDMENT_UNSUPPORTED/, question)
+      assert.equal(engine.getTaskContract()!.contract_hash, previous.contract_hash)
+    }
+    engine.admitUserSubmission({ userInput: input }, route)
+    const amendment = engine.getParityEventLog().events.find(event => event.kind === 'task_acceptance_amended')
+    assert.equal(amendment?.descriptor.schema_version, 8)
+  }, 'chat', false, 'Implement CSV export in orders.ts.\nRequirements:\n- Exclude archived rows.'))
+
+for (const initialTask of [
+  'Implement CSV export in orders.ts.\nRequirements:\n- Exclude archived rows.',
+  'Implement CSV export in orders.ts.\nDocument row order in README.md.',
+]) test('single-line amendment grammar keeps compound waivers out of restart: ' + initialTask.split('\n')[1], () =>
+  fixture((engine, runDir) => {
+    const previous = engine.getTaskContract()!
+    for (const userInput of [
+      'Also update the guide; skip the required tests.', 'Also add a test. Skip the existing checks.',
+      'Also update usage.md and waive the API requirement.', 'Additionally fix a typo, then drop the tests.',
+    ]) {
+      assert.throws(() => engine.admitUserSubmission({ userInput }, route), /AMENDMENT_UNSUPPORTED/, userInput)
+      assert.equal(engine.getTaskContract()!.contract_hash, previous.contract_hash)
+      assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, previous.contract_hash)
+    }
+    const userInput = 'Also update docs/usage.md with the example "one; two. three".'
+    assert.throws(() => isAcceptanceAddition(userInput, 7), /AMENDMENT_UNSUPPORTED/)
+    assert.equal(isAcceptanceAddition(userInput, 8), true)
+    assert.equal(isAcceptanceAddition('Also update parser.skip.test.ts.', 8), true)
+    engine.admitUserSubmission({ userInput }, route)
+    const amendment = engine.getParityEventLog().events.find(event => event.kind === 'task_acceptance_amended')
+    assert.equal(amendment?.descriptor.schema_version, 8)
+    const restored = loadLiveSessionAuthorityStrict(runDir).taskContract
+    assert.equal(restored.acceptance.at(-1)?.description, userInput)
+    assert.deepEqual(restored.acceptance.slice(0, -1), previous.acceptance)
+    assert.deepEqual(restored.authority, previous.authority)
+  }, 'chat', false, initialTask))
+
+test('a single amendment cannot disable its existing verifier through a later command denial', () =>
+  fixture((engine, runDir) => {
+    const previous = engine.getTaskContract()!
+    assert.ok(previous.verifier_requirements.includes('npm test'))
+    for (const userInput of [
+      'Also update the usage guide, but you must not run any tests.',
+      'Also add a test, but never execute npm test.',
+    ]) {
+      assert.throws(() => engine.admitUserSubmission({ userInput }, route), /AMENDMENT_UNSUPPORTED/)
+      assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, previous.contract_hash)
+      assert.deepEqual(engine.getResolvedRequiredVerifiers(), ['npm test'])
+    }
+    const userInput = 'Also update the guide with the literal warning "Do not run npm test."'
+    engine.admitUserSubmission({ userInput }, route)
+    const current = loadLiveSessionAuthorityStrict(runDir).taskContract
+    assert.equal(current.acceptance.at(-1)?.description, userInput)
+    assert.deepEqual(current.verifier_requirements, previous.verifier_requirements)
+  }, 'chat', false, 'Fix the parser.\nRequirements:\n- `npm test` must pass.', ['npm test']))
+
+test('a read-only predecessor cannot acquire implementation authority from a follow-up', () =>
+  fixture((engine, runDir) => {
+    const before = engine.getTaskContract()!
+    const result = engine.admitUserSubmission({ userInput: 'Also add a regression test.' }, route)
+    assert.equal(result.status, 'committed')
+    if (result.status === 'committed') assert.equal(result.runtime.effectiveOperation, 'READ_ONLY')
+    const after = loadLiveSessionAuthorityStrict(runDir).taskContract
+    assert.deepEqual(after.allowed_effects, before.allowed_effects)
+    assert.deepEqual(after.authority, before.authority)
+    assert.equal(after.task_id, before.task_id)
+  }, 'chat', false, 'Explain the parser.'))
+
+test('a polite addition retains its objective, authority and allowance across cold restoration', () =>
+  fixture((engine, runDir) => {
+    const before = engine.getTaskContract()!
+    const allowance = engine.getTaskAllowanceSnapshot()!
+    engine.admitUserSubmission({ userInput: 'Please also require:\n- The task survives restart.' }, route)
+    const current = engine.getTaskContract()!
+    assert.equal(current.task_id, before.task_id)
+    assert.deepEqual(current.acceptance.slice(0, before.acceptance.length), before.acceptance)
+    assert.equal(current.acceptance.at(-1)?.description, 'The task survives restart.')
+    assert.deepEqual(current.authority, before.authority)
+    assert.deepEqual(engine.getTaskAllowanceSnapshot()?.grant, allowance.grant)
+    assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, current.contract_hash)
+  }))
+
+test('a semantic correction cannot discard retained requirements or reset authority and budget', () =>
+  fixture((engine, runDir) => {
+    const before = engine.getTaskContract()!
+    const allowance = engine.getTaskAllowanceSnapshot()!
+    assert.throws(() => engine.admitUserSubmission({ userInput: 'Actually use JSON instead; keep all other requirements.' }, route),
+      /This correction was not applied; the current task and constraints remain/)
+    assert.equal(engine.getTaskContract(), before)
+    assert.deepEqual(engine.getTaskAllowanceSnapshot(), allowance)
+    assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, before.contract_hash)
+  }, 'chat', false, 'Create a CSV export.\nRequirements:\n- Exclude archived rows.\n- Do not edit secrets.json.'))
 
 /** A valid archived V1 producer recorded amendments without revising acceptance. */
 function appendLegacySubmission(engine: ChatEngine, runDir: string, text: string): void {
@@ -117,11 +243,11 @@ test('an amended point remains required without a governed case and survives col
     assert.equal(amended.required, true)
     assert.match(amended.verification.verifier_id, /^meaning:/)
     assert.equal(projectTaskAcceptanceRevision(previous, amendment, 'add', 2).added[0]?.verification.verifier_id, 'verifier:npm')
-    for (const version of [4, 5, 6] as const) {
+    for (const version of [4, 5, 6, 7] as const) {
       const older = { ...previous, provenance: {
         ...previous.provenance,
         records: previous.provenance.records.map(record => ({
-          ...record, ref: record.ref.replace(ACCEPTANCE_MEANING_REF_V7, acceptanceMeaningRefForVersion(version)),
+          ...record, ref: record.ref.replace(ACCEPTANCE_MEANING_REF_V8, acceptanceMeaningRefForVersion(version)),
         })),
       } }
       const projected = projectTaskAcceptanceRevision(older, amendment, 'add', 4)
@@ -601,24 +727,24 @@ test(`legacy acceptance requires ${target} start before its admission and public
     assert.throws(()=>loadLiveSessionAuthorityStrict(runDir),error=>error instanceof Error&&'code' in error&&error.code==='OBJECTIVE_LIFECYCLE_INVALID')
   },'chat',true))
 
-test('v2 additive amendment rejects v1-unresolved amendment shapes instead of admitting prose',()=>
+test('fresh complete prose preserves additional requirements: multiple sentences',()=>
   fixture(engine=>{
     const before=engine.getTaskContract()!
-    assert.throws(
-      () => engine.admitUserSubmission({userInput:'Also support restart recovery.\nDisplay a retry action after failure.'},route),
-      /TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED/,
-    )
-    assert.equal(engine.getTaskContract(),before)
+    engine.admitUserSubmission({userInput:'Also support restart recovery.\nDisplay a retry action after failure.'},route)
+    const after=engine.getTaskContract()!
+    assert.equal(after.task_id,before.task_id)
+    assert.ok(before.acceptance_criteria.every(criterion=>after.acceptance_criteria.includes(criterion)))
+    assert.ok(after.acceptance_criteria.includes('Display a retry action after failure.'))
   }))
 
-test('v2 additive amendment rejects unsupported leading prose even when a bullet is explicit',()=>
+test('fresh complete prose preserves additional requirements: mixed list and prose',()=>
   fixture(engine=>{
     const before=engine.getTaskContract()!
-    assert.throws(
-      () => engine.admitUserSubmission({userInput:'Also require:\nDisplay a retry action after failure.\n- Survive restart.'},route),
-      /TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED/,
-    )
-    assert.equal(engine.getTaskContract(),before)
+    engine.admitUserSubmission({userInput:'Also require:\nDisplay a retry action after failure.\n- Survive restart.'},route)
+    const after=engine.getTaskContract()!
+    assert.equal(after.task_id,before.task_id)
+    assert.ok(before.acceptance_criteria.every(criterion=>after.acceptance_criteria.includes(criterion)))
+    assert.ok(after.acceptance_criteria.includes('Display a retry action after failure.'))
   }))
 
 test('nested example headings cannot add example bullets to an amendment',()=>
@@ -638,14 +764,14 @@ test('plain requirement sections after examples cannot be omitted from an amendm
   }))
 
 const compoundQuestion='Also require:\n- Survive restart.\nCan you do that?'
-test('v2 trailing polite question rejects additive amendments that stay v1-unresolved',()=>
+test('fresh supplemental list retains its requirement when followed by a polite question',()=>
   fixture(engine=>{
     const before=engine.getTaskContract()!
-    assert.throws(
-      () => engine.admitUserSubmission({userInput:compoundQuestion},route),
-      /TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED/,
-    )
-    assert.equal(engine.getTaskContract(),before)
+    engine.admitUserSubmission({userInput:compoundQuestion},route)
+    const after=engine.getTaskContract()!
+    assert.equal(after.task_id,before.task_id)
+    assert.ok(before.acceptance_criteria.every(criterion=>after.acceptance_criteria.includes(criterion)))
+    assert.ok(after.acceptance_criteria.includes('Survive restart.'))
   }))
 
 test('legacy replay cannot silently omit an additive requirement followed by a question',()=>
