@@ -41,6 +41,18 @@ test('characterization: verifier failure blocks COMPLETE', () => {
   assert.equal(state.terminalSummary.reason_category, 'verifier_contract');
 });
 
+test('settled execution advises verification when behavioral proof is missing', () => {
+  const input = {
+    resultStatus: 'COMPLETE',
+    terminalContext: emptyTerminalContext(),
+    verifierContractSummary: verifierSummary({ verifierCompletionSatisfied: true }),
+  };
+  const unverified = buildPipelineFinalTerminalState({ ...input, needsVerification: true });
+  assert.equal(unverified.status, 'COMPLETE');
+  assert.match(unverified.terminalSummary.next_recommended_operator_action, /Verify the requested behavior/);
+  assert.match(buildPipelineFinalTerminalState(input).terminalSummary.next_recommended_operator_action, /All done/);
+});
+
 test('characterization: missing required verifier blocks COMPLETE', () => {
   const state = buildPipelineFinalTerminalState({
     resultStatus: 'COMPLETE',

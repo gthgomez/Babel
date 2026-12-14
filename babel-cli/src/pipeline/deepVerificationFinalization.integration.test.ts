@@ -166,6 +166,9 @@ test('blank becomes empty', () => assert.equal(normalizeLabel('  '), ''))
         assert.equal(payload['terminal_outcome'], 'UNVERIFIED_PATCH')
         assert.equal((payload['delivery'] as { behavior_verified: boolean }).behavior_verified, false)
         assert.equal((payload['delivery'] as { ready_for_review: boolean }).ready_for_review, !existing)
+        if (!existing) {
+          assert.match(result.terminalSummary?.next_recommended_operator_action ?? '', /Verify the requested behavior/)
+        }
       }
       const finalizer = JSON.parse(readFileSync(join(evidence.runDir, 'report_finalizer.json'), 'utf8'))
       assert.doesNotMatch(finalizer.findings.join('\n'), /No source files were changed/)

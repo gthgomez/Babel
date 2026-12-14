@@ -1038,6 +1038,7 @@ async function runBabelPipelineInternal(
         terminalContext,
         verifierContractSummary: verifierContract.summary,
         finalRevision: finalCompletion.finalRevision,
+        needsVerification: finalCompletion.decision?.finalOutcome === 'UNVERIFIED_PATCH',
         ...(finalCompletion.condition !== null ? { condition: finalCompletion.condition } : {}),
       })
       return { verifierContract, finalizedResult: {
