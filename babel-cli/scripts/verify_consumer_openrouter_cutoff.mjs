@@ -72,6 +72,8 @@ function runFixture(bin, root, scenario) {
     const journal = ${JSON.stringify(journal)}
     const ready = ${JSON.stringify(ready)}
     const mode = process.env.BABEL_CUTOFF_FIXTURE_MODE
+    const resumed = mode === 'continue'
+    const requestSteps = resumed ? (scenario === 'uncertain' ? [${JSON.stringify(read)}] : []) : steps
     let index = 0
     globalThis.fetch = async (url, request) => {
       if (String(url) !== 'https://openrouter.ai/api/v1/chat/completions') throw new Error('Unexpected fixture request')
@@ -88,9 +90,8 @@ function runFixture(bin, root, scenario) {
       }
       appendFileSync(journal, JSON.stringify({ mode, n, stream: body.stream,
         maxTokens: body.max_tokens, effort: body.reasoning_effort ?? null, model: body.model, pendingChild }) + '\\n')
-      if (!body.stream || n > steps.length + 1) throw new Error('Unexpected extra provider dispatch')
-      const resumed = mode === 'continue'
-      const step = resumed ? undefined : steps[n - 1]
+      if (!body.stream || n > requestSteps.length + 1) throw new Error('Unexpected extra provider dispatch')
+      const step = requestSteps[n - 1]
       const positive = resumed || scenario === 'positive'
       const delta = step ? { tool_calls: [{ index: 0, id: 'completed-' + n, type: 'function',
         function: { name: step.name, arguments: JSON.stringify(step.arguments) } }] }
@@ -240,19 +241,27 @@ function runFixture(bin, root, scenario) {
   assert.deepEqual(trace(), wire)
   assert.deepEqual(charges(), frozen)
   assert.deepEqual(events(), initial)
-  if (scenario === 'zero') {
+  if (scenario === 'zero' || scenario === 'uncertain') {
     const continued = cli([...args, '--resume-chat', result.session_id, 'Continue'], 'continue')
-    assert.equal(trace().length, wire.length + 1, JSON.stringify(continued))
-    const after = events().filter(event => event.kind === 'model_result_delivery')
+    const continuedRequests = scenario === 'uncertain' ? 2 : 1
+    assert.equal(trace().length, wire.length + continuedRequests, JSON.stringify(continued))
+    const continuedEvents = events()
+    const after = continuedEvents.filter(event => event.kind === 'model_result_delivery')
     assert.deepEqual(after.slice(0, deliveries.length), deliveries)
-    assert.equal(after.length, deliveries.length + 1)
-    assert.equal(after.at(-1).provider_generation_id, 'gen-fixture-continue-1')
+    assert.equal(after.length, deliveries.length + continuedRequests)
+    assert.equal(after.at(-1).provider_generation_id, 'gen-fixture-continue-' + continuedRequests)
+    if (scenario === 'uncertain') {
+      assert.equal(continuedEvents.filter(event => event.kind === 'tool_started' && event.tool_name === 'run_command').length, 1)
+      assert.ok(continuedEvents.some(event => event.seq > last.seq &&
+        event.kind === 'tool_completed' && event.tool_name === 'read_file' && event.exit_code === 0))
+      assert.equal(readFileSync(join(project, 'math.js'), 'utf8'), original)
+    }
     const ids = Object.values(charges()).flatMap(entry => entry.chargeIds)
     assert.equal(new Set(ids).size, ids.length)
-    assert.equal(ids.length, wire.length + 1)
+    assert.equal(ids.length, wire.length + continuedRequests)
   }
   return { scenario, requests: wire.length, reasoning: last.actual_reasoning_tokens, restartReplayed: false,
-    retainedFile: scenario === 'settled', explicitContinue: scenario === 'zero' }
+    retainedFile: scenario === 'settled', explicitContinue: scenario === 'zero' || scenario === 'uncertain' }
 }
 
 export function verifyInstalledOpenRouterCutoff(bin, root) {

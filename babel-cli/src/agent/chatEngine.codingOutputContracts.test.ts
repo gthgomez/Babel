@@ -453,6 +453,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
       assert.equal(f.host.executedVerifierLedger.length, 1, completed.observation);
       assert.equal(f.host.parity.sessionEvents.events.find(e => e.kind === 'verifier_attempt')?.tool_call_id,
         'await-verifier-output');
+      assert.equal(f.host.toolCallLog.filter(e => e.tool === 'await_command').at(-1)?.verifierExecuted, true);
       assert.equal(f.host.lastVerifierReceipt?.command, 'npm test');
       assert.equal(f.host.lastVerifierReceipt?.exit_code, 0);
       assert.equal(f.host.lastVerifierReceipt?.working_directory, '.');

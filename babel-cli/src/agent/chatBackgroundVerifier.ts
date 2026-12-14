@@ -86,7 +86,7 @@ export async function settleChatBackgroundVerifier(input: {
   awaitCallId: string
   generation: number
   index: number
-}): Promise<{ notes: string[]; policyRejected?: boolean }> {
+}): Promise<{ notes: string[]; policyRejected?: boolean; verifierExecuted?: true }> {
   const { host, job, result, generation } = input
   const dispatch = job && dispatches.get(job.done)
   const ownsDispatch = () => dispatch !== undefined && job !== undefined &&
@@ -136,5 +136,8 @@ export async function settleChatBackgroundVerifier(input: {
   }
   host.invalidateRepositoryContext([], 'background command settled')
   invalidateChatPathReads(host, [])
-  return { notes }
+  const turnId = String(host.parity.turnId ?? host._turnIndex)
+  const verifierExecuted = host.parity.sessionEvents.events.some(event => event.kind === 'verifier_attempt' &&
+    event.turn_id === turnId && event.tool_call_id === input.awaitCallId && event.authoritative)
+  return { notes, ...(verifierExecuted ? { verifierExecuted: true as const } : {}) }
 }

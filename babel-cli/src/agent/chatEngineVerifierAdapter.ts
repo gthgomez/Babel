@@ -16,6 +16,7 @@ import { resolveExecutionProfile } from '../config/executionProfiles.js';
 import { resolveSandboxProjectPath } from '../utils/projectPath.js';
 import { isCredentialTargetPath } from './autonomyEnforcement.js';
 import { requireProjectRoot, type ChatScopeInput } from './chatExecutionScope.js';
+import { hasSettledVerifierResult } from './sessionEventCausality.js';
 
 import {
   bindChatVerifierReceipt,
@@ -336,6 +337,7 @@ export function restorePersistedVerifierEvidence(
   let latest: BoundChatVerifierReceipt | null = null;
   for (const event of log.events) {
     if (event.kind !== 'verifier_attempt' || !event.receipt || event.authoritative !== true) continue;
+    if (!hasSettledVerifierResult(log.events, event)) continue;
     if (event.session_id !== log.session_id || !Number.isSafeInteger(event.seq) || event.seq < 0) continue;
     const context = event.receipt.executionContext;
     const knownOwner = context && [context.workspaceRoot, context.taskId, context.contractHash]

@@ -28,6 +28,18 @@ import {
   type ToolLifecycleEvent,
 } from './sessionEventSchema.js';
 
+/** A correlated attempt cannot supply restored authority before its tool result settles. */
+export function hasSettledVerifierResult(
+  events: readonly SessionEvent[],
+  verifier: Extract<SessionEvent, { kind: 'verifier_attempt' }>,
+): boolean {
+  if (verifier.tool_call_id === undefined) return true;
+  return events.some(event => (event.kind === 'tool_completed' || event.kind === 'tool_failed') &&
+    event.session_id === verifier.session_id && event.turn_id === verifier.turn_id &&
+    event.tool_call_id === verifier.tool_call_id && !event.preDispatchNoEffect &&
+    event.exit_code === verifier.exit_code);
+}
+
 function rawOperationFingerprint(toolName: string, args: unknown): string {
   const stable = (value: unknown): string => {
     if (value === null || typeof value !== 'object') return JSON.stringify(value);

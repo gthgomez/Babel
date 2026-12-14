@@ -633,6 +633,13 @@ export function parseSessionEventLog(
           event.kind === 'tool_cancelled') &&
         event.tool_call_id === verifier.tool_call_id,
     )
+    // Recovery checkpoints can persist the observed attempt before the output
+    // terminal. Accept an open call in the active turn so recovery can cancel it.
+    if (matchingTerminals.length === 0 && events.some(event => event.kind === 'tool_started' &&
+      event.turn_id === verifier.turn_id && event.tool_call_id === verifier.tool_call_id &&
+      event.seq < verifier.seq && ['run_command', 'test_run', 'await_command'].includes(event.tool_name)) &&
+      !events.some(event => (event.kind === 'turn_ended' && event.turn_id === verifier.turn_id) ||
+        (event.kind === 'user_submitted' && event.seq > verifier.seq))) continue
     if (matchingTerminals.length !== 1) {
       throw new Error(
         `Invalid session event log: verifier tool_call_id ${verifier.tool_call_id} must match exactly one terminal tool result`,

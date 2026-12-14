@@ -973,6 +973,22 @@ test('rejects verifier receipts whose tool result cannot be reconstructed', () =
   );
 });
 
+test('a crash after recording an await verifier preserves one open action for cold recovery', () => {
+  const log = createSessionEventLog('interrupted-await-verifier');
+  const turn_id = 'turn-verifier';
+  recordUserSubmitted(log, { turn_id, task: 'run the verifier in the background and collect its result' });
+  const awaitCall = { turn_id, tool_call_id: 'await-output', tool_name: 'await_command' };
+  recordToolProposed(log, awaitCall);
+  recordToolStarted(log, awaitCall);
+  recordVerifierAttempt(log, { ...awaitCall, command_preview: 'npm test', authoritative: true, exit_code: 0 });
+  const restored = parseSessionEventLog(serializeSessionEventLog(log), log.session_id);
+  assert.deepEqual(markInterruptedToolsOnResume(restored).flatMap(event => event.kind === 'tool_cancelled' ? [event.tool_call_id] : []), ['await-output']);
+  const reopened = parseSessionEventLog(serializeSessionEventLog(restored), log.session_id);
+  assert.deepEqual(markInterruptedToolsOnResume(reopened), []);
+  assert.equal(reopened.events.filter(event => event.kind === 'verifier_attempt').length, 1);
+  assert.equal(reopened.events.filter(event => event.kind === 'tool_completed').length, 0);
+});
+
 test('round-trips OpenRouter retry evidence through the durable parser', () => {
   const log = createSessionEventLog('openrouter-retry-session');
   recordUserSubmitted(log, {

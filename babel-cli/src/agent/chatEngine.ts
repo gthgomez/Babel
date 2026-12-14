@@ -273,6 +273,7 @@ import {
   requiresRecoveredOutcomeReconciliation,
   type SessionEventLog,
 } from "./sessionEvents.js";
+import { hasSettledVerifierResult } from "./sessionEventCausality.js";
 import { type ObservationRefV1 } from "../evidence/observationStore.js";
 import {
   type ContextCheckpointOwnerV1,
@@ -2618,6 +2619,8 @@ export class ChatEngine {
           event.authoritative &&
           event.exit_code !== undefined,
       );
+    const unsettledVerifier = latestVerifier?.kind === "verifier_attempt" &&
+      !hasSettledVerifierResult(log.events, latestVerifier);
     const latestSubmission = [...log.events]
       .reverse()
       .find((event) => event.kind === "user_submitted");
@@ -2652,7 +2655,8 @@ export class ChatEngine {
     ) {
       const restored = restoreWorkingStateSnapshot(latestSnapshot.state);
       if (restored) {
-        if (restored.lastVerifier && !certificationLog.events.some(event=>event.event_id===latestSnapshot.event_id))
+        if (restored.lastVerifier && (unsettledVerifier ||
+            !certificationLog.events.some(event=>event.event_id===latestSnapshot.event_id)))
           restored.lastVerifier.fresh=false;
         const current = this.currentRecoveryBinding();
         const previous = restored.recoveryGate?.binding;

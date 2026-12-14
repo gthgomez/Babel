@@ -44,6 +44,7 @@ export interface BackgroundShellLogEntry {
   working_directory?: string;
   processExecuted?: boolean;
   processCompleted?: boolean;
+  verifierExecuted?: true;
   processExecutionId?: string;
   detail?: string;
   error?: string;
@@ -76,7 +77,11 @@ export interface BackgroundShellActionCtx {
   artifactAccess?: RunArtifactAccess | undefined;
   artifactCallId?: string | undefined;
   onStarted?: ((job: BackgroundShellJob) => void) | undefined;
-  onResult?: ((result: AwaitBackgroundShellResult) => Promise<{ notes: string[]; policyRejected?: boolean }>) | undefined;
+  onResult?: ((result: AwaitBackgroundShellResult) => Promise<{
+    notes: string[];
+    policyRejected?: boolean;
+    verifierExecuted?: true;
+  }>) | undefined;
 }
 
 export type BackgroundShellActionResult = { index: number; observation: string };
@@ -114,6 +119,7 @@ export async function executeAwaitCommandAction(
     // A direct-child close is insufficient on Windows, where this runner
     // cannot currently observe descendant settlement after the parent exits.
     processCompleted: job?.processCompleted === true && job.processStarted === true,
+    ...(settlement.verifierExecuted ? { verifierExecuted: true as const } : {}),
     ...(job ? { processExecutionId: job.id } : {}),
     detail,
     index: ctx.index,

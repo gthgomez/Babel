@@ -1,5 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -36,6 +37,12 @@ import {
 } from "./glmCertification.js";
 
 const MODEL = "z-ai/glm-5.3-flash";
+const VERIFY_COMMAND = "npm test -- example";
+const verificationOutput = (content: string) => ({
+  content,
+  verifier_stdout_digest: createHash("sha256").update(content).digest("hex"),
+  verifier_command_digest: createHash("sha256").update(VERIFY_COMMAND).digest("hex"),
+});
 
 function addInference(
   log: ReturnType<typeof createSessionEventLog>,
@@ -94,6 +101,8 @@ function completeEvidenceLog(includeMutation = true, background?: {
   verifierCall: string;
   deliveredCalls: string[];
   mutateAfterVerification?: boolean;
+  legacyAcknowledgement?: boolean;
+  mutateBeforeReceipt?: boolean;
 }) {
   const log = createSessionEventLog("glm-cert");
   recordUserSubmitted(log, {
@@ -120,6 +129,14 @@ function completeEvidenceLog(includeMutation = true, background?: {
     exit_code: 0,
     content: "ok",
   });
+  if (includeMutation) {
+    recordMutationBatch(log, "turn-1", {
+      paths: ["src/example.ts"],
+      pre_hash: "a".repeat(64),
+      post_hash: "b".repeat(64),
+      status: "applied",
+    });
+  }
   recordToolProposed(log, {
     turn_id: "turn-1",
     tool_call_id: "tool-verify",
@@ -131,19 +148,21 @@ function completeEvidenceLog(includeMutation = true, background?: {
     tool_name: "run_command",
   });
   if (background) {
-    appendSessionEvent(log, {
-      kind: "background_acknowledged",
-      turn_id: "turn-1",
-      tool_call_id: "tool-verify",
-      tool_name: "run_command",
-      idempotency_key: "tool-verify",
-    });
-    addInference(log, "inference-handle", ["tool-verify"]);
+    if (!background.legacyAcknowledgement) {
+      appendSessionEvent(log, {
+        kind: "background_acknowledged",
+        turn_id: "turn-1",
+        tool_call_id: "tool-verify",
+        tool_name: "run_command",
+        idempotency_key: "tool-verify",
+      });
+      addInference(log, "inference-handle", ["tool-verify"]);
+    }
     for (const id of ["await-verifier", "await-other-job"]) {
       const call = { turn_id: "turn-1", tool_call_id: id, tool_name: "await_command" };
       recordToolProposed(log, call);
       recordToolStarted(log, call);
-      recordToolTerminal(log, { ...call, exit_code: 0, content: `result from ${id}` });
+      recordToolTerminal(log, { ...call, exit_code: 0, ...verificationOutput(`result from ${id}`) });
     }
   }
   recordToolTerminal(log, {
@@ -151,19 +170,19 @@ function completeEvidenceLog(includeMutation = true, background?: {
     tool_call_id: "tool-verify",
     tool_name: "run_command",
     exit_code: 0,
-    content: "tests passed",
+    ...(background ? { content: "Started background job bg-1" } : verificationOutput("tests passed")),
   });
-  if (includeMutation) {
+  if (background?.mutateBeforeReceipt) {
     recordMutationBatch(log, "turn-1", {
       paths: ["src/example.ts"],
-      pre_hash: "a".repeat(64),
-      post_hash: "b".repeat(64),
+      pre_hash: "b".repeat(64),
+      post_hash: "c".repeat(64),
       status: "applied",
     });
   }
   recordVerifierAttempt(log, {
     turn_id: "turn-1",
-    command_preview: "npm test -- example",
+    command_preview: VERIFY_COMMAND,
     authoritative: true,
     exit_code: 0,
     tool_call_id: background?.verifierCall ?? "tool-verify",
@@ -320,6 +339,26 @@ describe("GLM certification ladder", () => {
       const report = evaluateGlmCertification({ stages: { C4: [log] } });
       assert.equal(report.gates[4]!.status, expected, JSON.stringify({ verifierCall, deliveredCalls, mutateAfterVerification }));
     }
+  });
+
+  test("legacy handle-only terminal is insufficient to certify verifier delivery", () => {
+    const log = completeEvidenceLog(true, {
+      verifierCall: "tool-verify",
+      deliveredCalls: ["tool-verify"],
+      legacyAcknowledgement: true,
+    });
+    const report = evaluateGlmCertification({ stages: { C4: [log] } });
+    assert.equal(report.gates[4]!.status, "unknown");
+  });
+
+  test("a verifier receipt recorded late cannot certify output from before the last mutation", () => {
+    const log = completeEvidenceLog(true, {
+      verifierCall: "await-verifier",
+      deliveredCalls: ["await-verifier"],
+      mutateBeforeReceipt: true,
+    });
+    const report = evaluateGlmCertification({ stages: { C4: [log] } });
+    assert.equal(report.gates[4]!.status, "unknown");
   });
 
   test("read-only certification rejects mutation evidence", () => {

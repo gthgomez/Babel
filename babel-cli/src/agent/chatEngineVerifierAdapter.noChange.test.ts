@@ -7,7 +7,8 @@ import * as fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { after, describe, mock, test, type TestContext } from 'node:test'
 
-import { captureChatVerifierReceipt, captureCompletionWorkspaceRevisionHash, prepareKernelVerifierInput, refreshChatCompletionVerifierCurrency, shouldReuseCachedVerifierReceipt, verifierEvidenceCaveats } from './chatEngineVerifierAdapter.js'
+import { captureChatVerifierReceipt, captureCompletionWorkspaceRevisionHash, prepareKernelVerifierInput, refreshChatCompletionVerifierCurrency, restorePersistedVerifierEvidence, shouldReuseCachedVerifierReceipt, verifierEvidenceCaveats } from './chatEngineVerifierAdapter.js'
+import { createSessionEventLog, markInterruptedToolsOnResume, parseSessionEventLog, recordToolProposed, recordToolStarted, recordToolTerminal, recordVerifierAttempt, serializeSessionEventLog } from './sessionEvents.js'
 import { evaluateCompletionGateForEngine } from './completionGatePolicy.js'
 import {
   bindChatVerifierReceipt,
@@ -17,6 +18,32 @@ import {
 
 const temporaryRoots: string[] = []
 const git = (root: string, args: string[]) => spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+
+test('cold recovery retains a verifier observation without granting authority to an interrupted await', async () => {
+  const root = project()
+  writeFileSync(join(root, 'value.txt'), 'correct\n')
+  const receipt = await captureChatVerifierReceipt({
+    projectRoot: root, command: 'npm test', exitCode: 0, summary: 'green',
+    mutationPaths: ['value.txt'], stdout: '# tests 1\n# pass 1\n# fail 0\n# skipped 0',
+  })
+  assert.ok(receipt)
+  const log = createSessionEventLog('interrupted-verifier-result')
+  const call = { turn_id: 'turn-1', tool_call_id: 'await-1', tool_name: 'await_command' }
+  recordToolProposed(log, call)
+  recordToolStarted(log, call)
+  recordVerifierAttempt(log, { ...call, command_preview: 'npm test', authoritative: true, exit_code: 0, receipt })
+  const interrupted = parseSessionEventLog(serializeSessionEventLog(log), log.session_id)
+  const ledger: (typeof receipt)[] = []
+  assert.equal(restorePersistedVerifierEvidence(interrupted, ledger), null)
+  assert.equal(markInterruptedToolsOnResume(interrupted).length, 1)
+  assert.equal(restorePersistedVerifierEvidence(interrupted, ledger), null)
+  assert.deepEqual(ledger, [])
+
+  recordToolTerminal(log, { ...call, exit_code: 0, content: 'tests passed' })
+  const completed = parseSessionEventLog(serializeSessionEventLog(log), log.session_id)
+  assert.equal(restorePersistedVerifierEvidence(completed, ledger)?.receiptId, receipt.receiptId)
+  assert.equal(ledger.length, 1)
+})
 
 test('completion refresh checks each receipt object once per invocation and observes later changes', async () => {
   const root = project()

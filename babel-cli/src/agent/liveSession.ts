@@ -11,6 +11,7 @@ import type { TerminalOutcome } from '../schemas/agentContracts.js';
 import type { InstructionManifestV1 } from './instructionManifest.js';
 import type { InterruptedToolRecovery, SessionEvent, SessionEventLog } from './sessionEvents.js';
 import type { ThreadEvent, ThreadEventLog } from './threadEventLog.js';
+import { hasSettledVerifierResult } from './sessionEventCausality.js';
 import {
   completedToolIdempotencyKeys,
   interruptedToolIdempotencyKeys,
@@ -267,7 +268,7 @@ export function projectLiveSession(input: ProjectLiveSessionInput): LiveSessionV
         state.phase = 'verifying';
         state.verifier.attempts += 1;
         state.verifier.last_command = e.command_preview;
-        state.verifier.authoritative = e.authoritative;
+        state.verifier.authoritative = e.authoritative && hasSettledVerifierResult(events, e);
         if (e.exit_code !== undefined) state.verifier.last_exit_code = e.exit_code;
         break;
       case 'compaction_created':

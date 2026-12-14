@@ -6,6 +6,7 @@
  * keeps missing evidence distinct from a failed gate.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import {
@@ -413,9 +414,11 @@ function evaluateStage(
       // the model saw. The verifier receipt names the await call that returned output.
       if (events.some((event) => event.kind === "background_acknowledged" &&
         event.turn_id === verifier.turn_id && event.tool_call_id === callId)) continue;
+      const commandDigest = createHash("sha256").update(verifier.receipt?.command ?? verifier.command_preview).digest("hex");
       const output = events.find((event) => event.kind === "tool_completed" &&
         event.turn_id === verifier.turn_id && event.tool_call_id === callId &&
-        event.exit_code === 0 && event.output_digest && !event.preDispatchNoEffect);
+        event.seq > latestMutation && event.exit_code === 0 && event.output_digest && !event.preDispatchNoEffect &&
+        event.verifier_stdout_digest && event.verifier_command_digest === commandDigest);
       if (!output) continue;
       const subsequentInput = inputs.find((input) => input.turn_id === verifier.turn_id &&
         input.seq > Math.max(verifier.seq, output.seq) && input.delivered_tool_call_ids?.includes(callId));
