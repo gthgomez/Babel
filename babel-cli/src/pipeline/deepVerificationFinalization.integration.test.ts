@@ -66,8 +66,8 @@ test('blank becomes empty', () => assert.equal(normalizeLabel('  '), ''))
     prompt_manifest: [], handoff_payload: { user_request: task, system_directive: 'Bounded full-pipeline verification control' },
   })
 
-  for (const scenario of ['new-diagnostic', 'existing-diagnostic', 'red-diagnostic', 'red-then-green', 'inspection', 'forbidden-overwrite'] as const)
-    test('full Deep evidence-plan finalization: ' + scenario, async t => {
+  for (const scenario of ['new-diagnostic', 'existing-diagnostic', 'red-diagnostic', 'red-implementation-plan', 'red-then-green', 'inspection', 'forbidden-overwrite'] as const)
+    test('full Deep verification finalization: ' + scenario, async t => {
       const testContext = process.env['NODE_TEST_CONTEXT']
       delete process.env['NODE_TEST_CONTEXT']
       t.after(() => {
@@ -80,15 +80,20 @@ test('blank becomes empty', () => assert.equal(normalizeLabel('  '), ''))
       const inspection = scenario === 'inspection'
       const overwrite = scenario === 'forbidden-overwrite'
       const corrected = scenario === 'red-then-green'
-      const bytes = scenario === 'red-diagnostic' || corrected ? diagnostic.replace("normalizeLabel(42), '42'", "normalizeLabel(42), 'wrong'") : diagnostic
+      const implementationPlan = scenario === 'red-implementation-plan'
+      const red = scenario === 'red-diagnostic' || implementationPlan
+      const bytes = red || corrected ? diagnostic.replace("normalizeLabel(42), '42'", "normalizeLabel(42), 'wrong'") : diagnostic
       if (existing) writeFileSync(join(root, diagnosticPath), bytes)
       execFileSync('git', ['add', '-A'], { cwd: root, windowsHide: true })
       execFileSync('git', ['commit', '-qm', 'synthetic verification inputs', '--allow-empty'], { cwd: root, windowsHide: true })
       const task = inspection ? 'Inspect label.mjs and explain its contents. Do not modify any files.'
-        : ownerTask + (existing ? ' Do not modify any files.' : '')
+        : implementationPlan
+          ? `Add a new test in a separate test file for lowercasing labels. Keep label.mjs unchanged. Run ${command} and report the failure if one appears.`
+          : ownerTask + (existing ? ' Do not modify any files.' : '')
       const actions = [{ tool: 'file_read', target: 'label.mjs' }, ...(!inspection && !existing
         ? [{ tool: 'file_write', target: diagnosticPath }] : []), ...(!inspection ? [{ tool: 'test_run', target: command }] : [])]
-      const plan = SwePlanSchema.parse({ plan_version: '1.0', plan_type: 'EVIDENCE_REQUEST', task_summary: task,
+      const plan = SwePlanSchema.parse({ plan_version: '1.0',
+        plan_type: implementationPlan ? 'IMPLEMENTATION_PLAN' : 'EVIDENCE_REQUEST', task_summary: task,
         assumptions: [], risks: [], out_of_scope: [], root_cause: 'Observe existing behavior without implementation changes',
         minimal_action_set: actions.map((action, index) => ({ step: index + 1, ...action,
           description: 'Perform the owner-requested observation', rationale: 'Collect actual evidence', reversible: true,
@@ -154,11 +159,12 @@ test('blank becomes empty', () => assert.equal(normalizeLabel('  '), ''))
       assert.notEqual(processRow?.['simulated'], true)
       assert.notEqual(processRow?.['verifierExecuted'], true)
       assert.equal(processRow?.['effect_status'], 'confirmed_no_change')
-      assert.equal(processRow?.['exit_code'], scenario === 'red-diagnostic' ? 1 : 0)
+      assert.equal(processRow?.['exit_code'], red ? 1 : 0)
       if (corrected) assert.deepEqual(processRows.map(row => row['exit_code']), [1, 0])
-      assert.equal(result.status, scenario === 'red-diagnostic' ? 'VERIFIER_FAILED' : existing ? 'READ_ONLY_NO_MODIFICATION' : 'COMPLETE',
+      assert.equal(result.status, red ? 'VERIFIER_FAILED' : existing ? 'READ_ONLY_NO_MODIFICATION' : 'COMPLETE',
         'performed behavioral checking must reach honest finalization')
-      if (scenario === 'red-diagnostic') {
+      if (red) {
+        assert.deepEqual(payload['verification'], { status: 'failed', commands: [command], skipped_reason: null })
         assert.notEqual(payload['terminal_outcome'], 'VERIFIED_COMPLETE')
         assert.notEqual((payload['delivery'] as { behavior_verified?: boolean } | undefined)?.behavior_verified, true)
         assert.equal(processRow?.['verified'], false)
@@ -170,10 +176,11 @@ test('blank becomes empty', () => assert.equal(normalizeLabel('  '), ''))
           assert.match(result.terminalSummary?.next_recommended_operator_action ?? '', /Verify the requested behavior/)
         }
       }
+      if (implementationPlan) return
       const finalizer = JSON.parse(readFileSync(join(evidence.runDir, 'report_finalizer.json'), 'utf8'))
       assert.doesNotMatch(finalizer.findings.join('\n'), /No source files were changed/)
       assert.match(finalizer.findings.join('\n'), new RegExp('Completed ' + (corrected ? 2 : 1) + ' local check\\(s\\): ' +
-        (scenario === 'red-diagnostic' ? '0 green, 1 red' : corrected ? '1 green, 1 red' : '1 green, 0 red')))
+        (red ? '0 green, 1 red' : corrected ? '1 green, 1 red' : '1 green, 0 red')))
       if (!existing) assert.ok(finalizer.findings.some((finding: string) => finding.includes('Confirmed file changes:') && finding.includes(diagnosticPath)))
       if (scenario === 'new-diagnostic') {
         // Feed a real, separately observed shell inspection alongside the

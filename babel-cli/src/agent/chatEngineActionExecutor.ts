@@ -262,7 +262,7 @@ export class ChatEngineActionExecutor {
         this.conditionalRepair, this.host.currentRecoveryBinding())) return false
       conditional = this.conditionalRepair
       return true
-    })
+    }, checks !== undefined || verification !== undefined)
     if (editDenial) {
       const { detail, observation } = editDenial
       this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true })

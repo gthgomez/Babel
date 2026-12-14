@@ -102,7 +102,7 @@ export function soleConditionalRepairCommand(prose: readonly string[]): string |
 // directive narrows writes. Multiple directives intersect, including amendments.
 type PathLimit = { paths: string[], exclude: boolean }
 
-function pathLimits(prose: readonly string[]): PathLimit[] {
+function pathLimits(prose: readonly string[], includeNamedPreservations: boolean): PathLimit[] {
   const limits: PathLimit[] = relativeEditLimits(prose).map(limit => ({ paths: limit.paths, exclude: false }))
   for (const clause of foregroundTaskClauses(prose, true, 'keep-prefix')) {
     const directive = clause.split(/,?\s+(?:and|then)\s+(?=(?:run|rerun|execute)\s+)/i, 1)[0]!
@@ -110,7 +110,7 @@ function pathLimits(prose: readonly string[]): PathLimit[] {
     if (!match) {
       // A path and a category can share one prohibition. Keep literal
       // paths as exclusions and leave the test category to its own guard.
-      const targets = [...protectedEditTargets(directive)]
+      const targets = [...protectedEditTargets(directive, includeNamedPreservations)]
       const paths = targets.flatMap(({ target }) => /^[\x60"']?([\w./\\-]+\.[A-Za-z0-9_-]{1,12})[\x60"']?$/.exec(target)?.[1] ?? [])
       if (paths.length && paths.length === targets.filter(({ target }) => /[./\\`]/.test(target)).length &&
           paths.every(p => !p.split(/[\\/]/).includes('..'))) {
@@ -118,7 +118,7 @@ function pathLimits(prose: readonly string[]): PathLimit[] {
         continue
       }
     }
-    const preserved = [...scopedEditProhibitions(directive)][0]?.object
+    const preserved = [...scopedEditProhibitions(directive, includeNamedPreservations)][0]?.object
     const text = match?.[1] ?? match?.[2] ?? pathBan.exec(directive)?.[1] ?? preserved ??
       /^(?:no changes? to |keep )(.+?)(?: unchanged| intact)?$/i.exec(directive)?.[1]
     if (!text || (!/^(?:README|CHANGELOG|LICENSE|Makefile|Dockerfile)$/.test(text) && !/[./\\`]/.test(text))) continue
@@ -153,6 +153,7 @@ function inScope(root: string, path: string, limits: PathLimit[]): boolean {
 export function taskEditDenial(
   prose: readonly string[], action: ChatToolAction, root: string,
   failed: (command: string) => boolean,
+  confinePreservationChecks = false,
 ): EditDenial | undefined {
   const direct = action.type === 'write_file' || action.type === 'str_replace' || action.type === 'apply_patch'
   const process = action.type === 'test_run' || action.type === 'run_command'
@@ -162,7 +163,10 @@ export function taskEditDenial(
   if (action.type === 'sub_agent' && action.mutation && testEditRestrictions(prose)) {
     return { detail: 'task-path-limit', observation: 'This delegation cannot enforce the test edit restriction. Use read-only delegation or edit permitted source files directly.' }
   }
-  const limits = pathLimits(prose)
+  // The verification scope has a closed, separately governed check path.
+  // Named input preservation also protects direct edits during ordinary work,
+  // whose foreground process routes already apply their own custody rules.
+  const limits = pathLimits(prose, !process || confinePreservationChecks)
   const snapshot = action.type === 'test_run' ? activeHostCheck() : undefined
   if (limits.length && !(snapshot && action.type === 'test_run' && snapshot.command === action.command && snapshot.root === root)) {
     const targets = direct ? directEditTargets(action) : []

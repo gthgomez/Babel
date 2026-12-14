@@ -61,14 +61,14 @@ function allowed(host: Host, command: string): boolean {
 }
 
 /** Explain capability limits before model work; this neither grants nor dispatches a command. */
-function preflightFrozenChecks(host: Host, root: string, commands: readonly string[]): void {
+function preflightFrozenChecks(host: Host, root: string, commands: readonly string[], confinePreservationChecks: boolean): void {
   const turnId = host.parity.turnId
   if (!turnId || !commands.length || host.parity.sessionEvents.events.some(event =>
     event.kind === 'policy_intervened' && event.turn_id === turnId && event.source === 'verification_preflight' &&
     event.action === 'automatic_check_support')) return
   const unavailable = uniqueVerifierCommands(commands).flatMap(command => {
     const pathLimited = taskEditDenial(host.getForegroundRestrictionProse(),
-      { type: 'run_command', command }, root, () => false)?.detail === 'task-path-limit'
+      { type: 'run_command', command }, root, () => false, confinePreservationChecks)?.detail === 'task-path-limit'
     const reason = admissionUnavailable(host, command) ??
       (!readLocalNodeCheck(root, command, { pathLimited }) ? 'adapter_unsupported' :
         !hasHostCheckToolchain(root, command) ? 'toolchain_unavailable' : undefined)
@@ -162,8 +162,9 @@ export function prepareMissingLocalCheck(
       host.options.resumeExisting || host.options.retainedHistory || !contract?.frozen ||
       contract.user_request !== runtime.taskText) return
   const root = scope.projectRoot
+  const confinePreservationChecks = runtime.taskShape?.verification !== undefined || runtime.taskShape?.verificationOnly !== undefined
   // Discovered scripts are not owner requirements and cannot enter this advice.
-  preflightFrozenChecks(host, root, contract.verifier_requirements)
+  preflightFrozenChecks(host, root, contract.verifier_requirements, confinePreservationChecks)
   if (runtime.taskIntent !== 'execute' || runtime.effectiveOperation === 'READ_ONLY' ||
       hasRequestedLocalExecution(contract.provenance.records) ||
       contract.acceptance.some(item => item.required && item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND) ||
@@ -175,7 +176,7 @@ export function prepareMissingLocalCheck(
   const candidates = choices.filter(command => contract.verifier_requirements.includes(command) ||
     (!contract.verifier_requirements.length && choices.length === 1 && !command.startsWith('npm run test:')))
   const pathLimited = (command: string) => taskEditDenial(host.getForegroundRestrictionProse(),
-    { type: 'run_command', command }, root, () => false)?.detail === 'task-path-limit'
+    { type: 'run_command', command }, root, () => false, confinePreservationChecks)?.detail === 'task-path-limit'
   const capture = (command: string) => readLocalNodeCheck(root, command, { pathLimited: pathLimited(command) })
   const originals = new Map<string, NonNullable<ReturnType<typeof readLocalNodeCheck>>>()
   for (const command of candidates) {

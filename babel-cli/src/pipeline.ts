@@ -1932,14 +1932,21 @@ async function runBabelPipelineInternal(
     logDetail(`Project:  ${manifest.target_project}`);
     logDetail(`Model:    ${effectiveModel}${options.modelOverride ? ' (forced override)' : ''}`);
     logDetail(`Mode:     ${effectiveMode}`);
-    const completeStatusForCurrentTask = (): TerminalStatus =>
-      isReadOnlyNoModificationRequest({
+    const requestedTargetContractForMode = getRequestedTargetContract(task);
+    const latestVerificationCheck = (log: readonly ToolCallLog[]) => requestedTargetContractForMode.verification
+      ? [...log].reverse().find(row => row.processExecuted === true && row.processCompleted === true &&
+          row.simulated !== true && !row.denial && isLocalVerificationCommand(row.target)) : undefined;
+    const completeStatusForCurrentTask = (): TerminalStatus => {
+      const completedCheck = latestVerificationCheck(lastToolCallLog);
+      if (completedCheck && completedCheck.exit_code !== 0) return 'VERIFIER_FAILED';
+      return isReadOnlyNoModificationRequest({
         task,
         mode: effectiveMode,
         allowedTools: getAllowedToolsFromEnv() ?? [],
       })
         ? 'COMPLETE_NO_MODIFICATION'
         : 'COMPLETE';
+    };
     if (sessionId) {
       logDetail(`Session:  ${sessionId}`);
     }
@@ -1984,7 +1991,6 @@ async function runBabelPipelineInternal(
     };
 
     // ── Swarm Dispatch ────────────────────────────────────────────────────────
-    const requestedTargetContractForMode = getRequestedTargetContract(task);
     if (
       effectiveMode === 'plan' &&
       shouldRefuseWriteRequestForMode(
@@ -2903,9 +2909,7 @@ async function runBabelPipelineInternal(
           // completed report must use the existing mutation finalizer, which
           // keeps broad behavioral proof unverified, rather than claim that
           // no modification occurred and reject its own legitimate asset.
-          const finalCheck = requestedTargetContractForMode.verification ? [...toolCallLog].reverse().find(row =>
-            row.processExecuted === true && row.processCompleted === true && row.simulated !== true &&
-            !row.denial && isLocalVerificationCommand(row.target)) : undefined;
+          const finalCheck = latestVerificationCheck(toolCallLog);
           const reportStatus: TerminalStatus = finalCheck && finalCheck.exit_code !== 0 ? 'VERIFIER_FAILED'
             : requestedTargetContractForMode.verification &&
             toolCallLog.some(row => row.tool === 'file_write' && isConfirmedMutation({
@@ -2962,7 +2966,8 @@ async function runBabelPipelineInternal(
     if (driftResult) {
       return driftResult;
     }
-    v9StackTelemetry = markRuntimeTelemetryOutcome(v9StackTelemetry, 'COMPLETE', effectiveMode);
+    const completedStatus = completeStatusForCurrentTask();
+    v9StackTelemetry = markRuntimeTelemetryOutcome(v9StackTelemetry, completedStatus, effectiveMode);
     if (lastExecutorResult) {
       v9StackTelemetry = mergeExecutorJitTelemetry(v9StackTelemetry, lastExecutorResult);
     }
@@ -2971,7 +2976,7 @@ async function runBabelPipelineInternal(
       runDir: evidence.runDir,
       manifest,
       plan: approvedPlan,
-      status: completeStatusForCurrentTask(),
+      status: completedStatus,
     });
   } catch (error) {
     return await finalizeError(error);

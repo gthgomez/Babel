@@ -74,6 +74,19 @@ test('ordinary file mentions and examples never narrow the source search', t => 
   assert.ok(taskEditDenial([...scope, 'Only edit src/other.ts.'], write('src/code.ts'), root, () => false))
 })
 
+test('named input preservation protects direct edits alongside a separately governed foreground operation', t => {
+  const root = workspace(t)
+  const prose = ['Add an exporter and run it to generate the output. Leave warehouse.json unchanged.']
+  const exporter = { type: 'run_command', command: 'python3 exporter.py warehouse.json warehouse.csv' } as const
+  assert.ok(taskEditDenial(prose, write('warehouse.json'), root, () => false))
+  assert.equal(taskEditDenial(prose, write('exporter.py'), root, () => false), undefined)
+  assert.equal(taskEditDenial(prose, exporter, root, () => false), undefined)
+  assert.equal(taskEditDenial(prose, exporter, root, () => false, true)?.detail, 'task-path-limit')
+  const exactCheck = ['Run npm test. Leave warehouse.json unchanged.']
+  assert.equal(taskEditDenial(exactCheck, { type: 'test_run', command: 'npm test' }, root, () => false, true)?.detail,
+    'task-path-limit')
+})
+
 test('scope cannot be widened with a physical alias or a hard link', t => {
   const root = workspace(t)
   if (process.platform !== 'win32') {

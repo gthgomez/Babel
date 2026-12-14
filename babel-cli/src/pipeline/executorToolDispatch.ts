@@ -73,7 +73,7 @@ export function scopeVerificationExecutorKernel(kernel: ExecutorKernel, scope: {
         if (prohibitsForegroundCommand(prose, restrictions, req.command, root, req.working_directory))
           return denied('The task prohibits this command. No process started.');
       }
-      const constraint = taskEditDenial(prose, action, root, () => false);
+      const constraint = taskEditDenial(prose, action, root, () => false, true);
       let hostCheck: HostCheck | undefined;
       let checkedInputs: string[] = [];
       let expectedTestNames: string[] = [];
@@ -95,7 +95,7 @@ export function scopeVerificationExecutorKernel(kernel: ExecutorKernel, scope: {
         } catch { return denied(constraint.observation); }
       }
       if (constraint && (!hostCheck || withHostCheck(hostCheck,
-        () => taskEditDenial(prose, action, hostCheck!.root, () => false)))) {
+        () => taskEditDenial(prose, action, hostCheck!.root, () => false, true)))) {
         return denied(constraint.observation);
       }
       const ownedContext: ToolContext = { ...context, projectRoot: root, onBeforeDispatch() {

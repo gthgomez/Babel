@@ -692,23 +692,23 @@ export function isScopedEditObject(object: string): boolean {
     /^(?:the|this|that|its)\s+(?!.*\b(?:filesystem|file[\s_-]+system|entire|whole)\b)(?:[A-Za-z0-9_.-]+\s+){0,3}(?:file|test|spec|fixture|module|script|manifest)(?:\s+in\s+[`"']?[\w./\\-]+\.[A-Za-z0-9_-]{1,12}[`"']?)?$/i.test(object);
 }
 
-export function* scopedEditProhibitions(text: string): Generator<{ start: number, end: number, directive: string, object: string }> {
+export function* scopedEditProhibitions(text: string, includeNamedPreservations = true): Generator<{ start: number, end: number, directive: string, object: string }> {
   for (const directive of text.matchAll(new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'))) {
     const afterVerb = directive.index + directive[0].length;
     const clause = editDenialObjectClause(text, afterVerb);
     const object = clause.trim()
     if (isScopedEditObject(object)) yield { start: directive.index, end: afterVerb + clause.length, directive: directive[0], object }
   }
-  yield* namedPreservations(text);
+  if (includeNamedPreservations) yield* namedPreservations(text);
 }
 
 /** Preserve the governing verb across a coordinated list, including a
  * change of verb. "Do not add scripts or edit tests" still permits new
  * production files. Paths are whole objects even when they contain '/'. */
-export function* protectedEditTargets(text: string): Generator<{ target: string, creationOnly: boolean }> {
+export function* protectedEditTargets(text: string, includeNamedPreservations = true): Generator<{ target: string, creationOnly: boolean }> {
   const next = new RegExp(String.raw`(?:^|${COORD_SEPARATOR})(?:(${READ_ONLY_VERB_SOURCE})\s+)?(${PROTECTED_EDIT_OBJECT})(?=$|${COORD_SEPARATOR})`, 'iy')
   const creation = new RegExp(String.raw`^(?:do\s*not|don['’]t|never|without(?:\s+any)?)\s+(?:add|create|adding|creating)(?:${COORD_SEPARATOR}(?:add|create|adding|creating))*$`, 'i')
-  for (const { directive, object } of scopedEditProhibitions(text)) {
+  for (const { directive, object } of scopedEditProhibitions(text, includeNamedPreservations)) {
     let creationOnly = creation.test(directive)
     const paths = namedPathList(object)
     if (paths) {
