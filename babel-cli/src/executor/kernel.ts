@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { deriveDeliveryStatus } from './deliveryStatus.js'
+import { assessMutationEffect, hasUnresolvedOperationEffect, type MutationEffectStatus } from '../agent/mutationTools.js'
 import { evaluateCriterionCompletionV1, isForegroundOnlyAcceptance } from '../authority/criterionCompletion.js';
+import { verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import type {
   ToolCallRequest,
   ToolContext,
@@ -8,6 +11,7 @@ import type {
 import { executeActionWithPolicy } from "../agent/toolExecutor.js";
 import { evaluateGovernedIsolation } from '../config/benchmarkContainer.js';
 import { getScopedExecutionProfile } from '../config/executionPolicySelection.js';
+import type { WorkspaceExecutionOwner } from '../config/workspaceTrust.js';
 import type { AgentAction } from "../agent/actions.js";
 
 import {
@@ -16,9 +20,9 @@ import {
 } from "../agent/chatEngineServices.js";
 import {
   evaluateExecuteCompletionHonesty,
+  selectCompletionProof,
+  type CompletionProofSelection,
   type CompletionGateRejectReason,
-  type GateToolLogEntry,
-  type VerifierReceipt,
 } from "../agent/completionGatePolicy.js";
 import type { TerminalOutcome } from "../schemas/agentContracts.js";
 import {
@@ -44,6 +48,21 @@ import {
 } from "../authority/finalRevision.js";
 
 export type { ExecutorCompletionInput };
+
+interface KernelToolMutationEvidence {
+  status: MutationEffectStatus;
+  paths: readonly string[];
+  /** A real receipt/transaction must not be replaced by weaker inference. */
+  hasEffectReceipt: boolean;
+  /** Host-confirmed file transaction; never inferred from successful output. */
+  writeCommitted: boolean;
+}
+const kernelToolMutationEvidence = new WeakMap<object, KernelToolMutationEvidence>();
+
+/** Host transaction evidence survives ToolResult projection without trusting tool-supplied fields. */
+export function getKernelToolMutationEvidence(result: ToolResult): KernelToolMutationEvidence | undefined {
+  return kernelToolMutationEvidence.get(result);
+}
 
 /** Kernel input for the shared final-revision (`final-revision-v1`) decision. */
 export interface FinalRevisionCompletionInput {
@@ -112,6 +131,7 @@ function requestToAgentAction(request: ToolCallRequest): AgentAction {
         type: "write_file",
         path: String(request.path ?? ""),
         content: String(request.content ?? ""),
+        ...(request.createOnly ? { createOnly: true as const } : {}),
       };
     case "shell_exec":
       return {
@@ -163,28 +183,32 @@ function isCurrentRedReceipt(receipt: ExecutorVerifierReceipt | null | undefined
     Number.isInteger(receipt.exitCode) && receipt.exitCode !== 0
 }
 
-function commandMatches(required: string, actual: string): boolean {
-  const normalize = (value: string): string => value.trim().replace(/\s+/g, ' ')
-  return normalize(required) === normalize(actual)
-}
-
 /**
  * A required check that is currently red vetoes every success class, including
  * a no-change conclusion. The model's own choice to run an unrelated optional
  * command does not veto when a required-command set is declared.
  */
-function knownRedRequiredVerifier(input: ExecutorCompletionInput): ExecutorVerifierReceipt | undefined {
-  const required = input.requiredVerifierCommands ?? []
+function knownRedRequiredVerifier(
+  input: ExecutorCompletionInput, selection?: CompletionProofSelection,
+): ExecutorVerifierReceipt | undefined {
+  // The display receipt is not an ordering authority. Use the same owned,
+  // current attempts as the gate when the host supplies a verifier plan.
+  if (selection) {
+    return selection.unresolvedRelevantFailures
+      .filter((receipt): receipt is ExecutorVerifierReceipt => !('exit_code' in receipt))
+      .filter(isCurrentRedReceipt).at(-1)
+  }
+  const required = new Set(input.requiredVerifierCommands?.map(verifierExecutionFingerprint))
   // Without a declared required set there is no basis to say an arbitrary red
   // exploratory command invalidates the no-change conclusion.
-  if (required.length === 0) return undefined
-  const normalize = (value: string): string => value.trim().replace(/\s+/g, ' ')
+  if (required.size === 0) return undefined
   const latest = new Map<string, ExecutorVerifierReceipt>()
-  for (const receipt of input.executedVerifierLedger ?? []) latest.set(normalize(receipt.command), receipt)
-  if (input.lastVerifierReceipt) latest.set(normalize(input.lastVerifierReceipt.command), input.lastVerifierReceipt)
-  const matchesRequired = (receipt: ExecutorVerifierReceipt): boolean =>
-    required.some(command => commandMatches(command, receipt.command))
-  return [...latest.values()].find(receipt => isCurrentRedReceipt(receipt) && matchesRequired(receipt))
+  for (const receipt of input.executedVerifierLedger ?? []) latest.set(verifierExecutionFingerprint(receipt.command), receipt)
+  if (input.lastVerifierReceipt) latest.set(verifierExecutionFingerprint(input.lastVerifierReceipt.command), input.lastVerifierReceipt)
+  for (const [key, receipt] of latest) {
+    if (required.has(key) && isCurrentRedReceipt(receipt)) return receipt
+  }
+  return undefined
 }
 
 function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
@@ -218,13 +242,30 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     };
   }
 
+  const noChangeRequested = input.requestedOutcome === 'NO_CHANGE_REQUIRED'
+  const requireNoChangeAcceptance = noChangeRequested &&
+    (input.requireNoChangeAcceptance ?? input.acceptance !== undefined)
+  const requiresAcceptance = input.requestedOutcome === 'VERIFIED_COMPLETE' || requireNoChangeAcceptance
+  // A missing pass can demote a check to unverified before it reaches the
+  // kernel. A current, ordered failure still explains what actually happened.
+  const unverifiedCheck = input.mode === 'chat' && !input.hasWrite && input.requestedOutcome === 'UNVERIFIED_PATCH'
+  const ownedRequiredSelection = input.verifierOwner && input.requiredVerifiers?.length
+    ? selectCompletionProof({
+        owner: input.verifierOwner,
+        requiredVerifiers: input.requiredVerifiers,
+        currentRevisionHash: input.currentWorkspaceRevisionHash ?? '',
+        ...(input.currentReceiptRevisionHashes !== undefined ? { currentReceiptRevisionHashes: input.currentReceiptRevisionHashes } : {}),
+        receipts: input.executedVerifierLedger ?? (input.lastVerifierReceipt ? [input.lastVerifierReceipt] : []),
+      })
+    : undefined
   const gate = evaluateExecuteCompletionHonesty({
+    ...(ownedRequiredSelection ? { proofSelection: ownedRequiredSelection } : {}),
     hasWrite: input.hasWrite,
     // A checked no-change conclusion is valid evidence only when it is not
     // claiming a patch; inspectable completion never certifies a mutation.
     ...(input.requestedOutcome !== 'VERIFIED_COMPLETE' ? { allowInspectedNoChange: true } : {}),
-    policy: input.requestedOutcome === 'VERIFIED_COMPLETE' ? 'strict' : input.verificationPolicy,
-    ...(input.requestedOutcome === 'VERIFIED_COMPLETE' || input.requiredVerifiers !== undefined
+    policy: requiresAcceptance ? 'strict' : input.verificationPolicy,
+    ...(requiresAcceptance || input.requiredVerifiers !== undefined
       ? { requiredVerifiers: input.requiredVerifiers ?? [] } : {}),
     ...(input.verifierOwner ? { verifierOwner: input.verifierOwner } : {}),
     currentWorkspaceRevisionHash: input.currentWorkspaceRevisionHash ?? null,
@@ -235,29 +276,36 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     executedVerifierLedger: input.executedVerifierLedger ?? null,
     verifierEvidenceErrors: input.verifierEvidenceErrors ?? null,
   });
-  const acceptance = input.requestedOutcome === 'VERIFIED_COMPLETE'
+  const acceptance = requiresAcceptance
     ? evaluateCriterionCompletionV1(input.acceptance) : undefined;
   const finalRevisionStale = finalRevision?.status === 'stale';
   const effectUnproven = finalRevision?.reason?.startsWith('effect_unproven') === true;
-  const noChangeRequested = input.requestedOutcome === 'NO_CHANGE_REQUIRED';
-  const noChangeProofRequired = noChangeRequested && input.finalRevisionRequired !== false;
+  const unresolvedEffects = input.toolCallLog.some(hasUnresolvedOperationEffect);
+  const noChangeProofRequired = noChangeRequested && (requireNoChangeAcceptance || input.finalRevisionRequired !== false)
   const noChangeUnproven = noChangeProofRequired && finalRevision?.status !== 'verified';
   // A current required red check vetoes no-change too: the task's own
   // acceptance is not satisfied even though no bytes were edited.
-  const redRequiredVerifier = noChangeRequested ? knownRedRequiredVerifier(input) : undefined
+  const currentCheck = unverifiedCheck && ownedRequiredSelection && !input.verifierEvidenceErrors?.length &&
+    !ownedRequiredSelection.evidenceErrors.length && !ownedRequiredSelection.integrityFindings.length
+  const requiredFailure = knownRedRequiredVerifier(input, ownedRequiredSelection)
+  const redRequiredVerifier = noChangeRequested || currentCheck ? requiredFailure : undefined
   const noChangeRedVeto = redRequiredVerifier !== undefined
   const requiredVerifierFailure = !input.hasWrite && redRequiredVerifier?.authority === true &&
     redRequiredVerifier.stale === false
     ? { command: redRequiredVerifier.command, exitCode: redRequiredVerifier.exitCode }
     : undefined
-  const noChangeRejected = noChangeUnproven || noChangeRedVeto;
+  // Inspecting stable bytes proves currency. A repair already satisfied by those
+  // bytes also needs the same current verifier and criterion evidence as a patch.
+  const noChangeAcceptanceFailure = requireNoChangeAcceptance && (input.hasWrite || !gate.allow || !acceptance?.verified)
+  const noChangeRejected = noChangeUnproven || noChangeRedVeto || noChangeAcceptanceFailure || (noChangeRequested && unresolvedEffects)
   const directForegroundProof = acceptance?.verified === true && isForegroundOnlyAcceptance(input.acceptance?.contract) &&
     (input.requiredVerifierCommands?.length ?? 0) === 0 && (input.requiredVerifiers?.length ?? 0) === 0 &&
     (input.verifierEvidenceErrors?.length ?? 0) === 0 && !input.lastVerifierReceipt &&
     (input.executedVerifierLedger?.length ?? 0) === 0 &&
     (gate.reason === 'no_writes' || gate.reason === 'verifier_missing' || gate.reason === 'verifier_receipt_invalid');
-  const verified = input.proof?.compliant === true && (gate.allow || directForegroundProof) && acceptance?.verified === true &&
-    !finalRevisionStale && !effectUnproven && !noChangeRejected;
+  const verified = input.requestedOutcome === 'VERIFIED_COMPLETE' &&
+    input.proof?.compliant === true && (gate.allow || directForegroundProof) && acceptance?.verified === true &&
+    !finalRevisionStale && !effectUnproven && !unresolvedEffects && !noChangeRejected;
   const finalOutcome: TerminalOutcome =
     input.requestedOutcome === "VERIFIED_COMPLETE" && verified
       ? "VERIFIED_COMPLETE"
@@ -272,7 +320,7 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     ? `final_revision_${finalRevision?.status ?? 'unavailable'}:${finalRevision?.reason ?? 'no_current_bytes_proof'}`
     : "final_revision_stale";
 
-  return {
+  const decision: CompletionDecision = {
     requestedOutcome: input.requestedOutcome,
     finalOutcome,
     allowed: noChangeRejected || finalRevisionStale
@@ -280,12 +328,16 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
       : input.requestedOutcome !== "VERIFIED_COMPLETE" || verified,
     reason: verified
       ? "proof_carrying_completion_accepted"
+      : unresolvedEffects
+        ? 'completion_downgraded:unresolved_operation_effect'
       : effectUnproven
         ? finalRevision?.reason ?? 'effect_unproven:config_capable_git'
       : noChangeRedVeto
         ? "no_change_rejected:required_check_red"
       : noChangeUnproven || finalRevisionStale
         ? finalRevisionReason
+      : noChangeAcceptanceFailure
+        ? `no_change_rejected:${input.hasWrite ? 'mutation' : !gate.allow ? rejectionReason(gate.reason) : `acceptance_${acceptance?.status.toLowerCase() ?? 'unknown'}`}`
         : input.requestedOutcome === "VERIFIED_COMPLETE"
         ? `completion_downgraded:${input.proof && !input.proof.compliant ? "evidence_incomplete" : !gate.allow ? rejectionReason(gate.reason) : `acceptance_${acceptance?.status.toLowerCase() ?? 'unknown'}`}`
         : "non_verified_terminal_preserved",
@@ -300,6 +352,14 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
       ? `${EXECUTOR_CONTRACT_VERSION}+${FINAL_REVISION_CONTRACT_VERSION}`
       : EXECUTOR_CONTRACT_VERSION,
   };
+  decision.delivery = deriveDeliveryStatus({
+    outcome: finalOutcome, hasChanges: input.hasWrite, finalRevision,
+    reason: decision.reason,
+    integrityErrors: Boolean(input.verifierEvidenceErrors?.length),
+    failedRequiredCheck: requiredFailure !== undefined,
+    unresolvedEffects,
+  })
+  return decision
 }
 
 /**
@@ -350,6 +410,7 @@ const KERNEL_MUTATION_TOOLS = new Set([
 export function createExecutorKernel(
   mode: BabelMode = "chat",
   services: ChatEngineServices = createChatEngineServices(),
+  localCodeTask?: WorkspaceExecutionOwner,
 ): ExecutorKernel {
   const policy = modePolicyFor(mode);
   return {
@@ -384,16 +445,21 @@ export function createExecutorKernel(
         const result = await executeActionWithPolicy(
           requestToAgentAction(request),
           "workspace_write",
-          context,
+          localCodeTask && !context.projectRoot ? { ...context, projectRoot: localCodeTask.root } : context,
           {
             mode,
+            ...(localCodeTask && mode === 'deep' ? { localCodeTask } : {}),
             isolationRequired: isolation.kind !== 'host_profile',
             isolationAvailable: isolation.kind === 'docker',
             hostFallbackAllowed: isolation.kind === 'host_escalated' || isolation.kind === 'host_profile',
           },
         );
         const last = result.results[result.results.length - 1];
-        return {
+        // Aggregating a single Deep command discards supervisor outcomes and
+        // the sandbox's private record of the argv and cwd actually started.
+        const projected = (request.tool === 'file_write' ||
+            (mode === 'deep' && (request.tool === 'shell_exec' || request.tool === 'test_run'))) &&
+            result.results.length === 1 && last ? last : {
           exit_code: last?.exit_code ?? 1,
           stdout: result.results.map((entry) => entry.stdout).join("\n"),
           stderr: result.results
@@ -402,6 +468,15 @@ export function createExecutorKernel(
             .join("\n"),
           ...(last?.directory_page ? { directory_page: last.directory_page } : {}),
         };
+        const effect = assessMutationEffect({ tool: request.tool, exitCode: projected.exit_code,
+          policyBlocked: result.policyBlocked, preDispatchNoEffect: result.preDispatchNoEffect,
+          mutationPaths: result.mutationPaths, mutationReceipt: result.mutationReceipt,
+          effectTransaction: result.effectTransaction });
+        kernelToolMutationEvidence.set(projected, Object.freeze({ status: effect.status,
+          hasEffectReceipt: Boolean(result.mutationReceipt || result.effectTransaction),
+          writeCommitted: !result.policyBlocked && result.mutationReceipt?.status === 'committed',
+          paths: Object.freeze([...(result.mutationPaths ?? [])]) }));
+        return projected;
       },
     },
     ids: {

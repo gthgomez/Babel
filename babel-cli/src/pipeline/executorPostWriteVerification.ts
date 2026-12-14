@@ -1,5 +1,5 @@
 import { DRY_RUN, type ToolCallRequest } from '../localTools.js';
-import { executeExecutorTool } from './executorToolDispatch.js';
+import { executeExecutorTool, buildExecutorToolCallEntry } from './executorToolDispatch.js';
 import { EvidenceBundle } from '../evidence.js';
 import { verifySuccessfulTextWriteTarget } from '../stages/verification.js';
 import { getDeterministicSimpleRepairWrite } from '../stages/simpleArtifactFallback.js';
@@ -134,18 +134,12 @@ export async function verifyAndRepairFileWrite(
     },
   );
 
-  const repairEntry: ToolCallLog = {
+  const repairEntry = buildExecutorToolCallEntry({
     step: repairStepNum,
-    tool: 'file_write',
+    req: { tool: 'file_write', path: repairWrite.target, content: repairWrite.content },
     target: canonicalizeExecutorTargetForLog(repairWrite.target, 'file_write'),
-    exit_code: repairResult.exit_code,
-    stdout: repairResult.stdout,
-    stderr: repairResult.stderr,
-    ...(repairResult.denial ? { denial: repairResult.denial } : {}),
-    ...(repairResult.mcp_lifecycle ? { mcp_lifecycle: repairResult.mcp_lifecycle } : {}),
-    ...(repairResult.checkpoint_ids ? { checkpoint_ids: repairResult.checkpoint_ids } : {}),
-    verified: repairResult.exit_code === 0,
-  };
+    toolResult: repairResult,
+  });
   toolCallLog.push(repairEntry);
 
   // ── Verify the repair ──

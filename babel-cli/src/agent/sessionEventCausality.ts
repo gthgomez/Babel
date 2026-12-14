@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { normalizeModelToolName } from './canonicalToolMapping.js';
 import {
   buildToolLifecycleCausalityDiagnostic,
   SessionEventLifecycleCausalityError,
@@ -27,8 +28,28 @@ import {
   type ToolLifecycleEvent,
 } from './sessionEventSchema.js';
 
-/** Stable, content-free identity for matching a resumed tool request to durable evidence. */
-export function operationFingerprint(toolName: string, args: unknown): string {
+/** A correlated attempt cannot supply restored authority before its tool result settles. */
+export function hasSettledVerifierResult(
+  events: readonly SessionEvent[],
+  verifier: Extract<SessionEvent, { kind: 'verifier_attempt' }>,
+): boolean {
+  if (verifier.tool_call_id === undefined) return true;
+  if (verifier.exit_code === undefined) return false;
+  const sameCall = (event: SessionEvent & { tool_call_id: string }) =>
+    event.session_id === verifier.session_id && event.turn_id === verifier.turn_id &&
+    event.tool_call_id === verifier.tool_call_id;
+  if (events.some(event => event.kind === 'background_acknowledged' && sameCall(event))) return false;
+  // Older background launches logged a successful terminal before the await
+  // recorded its verifier attempt. A foreground verifier settles in the opposite order.
+  return events.some(event => (event.kind === 'tool_completed' || event.kind === 'tool_failed') &&
+    sameCall(event) && event.seq > verifier.seq && !event.preDispatchNoEffect &&
+    ['run_command', 'test_run', 'await_command'].includes(recoveryToolName(event.tool_name)) &&
+    event.exit_code === verifier.exit_code &&
+    (event.kind === 'tool_failed' || event.verifier_command_digest === undefined || event.verifier_command_digest ===
+      createHash('sha256').update(verifier.receipt?.command ?? verifier.command_preview).digest('hex')));
+}
+
+function rawOperationFingerprint(toolName: string, args: unknown): string {
   const stable = (value: unknown): string => {
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
     if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
@@ -36,6 +57,59 @@ export function operationFingerprint(toolName: string, args: unknown): string {
     return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stable(record[key])}`).join(',')}}`;
   };
   return createHash('sha256').update(`${toolName}\n${stable(args)}`).digest('hex');
+}
+
+function normalizedOperationArguments(toolName: string, args: unknown): unknown {
+  if (!args || typeof args !== 'object' || Array.isArray(args) ||
+      (toolName !== 'run_command' && toolName !== 'test_run')) return args;
+  const normalized = { ...(args as Record<string, unknown>) };
+  // These values are executor defaults. Do not normalize arbitrary paths:
+  // e.g. link/.. can name a different physical directory through a symlink.
+  if (normalized.cwd === '.') delete normalized.cwd;
+  if (toolName === 'run_command') {
+    if (normalized.background === false) delete normalized.background;
+    if (normalized.detached === false) delete normalized.detached;
+  }
+  return normalized;
+}
+
+/** Stable, content-free identity for matching a resumed tool request to durable evidence. */
+export function operationFingerprint(toolName: string, args: unknown): string {
+  return rawOperationFingerprint(toolName, normalizedOperationArguments(toolName, args));
+}
+
+// The historical effect classifier also names pytest as a test tool. This
+// mapping is for reconciliation only. It never selects an executor.
+function recoveryToolName(name: string): string {
+  const normalized = normalizeModelToolName(name);
+  return normalized === 'pytest' ? 'test_run' : normalized;
+}
+
+export function couldHaveStartedCommand(name: string): boolean {
+  return ['run_command', 'test_run', 'sub_agent'].includes(recoveryToolName(name));
+}
+
+/** Match durable pre-normalization records without rewriting their evidence or authorization. */
+export function operationFingerprintCandidates(toolName: string, args: unknown, recordedName?: string): readonly string[] {
+  if (recordedName && recordedName !== toolName && couldHaveStartedCommand(toolName) &&
+      recoveryToolName(recordedName) === toolName && args && typeof args === 'object' && !Array.isArray(args) &&
+      (args as { type?: unknown }).type === toolName) {
+    const original = { ...args, type: recordedName };
+    return [...operationFingerprintCandidates(toolName, args),
+      rawOperationFingerprint(recordedName, args), rawOperationFingerprint(recordedName, original)];
+  }
+  const normalized = normalizedOperationArguments(toolName, args);
+  if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized) ||
+      (toolName !== 'run_command' && toolName !== 'test_run')) return [operationFingerprint(toolName, args)];
+  let variants = [normalized as Record<string, unknown>];
+  const defaults: ReadonlyArray<readonly [string, unknown]> = toolName === 'run_command'
+    ? [['cwd', '.'], ['background', false], ['detached', false]] : [['cwd', '.']];
+  for (const [key, value] of defaults) {
+    if ((normalized as Record<string, unknown>)[key] !== undefined) continue;
+    variants = [...variants, ...variants.map(variant => ({ ...variant, [key]: value }))];
+  }
+  return [...new Set([rawOperationFingerprint(toolName, args),
+    ...variants.map(variant => rawOperationFingerprint(toolName, variant))])];
 }
 
 const RECOVERY_OPERATION_FINGERPRINT = /^[a-f0-9]{64}$/;
@@ -56,6 +130,13 @@ function assertRecoveryAuthorizationFields(
   }
 }
 
+
+/** A test runner starts repository code. Idempotence of the check does not
+ * settle the effects of an interrupted process. Keep reads out of this path. */
+export function requiresOperatorReconciliation(event: Pick<Extract<SessionEvent, { kind: 'tool_cancelled' }>, 'tool_name' | 'effect_class'>): boolean {
+  return event.effect_class === 'non_idempotent_local_effect' || event.effect_class === 'external_side_effect' ||
+    (recoveryToolName(event.tool_name) === 'test_run' && event.effect_class === 'idempotent');
+}
 
 export function assertRecoveryReconciliationCausality(
   priorEvents: readonly SessionEvent[],
@@ -89,7 +170,7 @@ export function assertRecoveryReconciliationCausality(
   ) {
     throw new Error(`${subject}: recovered tool identifiers must be non-empty`);
   }
-  if (cancellation.effect_class !== 'non_idempotent_local_effect' && cancellation.effect_class !== 'external_side_effect') {
+  if (!requiresOperatorReconciliation(cancellation)) {
     throw new Error(`${subject}: recovery_reconciled cancellation effect_class is not eligible for authorization`);
   }
   const lifecycle = priorEvents.slice(0, cancellationIndex);
@@ -164,7 +245,7 @@ export function assertSessionEventRecoveryReconciliationCausality(
 }
 
 function isToolLifecycleEvent(event: SessionEvent): event is ToolLifecycleEvent {
-  return event.kind === 'tool_proposed' || event.kind === 'tool_started' ||
+  return event.kind === 'tool_proposed' || event.kind === 'tool_started' || event.kind === 'background_acknowledged' ||
     event.kind === 'tool_completed' || event.kind === 'tool_failed' || event.kind === 'tool_cancelled';
 }
 
@@ -214,6 +295,18 @@ export function assertSessionEventToolLifecycleCausality(
   if (candidate.kind === 'tool_started') {
     if (proposals.length !== 1 || starts.length !== 0 || terminals.length !== 0) {
       reject('tool_started requires exactly one prior tool_proposed and no terminal');
+    }
+    return;
+  }
+  if (candidate.kind === 'background_acknowledged') {
+    const allowed = ['schema_version', 'event_id', 'session_id', 'turn_id', 'seq', 'ts', 'kind',
+      'tool_call_id', 'tool_name', 'idempotency_key'];
+    if (candidate.tool_name !== 'run_command' || !candidate.turn_id ||
+        proposals.length !== 1 || starts.length !== 1 || history.length !== 2 ||
+        history.some(event => event.turn_id !== candidate.turn_id ||
+          (candidate.session_id !== undefined && event.session_id !== candidate.session_id)) ||
+        Object.keys(candidate).some(key => !allowed.includes(key))) {
+      reject('background acknowledgement requires one matching open command in the same turn and no outcome fields');
     }
     return;
   }
@@ -321,6 +414,17 @@ function isModelInvocationLifecycleEvent(event: SessionEvent): event is ModelInv
   return event.kind === 'model_input_receipt' || event.kind === 'model_result_delivery';
 }
 
+/** A returned job handle is a deliverable observation, never a process result. */
+export function observedToolCallIds(events: readonly SessionEvent[]): Set<string> {
+  const ids = new Set<string>();
+  for (const event of events) {
+    if (isToolLifecycleEvent(event) && (event.kind === 'background_acknowledged' || isTerminalToolLifecycleEvent(event))) {
+      ids.add(event.tool_call_id);
+    }
+  }
+  return ids;
+}
+
 /** Ensure result-delivery evidence links to exactly one prior input receipt. */
 export function assertModelInvocationLifecycleCausality(
   priorEvents: readonly SessionEvent[],
@@ -341,20 +445,11 @@ export function assertModelInvocationLifecycleCausality(
     if (new Set(deliveredToolCallIds).size !== deliveredToolCallIds.length) {
       throw new Error(`${subject}: delivered tool call ids are duplicated`);
     }
-    const terminalToolCallIds = new Set(
-      priorEvents
-        .filter(
-          (event) =>
-            event.kind === 'tool_completed' ||
-            event.kind === 'tool_failed' ||
-            event.kind === 'tool_cancelled',
-        )
-        .map((event) => event.tool_call_id),
-    );
+    const observations = observedToolCallIds(priorEvents);
     for (const toolCallId of deliveredToolCallIds) {
-      if (!terminalToolCallIds.has(toolCallId)) {
+      if (!observations.has(toolCallId)) {
         throw new Error(
-          `${subject}: delivered tool call ${toolCallId} has no prior terminal result`,
+          `${subject}: delivered tool call ${toolCallId} has no prior terminal result or background acknowledgement`,
         );
       }
     }

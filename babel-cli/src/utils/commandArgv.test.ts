@@ -5,9 +5,39 @@ import {
   buildWindowsCommandShellArgs,
   CommandArgvParseError,
   formatArgvAsCommand,
+  foregroundTaskClauses,
   parseCommandArgv,
+  parseForegroundCommandClause,
   quoteWindowsCommandArg,
 } from './commandArgv.js';
+
+test('foreground argv does not depend on Markdown or executable vocabulary', () => {
+  for (const command of ['node emit.cjs', 'python3 tools/check.py --mode report', 'widget inspect data.json', 'echo hello']) {
+    assert.deepEqual(parseForegroundCommandClause(`Run ${command}`), parseCommandArgv(command));
+    assert.deepEqual(parseForegroundCommandClause(`Execute \`${command}\``), parseCommandArgv(command));
+  }
+  assert.deepEqual(parseForegroundCommandClause('Please run node "path with spaces/emit.cjs" --label "if and when" --mode fast'),
+    ['node', 'path with spaces/emit.cjs', '--label', 'if and when', '--mode', 'fast']);
+  assert.deepEqual(foregroundTaskClauses(['Run node emit.cjs. Report its output.']), ['Run node emit.cjs', 'Report its output']);
+});
+
+test('foreground argv preserves the quoted-only historical grammar', () => {
+  assert.equal(parseForegroundCommandClause('Run node emit.cjs', 'quoted'), null);
+  assert.deepEqual(parseForegroundCommandClause('Run `node emit.cjs`', 'quoted'), ['node', 'emit.cjs']);
+});
+
+test('unquoted prose, conditions and composition cannot become foreground argv', () => {
+  for (const clause of [
+    'Run the project tests', 'Execute this script', 'Run all checks',
+    'Run node emit.cjs if the user approves', 'If approved, run node emit.cjs',
+    'Run node emit.cjs only after review', 'Run node emit.cjs before editing',
+    'Run node emit.cjs and report its output', 'Run node emit.cjs to inspect the result',
+    'Run node emit.cjs, then report its output', 'Run node emit.cjs?',
+    'Run `node emit.cjs` if possible', 'Explain how to run node emit.cjs',
+    'Run node emit.cjs && echo ok', 'Run node emit.cjs > result.txt',
+    'Run node "unterminated.cjs', 'Run npm run tally once',
+  ]) assert.equal(parseForegroundCommandClause(clause), null, clause);
+});
 
 test('parseCommandArgv preserves quoted whitespace and empty arguments', () => {
   assert.deepEqual(parseCommandArgv('node "path with spaces/app.js" \'\''), [
@@ -41,6 +71,32 @@ test('parseCommandArgv rejects unterminated quotes', () => {
     () => parseCommandArgv('node "missing-close'),
     (error: unknown) => error instanceof CommandArgvParseError,
   );
+});
+
+test('native invocation admission preserves quoted code but rejects shell composition', () => {
+  const options = { rejectUnquotedOperators: true };
+  const payload = 'const value = { total: 3 }; console.log(value.total > 1 && "$literal");';
+  assert.deepEqual(parseCommandArgv(`node -e '${payload}'`, 'linux', options), ['node', '-e', payload]);
+  assert.deepEqual(parseCommandArgv(String.raw`python -c 'print('\''ready'\'')'`, 'linux', options), ['python', '-c', "print('ready')"]);
+  assert.deepEqual(parseCommandArgv(String.raw`node helper\ name.cjs`, 'linux', options), ['node', 'helper name.cjs']);
+  for (const command of [
+    'node helper.cjs && echo later', 'node helper.cjs; echo later',
+    'node helper.cjs > output.txt', 'node helper.cjs\necho later',
+    'node helper.cjs ＆ echo later', 'node "unterminated',
+    'node -e "nul\0payload"',
+  ]) assert.throws(() => parseCommandArgv(command, 'linux', options), CommandArgvParseError, command);
+});
+
+test('native invocation admission preserves Windows native argv without admitting command-shell operators', () => {
+  const options = { rejectUnquotedOperators: true };
+  const payload = 'console.log("literal & % ! > ^");';
+  const command = `${quoteWindowsCommandArg('C:\\Program Files\\nodejs\\node.exe')} -e ${quoteWindowsCommandArg(payload)}`;
+  assert.deepEqual(parseCommandArgv(command, 'win32', options), [
+    'C:\\Program Files\\nodejs\\node.exe', '-e', payload,
+  ]);
+  for (const command of ['node helper.cjs & echo later', 'node helper.cjs %PATH%', 'node helper.cjs ^& echo later']) {
+    assert.throws(() => parseCommandArgv(command, 'win32', options), CommandArgvParseError, command);
+  }
 });
 
 test('quoteWindowsCommandArg quotes values needed by cmd.exe', () => {

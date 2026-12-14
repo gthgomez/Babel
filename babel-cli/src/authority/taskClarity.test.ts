@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  assessTaskClarity,
   applyClarificationResponse,
   evaluateSessionTaskGate,
   resolveHumanEscalation,
@@ -23,6 +24,72 @@ const CODING = [
 ];
 
 const PUBLICATION = [...CODING, 'commit_ship_set', 'push_feature_branch'];
+
+test('advisory and prohibited privileged operations do not veto authorized local work', () => {
+  for (const task of [
+    'Review PR #123. Do not merge it.',
+    'Explain how to merge PR #123.',
+    'Update README.md. Do not deploy to production.',
+    'Update README.md. Do not commit or push anything.',
+    'Fix the parser and do not merge PR #123.',
+    'Review the diff. Never force-push feat/x.',
+    'Explain how deployment to production works.',
+    'Review this code. Do not print any API key or secret.',
+    '# Non-goals\n- Merge PR #123.\n# Task\nReview the diff.',
+  ]) assert.equal(resolveHumanEscalation({ task, allowedCapabilities: CODING }).kind, 'autonomous', task);
+});
+
+test('an affirmative privileged clause still requires its own capability after advice or a prohibition', () => {
+  for (const task of [
+    'Review PR #123. Then merge PR #123.',
+    'Do not merge PR #12. Merge PR #34.',
+    'Explain how to deploy to production. Then deploy to production.',
+    'Do not push unrelated branches. Force-push feat/x.',
+  ]) {
+    const gate = resolveHumanEscalation({ task, allowedCapabilities: CODING });
+    assert.equal(gate.kind, 'deny', task);
+    assert.equal(gate.reasonCode, 'DENY_MISSING_AUTHORITY');
+  }
+  assert.equal(resolveHumanEscalation({ task: 'Do not print examples. Expose the API key.', allowedCapabilities: CODING }).reasonCode, 'DENY_CREDENTIAL_READ');
+});
+
+test('every active PR and environment alternative participates in clarification', () => {
+  const allowedCapabilities = [...PUBLICATION, 'merge', 'production_deploy', 'force_push'];
+  for (const [task, options, capability] of [
+    ['Merge PR 12 or PR 34.', ['#12', '#34'], 'merge'],
+    ['Merge pull request 34 or PR #12.', ['#34', '#12'], 'merge'],
+    ['Merge #12 or #34.', ['#12', '#34'], 'merge'],
+    ['Deploy to staging or production?', ['staging', 'production'], 'production_deploy'],
+    ['Deploy to prod or stage.', ['production', 'staging'], 'production_deploy'],
+    ['Force-push feat/a or fix/b.', ['feat/a', 'fix/b'], 'force_push'],
+    ['Do not deploy to production. Merge PR 12 or PR 34.', ['#12', '#34'], 'merge'],
+  ] as const) {
+    const gate = resolveHumanEscalation({ task, allowedCapabilities });
+    assert.equal(gate.kind, 'clarification', task);
+    assert.equal(gate.intendedCapability, capability);
+    if (gate.clarity.outcome === 'needs_clarification') assert.deepEqual(gate.clarity.options, options);
+    else assert.fail('alternative targets must not be silently reduced to the first match');
+  }
+});
+
+test('aliases and explicit exclusions narrow targets without granting capabilities', () => {
+  for (const [task, expected] of [
+    ['Merge PR 12 or #012.', ['#12']],
+    ['Deploy to staging or stage.', ['staging']],
+    ['Merge PR 12 or PR 34. Do not merge PR 34.', ['#12']],
+    ['Merge PR 34 or PR 12, but not PR 34.', ['#12']],
+    ['Deploy to staging or production. Do not deploy to prod.', ['staging']],
+    ['Force-push feat/a or fix/b, but not fix/b.', ['feat/a']],
+  ] as const) {
+    const result = assessTaskClarity({ task });
+    assert.equal(result.outcome, 'clear', task);
+    if (result.outcome === 'clear') assert.deepEqual(result.resolvedTargets, expected);
+  }
+  const conflict = assessTaskClarity({ task: 'Merge PR #12. Do not merge PR 12.' });
+  assert.equal(conflict.outcome, 'needs_clarification');
+  if (conflict.outcome === 'needs_clarification') assert.equal(conflict.reason, 'contradictory_instruction');
+  assert.equal(resolveHumanEscalation({ task: 'Merge PR 12 or PR 34. Do not merge PR 34.', allowedCapabilities: CODING }).kind, 'deny');
+});
 
 test('Fix CI on PR #88 with coding lease → autonomous', () => {
   const r = resolveHumanEscalation({ task: 'Fix CI on PR #88', allowedCapabilities: CODING });

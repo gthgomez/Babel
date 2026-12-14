@@ -1,14 +1,18 @@
 import { resolve } from 'node:path'
+import { approvalForSeparateCheck, isExclusiveTestCreation, isStandaloneCommandApproval } from '../config/chatTaskClass.js'
 import { canonicalizeContained } from '../bridge/workspaceBound.js'
 import { acceptedObjectiveInputDigest } from './taskObjectiveLifecycle.js'
 import type { ParityRuntime } from './chatEngineParityBridge.js'
 import type { ContextCheckpointOwnerV1 } from '../runtime/contextCheckpoints.js'
 import { frozenExactForegroundCommands, REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand, type RequestedForegroundEffect } from './requestedLocalExecution.js'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
-import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause, parseSingleProcessArgv } from '../utils/commandArgv.js'
+import { foregroundTaskClauses, formatArgvAsCommand, parseSingleProcessArgv } from '../utils/commandArgv.js'
 import { redactSecrets } from '../utils/redaction.js'
 import { resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { foregroundDenialTargets, GENERAL_COMMANDS, splitProse, TESTS } from '../utils/commandDenialProse.js'
+import { requestsBehaviorVerification } from '../config/verifierIntent.js'
+import { decodeCommand } from '../authority/commandDecoder.js'
+import { parseProcessObservationRequest } from '../utils/processObservationRequest.js'
 
 export interface ForegroundCommitment extends RequestedForegroundEffect {
   readonly command: string
@@ -22,6 +26,10 @@ export interface ForegroundCommitment extends RequestedForegroundEffect {
 export interface ChatProcessRestrictions {
   readonly commands: boolean
   readonly tests: boolean
+  /** Limit tool proposals to inspection, these frozen checks and named foreground effects. */
+  readonly verificationOnly?: readonly string[]
+  /** The user requested behavioral checking, without requesting implementation edits. */
+  readonly verification?: { readonly allowNewFiles: boolean }
   /** Undefined leaves normal admission in place. Null means no exact command can satisfy the limit. */
   readonly onlyCommand?: string | null
 }
@@ -44,7 +52,7 @@ function declaredProcessBans(clause: string, approvalRequired: boolean): string[
   const target = (withheld ?? (pending ? conditional : undefined))?.replace(/^(?:running|executing)\s+/i, '')
   if (!target) return []
   if (pending && /^`?(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|node\s+--test|pytest)\b/i.test(target)) return ['Do not run tests.']
-  if (/^(?:(?:any|the|all|project|local|unit|automated|full|these|existing)\s+)*(?:tests?|checks?|suites?|testing|verification)\b/i.test(target)) return ['Do not run tests.']
+  if (/^(?:(?:any|the|all|project|local|unit|automatic|automated|full|these|existing)\s+)*(?:tests?|checks?|suites?|testing|verification)\b/i.test(target)) return ['Do not run tests.']
   if (/^(?:(?:any|the|all|project|local|shell|child)\s+)*(?:scripts?|commands?|anything|(?:sub)?process(?:es)?)\b/i.test(target)) return ['Do not run commands.']
   if (/^(?:(?:the|any|all)\s+)?`?npm(?:`?$|\s+(?:scripts?|(?:run\s+)?test)\b)/i.test(target)) return ['Do not run npm test.', 'Do not run npm run test.']
   return []
@@ -65,10 +73,14 @@ export function foregroundRestrictionProse(request: string): string[] {
   const clauses = [...prose, ...explicitDenials].flatMap(line =>
     foregroundTaskClauses([line], true, 'keep-prefix').flatMap(clause =>
       splitProse(clause, /,\s+(?=(?:please\s+)?(?:skip|defer|no|hold off)\b)/)))
-  const approvalRequired = clauses.some(clause =>
-    /^(?:please\s+)?(?:(?:ask|check with) me first|(?:only )?after (?:my )?(?:approval|confirmation|consent)|wait for my (?:approval|go[- ]ahead))$/i.test(clause))
-  const declaredBans = clauses.flatMap(clause => declaredProcessBans(clause, approvalRequired))
-  return [...prose, ...explicitDenials, ...declaredBans]
+  const approvalRequired = clauses.some(isStandaloneCommandApproval)
+  const behaviorApprovalRequired = requestsBehaviorVerification(request) && clauses.some((clause, index) =>
+    !approvalForSeparateCheck(clause, clauses[index - 1]) &&
+    (isStandaloneCommandApproval(clause) || approvalForSeparateCheck(clause, clauses[index - 1], true)))
+  const declaredBans = clauses.flatMap((clause, index) =>
+    approvalForSeparateCheck(clause, clauses[index - 1])
+      ? ['Do not run tests.'] : declaredProcessBans(clause, approvalRequired))
+  return [...prose, ...explicitDenials, ...declaredBans, ...(behaviorApprovalRequired ? ['Do not run commands.'] : [])]
 }
 
 export function canonicalScopedCommand(command: string): string | null {
@@ -88,9 +100,11 @@ export function chatProcessRestrictions(prose: readonly string[]): ChatProcessRe
     const bareClause = splitProse(target, /\s+(?:and|or|as|after|before|if|unless|when|to|for)\s+/).length === 1
     return [literal !== undefined || bareClause ? canonicalScopedCommand(literal ?? target) : null]
   }))
-  if (clauses.some(clause => otherCommandBan.test(clause))) {
+  // Permission only to create a test is not permission to execute arbitrary
+  // project tests. A separately named command can still be offered exactly.
+  if (clauses.some(clause => otherCommandBan.test(clause) || isExclusiveTestCreation(clause))) {
     const literals = new Set(clauses.flatMap(clause => {
-      const argv = parseForegroundCommandClause(clause)
+      const argv = parseProcessObservationRequest(clause)
       return argv ? [canonicalScopedCommand(formatArgvAsCommand(argv))] : []
     }))
     if (literals.size || !limits.size) limits.add(literals.size === 1 ? [...literals][0]! : null)
@@ -109,6 +123,14 @@ export function matchesForegroundCommandLimit(
 ): boolean {
   return onlyCommand === undefined || (onlyCommand !== null && canonicalScopedCommand(command) === onlyCommand &&
     resolveSandboxProjectPath(projectRoot, cwd, true) === resolve(projectRoot))
+}
+
+export function prohibitsForegroundCommand(
+  prose: readonly string[], restrictions: ChatProcessRestrictions, command: string, projectRoot: string, cwd?: string,
+): boolean {
+  return restrictions.commands || (restrictions.tests && decodeCommand(command).capability === 'run_tests') ||
+    !matchesForegroundCommandLimit(restrictions.onlyCommand, command, projectRoot, cwd) ||
+    taskProhibitsRequestedCommand(prose, command, projectRoot, cwd)
 }
 
 /** Project accepted foreground effects once. Permission at actual dispatch stays independent. */

@@ -39,6 +39,29 @@ test('bounded target normalization preserves explicit update targets', () => {
   );
 });
 
+test('protected paths mentioned in a prohibition do not become required write targets', () => {
+  for (const task of [
+    'Fix the calculation in math.js without changing its existing interface or format.js. Verify it with tests.',
+    'Fix the calculation in math.js without changing its existing interface or format.js, and verify it with tests.',
+    'Fix the calculation in math.js. Do not edit format.js.',
+    'Fix math.js using format.js as a reference without changing format.js, and verify it with tests.',
+    'Fix math.js. Use format.js as the reference. Do not edit format.js. Verify it with tests.',
+  ]) {
+    const contract = getRequestedTargetContract(task);
+    assert.equal(contract.readOnly, false, task);
+    assert.deepEqual(contract.requestedTargets, ['math.js'], task);
+    assert.deepEqual(contract.contentTargets, ['math.js'], task);
+  }
+  assert.deepEqual(
+    getRequestedTargetContract('Fix math.js and keep its tests. Do not edit math.js.').requestedTargets,
+    ['math.js'],
+  );
+  assert.deepEqual(
+    getRequestedTargetContract('Fix the calculation using format.js as a reference without changing format.js, and verify it with tests.').requestedTargets,
+    [],
+  );
+});
+
 test('bounded target normalization treats health check script as a write target', () => {
   assert.deepEqual(
     normalizeRequestedFileTargetsForBoundedContract(

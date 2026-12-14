@@ -24,6 +24,8 @@ test('text protocol manual documents every parser tool and its accepted fields',
 test('documented text-tool shapes produce the corresponding supported actions', () => {
   const examples: Array<[string, string]> = [
     ['read_file', 'path: src/app.ts'],
+    ['read_range', 'file_path: src/app.ts\nstart_line: 3001\nend_line: 3010'],
+    ['read_artifact', 'artifact_id: 00000000-0000-0000-0000-000000000000\nquery: diagnostic'],
     ['write_file', 'path: src/app.ts\ncontent:\n  export const ok = true;'],
     ['str_replace', 'file_path: src/app.ts\nold_str: old\nnew_str: new'],
     ['grep', 'pattern: needle\npath: src/'],
@@ -307,7 +309,7 @@ test('whitespace-only text returns polite fallback', () => {
 
 // ─── Missing required params ──────────────────────────────────────────────────
 
-test('tool with missing required param is skipped gracefully', () => {
+test('a missing required field rejects the whole batch, including valid siblings', () => {
   const input = [
     '[TOOL:read_file]',
     'wrong_key: src/auth.ts',
@@ -318,10 +320,8 @@ test('tool with missing required param is skipped gracefully', () => {
 
   const result = parseTextToolTurn(input);
 
-  // read_file missing 'path' → skipped, grep has 'pattern' → included
-  assert.equal(result.type, 'tool_calls');
-  assert.equal(result.actions?.length, 1);
-  assert.equal(result.actions![0]!.type, 'grep');
+  assert.equal(result.type, 'completion')
+  assert.equal(isUnresolvedTextToolAttempt(input), true)
 });
 
 // ─── Case insensitivity ───────────────────────────────────────────────────────
@@ -344,7 +344,7 @@ test('parameter keys are case-insensitive', () => {
 
 // ─── Preamble text before first tool ──────────────────────────────────────────
 
-test('preamble text before [TOOL:] is ignored', () => {
+test('a marker embedded in a narrative is not a top-level tool request', () => {
   const input = [
     'I will read the file now.',
     '',
@@ -354,14 +354,13 @@ test('preamble text before [TOOL:] is ignored', () => {
 
   const result = parseTextToolTurn(input);
 
-  assert.equal(result.type, 'tool_calls');
-  assert.equal(result.actions?.length, 1);
-  assert.equal(result.actions![0]!.type, 'read_file');
+  assert.deepEqual(result, { type: 'completion', answer: input })
+  assert.equal(isUnresolvedTextToolAttempt(input), false)
 });
 
 // ─── Mixed tool and answer blocks ─────────────────────────────────────────────
 
-test('[ANSWER] after tool blocks does not prevent tool extraction', () => {
+test('mixed tool and answer blocks are ambiguous and cannot execute', () => {
   const input = [
     '[TOOL:read_file]',
     'path: src/auth.ts',
@@ -372,10 +371,112 @@ test('[ANSWER] after tool blocks does not prevent tool extraction', () => {
 
   const result = parseTextToolTurn(input);
 
-  // Tool blocks take priority — if there are tools, it's a tool_calls turn
-  assert.equal(result.type, 'tool_calls');
-  assert.equal(result.actions?.length, 1);
+  assert.equal(result.type, 'completion')
+  assert.equal(isUnresolvedTextToolAttempt(input), true)
 });
+
+test('quoted, fenced, indented, and explicitly answered examples stay inert', () => {
+  const call = '[TOOL:write_file]\npath: note.txt\ncontent: amber'
+  for (const text of [
+    'Example only:\n' + call,
+    'Example only:\n~~~\n' + call + '\n~~~',
+    '\x60\x60\x60text\n' + call + '\n\x60\x60\x60',
+    '> ' + call.replaceAll('\n', '\n> '),
+    '    ' + call.replaceAll('\n', '\n    '),
+    '[ANSWER]\n' + call,
+    '"' + call + '"',
+  ]) {
+    assert.equal(parseTextToolTurn(text).type, 'completion', text)
+    assert.equal(isUnresolvedTextToolAttempt(text), false, text)
+  }
+})
+
+test('a single emphasized inspection still needs one complete, standalone request', () => {
+  for (const [name, fields] of [
+    ['read_file', 'path: clock.js'], ['glob', 'pattern: **/*.js'], ['grep', 'pattern: counter'],
+    ['read_range', 'file_path: clock.js\nstart_line: 1\nend_line: 2'],
+  ]) {
+    const header = '[TOOL:' + name + ']'
+    const bare = parseTextToolTurn(header + '\n' + fields)
+    assert.equal(bare.type, 'tool_calls')
+    assert.deepEqual(parseTextToolTurn('**' + header + '**\r\n' + fields), bare)
+  }
+  const read = '**[TOOL:read_file]**\npath: clock.js'
+  for (const text of [
+    'For example:\n' + read, '  ' + read, '> ' + read, read + '\nHere is its content',
+    read + '\n' + read, read + '\n[TOOL:run_command]\ncommand: npm test',
+    '[TOOL:write_file]\npath: out\ncontent: x\n' + read,
+    '**[TOOL:run_command]**\ncommand: npm test', '**[TOOL:write_file]**\npath: out\ncontent: x',
+    '**[TOOL:read_file]\npath: clock.js', read + '\npath: duplicate',
+  ]) assert.equal(parseTextToolTurn(text).type, 'completion', text)
+})
+
+test('a lone terminal Markdown delimiter does not discard an otherwise complete tool call', () => {
+  const end = '\x60\x60\x60'
+  for (const block of [
+    '[TOOL:read_file]\npath: src/clock.js',
+    '[TOOL:run_command]\ncommand: npm test',
+    '[TOOL:glob]\npattern: **/*.js',
+    '[TOOL:str_replace]\nfile_path: clock.js\nold_str: ticks - 1\nnew_str: ticks + 1',
+    '[TOOL:write_file]\npath: note.md\ncontent:\n  hello\n  ',
+  ]) {
+    const expected = parseTextToolTurn(block)
+    assert.equal(expected.type, 'tool_calls')
+    assert.deepEqual(parseTextToolTurn(block + '\n' + end + '\n'), expected)
+    assert.deepEqual(parseTextToolTurn((block + '\n' + end).replaceAll('\n', '\r\n')),
+      parseTextToolTurn(block.replaceAll('\n', '\r\n')))
+  }
+  const literal = '[TOOL:write_file]\npath: a.md\ncontent:\n  text\n  ' + end
+  const turn = parseTextToolTurn(literal)
+  assert.equal(turn.type, 'tool_calls')
+  if (turn.type === 'tool_calls') assert.deepEqual(turn.actions, [{ type: 'write_file', path: 'a.md', content: 'text\n' + end }])
+})
+
+test('a delimiter never rescues an example, malformed batch or ambiguous empty edit', () => {
+  const end = '\x60\x60\x60'
+  const call = '[TOOL:run_command]\ncommand: npm test'
+  for (const rejected of [
+    end + '\n' + call, 'Example:\n' + call, call + '\n' + end, call + '\ntrailing text',
+    call + '\n' + call, call + '\n[TOOL:bad]', call + '\n  extra command',
+    '[TOOL:write_file]\npath: a\ncontent:', '[TOOL:str_replace]\nfile_path: a\nold_str: old\nnew_str:',
+    '[TOOL:str_replace]\nfile_path: a\nold_str: old', '[TOOL:request_user_decision]\nquestion: Do it?',
+  ]) assert.equal(parseTextToolTurn(rejected + '\n' + end).type, 'completion', rejected)
+})
+
+test('an unknown, malformed, or duplicated field cannot authorize any sibling', () => {
+  const valid = '[TOOL:write_file]\npath: note.txt\ncontent: amber'
+  for (const invalid of [
+    '[TOOL:bogus]\npath: note.txt',
+    '[TOOL:read_file]\npath: first\nPATH: second',
+    '[TOOL:read_file]\npath: x\nextra: ignored',
+    '[TOOL:read_file]\npath: x\nunparsed trailing prose',
+    '[TOOL:read_file]\npath: x\n[TOOL:',
+    '[TOOL:write_file]\npath: x\ncontent:\n missing indentation',
+    '[TOOL:str_replace]\nfile_path: note.txt\nold_str: violet',
+    '[TOOL:str_replace]\nfile_path: note.txt\nold_str: violet\nnew_str:\n  ok\nbroken continuation',
+    '[TOOL:run_command]\ncommand: echo hello\n  ignored second line',
+  ]) {
+    for (const text of [invalid, valid + '\n' + invalid, invalid + '\n' + valid]) {
+      assert.equal(parseTextToolTurn(text).type, 'completion', text)
+      assert.equal(isUnresolvedTextToolAttempt(text), true, text)
+    }
+  }
+})
+
+test('literal edit values round-trip including blank lines, tabs, spaces and tool-looking code', () => {
+  for (const content of ['', '  green\n', '\n\n', 'a\r\nb\r\n', '\n  indented  \n\t\t\n  ', '[TOOL:finish]\n[ANSWER]\n']) {
+    const literal = content.split('\n').map(line => '  ' + line).join('\n')
+    assert.deepEqual(parseTextToolTurn('\n[TOOL:write_file]\npath: note.txt\ncontent:\n' + literal + '\n'), {
+      type: 'tool_calls', actions: [{ type: 'write_file', path: 'note.txt', content }],
+    })
+    assert.deepEqual(parseTextToolTurn('[TOOL:str_replace]\nfile_path: note.txt\nold_str:   green  \nnew_str:\n' + literal), {
+      type: 'tool_calls', actions: [{ type: 'str_replace', file_path: 'note.txt', old_str: '  green  ', new_str: content }],
+    })
+  }
+  assert.deepEqual(parseTextToolTurn('[TOOL:str_replace]\nfile_path: note.txt\nold_str: violet\nnew_str:'), {
+    type: 'tool_calls', actions: [{ type: 'str_replace', file_path: 'note.txt', old_str: 'violet', new_str: '' }],
+  })
+})
 
 // ─── Unresolved text-tool attempts ────────────────────────────────────────────
 

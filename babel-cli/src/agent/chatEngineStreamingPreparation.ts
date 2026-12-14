@@ -88,6 +88,7 @@ export async function prepareStreamingSubmission(
   host.conversation.push({ role: "user", content: userInput });
   const scopeConflict = host.options.executionScope?.kind === 'conversation' ? null : readOnlyExecutionConflictReport({
     taskText: runtime.taskText, operation: effectiveOperation,
+    verification: runtime.taskShape?.verification,
     executionProfile: host.executionProfile, presentationOnly: runtime.presentationOnly === true,
     foregroundCommands: host.getReadOnlyForegroundCommands(),
   });
@@ -115,6 +116,9 @@ export async function prepareStreamingSubmission(
       role: "user",
       content: formatPlanHandoffUserMessage(host.planHandoff),
     });
+    if (host.parity.turnId) recordUserMessage(host.parity.eventLog, host.parity.turnId,
+      formatPlanHandoffUserMessage(host.planHandoff),
+      { name: 'plan_handoff', provenance: 'controller', authoritative: false });
     host.policyEventLog.record({
       at_turn: host._turnIndex,
       kind: "progress_policy",

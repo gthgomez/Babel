@@ -3,6 +3,93 @@ import test from 'node:test'
 import { resolveCompletionVerificationContext, resolveHonestyRequiredVerifiers, taskAsksForVerifier } from './completionGatePolicy.js'
 import { extractVerifierCommand } from './chatEngineVerifierSession.js'
 import { extractRequiredVerifierCommandsFromTask } from '../pipeline/planVerifierInjection.js'
+import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
+import { resolveTaskShape } from '../config/chatTaskClass.js'
+
+test('documentation mentions cannot become verifier obligations', () => {
+  for (const task of [
+    'Update the README to mention npm test.',
+    'Explain why the documentation recommends pytest.',
+    'The issue says "run npm test". Describe the issue without running commands.',
+    'Do not run npm run verify. Explain the configuration.',
+  ]) assert.equal(extractVerifierCommand(task), null, task)
+  assert.equal(extractVerifierCommand('Fix the bug and run npm test.'), 'npm test')
+})
+
+test('fresh verifier admission preserves the exact requested command and its protective arguments', () => {
+  const task = 'Run npm test in this folder and report the result. Do not create, modify, or delete any project files.'
+  assert.equal(extractVerifierCommand(task), 'npm test')
+  assert.deepEqual(resolveHonestyRequiredVerifiers({ task }), ['npm test'])
+  assert.deepEqual(resolveTaskShape(task).verificationOnly, ['npm test'])
+  const freeze = (task: string) => resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: '/project',
+    projectTestCommands: ['npm test'],
+  }).taskContract
+  assert.deepEqual(freeze(task).verifier_requirements, ['npm test'])
+  assert.equal(freeze(task).acceptance[0]?.verification.executable_id, 'npm')
+  assert.deepEqual(freeze(task).acceptance[0]?.verification.argv, ['test'])
+  for (const phrasing of [
+    'Run npm test in this folder. Do not create, modify, or delete any project files.',
+    'Run npm test in this folder. Report the result. Do not create, modify, or delete any project files.',
+    'Run npm test in this folder and report the result. Keep all project files unchanged.',
+  ]) {
+    const contract = freeze(phrasing)
+    assert.deepEqual(contract.verifier_requirements, ['npm test'], phrasing)
+    assert.equal(contract.acceptance.length, 1, phrasing)
+    assert.deepEqual(contract.acceptance[0]?.verification.argv, ['test'], phrasing)
+  }
+  assert.deepEqual(resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: null,
+    executionScope: { kind: 'conversation' },
+  }).taskContract.verifier_requirements, [])
+  for (const otherTask of [
+    'Run npm test in this folder and prove the tax calculation is correct.',
+    'Run npm test in this folder and report the result to report.txt.',
+    'Run npm test in this folder and report the result. Do not run any commands.',
+  ]) assert.deepEqual(freeze(otherTask).verifier_requirements, [], otherTask)
+  assert.equal(extractVerifierCommand('Run `npm test` in the current workspace.'), 'npm test')
+  assert.equal(extractVerifierCommand('Run `npm test in this folder` and report the result.'), 'npm test in this folder')
+  assert.equal(extractVerifierCommand('Run npm test -- in this folder.'), 'npm test -- in this folder')
+
+  for (const command of [
+    'npm test -- --grep "in this folder"',
+    'node --test "in this folder" -- --test-reporter spec',
+  ]) {
+    const exactTask = `Run \`${command}\` before completing.`
+    assert.equal(extractVerifierCommand(exactTask), command)
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task: exactTask }), [command])
+  }
+
+  const prohibited = 'Run npm test in this folder and report the result. Do not run tests.'
+  assert.equal(extractVerifierCommand(prohibited), null)
+  assert.deepEqual(resolveHonestyRequiredVerifiers({ task: prohibited }), [])
+})
+
+test('verifier declarations and imperative fallback agree on workspace prose and literal arguments', () => {
+  for (const [task, command] of [
+    ['Run npm test in this folder before completing.', 'npm test'],
+    ['Run `npm test` from the current working directory before completing.', 'npm test'],
+    ['Run `npm test -- from this folder` before completing.', 'npm test -- from this folder'],
+    ['Run npm test -- once.', 'npm test -- once'],
+    ['Run npm test -- from this folder.', 'npm test -- from this folder'],
+    ['Run `npm test -- from this folder` exactly once.', 'npm test -- from this folder'],
+    ['Requirements:\n- `npm test -- from this folder` must pass.', 'npm test -- from this folder'],
+  ] as const) {
+    assert.equal(extractVerifierCommand(task), command, task)
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task }), [command], task)
+  }
+})
+
+test('the frozen verifier contract keeps all required command criteria in declared order', () => {
+  const projectTestCommands = ['npm test', 'npm run test:unit', 'npm run test:optional']
+  for (const order of [projectTestCommands.slice(0, 2), projectTestCommands.slice(0, 2).reverse()]) {
+    const task = 'Fix the addition bug in math.mjs.\nRequirements:\n' +
+      order.map(command => '- `' + command + '` must pass.').join('\n')
+    const { taskContract } = resolveLiveSessionAuthority({
+      mode: 'chat', task, projectRoot: '/project', projectTestCommands, verifierRequirements: ['npm run typecheck'],
+    })
+    assert.deepEqual(taskContract.verifier_requirements, ['npm run typecheck', ...order])
+    assert.deepEqual(resolveHonestyRequiredVerifiers({ task, projectTestCommands }), order)
+  }
+})
 
 const nonMandatory = [
   'Fix the bug. Do not run tests.',
@@ -132,6 +219,8 @@ test('an owner request for the project suite requires verification without inven
     'Please run the repository tests.',
     'Could you run the project’s tests?',
     'Verify with the project tests.',
+    'Fix the calculation without changing its interface, and verify it with tests.',
+    'Fix the calculation. Verify the repair by running the existing test suite.',
     'Requirements:\n- Run the project tests.',
     '## Requirements\n- Run the project tests.',
     'Run the full project test suite before completing.',
@@ -174,6 +263,8 @@ test('optional requests, advice, denials and examples do not require project tes
     '> Run the project tests.', '~~~\nRun the project tests.\n~~~',
     'Example:\nRun the project tests.', '## Examples\n- Run the project tests.',
     'Run the project tests (example only).', 'Run the test data generator.',
+    'Verify it with tests if possible.', 'Verify it with tests.js.',
+    'Verify the result using tests/fixtures.',
     'If tests exist, run the project tests.', 'Run the project tests, if possible.',
     'Show me how to install packages and run the project tests.',
     'Please explain how to set up the app and run the project tests.',

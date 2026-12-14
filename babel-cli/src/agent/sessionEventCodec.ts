@@ -77,7 +77,7 @@ export function parseSessionEventLog(
   let maxSeq = -1;
   const knownKinds = new Set<SessionEventKind>([
     'user_submitted', 'model_started', 'model_input_receipt', 'model_invocation_phase', 'capability_binding_receipt', 'model_result_delivery', 'provider_failure_receipt', 'provider_retry_scheduled', 'provider_retry_settled', 'tool_proposed', 'tool_started',
-    'tool_completed', 'tool_failed', 'tool_cancelled', 'recovery_reconciled', 'mutation_batch',
+    'background_acknowledged', 'tool_completed', 'tool_failed', 'tool_cancelled', 'recovery_reconciled', 'mutation_batch',
     'verifier_attempt', 'gate_decision', 'policy_intervened', 'progress_recovery',
     'completion_decision', 'model_failover', 'compaction_started', 'compaction_summary', 'compaction_committed', 'compaction_created', 'turn_ended',
     'budget_snapshot', 'approval_decision', 'repair_attempt', 'working_state_snapshot',
@@ -124,6 +124,7 @@ export function parseSessionEventLog(
       provider_retry_scheduled: ['provider', 'model', 'attempt', 'reason', 'backoff_ms'],
       provider_retry_settled: ['provider', 'model', 'attempt', 'outcome'],
       tool_proposed: ['tool_call_id', 'tool_name', 'idempotency_key'],
+      background_acknowledged: ['tool_call_id', 'tool_name', 'idempotency_key'],
       tool_started: ['tool_call_id', 'tool_name', 'idempotency_key'], tool_completed: ['tool_call_id', 'tool_name', 'idempotency_key'],
       tool_failed: ['tool_call_id', 'tool_name', 'idempotency_key'], tool_cancelled: ['tool_call_id', 'tool_name', 'idempotency_key'],
       recovery_reconciled: ['recovered_idempotency_key', 'operation_fingerprint', 'reconciliation_ref'],
@@ -538,7 +539,7 @@ export function parseSessionEventLog(
       )
     }
     if (
-      ev.kind === 'tool_proposed' || ev.kind === 'tool_started' || ev.kind === 'tool_completed' ||
+      ev.kind === 'tool_proposed' || ev.kind === 'tool_started' || ev.kind === 'background_acknowledged' || ev.kind === 'tool_completed' ||
       ev.kind === 'tool_failed' || ev.kind === 'tool_cancelled'
     ) {
       assertSessionEventToolLifecycleCausality(
@@ -632,6 +633,13 @@ export function parseSessionEventLog(
           event.kind === 'tool_cancelled') &&
         event.tool_call_id === verifier.tool_call_id,
     )
+    // Recovery checkpoints can persist the observed attempt before the output
+    // terminal. Accept an open call in the active turn so recovery can cancel it.
+    if (matchingTerminals.length === 0 && events.some(event => event.kind === 'tool_started' &&
+      event.turn_id === verifier.turn_id && event.tool_call_id === verifier.tool_call_id &&
+      event.seq < verifier.seq && ['run_command', 'test_run', 'await_command'].includes(event.tool_name)) &&
+      !events.some(event => (event.kind === 'turn_ended' && event.turn_id === verifier.turn_id) ||
+        (event.kind === 'user_submitted' && event.seq > verifier.seq))) continue
     if (matchingTerminals.length !== 1) {
       throw new Error(
         `Invalid session event log: verifier tool_call_id ${verifier.tool_call_id} must match exactly one terminal tool result`,

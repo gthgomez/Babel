@@ -24,6 +24,7 @@ import { buildWindowsCommandShellArgs, parseCommandArgv } from '../utils/command
 import { childEnvForSandbox } from '../authority/unprivilegedChildEnv.js';
 import { classifyResolvedCommand, commandControlledRoots, hostWindowsSystem32Directory, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, type ResolvedCommandExecutable } from '../authority/commandResolver.js';
 import { getDefaultProcessWitness, type ProcessWitness } from '../diagnostics/bdns/processWitness.js';
+import { assertWorkspaceExecutionTrust } from '../config/workspaceTrust.js'
 
 /** Cap retained on the job record (same ballpark as SafeExecutor maxBuffer). */
 const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
@@ -288,6 +289,7 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
   let processStarted = false;
   let processExitRecorded = false;
   try {
+    assertWorkspaceExecutionTrust(input.projectRoot ?? cwd)
     if (!isResolvedCommandCurrent(resolvedExecutable) ||
         (commandShell !== undefined && !isResolvedCommandCurrent(commandShell))) {
       throw new Error('background shell denied: executable identity changed before spawn');

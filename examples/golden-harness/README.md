@@ -32,6 +32,7 @@ It **does** freeze expected semantics before all runtime wiring exists, and exer
 | Narrow-vs-broad verifier coverage | **Live** | Structural identity + Chat honesty `verifier_scope`; full covers targeted, not reverse |
 | IndependentVerifier clean-room | **Opt-in** | `BABEL_INDEPENDENT_VERIFIER=1`; default Chat path does not tree-copy |
 | Isolation fail-closed | **Live (H13)** | Fail-closed without Docker; explicit escalation via env |
+| Independent delivery status | **Live projection; synthetic inputs** | `fixture/delivery-status.json` exercises review readiness separately from behavior verification, stale candidates and cancellation. It is not model-solving evidence. |
 
 ## Positive golden scenario
 

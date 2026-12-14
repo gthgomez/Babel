@@ -31,6 +31,7 @@ export function registerRemoteCommands(program: Command): void {
     .description('Start the authenticated 127.0.0.1 bridge and ADR-010 JSON-RPC gateway')
     .option('--port <n>', 'Listen port', process.env['BABEL_BRIDGE_PORT'] ?? '4545')
     .option('--project <dir>', 'Registered workspace root (authorization handle, not a sandbox)')
+    .option('--execution-profile <profile>', 'Fixed native execution profile owned by this bridge')
     .option(
       '--origin <url>',
       'Allowed browser Origin (repeat for Tailscale Serve HTTPS hostname). Loopback HTTP origins are always allowed.',
@@ -48,6 +49,7 @@ export function registerRemoteCommands(program: Command): void {
       origin?: string[];
       showToken?: boolean;
       sharedSession?: boolean;
+      executionProfile?: string;
     }) => {
       const listenHost = assertRemoteListenConfig();
       const workspace = resolve(options.project ?? process.cwd());
@@ -83,6 +85,7 @@ export function registerRemoteCommands(program: Command): void {
       }
       const server = new BridgeServer({
         port,
+        ...(options.executionProfile !== undefined ? { executionProfile: options.executionProfile } : {}),
         allowedWorkspaceRoot: workspace,
         allowedOrigins: [
           'http://127.0.0.1:*',
@@ -124,6 +127,7 @@ export function registerRemoteCommands(program: Command): void {
     )
     .option('--port <n>', 'Listen port', process.env['BABEL_BRIDGE_PORT'] ?? '4545')
     .option('--project <dir>', 'Registered workspace root (authorization handle, not a sandbox)')
+    .option('--execution-profile <profile>', 'Fixed native execution profile owned by this bridge')
     .option(
       '--origin <url>',
       'Allowed browser Origin (repeat for Tailscale Serve HTTPS hostname). Loopback HTTP origins are always allowed.',
@@ -141,6 +145,7 @@ export function registerRemoteCommands(program: Command): void {
       origin?: string[];
       showToken?: boolean;
       sharedSession?: boolean;
+      executionProfile?: string;
     }) => {
       refuseAcceptanceBridgeUnlessAllowed();
       const listenHost = assertRemoteListenConfig();
@@ -170,6 +175,7 @@ export function registerRemoteCommands(program: Command): void {
       }
       const server = await startAcceptanceBridge({
         port,
+        ...(options.executionProfile !== undefined ? { executionProfile: options.executionProfile } : {}),
         workspace,
         allowedOrigins: [
           'http://127.0.0.1:*',
@@ -202,6 +208,7 @@ export function registerRemoteCommands(program: Command): void {
     .option('--resume-thread <id>', 'Resume an existing protocol thread id')
     .option('--model <id>', 'Provider model id for thread.create')
     .option('--provider <id>', 'Provider id for thread.create')
+    .option('--execution-profile <profile>', 'Require the selected native bridge and session profile')
     .option('--output-format <fmt>', 'Output format', 'stream-json')
     .allowExcessArguments(true)
     .action(async (options: {
@@ -210,6 +217,7 @@ export function registerRemoteCommands(program: Command): void {
       resumeThread?: string;
       model?: string;
       provider?: string;
+      executionProfile?: string;
       outputFormat?: string;
     }, command) => {
       const port = Number(process.env['BABEL_BRIDGE_PORT'] ?? '4545');
@@ -243,6 +251,7 @@ export function registerRemoteCommands(program: Command): void {
           ...(options.resumeThread ? { resumeThreadId: options.resumeThread } : {}),
           ...(options.model ? { model: options.model } : {}),
           ...(options.provider ? { provider: options.provider } : {}),
+          ...(options.executionProfile !== undefined ? { executionProfile: options.executionProfile } : {}),
         },
         write,
       );

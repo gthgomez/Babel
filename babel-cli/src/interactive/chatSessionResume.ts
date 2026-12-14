@@ -38,6 +38,7 @@ import { evaluateChatVerifierReceiptCurrencySync } from '../evidence/chatRevisio
 import { isRecordedWorkspaceChange, projectRecordedVerifierChecks } from './projection/verifierCheckProjection.js';
 import { redactSecrets } from '../utils/redaction.js';
 import { RESUMED_VERIFIER_CUSTODY_WARNING } from '../agent/chatTerminalReason.js';
+import { historicalDeliveryStatus, isDeliveryStatus, type DeliveryStatus } from '../executor/deliveryStatus.js';
 
 export interface ResumeChatSessionResult {
   ok: true;
@@ -49,6 +50,7 @@ export interface ResumeChatSessionResult {
   /** Missing acceptance criteria admitted from one matching durable decision. */
   missingAcceptanceCriteria?: ResumedAcceptanceCriteria;
   verifierFreshness?: ResumedVerifierFreshness;
+  delivery?: DeliveryStatus;
   /**
    * D04: set when the session's physical repository identity could not be
    * verified (no durable identity, or neither root resolvable). The session is
@@ -147,9 +149,10 @@ export function formatResumedTerminalNotice(
   terminal: DurableTerminalTruth,
   missingAcceptanceCriteria: ResumedAcceptanceCriteria | null = null,
   verifierFreshness?: ResumedVerifierFreshness,
+  delivery?: DeliveryStatus,
 ): string {
   if (verifierFreshness === 'custody_unavailable') {
-    return `${formatResumedTerminalNotice(terminal, missingAcceptanceCriteria, 'unconfirmed')} ${RESUMED_VERIFIER_CUSTODY_WARNING}`;
+    return `${formatResumedTerminalNotice(terminal, missingAcceptanceCriteria, 'unconfirmed', delivery)} ${RESUMED_VERIFIER_CUSTODY_WARNING}`;
   }
   if (terminal.outcome === 'CANCELLED') return 'Latest turn was cancelled. Task completion is unverified.';
   if (terminal.turn_state === 'active') return 'Latest turn was interrupted. Task completion is unverified.';
@@ -165,7 +168,17 @@ export function formatResumedTerminalNotice(
     : verifierFreshness === 'unconfirmed'
       ? ' Verification is archived. Current-file freshness could not be established.'
       : '';
-  return outcome ? `Latest turn: ${outcome}${reason}.${verification}${criteria}${historical}` : 'No durable outcome recorded for the latest turn.';
+  const axes = delivery ? ' Ready for review: not established. Behavior verified: not established. Historical delivery facts require revalidation.' : '';
+  return outcome ? `Latest turn: ${outcome}${reason}.${verification}${criteria}${historical}${axes}` : 'No durable outcome recorded for the latest turn.';
+}
+
+/** Archived decisions remain useful provenance, but are not current permission or proof. */
+export function resumedDeliveryStatus(terminal: DurableTerminalTruth, events: readonly SessionEvent[]): DeliveryStatus | undefined {
+  if (!terminal.finished || terminal.corrupt || terminal.disagreement || !terminal.turn_id) return undefined;
+  const decisions = events.filter(event => event.kind === 'completion_decision' && event.turn_id === terminal.turn_id);
+  const decision = decisions.length === 1 ? decisions[0] : undefined;
+  return decision?.kind === 'completion_decision' && decision.final_outcome === terminal.outcome && isDeliveryStatus(decision.delivery)
+    ? historicalDeliveryStatus(decision.delivery) : undefined;
 }
 
 const CRITERION_STATUSES = new Set(['satisfied', 'missing', 'unknown', 'failed', 'not_required']);
@@ -408,6 +421,7 @@ async function resumeChatSessionOwned(
       const verifierFreshness = ctx.chatEngine?.getVerifierCustodyWarning?.()
         ? 'custody_unavailable'
         : resumedVerifierFreshness(terminal, turnEvents, identity.ok ? target.targetRoot : null);
+      const delivery = resumedDeliveryStatus(terminal, turnEvents);
       const hydration = {
         targetRoot: target.targetRoot,
         workspaceRoot: target.workspaceRoot ?? null,
@@ -438,6 +452,7 @@ async function resumeChatSessionOwned(
         ok: true, sessionId, source, terminal,
         ...(missingAcceptanceCriteria ? { missingAcceptanceCriteria } : {}),
         ...(verifierFreshness ? { verifierFreshness } : {}),
+        ...(delivery ? { delivery } : {}),
         ...turns, ...degraded,
       };
     };

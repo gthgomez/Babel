@@ -24,14 +24,17 @@
  */
 
 import { createHash } from 'node:crypto';
+import { isUtf8 } from 'node:buffer';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { stat, open, opendir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { extname, relative, sep } from 'node:path';
+import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { isMainThread } from 'node:worker_threads';
 
 import { invalidateWorkerCache, runRepoMapWorker } from './graphWorkerClient.js';
 import { RepoMapTagCache } from './tagCache.js';
+import { runGitCommandBytes } from '../../utils/gitExec.js';
+import { maskCodeTrivia } from '../../utils/codeLexing.js';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -310,7 +313,7 @@ export async function extractFileTags(file: string, code: string): Promise<RepoT
       /* fall through to regex */
     }
   }
-  return extractTagsRegex(code);
+  return extractTagsRegex(maskCodeTrivia(code, extname(file).slice(1).toLowerCase()));
 }
 
 // ─── Per-file cache (mtime + hash) ──────────────────────────────────────────
@@ -410,12 +413,35 @@ const SOURCE_EXTS = new Set([
 
 const DEFAULT_MAX_FILES = 4_000;
 
+/** Git's bounded, non-executing inventory respects ignore rules and retains tracked sources. */
+function gitSourceInventory(projectRoot: string): Set<string> | undefined {
+  const result = runGitCommandBytes(['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--'], projectRoot, {
+    timeoutMs: 5_000, maxBuffer: 5 * 1024 * 1024,
+  });
+  if (result.status !== 0 || !isUtf8(result.stdout)) return undefined;
+  const text = result.stdout.toString('utf8');
+  if (text && !text.endsWith('\0')) return undefined;
+  const inventory = new Set<string>();
+  for (const file of text.split('\0').filter(Boolean)) {
+    const absolute = resolve(projectRoot, file);
+    const rel = relative(projectRoot, absolute);
+    if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) return undefined;
+    if (!SOURCE_EXTS.has(extname(file).toLowerCase())) continue;
+    inventory.add(absolute);
+    for (let parent = dirname(absolute); parent !== resolve(projectRoot); parent = dirname(parent)) {
+      inventory.add(parent);
+    }
+  }
+  return inventory;
+}
+
 async function collectSourceFiles(
   dir: string,
   out: string[],
   maxFiles: number,
   budget: WorkBudget,
   depth = 0,
+  inventory?: Set<string>,
 ): Promise<void> {
   if (out.length >= maxFiles || depth > 12) return;
   try {
@@ -425,11 +451,13 @@ async function collectSourceFiles(
         throw new RepoMapLimitError('directory_limit');
       }
       if (out.length >= maxFiles) return;
+      const fullPath = `${dir}${sep}${entry.name}`;
+      if (inventory && !inventory.has(resolve(fullPath))) continue;
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
-        await collectSourceFiles(`${dir}${sep}${entry.name}`, out, maxFiles, budget, depth + 1);
+        await collectSourceFiles(fullPath, out, maxFiles, budget, depth + 1, inventory);
       } else if (entry.isFile() && SOURCE_EXTS.has(extname(entry.name).toLowerCase())) {
-        out.push(`${dir}${sep}${entry.name}`);
+        out.push(fullPath);
       }
     }
   } catch (error) {
@@ -478,6 +506,7 @@ export async function buildFileGraph(
       options.budget.tags += tags.length;
       if (options.budget.tags > DEFAULT_MAX_TAGS) throw new RepoMapLimitError('tag_limit');
     }
+    const localDefinitions = new Set(tags.filter(tag => tag.kind === 'def').map(tag => tag.name));
     for (const tag of tags) {
       if (tag.kind === 'def') {
         let perFile = defines.get(tag.name);
@@ -491,7 +520,9 @@ export async function buildFileGraph(
           perFile.set(rel, list);
         }
         list.push(tag);
-      } else {
+      } else if (!localDefinitions.has(tag.name)) {
+        // A declaration or recursive use resolves locally. Treating its name
+        // as a reference to every same-named function invents quadratic edges.
         let counts = references.get(tag.name);
         if (!counts) {
           counts = new Map();
@@ -499,13 +530,6 @@ export async function buildFileGraph(
         }
         counts.set(rel, (counts.get(rel) ?? 0) + 1);
       }
-    }
-  }
-
-  // No references at all → treat every definition as a reference (Aider).
-  if (references.size === 0) {
-    for (const [ident, perFile] of defines) {
-      references.set(ident, new Map([...perFile.keys()].map((file) => [file, 1])));
     }
   }
 
@@ -737,13 +761,16 @@ export async function buildRepoMapGraphInWorker(
   };
 
   const files: string[] = [];
-  await collectSourceFiles(projectRoot, files, maxFiles + 1, workBudget);
+  const inventory = gitSourceInventory(projectRoot);
+  await collectSourceFiles(projectRoot, files, maxFiles + 1, workBudget, 0, inventory);
   if (files.length > maxFiles) throw new RepoMapLimitError('file_limit');
   if (files.length === 0) return null;
 
   const seeds = new Set<string>();
+  const discovered = new Set(files.map(file => relativeToRoot(projectRoot, file)));
   for (const seed of options.seedFiles ?? []) {
-    seeds.add(relativeToRoot(projectRoot, seed));
+    const rel = relativeToRoot(projectRoot, seed);
+    if (discovered.has(rel)) seeds.add(rel);
   }
 
   const mentionedIdents = options.mentionedIdents;
@@ -763,7 +790,7 @@ export async function buildRepoMapGraphInWorker(
   // below that baseline so irrelevant subtrees never enter the map.
   const relevanceFloor = seeds.size > 0 ? 1.5 / graph.nodes.length : 0;
   const isRelevant = (file: string): boolean =>
-    relevanceFloor === 0 || (rank.get(file) ?? 0) > relevanceFloor;
+    seeds.has(file) || relevanceFloor === 0 || (rank.get(file) ?? 0) > relevanceFloor;
 
   // Distribute node rank across out-edges onto (dst, ident) definition pairs.
   const edgeRank = new Map<string, number>(); // "dst\u0000ident" → rank
@@ -779,8 +806,6 @@ export async function buildRepoMapGraphInWorker(
     edgeRank.set(key, (edgeRank.get(key) ?? 0) + (srcRank * e.weight) / total);
   }
 
-  const chatRelSeeds = chatRel;
-
   // Ranked (file, ident) definition pairs (Aider ranked_definitions).
   const rankedPairs = [...edgeRank.entries()]
     .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
@@ -788,12 +813,13 @@ export async function buildRepoMapGraphInWorker(
       const [dst, ident] = key.split('\u0000');
       return { dst: dst ?? '', ident: ident ?? '' };
     })
-    .filter(({ dst }) => !chatRelSeeds.has(dst) && isRelevant(dst));
+    // A path mention is a ranking hint, not proof that its source was read.
+    .filter(({ dst }) => isRelevant(dst));
 
   // Then top-ranked files without tags (Aider tail pass).
   const includedFiles = new Set(rankedPairs.map((p) => p.dst));
   const topFiles = [...rank.entries()]
-    .filter(([f]) => !chatRelSeeds.has(f) && !includedFiles.has(f) && isRelevant(f))
+    .filter(([f]) => !includedFiles.has(f) && isRelevant(f))
     .sort((a, b) => b[1] - a[1])
     .map(([f]) => f);
 
@@ -844,7 +870,9 @@ export async function buildRepoMapGraphInWorker(
   // filesystem check, not an atomic repository snapshot.
   const verifyFiles: string[] = [];
   const verifyBudget: WorkBudget = { ...workBudget, directoryEntries: 0 };
-  await collectSourceFiles(projectRoot, verifyFiles, maxFiles + 1, verifyBudget);
+  const verifyInventory = gitSourceInventory(projectRoot);
+  if (Boolean(inventory) !== Boolean(verifyInventory)) throw new RepoMapLimitError('file_changed');
+  await collectSourceFiles(projectRoot, verifyFiles, maxFiles + 1, verifyBudget, 0, verifyInventory);
   const originalFiles = new Set(files);
   if (verifyFiles.length !== files.length || verifyFiles.some((file) => !originalFiles.has(file))) {
     throw new RepoMapLimitError('file_changed');

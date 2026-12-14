@@ -10,6 +10,8 @@
  */
 
 import type { ChatEngineLimits } from './chatEngineLimits.js';
+import { CORRECTION_VERBS, hasResolvedRelativeEditLimit, isExclusivePathEditConstraint } from '../utils/relative-edit-scope.js';
+import { API_SURFACE_OBJECT } from './api-surface.js'
 import { autonomyClassFromEnv, autonomyTaskClassFor } from './autonomyPolicy.js';
 import { Marked, type Token, type Tokens } from 'marked';
 import { findOpeningLabeledGoal, inferFreshTaskAcceptance } from '../agent/taskAcceptanceMeaning.js';
@@ -19,6 +21,8 @@ import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClaus
 import { GENERAL_COMMANDS, TESTS, prohibitedArgv, prohibitedCommandTargets } from '../utils/commandDenialProse.js';
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js';
 import { isVerifierCommand } from '../services/terminalStatus.js';
+import { requestsBehaviorVerification, VERIFY_USING_TESTS_SOURCE } from './verifierIntent.js';
+import { parseProcessObservationRequest } from '../utils/processObservationRequest.js';
 
 /** Supported chat task classes (product-facing). */
 export type ChatTaskClass =
@@ -346,6 +350,12 @@ export type TaskComplexity = 'TRIVIAL' | 'BOUNDED' | 'OPEN_ENDED';
 export interface TaskShape {
   operation: TaskOperation;
   complexity: TaskComplexity;
+  /** Commands mentioned as advice are topics, never instructions to run them. */
+  advisory?: true
+  /** An exact foreground check requests execution, never a workspace repair. */
+  verificationOnly?: readonly string[]
+  /** Behavioral checking permits local verifiers, independently of implementation edits. */
+  verification?: VerificationTaskScope
 }
 
 /**
@@ -363,6 +373,7 @@ function stripPathLikeTokens(text: string): string {
   const normalized = text.replace(/\b(?:and|or)\s*\/\s*(?:and|or)\b/gi, ' or ');
   return normalized
     // Preserve explicit file-target intent before path operands are discarded.
+    .replace(new RegExp(String.raw`\b(${CORRECTION_VERBS})[ \t]+(?:only[ \t]+)?([\x60"']?)(?:[\w.\-]+[\\/])*[\w.-]+\.[a-z0-9]{1,12}\2(?=[\s,.;!?]|$)`, 'gi'), '$1 the file')
     .replace(new RegExp(`\\b(?:${FILE_ARTIFACT_VERB_SOURCE})\\b`, 'gi'), 'write')
     .replace(/\b[\w.-]*[\\/][\w.-]+/g, ' ')
     .replace(/\b[\w-]+\.[a-z0-9]{1,8}\b/gi, ' ');
@@ -446,8 +457,9 @@ export function stripFencedCodeBodies(text: string): string {
 
 /** Project quoted examples out of the positive intent scan only. Keep the
  * original prose for denials, literal targets, commands, and task identity. */
-export function stripQuotedTaskEvidence(text: string): string {
-  return text.replace(/^[ \t]*>.*$|(?<!\x60)(\x60{1,2})(?!\x60)[^\x60\r\n]+\1|(?<!\\)"(?:\\.|[^"\\\r\n])*"|“[^“”\r\n]*”|(?<!\w)'(?:(?<=\w)'\w|[^'\r\n])*'|‘(?:’\w|[^‘’\r\n])*’/gm, ' ')
+export function stripQuotedTaskEvidence(text: string, preserveOffsets = false): string {
+  return text.replace(/^[ \t]*>.*$|(?<!\x60)(\x60{1,2})(?!\x60)[^\x60\r\n]+\1|(?<!\\)"(?:\\.|[^"\\\r\n])*"|“[^“”\r\n]*”|(?<!\w)'(?:(?<=\w)'\w|[^'\r\n])*'|‘(?:’\w|[^‘’\r\n])*’/gm,
+    match => preserveOffsets ? ' '.repeat(match.length) : ' ')
 }
 
 /**
@@ -461,7 +473,7 @@ function stripInformationalFrames(text: string): string {
   // imperative ("and then fix …", "then delete …") so explicit follow-up
   // actions keep their mutation intent.
   return text.replace(/\bif\s+(?:i|we)\b[^.;!?\n]*\?/gi, ' ').replace(
-    /\b(?:(?:should|can|could|would)\s+(?:i|we)|whether\s+to|how\s+(?:to|do\s+(?:i|we|you)|can\s+(?:i|we|you)|should\s+(?:i|we|you))|best\s+way\s+to|ways?\s+to|whether\s+(?:i|we|you)\s+should)\b(?:(?!\b(?:and\s+then|then|afterwards)\b)[^.;!?])*/gi,
+    /\b(?:(?:should|can|could|would)\s+(?:i|we)|whether\s+to|how\s+(?:to|(?:do|can|could|would|should)\s+(?:i|we|you)|(?:i|we|you)\s+(?:can|could|would|should))|what\s+would\s+it\s+take\s+to|ways?\s+(?:to|(?:i|we|you)\s+(?:can|could|would|should))|whether\s+(?:i|we|you)\s+should)\b(?:(?!\b(?:and\s+then|then|afterwards)\b|\.(?=\s|$))[^;!?\n])*/gi,
     ' ',
   );
 }
@@ -490,19 +502,19 @@ function stripInformationalFrames(text: string): string {
 // bump, convert, migrate) are still mutation intent. A keyword grants nothing
 // by itself — execution authority remains with the policy/lease gates.
 const NOUN_GUARD_PREFIX =
-  '(?<!\\b(?:this|that|the|these|those|a|an|any|your|my|our|their|its|said|such|same|net)\\s)';
+  '(?<!\\b(?:this|that|the|these|those|a|an|any|your|my|our|their|its|said|such|same|net)\\s(?:(?:current|existing|latest|proposed|previous|pending|recent)\\s)?)';
 // File-saving is an explicit artifact request, not a request to publish or fetch.
 // Keep conversational uses such as "save time/money" outside mutation intent.
 const ARTIFACT_OBJECT_SOURCE = String.raw`(?:(?:one|a|an|the|this|that|any|my|our|your)\s+)?(?:(?:new|updated|final|resulting|local|self-contained|standalone|plain|text|html|csv|json|pdf|markdown)\s+){0,4}(?:files?|documents?|reports?|briefs?|copies)\b|[\x60"']?[^\s\x60"'<>]+\.[a-z0-9]{1,12}(?=[\s\x60"',.;!?]|$)`;
 const FILE_ARTIFACT_VERB_SOURCE = String.raw`save(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|turn(?=\s+[^.;!?\n]{1,100}\binto\s+(?:${ARTIFACT_OBJECT_SOURCE}))`;
 const GUARDED_MUTATION_VERBS =
-  `${NOUN_GUARD_PREFIX}(?:change|patch|fix|update|repair|resolve|optimize|bump|convert|migrate)`;
+  `${NOUN_GUARD_PREFIX}(?:change|patch|fix|update|repair|resolve|optimize|bump|convert|migrate|port)`;
 const MUTATION_VERB_SOURCE =
   `implement|create|write|refactor|apply|modify|edit|add|replace|rename|improve|${FILE_ARTIFACT_VERB_SOURCE}|${GUARDED_MUTATION_VERBS}`;
 const DESTRUCTIVE_VERB_SOURCE = 'delete|remove|rm|drop|erase|unlink';
-const READ_ONLY_VERB_SOURCE = `(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE}|save|turn|(?:make|produce|generate)(?=\\s+(?:${ARTIFACT_OBJECT_SOURCE}))|change|touch|alter|clean)`;
+const READ_ONLY_VERB_SOURCE = `(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE}|${CORRECTION_VERBS}|save|turn|(?:make|produce|generate)(?=\\s+(?:${ARTIFACT_OBJECT_SOURCE}))|change|touch|alter|clean)`;
 const READ_ONLY_VERB_GERUND_SOURCE =
-  String.raw`(?:(?:making|producing|generating)(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|saving|turning|editing|modifying|changing|writing|deleting|removing|fixing|patching|repairing|refactoring|touching|altering|creating|updating|adding|replacing|renaming|improving|implementing|applying|dropping|erasing|unlinking|cleaning)`
+  String.raw`(?:(?:making|producing|generating)(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|saving|turning|editing|modifying|changing|writing|deleting|removing|fixing|patching|repairing|correcting|rectifying|adjusting|amending|refactoring|touching|altering|creating|updating|adding|replacing|renaming|improving|implementing|applying|dropping|erasing|unlinking|cleaning|porting)`
 // Coordinates verb lists including the Oxford comma form (", or" / ", and"):
 // a serial-comma list must be consumed in full or its trailing verb survives
 // stripping and is misread as positive mutation authority.
@@ -614,16 +626,19 @@ const SEQUENCED_MUTATION_SOURCE =
 // Protecting these inputs is compatible with a production repair. Admit only
 // a complete known object list: unknown objects or trailing qualifications
 // remain global denials. This never supplies positive mutation intent.
+export const TEST_EDIT_OBJECT = String.raw`(?:(?:regression|hidden)\s+)?(?:test\s+suite|tests?(?:\s+files?)?)`;
 const PROTECTED_EDIT_OBJECT = '(?:(?:the|any|our|your|this|that)\\s+)?(?:' +
-  '(?:existing\\s+)?(?:(?:regression|hidden)\\s+)?tests?(?:\\s+file)?|test\\s+suite|package\\s+scripts?|' +
+  `(?:existing\\s+)?${TEST_EDIT_OBJECT}|package\\s+scripts?|` +
   'scripts?(?:\\s+or\\s+data)?|data|(?:third[- ]party\\s+)?dependencies|' +
+  // A named set of siblings is protected. The entire object list must still
+  // match, so "other records or any files" cannot mask a global veto.
+  '(?:other|unrelated)\\s+[a-z][a-z-]+s|' +
   'permissions?|verification\\s+gates?|provider\\s+accounting|(?:unrelated|other)\\s+(?:files?|code)|' +
   // A preservation clause about the published surface ("do not change public
   // APIs") is scoped to that surface; it must not be read as a global no-edit
   // directive that erases the requested repair. The same applies to a named
   // sibling behavior the user wants untouched.
-  '(?:public|exported)\\s+(?:apis?|interfaces?|surface|contracts?|exports?)|' +
-  '(?:the\\s+|its\\s+|this\\s+|our\\s+)?api\\s+surface|' +
+  `(?:its\\s+)?${API_SURFACE_OBJECT}|` +
   'behavior\\s+of\\s+(?!\\s*(?:the|its|this)?\\s*(?:entire|whole)?\\s*(?:application|app|system|service|project|codebase|repository|program|platform|product)\\b)(?:the\\s+|its\\s+|this\\s+)?[A-Za-z_$][\\w$.-]*(?:\\s+[A-Za-z_$][\\w$.-]*){0,3}|' +
   '(?!\\s*(?:the|its|this)?\\s*(?:entire|whole)?\\s*(?:application|app|system|service|project|codebase|repository|program|platform|product)\\b)[A-Za-z_$][\\w$.-]*[\\u0027’]s\\s+(?:public\\s+)?behaviou?r|' +
   '[`"\\\']?[\\w./\\\\-]+\\.[A-Za-z0-9_-]{1,12}[`"\\\']?)';
@@ -631,8 +646,15 @@ const PROTECTED_EDIT_OBJECT_LIST = new RegExp(
   `^${PROTECTED_EDIT_OBJECT}(?:${COORD_SEPARATOR}(?:${READ_ONLY_VERB_SOURCE}\\s+)?${PROTECTED_EDIT_OBJECT})*$`, 'i',
 );
 const TEST_COMMAND_SOURCE = String.raw`(?:tests?\b|npm\s+test\b|pytest\b|node\s+--test\b|cargo\s+test\b|go\s+test\b)`;
+const VERIFICATION_REQUEST = new RegExp(
+  String.raw`^(?:verify\b|(?:run|execute|rerun)\s+(?:the\s+)?\x60?${TEST_COMMAND_SOURCE})`, 'i',
+)
+// A trailing verification request cannot absorb a later restriction on the repair.
+const COMPLETE_TEST_VERIFICATION_CLAUSE =
+  String.raw`${VERIFY_USING_TESTS_SOURCE}\s+(?:the\s+)?(?:tests?|test\s+suite)[ \t]*(?:[.!?;])?\s*$`;
 const EDIT_DENIAL_CLAUSE_SEPARATOR = new RegExp(
-  String.raw`\.(?=\s|$)|[;!?\r\n]|,\s+(?=(?:and\s+)?(?:then\s+)?(?:run|execute)\s+(?:the\s+)?${TEST_COMMAND_SOURCE})`,
+  String.raw`\.(?=\s|$)|[;!?\r\n]|(?:,\s+(?:and\s+)?|\s+and\s+)(?=(?:then\s+)?` +
+  String.raw`(?:(?:run|rerun|execute)\s+(?:the\s+)?${TEST_COMMAND_SOURCE}|${COMPLETE_TEST_VERIFICATION_CLAUSE}))`,
   'i',
 );
 
@@ -642,29 +664,100 @@ function editDenialObjectClause(text: string, start: number): string {
   return text.slice(start).split(EDIT_DENIAL_CLAUSE_SEPARATOR, 1)[0]!;
 }
 
+const NAMED_PATH = String.raw`[\w./\\-]+\.[A-Za-z0-9_-]{1,12}`
+const NAMED_PATH_OPERAND = String.raw`(?:(?:the|our|your|this|that)\s+)?(?:(?:existing|current)\s+)?` +
+  String.raw`(${NAMED_PATH}|\x60${NAMED_PATH}\x60|"${NAMED_PATH}"|'${NAMED_PATH}')`
+const NAMED_PATH_SEPARATOR = String.raw`(?:,\s*(?:and\s+)?|\s+and\s+)`
+const NAMED_PATH_LIST = new RegExp(String.raw`^${NAMED_PATH_OPERAND}(?:${NAMED_PATH_SEPARATOR}${NAMED_PATH_OPERAND})*$`, 'i')
+const NAMED_PRESERVATION_START = /(?:^|[;!?\r\n]\s*|\.\s+|,\s*(?:(?:and|but)\s+)?|\s+(?:and|but)\s+)((?:please\s+)?(?:keep|leave|preserve)\s+)/gi
+
+function namedPathList(object: string): string[] | undefined {
+  if (!NAMED_PATH_LIST.test(object)) return
+  return [...object.matchAll(new RegExp(NAMED_PATH_OPERAND, 'gi'))].map(match => match[1]!.replace(/^[`"']|[`"']$/g, ''))
+}
+
+function* namedPreservations(text: string): Generator<{ start: number, end: number, directive: string, object: string }> {
+  for (const match of text.matchAll(NAMED_PRESERVATION_START)) {
+    const directive = match[1]!;
+    const afterVerb = match.index + match[0].length;
+    const clause = editDenialObjectClause(text, afterVerb);
+    const object = /^(.+?)\s+(?:unchanged|untouched|unmodified|as-is|alone|intact)$/i.exec(clause.trim())?.[1];
+    if (object && namedPathList(object)) yield { start: afterVerb - directive.length, end: afterVerb + clause.length, directive, object };
+  }
+}
+
 /** One object recognizer shared by Chat and Deep prohibition parsing. */
 export function isScopedEditObject(object: string): boolean {
   return PROTECTED_EDIT_OBJECT_LIST.test(object) ||
     /^(?:the|this|that|its)\s+(?!.*\b(?:filesystem|file[\s_-]+system|entire|whole)\b)(?:[A-Za-z0-9_.-]+\s+){0,3}(?:file|test|spec|fixture|module|script|manifest)(?:\s+in\s+[`"']?[\w./\\-]+\.[A-Za-z0-9_-]{1,12}[`"']?)?$/i.test(object);
 }
 
-/** Negated object/verb lists cannot supply a later positive mutation verb. */
-export function stripScopedEditProhibitions(text: string): string {
-  let result = text;
+export function* scopedEditProhibitions(text: string, includeNamedPreservations = true): Generator<{ start: number, end: number, directive: string, object: string }> {
   for (const directive of text.matchAll(new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'))) {
     const afterVerb = directive.index + directive[0].length;
     const clause = editDenialObjectClause(text, afterVerb);
-    if (!isScopedEditObject(clause.trim())) continue;
-    const end = afterVerb + clause.length;
+    const object = clause.trim()
+    if (isScopedEditObject(object)) yield { start: directive.index, end: afterVerb + clause.length, directive: directive[0], object }
+  }
+  if (includeNamedPreservations) yield* namedPreservations(text);
+}
+
+/** Preserve the governing verb across a coordinated list, including a
+ * change of verb. "Do not add scripts or edit tests" still permits new
+ * production files. Paths are whole objects even when they contain '/'. */
+export function* protectedEditTargets(text: string, includeNamedPreservations = true): Generator<{ target: string, creationOnly: boolean }> {
+  const next = new RegExp(String.raw`(?:^|${COORD_SEPARATOR})(?:(${READ_ONLY_VERB_SOURCE})\s+)?(${PROTECTED_EDIT_OBJECT})(?=$|${COORD_SEPARATOR})`, 'iy')
+  const creation = new RegExp(String.raw`^(?:do\s*not|don['’]t|never|without(?:\s+any)?)\s+(?:add|create|adding|creating)(?:${COORD_SEPARATOR}(?:add|create|adding|creating))*$`, 'i')
+  for (const { directive, object } of scopedEditProhibitions(text, includeNamedPreservations)) {
+    let creationOnly = creation.test(directive)
+    const paths = namedPathList(object)
+    if (paths) {
+      for (const target of paths) yield { target, creationOnly }
+      continue
+    }
+    next.lastIndex = 0
+    while (next.lastIndex < object.length) {
+      const part = next.exec(object)
+      if (!part) break
+      if (part[1]) creationOnly = /^(?:add|create)$/i.test(part[1])
+      yield { target: part[2]!, creationOnly }
+    }
+  }
+}
+
+/** Negated object/verb lists cannot supply a later positive mutation verb. */
+export function stripScopedEditProhibitions(text: string): string {
+  let result = text;
+  for (const { start, end } of scopedEditProhibitions(text)) {
     // Preserve offsets while consuming every prohibited verb in this clause.
-    result = result.slice(0, directive.index) + ' '.repeat(end - directive.index) + result.slice(end);
+    result = result.slice(0, start) + ' '.repeat(end - start) + result.slice(end);
   }
   return result;
 }
 
+// Recognize the whole subject of passive restrictions. A test file, a
+// named path, or a public API can be protected independently of the project.
+const WORKSPACE_SUBJECT = String.raw`(?:(?:(?:source|project|repository|repo|workspace|existing)\s+)?files?|code|codebase|working\s+tree|repository|project|workspace)`
+const MODAL = String.raw`(?:may|can|shall|should|must)`
+const NO_EDIT_PASSIVE = String.raw`(?:no\s+${WORKSPACE_SUBJECT}\s+${MODAL}|` +
+  String.raw`(?:(?:the|any|all|these)\s+)?${WORKSPACE_SUBJECT}\s+(?:${MODAL}\s+not|cannot))` +
+  String.raw`\s+be\s+(?:changed|edited|modified|altered|written|touched|updated|created|deleted)`
+const APPROVAL = String.raw`(?:(?:my|our|explicit|the)\s+){0,2}(?:approval|permission|confirmation|go[- ]ahead)`
+const BEFORE_EDIT = String.raw`before\s+(?:editing|changing|modifying|writing|implementing|making\s+(?:any\s+)?(?:changes|edits))`
+const APPROVAL_REQUEST = String.raw`(?:(?:wait\s+for|ask(?:\s+(?:me|us))?\s+for|obtain|get|request)\s+${APPROVAL}|` +
+  String.raw`wait\s+until\s+(?:i|we)\s+(?:approve|confirm|authorize)|ask\s+(?:me|us)\s+first)`
+const APPROVAL_CONDITION = String.raw`(?:only\s+)?(?:after|once|when|if)\s+(?:(?:i|we)\s+(?:approve|confirm|authorize)|${APPROVAL})`
+const EDIT_LIMIT = new RegExp(
+  String.raw`(?:(?:^[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?|[.,!?;:]\s+|\b(?:and|but)\s+)(?:please\s+)?(?:` +
+  String.raw`${NO_EDIT_PASSIVE}|(?:the\s+)?${WORKSPACE_SUBJECT}\s+must\s+(?:remain|stay|be\s+left)\s+(?:unchanged|untouched|intact)|` +
+  String.raw`${APPROVAL_REQUEST}(?=(?:\s+first)?\s*(?:$|[.,;!?]|${BEFORE_EDIT}))|` +
+  String.raw`ask(?:\s+(?:me|us))?\s+${BEFORE_EDIT})|` +
+  String.raw`\b${APPROVAL_CONDITION})\b`,
+  'im',
+)
 const NO_CHANGE_CLAUSE = new RegExp(
   String.raw`(?:^[ \t]*|[.!?;][ \t]+)(?:(?:[-*+•]|\d+[.)])[ \t]+|(?:constraints?|requirements?):[ \t]+)?` +
-  String.raw`(?:please[ \t]+)?(?:no[ \t]+(?:edits?|(?:file|code)[ \t]+changes?)(?:[ \t]+(?:are[ \t]+)?(?:allowed|permitted))?|` +
+  String.raw`(?:please[ \t]+)?(?:no[ \t]+(?:edits?|modifications?|(?:file|code)[ \t]+changes?)(?:[ \t]+(?:are[ \t]+)?(?:allowed|permitted))?|` +
   String.raw`(?:i(?:[ \t]+am|['’]m)[ \t]+)?(?:only|just)[ \t]+asking[ \t]+for[ \t]+advice|` +
   String.raw`(?:do[ \t]+not|don['’]t|never)[ \t]+(?:edit|change|modify|touch)[ \t]+(?:any[ \t]+)?files|` +
   String.raw`(?:leave|keep)[ \t]+(?:all[ \t]+files|every[ \t]+file|the[ \t]+working[ \t]+tree)[ \t]+(?:unchanged|untouched|intact)|` +
@@ -673,10 +766,42 @@ const NO_CHANGE_CLAUSE = new RegExp(
   'im',
 );
 
+// Attach approval to a check only when that check occupies the entire
+// action clause. A coordinated "fix and run tests" still gates the edit.
+const CHECK_DIRECTIVE = new RegExp(
+  String.raw`^(?:run|execute)\s+(?:(?:the|all|project|unit|automated|full|existing)\s+)*(?:${TEST_COMMAND_SOURCE}|checks?|test\s+suite)$`, 'i',
+)
+const CHECK_CONDITION = new RegExp(String.raw`\s+${APPROVAL_CONDITION}$`, 'i')
+const NEXT_APPROVAL = /^(?:please\s+)?(?:(?:ask|check with) me first|(?:only )?after (?:my )?(?:approval|confirmation|consent)|wait for my (?:approval|go[- ]ahead))$/i
+
+export function isStandaloneCommandApproval(clause: string): boolean {
+  return NEXT_APPROVAL.test(clause) || new RegExp(`^${APPROVAL_CONDITION}$`, 'i').test(clause)
+}
+
+export function approvalForSeparateCheck(clause: string, previous?: string, includeBehavior = false): boolean {
+  const action = isStandaloneCommandApproval(clause) ? previous : clause.replace(CHECK_CONDITION, '')
+  if (!action || action === clause) return false
+  const request = stripTaskRequestPrefix(action)
+  const argv = parseForegroundCommandClause(request)
+  return (argv !== null && isVerifierCommand(formatArgvAsCommand(argv))) || CHECK_DIRECTIVE.test(request) ||
+    (includeBehavior && requestsBehaviorVerification(request))
+}
+
+/** A bound user decision can satisfy only an already recognized check condition. */
+export function withoutVerificationApprovalCondition(clause: string, previous?: string): string | undefined {
+  if (isStandaloneCommandApproval(clause)) return ''
+  const action = clause.replace(CHECK_CONDITION, '')
+  return action !== clause && approvalForSeparateCheck(clause, previous, true) ? action : undefined
+}
+
 function hasExplicitNoChangeClause(taskText: string): boolean {
-  if (!NO_CHANGE_CLAUSE.test(taskText)) return false;
-  return inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse.some(line =>
-    NO_CHANGE_CLAUSE.test(stripQuotedTaskEvidence(line)));
+  const limited = (line: string) => NO_CHANGE_CLAUSE.test(line) || EDIT_LIMIT.test(line)
+  if (!limited(taskText)) return false
+  const active = inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse
+  if (!active.some(line => limited(stripQuotedTaskEvidence(line)))) return false
+  const clauses = active.flatMap(line => foregroundTaskClauses([line], true, 'keep-prefix'))
+  return clauses.some((clause, index) => limited(stripQuotedTaskEvidence(clause)) &&
+    !approvalForSeparateCheck(clause, clauses[index - 1]))
 }
 
 // A quoted "no changes" example must not override the owner's request.
@@ -702,7 +827,10 @@ export function hasExplicitEditDenial(taskText: string): boolean {
     // restriction. A later denial or a quoted "then fix" remains independent.
     if (/^without\b/i.test(directive[0]) &&
         new RegExp(`(?:,\\s*|\\band\\s+)${SEQUENCED_MUTATION_SOURCE}`, 'i').test(stripQuotedTaskEvidence(objectClause))) continue
-    if (!isScopedEditObject(objectClause)) return true;
+    if (!isScopedEditObject(objectClause) && !hasResolvedRelativeEditLimit(
+      inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse,
+      directive[0] + ' ' + objectClause,
+    )) return true;
   }
   return false;
 }
@@ -736,11 +864,26 @@ function hasOpeningArtifactAlignment(opening: string | undefined): boolean {
     && (directive[1] !== '?' || /^\s*(?:can|could|would)[ \t]+you\b/i.test(opening));
 }
 
+// A requested plan or explanation is the deliverable. A separate imperative
+// can still authorize implementation, as can a named output destination.
+const GUIDANCE_REQUEST = /^(?:help\s+(?:me|us)\s+)?(?:(?:give|show|tell|offer|provide|share|send|write|create|draft|prepare|make|outline)(?:\s+(?:me|us))?|(?:i|we)\s+(?:need|want|would like)|do\s+you\s+have)\s+(?:(?:an?|the|your|some|our)\s+)?(?:[\w-]+\s+){0,3}(?:plan|proposal|steps?|ideas?|advice|guidance|guide|instructions|recommendations?|options?|strategy|approach|roadmap)\b(?!\.\w)/i
+const GUIDANCE_OUTPUT = /^(?:write|create|draft|prepare|make)\b[^.;!?\n]*\b(?:plan|proposal|guide|roadmap)\s+(?:to|in|into|as|at)\s+[`"']?[\w./-]+\.[a-z0-9]{1,12}\b/i
+const ADVISORY_OPENING = /^(?:brainstorm|advise|outline|discuss|think\s+through|walk\s+(?:me|us)\s+through|help\s+(?:me|us)\s+(?:to\s+)?(?:brainstorm|plan|understand|decide|think\s+through)|check\s+(?:whether|if)|tell\s+(?:me|us)\s+(?:about|how|what|why))\b/i
+
+function asksForGuidance(text: string): boolean {
+  const request = stripTaskRequestPrefix(text)
+  if (GUIDANCE_REQUEST.test(request) || ADVISORY_OPENING.test(request)) return true
+  const opening = /\b(?:help\s+(?:me|us)\s+(?:to\s+)?(?:brainstorm|plan|understand|decide|think\s+through)|advise\s+(?:me|us))\b/i.exec(request)
+  return !!opening && !new RegExp(`\\b(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE})\\b`, 'i').test(request.slice(0, opening.index))
+}
+
 /** An explanation/review topic is not an imperative, even if named add/fix. */
 export function isReadOnlyTaskFrame(taskText: string): boolean {
-  const unfenced = stripTaskRequestPrefix(stripQuotedTaskEvidence(stripFencedCodeBodies(taskText)
-    .replace(CAPABILITY_LABEL, '')
-    .replace(new RegExp(`\\b(?:${FILE_ARTIFACT_VERB_SOURCE})\\b`, 'gi'), 'write')))
+  const request = stripFencedCodeBodies(taskText).replace(CAPABILITY_LABEL, '')
+    .replace(new RegExp(`\\b(?:${FILE_ARTIFACT_VERB_SOURCE})\\b`, 'gi'), 'write')
+  const unfenced = stripTaskRequestPrefix(stripQuotedTaskEvidence(request))
+    .replace(/^before\b[^,;!?\n]+,\s*(?=(?:please\s+)?(?:explain|describe|summarize|review|advise|brainstorm|outline|give|show|tell|discuss|plan|what|how|why)\b)/i, '')
+    .replace(/^please\s+/i, '')
   // Evaluate the first line independently of a trailing check. A distinct
   // later imperative can still request work outside the illustrative line.
   const first = unfenced.split(/\r?\n/, 1)[0]!
@@ -748,16 +891,31 @@ export function isReadOnlyTaskFrame(taskText: string): boolean {
     /\(\s*(?:example only|not required)(?:\s*[,;]\s*(?:example only|not required))*\s*\)[.!]?\s*$/i.test(first) ||
     (first.trimEnd().endsWith('?') && /\bor\b/i.test(first))
   )
-  const adviceQuestion = /^(?:(?:should|can|could|would)\s+(?:i|we)\b|tell\s+me\s+whether\b|if\s+(?:i|we)\b[^.;!?\n]*\?|(?:i|we)\s+want\s+to\s+know\b|is\s+it\s+possible\b)/i.test(unfenced)
-  const topicOnly = illustrative || /^(?:let\s+(?:me|us)\s+(?:see|know|discuss|consider)\b|(?:do\s+not|don['’]t|never)\s+(?:let|allow|enable)\b|(?:research|suggest|recommend|propose|plan)\b|read\s+(?:(?:this|the|these)\s+)?(?:requirements?|ticket|proposal)\b|(?:examples?|samples?|quoted text):)/i.test(unfenced)
-  const prose = stripInformationalFrames(illustrative ? unfenced.slice(first.length) : unfenced)
+  // An assessment of the consequences of an action is advice. The ordinary
+  // clause checks below still recognize a separate instruction to act.
+  const assessment = /^(?:(?:is|was)\s+it|(?:would|could|will)\s+it\s+be)\s+(?:\w+\s+)?(?:safe|advisable|necessary|reasonable|risky|worthwhile|possible|wise|ok(?:ay)?)\b/i.test(unfenced) ||
+    /^(?:is|would|could|will|does|can)\s+(?:\w+ing|(?:the|this|that)\s+\w+)\b[^?!;\n]*\?/i.test(unfenced)
+  const adviceQuestion = assessment || /^(?:(?:should|can|could|would)\s+(?:i|we)\b|tell\s+me\s+whether\b|if\s+(?:i|we)\b[^.;!?\n]*\?|(?:i|we)\s+want\s+to\s+know\b)/i.test(unfenced)
+  const topicOnly = illustrative || asksForGuidance(unfenced) || /^(?:let\s+(?:me|us)\s+(?:see|know|discuss|consider)\b|(?:do\s+not|don['’]t|never)\s+(?:let|allow|enable)\b|(?:research|suggest|recommend|propose|plan)\b|read\s+(?:(?:this|the|these)\s+)?(?:requirements?|ticket|proposal)\b|(?:examples?|samples?|quoted text):)/i.test(unfenced)
+  if (GUIDANCE_OUTPUT.test(stripTaskRequestPrefix(request))) return false
   if (!adviceQuestion && !topicOnly && !/^\s*(?:explain|describe|summarize|review|audit|what|why|how)\b/i.test(unfenced)) return false;
+  // Nested topic verbs ("a plan to repair X and update Y") do not become
+  // independent imperatives. Keep this projection local to actual guidance:
+  // "use the plan to repair X" is a direct request.
+  // Coordinated verbs within the same question name the actions under
+  // consideration. Retain the boundary and any subsequent instructions.
+  const topicText = assessment
+    ? unfenced.replace(/^(?:(?!\.(?=\s)|\bif\s+so\b)[^;!?\n])*(?=[;!?\n]|\.(?=\s)|$)/i, '')
+      .replace(/^([.;!?\n])\s*(?:also|additionally)[,\s]+/i, '$1 ')
+    : illustrative ? unfenced.slice(first.length) : unfenced
+  const prose = stripInformationalFrames(topicText)
+    .replace(/\b(?:(?:plan|guide|steps?|instructions?|strategy|ideas?)\s+to|why\s+(?:i|we|you)\s+should)\b(?:(?!\b(?:then|afterwards)\b|\.(?=\s|$))[^;!?\n])*/gi, ' ')
   // Bare coordinated names ("explain add and remove behavior") are topics.
   // A separate imperative, an immediate "review and fix", or an explicit
   // object after the paired verb is needed to leave the read-only frame.
   const verbs = `(?:${READ_ONLY_VERB_SOURCE}|make|order|sort)`;
   const directive = new RegExp(
-    `(?:\\b(?:then|afterwards)\\s+|[.;!?\\r\\n]\\s*|^\\s*(?:review|audit)\\s+and\\s+)${TASK_REQUEST_PREFIX_SOURCE}${verbs}\\b|\\band\\s+${TASK_REQUEST_PREFIX_SOURCE}${verbs}\\s+(?:it|this|that|the|a|an|any|all)\\b`, 'i');
+    `(?:\\b(?:then|afterwards|if\\s+so,?)\\s+|[.;!?\\r\\n]\\s*|^\\s*(?:review|audit|plan|brainstorm)\\s+and\\s+)${TASK_REQUEST_PREFIX_SOURCE}${verbs}\\b|\\band\\s+${TASK_REQUEST_PREFIX_SOURCE}${verbs}\\s+(?:it|this|that|the|a|an|any|all)\\b`, 'i');
   if (directive.test(prose)) return false;
   // Coordinated API names remain topics. A repair predicate with its own
   // ordinary object ("and fix bugs", "and repair parser.js") is an action.
@@ -768,14 +926,30 @@ export function isReadOnlyTaskFrame(taskText: string): boolean {
   return !coordinatedEdit.test(topic ? prose.slice(topic[0].length) : prose);
 }
 
+// Explicitly asking for a check in another clause differs from discussing it
+// as part of an explanation. Actual command identity is still resolved by
+// the verifier and execution-policy owners.
+const SEPARATE_COMMAND = new RegExp(
+  String.raw`(?:[;!?\n]|\.(?=\s|$)|\bthen\b)\s*(?:[-*+]\s+)?${TASK_REQUEST_PREFIX_SOURCE}(?:run|execute|rerun|verify|test)\b`,
+  'i',
+)
+const PRESERVATION_ONLY = new RegExp(
+  String.raw`^(?:keep|preserve|maintain|leave)\s+(?:(?:the|any|its|our)\s+)?(?:${API_SURFACE_OBJECT}|tests?(?:\s+files?)?)\b`,
+  'i',
+)
+
 /**
  * Lightweight multi-dimensional task-shape analysis.
  * Analyzes operation kind (READ_ONLY vs MUTATING vs HYBRID) and complexity (TRIVIAL vs BOUNDED vs OPEN_ENDED).
  */
-export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true): TaskShape {
+function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
+  shape: TaskShape
+  implementation: boolean
+  readOnlyFrame: boolean
+} {
   const t = taskText.trim().toLowerCase();
   if (!t) {
-    return { operation: 'READ_ONLY', complexity: 'TRIVIAL' };
+    return { shape: { operation: 'READ_ONLY', complexity: 'TRIVIAL' }, implementation: false, readOnlyFrame: true }
   }
 
   // 1. Explicit read-only constraints
@@ -794,9 +968,21 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
   const goal = allowDeclarativePoint
     ? findOpeningLabeledGoal(taskText, true, true)
     : findOpeningLabeledGoal(taskText);
-  const mutationText = goal
-    ? `${goal.operative ? goal.text : ''}${taskText.slice(goal.end)}`.toLowerCase()
-    : t;
+  const originalMutationText = goal
+    ? `${goal.operative ? goal.text : ''}${taskText.slice(goal.end)}`
+    : taskText;
+  // Classification consumes the same active owner prose as acceptance. A
+  // positive verb inside excluded requirements or examples cannot request an
+  // edit. Original text remains intact for task identity and hard constraints.
+  const mutationProse = allowDeclarativePoint
+    ? inferFreshTaskAcceptance(stripFencedCodeBodies(originalMutationText)).activeProse
+    : [originalMutationText];
+  // A path ceiling on an affirmative checking task narrows its files; it does
+  // not turn checking into an implementation request. Keep the original prose
+  // for actual path enforcement, and retain clauses with a repair purpose.
+  const mutationText = (allowDeclarativePoint && requestsBehaviorVerification(taskText)
+    ? foregroundTaskClauses(mutationProse, false, 'keep-prefix').filter(clause => !isExclusivePathEditConstraint(clause))
+    : mutationProse).join('\n').toLowerCase();
   const mutationScope = stripInformationalFrames(
     stripQuotedTaskEvidence(stripPathLikeTokens(stripScopedEditProhibitions(stripFencedCodeBodies(mutationText)))),
   );
@@ -810,28 +996,40 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
       ? isDeclarativeBehaviorPoint(goal.text)
       : firstProseLine !== undefined && /^ {0,3}\S/.test(firstProseLine) && isDeclarativeBehaviorPoint(firstProseLine)
   );
-  const activeProse = allowDeclarativePoint && /\b(?:run|execute)\s+`/i.test(taskText)
+  const activeProse = allowDeclarativePoint && /\b(?:run|execute)\s+/i.test(taskText)
     ? inferFreshTaskAcceptance(taskText).activeProse : [];
   const commandDenials = prohibitedCommandTargets(activeProse);
-  const foreground = foregroundTaskClauses(activeProse).some(clause => {
-    const argv = taskText.includes(clause) ? parseForegroundCommandClause(clause) : null;
-    if (!argv) return false;
+  const commands = foregroundTaskClauses(activeProse).flatMap(clause => {
+    const argv = taskText.includes(clause) ? parseProcessObservationRequest(clause) : null;
+    if (!argv) return [];
     const command = formatArgvAsCommand(argv);
     const verifier = analyzeVerifierIdentity(command);
     const testLike = isVerifierCommand(command) || (verifier !== null && verifier.family !== 'unknown');
-    return !commandDenials.some(target => GENERAL_COMMANDS.test(target) ||
-      (TESTS.test(target) ? testLike : prohibitedArgv(target, argv)));
+    if (commandDenials.some(target => GENERAL_COMMANDS.test(target) ||
+      (TESTS.test(target) ? testLike : prohibitedArgv(target, argv)))) return []
+    return [{ command, testLike }]
   });
-  // Recognize a single adjacent transposition of "fix" when the opening
-  // imperative names a defect. Explicit edit denials still own the decision.
-  const transposedRepair = allowDeclarativePoint && /^(?:fxi|ifx)\s+(?:the|this|that|a)\s+[^.;!?\r\n]{0,100}\b(?:bug|regression|typo|issue)\b/i
-    .test(stripTaskRequestPrefix(positiveMutationScope.trim()));
+  const foreground = commands.length > 0
+  // In "correct the result" the determiner begins the object of an
+  // imperative. In "correct results matter" the same word is an adjective.
+  // Keep a diagnostic noun requirement for misspellings of "fix" only.
+  const correction = new RegExp(`^(?:${CORRECTION_VERBS})\\s+(?:the|this|these|those|our|my|its|an?)\\s+[a-z0-9_]`, 'i')
+  const directRepair = allowDeclarativePoint && foregroundTaskClauses(positiveMutationScope.split(/\r?\n/), false, 'keep-prefix').some(clause => {
+    const opening = stripTaskRequestPrefix(clause.replace(/^(?:then|also|afterwards)\s+/i, '')).replace(/^only\s+/i, '')
+    return correction.test(opening) ||
+      /^(?:fxi|ifx|correct|rectify)\s+(?:the|this|that|an?)\s+[^.;!?\r\n]{0,100}\b(?:bug|defect|error|mistake|regression|typo|issue|off-by-one)\b/i.test(opening)
+  });
+  // Completing a feature or connecting components is an implementation
+  // request. Restrict these broad verbs to direct, product-related objects.
+  const integration = allowDeclarativePoint &&
+    /^(?:(?:finish|complete)\s+(?:[\w-]+\s+){0,10}(?:support|feature|implementation|integration|migration|workflow|component|endpoint|handler)|(?:wire|hook)\s+(?:up\s+\w+|(?:[\w-]+\s+){1,6}(?:into|to|up)\s+\w+))\b/i
+      .test(stripTaskRequestPrefix(positiveMutationScope.trim()))
   const hasMutationTokens =
+    integration ||
     declarativePoint ||
     (allowDeclarativePoint && (isDeclarativeProjectSpec(taskText) || isCapabilityRequest(firstProseLine, taskText))) ||
     (allowDeclarativePoint && requestsProjectOutcome(taskText)) ||
-    foreground ||
-    transposedRepair ||
+    directRepair ||
     (allowDeclarativePoint && hasOpeningArtifactAlignment(firstProseLine)) ||
     /^(?:(?:can|could|would)\s+you\s+|please\s+)?(?:make|order|sort)\b/i.test(positiveMutationScope.trim()) ||
     /\b(?:and|then)\s+(?:make|order|sort)\s+(?:this|it|the|[\w-]+\s+(?:by|from))\b/i.test(positiveMutationScope) ||
@@ -840,8 +1038,13 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
     ) ||
     (!hasReadOnlyDirective &&
       new RegExp(`\\b(?:${DESTRUCTIVE_VERB_SOURCE})\\b`, 'i').test(positiveMutationScope));
-  const hasMutation = !hasExplicitNoChangeClause(taskText) &&
-    (foreground || (hasMutationTokens && !isReadOnlyTaskFrame(t)));
+  const guidance = isReadOnlyTaskFrame(taskText)
+  const request = stripTaskRequestPrefix(t)
+  const readOnlyFrame = guidance || (!hasMutationTokens && (
+    hasReadOnlyDirective || PRESERVATION_ONLY.test(request) || VERIFICATION_REQUEST.test(request)
+  ))
+  const implementation = hasMutationTokens && !readOnlyFrame
+  const hasMutation = !hasExplicitNoChangeClause(taskText) && (foreground || implementation)
 
   // 3. Exploratory keywords (find, scan, list, check, explain, analyze, review, compare)
   const hasExploratory =
@@ -896,7 +1099,91 @@ export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true)
     complexity = 'BOUNDED';
   }
 
-  return { operation, complexity };
+  const advisory = guidance && !foreground &&
+    !SEPARATE_COMMAND.test(stripQuotedTaskEvidence(stripFencedCodeBodies(taskText)))
+  const shape: TaskShape = { operation, complexity, ...(advisory ? { advisory: true } : {}) }
+  if (!implementation && foreground && commands.every(check => check.testLike)) {
+    shape.operation = 'READ_ONLY'
+    shape.verificationOnly = commands.map(check => check.command)
+  }
+  if (allowDeclarativePoint && !implementation && !advisory && requestsBehaviorVerification(taskText)) {
+    shape.verification = { allowNewFiles: !hasExplicitEditDenial(taskText) }
+  }
+  return { shape, implementation, readOnlyFrame }
+}
+
+/** Requested implementation remains an obligation even when edits are prohibited. */
+export function requestsImplementation(taskText: string): boolean {
+  return analyzeTaskRequest(taskText, true).implementation
+}
+
+const TEST_ADDITION = /^(?:(?:only|just)\s+)?(?:add|create|write)\s+(?:(?:only|just|a|an|one|new|failing|regression|unit|integration|focused|targeted)\s+){0,5}(?:tests?|specs?)\b/i
+/** The exclusive modifier can qualify the verb, the object, or the whole clause. */
+export function isExclusiveTestCreation(clause: string): boolean {
+  const request = stripTaskRequestPrefix(clause)
+  const matched = TEST_ADDITION.exec(request)
+  return !!matched && (/\b(?:only|just)\b/i.test(matched[0]) || /^\s+only\b/i.test(request.slice(matched[0].length)))
+}
+const SOURCE_OBJECT = String.raw`(?:(?:the|our|any|all|existing|current)\s+){0,2}(?:code|implementation(?:\s+code)?|source(?:\s+(?:code|files?))?|production\s+code)`
+const PROTECTED_SCOPE_TERM = new RegExp(String.raw`\b(?:tests?|specs?|${SOURCE_OBJECT})\b`, 'i')
+const EXISTING_TESTS_OBJECT = String.raw`(?:(?:the|our|any|all)\s+)?(?:existing|current)\s+(?:${TEST_EDIT_OBJECT}|specs?(?:\s+files?)?)`
+function preservationOf(target: string): RegExp {
+  return new RegExp(
+    String.raw`^(?:(?:do\s*not|don['’]t|never)\s+(?:change|edit|modify|touch|update)\s+${target}|` +
+    String.raw`without\s+(?:changing|editing|modifying|touching)\s+${target}|` +
+    String.raw`(?:keep|leave)\s+${target}\s+(?:unchanged|untouched|alone|intact)|` +
+    String.raw`no\s+${target}\s+${MODAL}\s+be\s+(?:changed|edited|modified))$`, 'i',
+  )
+}
+const SOURCE_PROTECTION = preservationOf(SOURCE_OBJECT)
+const EXISTING_TESTS_PROTECTION = preservationOf(EXISTING_TESTS_OBJECT)
+
+// Exclude only entire process prohibitions. A shared clause can still
+// restrict both writing and running a test.
+const PROCESS_ONLY_DENIAL = /^(?:do\s*not|don['’]t|never)\s+(?:run|execute)\s+(?:(?:any|the)\s+)?(?:tests?|commands?|test suite)$/i
+
+/** Recognize a source prohibition even if the positive request is ambiguous.
+ * Its only positive exception is an explicitly requested new test asset. */
+export type VerificationTaskScope = { readonly allowNewFiles: boolean; readonly requiredAsset?: 'created' | 'checked' }
+
+export function protectedTestRequest(text: string): VerificationTaskScope | undefined {
+  if (!PROTECTED_SCOPE_TERM.test(text)) return
+  const active = inferFreshTaskAcceptance(stripFencedCodeBodies(text)).activeProse
+  const clauses = foregroundTaskClauses(active, true, 'keep-prefix')
+    .flatMap(clause => clause.split(/(?:,\s*(?:(?:but|and)\s+)?|\s+(?:but|and)\s+|\s+(?=without\b))(?=(?:please\s+)?(?:without|keep|leave|preserve|do\s*not|don['’]t|never|no)\b)/i))
+    .map(stripTaskRequestPrefix)
+  const requested = clauses.find(clause => TEST_ADDITION.test(clause))
+  const protectedSource = clauses.some(clause => SOURCE_PROTECTION.test(clause))
+  if (!requested) return protectedSource ? { allowNewFiles: false } : undefined
+  const exclusive = clauses.some(isExclusiveTestCreation)
+  const protectsNamedPaths = (clause: string) => [...namedPreservations(clause)].some(({ start, end }) => start === 0 && end === clause.length)
+  const namedScope = /\b(?:new|separate)\b/i.test(requested) && clauses.some(protectsNamedPaths)
+  if (!protectedSource && !exclusive && !namedScope) return
+  // Exclude complete preservation clauses only. Mixed prohibitions and
+  // blanket bans on tests or file creation must still veto the new asset.
+  const remaining = clauses.filter(clause => !SOURCE_PROTECTION.test(clause) &&
+    !EXISTING_TESTS_PROTECTION.test(clause) && !PROCESS_ONLY_DENIAL.test(clause) && !protectsNamedPaths(clause))
+    .map(clause => clause.replace(TEST_ADDITION, '').trim()).filter(Boolean).join('\n')
+  const implementation = requestsImplementation(remaining)
+  if (!protectedSource && !exclusive && implementation) return
+  const allowNewFiles = !hasExplicitEditDenial(remaining) && !implementation &&
+    !/(?:^|\n)no\b|\b(?:never|not|don['’]t|without|unchanged|untouched|except)\b/i.test(remaining)
+  if (!allowNewFiles || !namedScope) return { allowNewFiles }
+  const requiresCheck = clauses.some(clause => {
+    const argv = parseProcessObservationRequest(clause)
+    return (argv && isVerifierCommand(formatArgvAsCommand(argv))) || requestsBehaviorVerification(clause)
+  })
+  return { allowNewFiles, requiredAsset: requiresCheck ? 'checked' : 'created' }
+}
+
+/** Reassess only a previously granted verification scope when the user narrows it. */
+export function permitsVerificationAssets(text: string): boolean {
+  return protectedTestRequest(text)?.allowNewFiles ?? !hasExplicitEditDenial(text)
+}
+
+/** Classify the shape independently of the host's requested operation. */
+export function analyzeTaskShape(taskText: string, allowDeclarativePoint = true): TaskShape {
+  return analyzeTaskRequest(taskText, allowDeclarativePoint).shape
 }
 
 /** Resolve host intent before heuristic defaults; explicit user denials still narrow it. */
@@ -904,12 +1191,26 @@ export function resolveTaskShape(
   taskText: string,
   requested: RequestedTaskOperation = 'AUTO',
   allowDeclarativePoint = true,
+  acceptedOperation?: TaskOperation,
+  acceptedVerificationFiles?: boolean,
 ): TaskShape {
-  const shape = analyzeTaskShape(taskText, allowDeclarativePoint);
-  const denied = hasExplicitEditDenial(taskText);
-  if (denied) return { ...shape, operation: 'READ_ONLY' };
-  if (requested === 'AUTO') return shape;
-  return { ...shape, operation: requested === 'READ_ONLY' ? 'READ_ONLY' : 'MUTATING' };
+  const { shape, readOnlyFrame } = analyzeTaskRequest(taskText, allowDeclarativePoint)
+  const scopedTest = protectedTestRequest(taskText)
+  if (scopedTest) {
+    const canGrant = scopedTest.allowNewFiles && allowDeclarativePoint && !readOnlyFrame &&
+      (acceptedOperation === undefined || (acceptedOperation === 'READ_ONLY' && acceptedVerificationFiles === true))
+    const { verification: _inferredVerification, ...restricted } = shape
+    return { ...restricted, operation: 'READ_ONLY',
+      ...(canGrant ? { verification: requested === 'READ_ONLY' ? { allowNewFiles: false } : scopedTest } : {}) }
+  }
+  if (hasExplicitEditDenial(taskText) || (readOnlyFrame && shape.operation === 'READ_ONLY')) {
+    return { ...shape, operation: 'READ_ONLY',
+      ...(requested === 'READ_ONLY' && shape.verification ? { verification: { allowNewFiles: false } } : {}) }
+  }
+  if (requested === 'READ_ONLY') return { ...shape, operation: 'READ_ONLY',
+    ...(shape.verification ? { verification: { allowNewFiles: false } } : {}) }
+  if (acceptedOperation) return { ...shape, operation: acceptedOperation }
+  return requested === 'AUTO' ? shape : { ...shape, operation: 'MUTATING' }
 }
 
 /**

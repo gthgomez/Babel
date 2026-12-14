@@ -51,6 +51,18 @@ function streamingChatResponse(content: string): Response {
   );
 }
 
+test('an existing project does not validate invented workbook totals', t => {
+  const fixture = makeExampleBrowserGameFixture()
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }))
+  const answer: AskAnswer = { schema_version: 1, status: 'ANSWER_READY', summary: 'Revenue',
+    answer: 'sales.xlsx contains a total of 999 dollars.', facts: ['Revenue is 999 dollars.'],
+    assumptions: [], evidence: [], next: [] }
+  const result = applyAskGroundingReview(answer, { task: 'Calculate the total in sales.xlsx.', projectRoot: fixture.target })
+  assert.equal(result.review.status, 'unverified')
+  assert.equal(result.review.local_evidence_count, 0)
+  assert.equal(result.answer.answer, answer.answer, 'the review must not fabricate a corrected total')
+})
+
 test('ask prompt includes target-local evidence and shallow listing', async () => {
   const fixture = makeExampleBrowserGameFixture();
   try {
@@ -103,6 +115,49 @@ test('ask grounding review repairs unsupported absence claims using local target
     rmSync(fixture.root, { recursive: true, force: true });
   }
 });
+
+test('default Ask connection drives discovery and receives the resulting file observation', async t => {
+  const fixture = makeExampleBrowserGameFixture()
+  const originalFetch = globalThis.fetch
+  const model = 'qwen3:1.7b'
+  const settings = {
+    BABEL_STATE_DIR: fixture.root, BABEL_RUNS_DIR: join(fixture.root, 'runs'),
+    BABEL_CONNECTION: 'local', BABEL_LITE_OFFLINE: '0', BABEL_OFFLINE: '0',
+    BABEL_PIPELINE_V9_OFFLINE: '0',
+  }
+  const prior = Object.keys(settings).map(key => [key, process.env[key]] as const)
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    for (const [key, value] of prior) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(fixture.root, { recursive: true, force: true })
+  })
+  Object.assign(process.env, settings)
+  writeFileSync(join(fixture.root, 'preferences.json'), JSON.stringify({
+    schemaVersion: 1,
+    connections: { local: { id: 'local', provider: 'ollama', model, baseUrl: 'http://127.0.0.1:11434/v1' } },
+    defaults: { connection: 'local', model, modelsByConnection: { local: model } },
+  }))
+  writeFileSync(join(fixture.target, 'rules.txt'), 'An empty stack scores seventeen points.')
+  const requests: Array<{ model: string; messages: unknown[] }> = []
+  globalThis.fetch = async (_input, init) => {
+    requests.push(JSON.parse(String(init?.body)))
+    const output = requests.length === 1
+      ? { actions: [{ type: 'read_file', path: 'rules.txt' }, { type: 'finish', summary: 'Located the rule.' }] }
+      : { schema_version: 1, status: 'ANSWER_READY', summary: 'Scoring rule', answer: 'Seventeen points.',
+          facts: [], assumptions: [], evidence: ['rules.txt'], next: [] }
+    return Response.json({
+      model, choices: [{ message: { role: 'assistant', content: JSON.stringify(output) }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 12, total_tokens: 22 },
+    })
+  }
+  const result = await runAskAnswerPath({ task: 'How does scoring work?', projectRoot: fixture.target })
+  assert.deepEqual(requests.map(request => request.model), [model, model])
+  assert.match(JSON.stringify(requests[1]?.messages), /empty stack scores seventeen points/)
+  assert.equal(result.answer.status, 'ANSWER_READY')
+})
 
 test('streamed ask retries non-streaming after schema failure without preserving partial chunks', async () => {
   const fixture = makeExampleBrowserGameFixture();

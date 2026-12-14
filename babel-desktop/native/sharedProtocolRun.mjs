@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import { JsonlDecoder } from './stream.mjs';
 import {scopedApproval,scopedApprovalReply} from '../src/core.mjs';
 import {productionNodeCliArgv} from './cli-launch.mjs';
+import {environmentForExecutionProfile} from './child.mjs';
 
 const sharedSessionTrace = process.env.BABEL_TEST_SHARED_SESSION_TRACE === '1';
 function emitSharedSessionTrace(stage, detail = {}) {
@@ -24,6 +25,8 @@ export function buildHostRunArgs(entry, projectRoot, request) {
   if (typeof projectRoot !== 'string' || !isAbsolute(projectRoot)) throw new TypeError('Project root must be absolute');
   if (typeof request.runId !== 'string' || !/^[\w-]{1,100}$/.test(request.runId)) throw new TypeError('Invalid run ID');
   if (request.mode !== 'chat') throw new TypeError('Shared protocol host runs support chat mode only');
+  const executionProfile = request.executionProfile ?? 'safe_repo';
+  if (!['host_native', 'safe_repo'].includes(executionProfile)) throw new TypeError('Invalid shared execution profile');
   const args = [
     entry,
     'remote',
@@ -34,6 +37,8 @@ export function buildHostRunArgs(entry, projectRoot, request) {
     request.runId,
     '--output-format',
     'stream-json',
+    '--execution-profile',
+    executionProfile,
   ];
   if (request.sessionId) args.push('--resume-thread', request.sessionId);
   if (typeof request.model === 'string' && request.model) args.push('--model', request.model);
@@ -130,8 +135,7 @@ export class SharedProtocolRun {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: {
-        ...(this.inheritEnv ? process.env : {}),
-        ...this.env,
+        ...environmentForExecutionProfile({...(this.inheritEnv ? process.env : {}), ...this.env}, request.executionProfile ?? 'safe_repo'),
         BABEL_DESKTOP_IPC: '1',
         BABEL_DESKTOP_RUN_ID: request.runId,
         BABEL_BRIDGE_PORT: String(this.port),

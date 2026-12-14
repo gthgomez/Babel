@@ -337,7 +337,9 @@ export function scoreProgressIntervention(
   }
 
   const n = ledger.consecutiveNoProgress;
-  if (ledger.receipts.at(-1)?.noProgressReason === 'repeated_identical_delegation_without_change') {
+  if (n < (options.recoverAfter ?? 5) &&
+      ledger.receipts.at(-1)?.noProgressReason === 'repeated_identical_delegation_without_change' &&
+      ledger.receipts.at(-2)?.noProgressReason !== 'repeated_identical_delegation_without_change') {
     return {
       action: 'nudge',
       message:
@@ -353,7 +355,7 @@ export function scoreProgressIntervention(
     return {
       action: 'nudge',
       message:
-        'No semantic progress detected. Summarize evidence, change hypothesis, or mutate the target — do not re-read unchanged files.',
+        'No semantic progress detected. Summarize the available evidence or change the investigation approach within the accepted task scope; do not repeat unchanged reads.',
     };
   }
   if (!options.recoveryAlreadyTried && n < terminalAfter) {

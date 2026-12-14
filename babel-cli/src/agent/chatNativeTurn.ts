@@ -7,6 +7,7 @@
  */
 
 import type { ChatToolAction, ChatTurn } from './chatToolDefinitions.js';
+import { classifyStreamFinish } from '../runners/providerNormalize.js'
 
 /** Provider stopped because the output token budget was exhausted. */
 export class ProviderOutputTruncatedError extends Error {
@@ -43,29 +44,25 @@ export class ProviderEmptyResponseError extends Error {
  */
 export class ProviderRefusedResponseError extends Error {
   readonly finishReason: string | undefined;
-  constructor(finishReason?: string) {
+  constructor(finishReason?: string, message?: string) {
     super(
-      `Provider refused or did not complete the response${finishReason ? ` (finish_reason: ${finishReason})` : ''}.`,
+      message ?? `Provider refused or did not complete the response${finishReason ? ` (finish_reason: ${finishReason})` : ''}.`,
     );
     this.name = 'ProviderRefusedResponseError';
     this.finishReason = finishReason;
   }
 }
 
-const REFUSAL_FINISH_REASONS = new Set([
-  'content_filter',
-  'safety',
-  'refusal',
-  'blocked',
-  'recitation',
-  'sensitive',
-]);
+/** A disposition is a final provider decision, not a transport interruption.
+ * Older runners report the normalized finish only via the error message. */
+export function isRejectedProviderResponse(error: unknown): boolean {
+  return error instanceof ProviderRefusedResponseError || error instanceof ProviderOutputTruncatedError ||
+    (error instanceof Error && /\bfinish_reason:\s*(?:length|content_filter|recitation|refusal|refused)\b/i.test(error.message))
+}
 
-/** A terminal disposition the engine recognizes as a normal stop. */
-const STOP_FINISH_REASONS = new Set(['stop', 'end_turn', 'stop_sequence']);
-
-function isBlankAnswer(answerText: string): boolean {
-  return answerText.trim().length === 0;
+export function nativeStreamFailure(event: Extract<import('../runners/base.js').ToolStreamEvent, { type: 'error' }>): Error {
+  if (event.failure) return event.failure
+  return event.terminalFailure ? new ProviderRefusedResponseError(undefined, event.message) : new Error(event.message)
 }
 
 /**
@@ -81,23 +78,16 @@ export function nativeTurnFromStream(input: {
   actions: ChatToolAction[];
   finishReason?: string | undefined;
 }): ChatTurn {
-  if (input.finishReason === 'length') {
-    throw new ProviderOutputTruncatedError();
+  const disposition = classifyStreamFinish({
+    reported: input.finishReason === 'stop_sequence' ? 'stop' : input.finishReason,
+    sawDone: input.finishReason !== undefined,
+    hasToolCalls: input.actions.length > 0,
+  })
+  if (disposition.status === 'failed') {
+    if (disposition.finishReason === 'length') throw new ProviderOutputTruncatedError()
+    throw new ProviderRefusedResponseError(input.finishReason)
   }
-  if (input.finishReason !== undefined && REFUSAL_FINISH_REASONS.has(input.finishReason)) {
-    throw new ProviderRefusedResponseError(input.finishReason);
-  }
-  if (input.actions.length > 0) {
-    return { type: 'tool_calls', actions: input.actions };
-  }
-  const finishReason = input.finishReason;
-  const stopped = finishReason === undefined || STOP_FINISH_REASONS.has(finishReason);
-  if (isBlankAnswer(input.answerText)) {
-    // No actions and no usable text is never a completion proposal. A missing
-    // or unrecognized finish reason cannot certify an answer either.
-    throw stopped
-      ? new ProviderEmptyResponseError(finishReason)
-      : new ProviderRefusedResponseError(finishReason);
-  }
+  if (disposition.executeTools) return { type: 'tool_calls', actions: input.actions }
+  if (!input.answerText.trim()) throw new ProviderEmptyResponseError(input.finishReason)
   return { type: 'completion', answer: input.answerText };
 }

@@ -22,7 +22,7 @@ import {
 } from './completionEvidence.js';
 import { EvidenceGraph } from './evidenceGraph.js';
 import { independentVerifierProofErrors } from './independentVerifier.js';
-import { discoverVerifierInputClosure } from './revisionBoundReceipt.js';
+import { capturePhysicalWorkspace, discoverVerifierInputClosure } from './revisionBoundReceipt.js';
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js';
 import { realpathSync } from 'node:fs';
 import {
@@ -75,7 +75,7 @@ export type BoundChatVerifierReceipt = {
   tests_failed?: number;
   tests_skipped?: number;
   /** Present only when capture established a relevant-input closure. */
-  inputClosure?: { mode: "bound"; paths: string[]; digests: Record<string, string>; reuseEligible?: false } | { mode: "unsupported"; reason: string };
+  inputClosure?: { mode: "bound"; paths: string[]; digests: Record<string, string>; reuseEligible?: false; workspaceDigest?: string } | { mode: "unsupported"; reason: string };
 };
 
 /** Collect unique mutation paths from the journal and any validated recovery settlement. */
@@ -212,6 +212,12 @@ export function evaluateChatVerifierReceiptCurrencySync(
     return { stale: true, reason: receipt.inputClosure.reason || 'Verifier input closure is unsupported' };
   }
   if (receipt.inputClosure?.mode === 'bound') {
+    if (receipt.inputClosure.workspaceDigest !== undefined) {
+      const current = capturePhysicalWorkspace(projectRoot)
+      if (!current) return { stale: true, reason: 'Verifier physical workspace is unavailable' }
+      if (current.digest !== receipt.inputClosure.workspaceDigest)
+        return { stale: true, reason: 'Verifier physical workspace changed' }
+    }
     const freshClosure = discoverVerifierInputClosure(projectRoot, receipt.inputClosure.reuseEligible === false);
     if (freshClosure.mode !== 'bound') {
       return { stale: true, reason: freshClosure.reason };

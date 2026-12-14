@@ -134,6 +134,7 @@ export type TurnStreamEvent =
     }
   | {
       type: 'done';
+      delivery?: import('../executor/deliveryStatus.js').DeliveryStatus;
       answer: string;
       usage: TurnUsageSummary;
       status?: ChatStatus;
@@ -278,6 +279,8 @@ export interface ThreadResumeResult {
    * Additive: older clients ignore it and keep read-only history access.
    */
   restore?: RestoreReport;
+  /** Recorded descriptor policy; the bridge separately checks the durable boundary. */
+  policy_profile?: string;
 }
 
 export interface TurnSubmitResult {
@@ -294,6 +297,7 @@ export interface TurnCancelResult {
 
 /** Authoritative persisted terminal for one turn (not catalog idle/running). */
 export interface TurnTerminalRecord {
+  delivery?: import('../executor/deliveryStatus.js').DeliveryStatus;
   turn_id: number;
   event_type: 'done' | 'failed' | 'cancelled';
   answer?: string;

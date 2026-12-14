@@ -16,6 +16,7 @@ import {
 } from './verifierDependencyAdmission.js'
 import { bindExecutableVerifiersToTaskAcceptance, contractMeaningVerifierCommands } from './taskAcceptanceExecutableBinding.js'
 import { inferTaskAcceptanceForVersion } from './taskAcceptanceMeaning.js'
+import { POINT_TARGET_PREFIX } from './pointVerifierWitness.js'
 import { chatReceiptMatchesRequirement } from '../authority/criterionVerifierDispatch.js'
 
 function parserProject(input: {
@@ -384,7 +385,7 @@ test('P1 dead guard: a falsy literal block is not assertion evidence', t => {
   }
 })
 
-test('V5 recognizes const and computed values; V6 requires the direct case', t => {
+test('V5 recognizes const and computed values while a recorded V6 goal cannot acquire a witness on replay', t => {
   const sources = [
     [
       'import assert from "node:assert/strict";',
@@ -405,11 +406,32 @@ test('V5 recognizes const and computed values; V6 requires the direct case', t =
   for (const [index, testSource] of sources.entries()) {
     const root = parserProject({ testFile: 'parser.test.mjs', testSource })
     t.after(() => rmSync(root, { recursive: true, force: true }))
-    const goal = resolveLiveSessionAuthority({
+    const recorded = bindExecutableVerifiersToTaskAcceptance({
+      meaning: inferTaskAcceptanceForVersion(TASK, 6),
+      trustedVerifierCommands: ['npm test'],
+    }).criteria.find(item => item.description === TASK)
+    assert.ok(recorded?.verification.verifier_id.startsWith('meaning:'), `V6 replay ${index}`)
+    assert.equal(legacyGoal(root)?.verification.verifier_id, 'verifier:npm', `V5 literal idiom ${index}`)
+
+    const liveGoal = () => resolveLiveSessionAuthority({
       mode: 'chat', task: TASK, projectRoot: root, projectTestCommands: ['npm test'],
     }).taskContract.acceptance.find(item => item.description === TASK)
-    assert.ok(goal?.verification.verifier_id.startsWith('meaning:'), `V6 literal idiom ${index}`)
-    assert.equal(legacyGoal(root)?.verification.verifier_id, 'verifier:npm', `V5 literal idiom ${index}`)
+    const goal = liveGoal()
+    assert.ok(goal)
+    if (index === 0) {
+      assert.ok(goal.verification.verifier_id.startsWith('meaning:'), 'an external const cannot identify a point')
+      continue
+    }
+    // Live admission supports finite arithmetic on literal operands, but
+    // still requires a witnessed case and the exact requested result.
+    assert.equal(goal.verification.verifier_id, 'verifier:npm')
+    assert.ok(goal.verification.target?.startsWith(POINT_TARGET_PREFIX))
+    assert.equal(chatReceiptMatchesRequirement({
+      verifierId: 'verifier:npm', command: 'npm test', argv: ['npm', 'test'],
+      summary: '# tests 1\n# fail 0', exit_code: 0, stale: false, working_directory: '.', environment_policy: 'host-process',
+    }, goal), false)
+    writeFileSync(join(root, 'test', 'parser.test.mjs'), testSource.replace('2 + 3', '2 + 4'))
+    assert.ok(liveGoal()?.verification.verifier_id.startsWith('meaning:'), 'a different result must stay unbound')
   }
 })
 

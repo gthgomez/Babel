@@ -50,6 +50,8 @@ Read these after you can start a session, or when you are changing the harness.
 
 ## Safety and sandbox
 
+- [Workspace trust and truthful delivery](./guides/WORKSPACE_TRUST_AND_DELIVERY.md) — execution approval, current evidence, and review readiness
+
 - [Troubleshooting: Docker and the image](./TROUBLESHOOTING.md#doctor-fails-on-docker-and-the-sandbox-image)
 - [CLI reference: execution profile](./CLI_QUICKSTART.md#execution-profile)
 - [Chat mode: isolation](./CHAT_MODE.md#execution-profile-and-isolation-h13)

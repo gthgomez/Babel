@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import {productionNodeCliArgv} from './cli-launch.mjs';
+import {environmentForExecutionProfile} from './child.mjs';
 
 // The listen host is configuration-derived (`BABEL_BRIDGE_HOST` may be
 // `localhost`, `LocalHost` or `::1`) while the socket itself always binds
@@ -58,7 +59,7 @@ export function buildAcceptanceBridgeArgs(entry, projectRoot, {port = 4545, shar
   return args;
 }
 
-export function buildRemoteServeArgs(entry, projectRoot, {port = 4545, sharedSession = false} = {}) {
+export function buildRemoteServeArgs(entry, projectRoot, {port = 4545, sharedSession = false, executionProfile = 'safe_repo'} = {}) {
   if (typeof entry !== 'string' || !isAbsolute(entry)) throw new TypeError('CLI entry must be an absolute path');
   if (typeof projectRoot !== 'string' || !isAbsolute(projectRoot)) {
     throw new TypeError('Project root must be an absolute path');
@@ -67,9 +68,22 @@ export function buildRemoteServeArgs(entry, projectRoot, {port = 4545, sharedSes
   if (!Number.isInteger(listenPort) || listenPort < 1024 || listenPort > 65535) {
     throw new TypeError('Invalid remote listen port');
   }
-  const args = [entry, 'remote', 'serve', '--port', String(listenPort), '--project', projectRoot];
+  if (!['host_native', 'safe_repo'].includes(executionProfile)) throw new TypeError('Invalid remote execution profile');
+  const args = [entry, 'remote', 'serve', '--port', String(listenPort), '--project', projectRoot, '--execution-profile', executionProfile];
   if (sharedSession) args.push('--shared-session');
   return args;
+}
+
+/** The owned server, rather than a remote caller, fixes execution authority. */
+export function sharedBridgeRunBlockReason(bridge, executionProfile, mode = 'chat') {
+  if (!bridge || bridge.state === 'stopped' || bridge.state === 'failed') return null;
+  if (bridge.state !== 'ready') return 'Wait for the remote bridge to finish starting or stopping before sending a task.';
+  if (!bridge.sharedSession) return 'Stop the remote bridge in Settings > Remote access before sending a local task.';
+  if (!['host_native', 'safe_repo'].includes(bridge.executionProfile) || bridge.executionProfile !== executionProfile) {
+    return 'The remote bridge execution profile does not match this session. Stop the remote bridge in Settings > Remote access, then restart it from this session.';
+  }
+  if (mode !== 'chat') return 'Shared remote sessions support Chat only. Stop the remote bridge in Settings > Remote access before using Plan or Deep.';
+  return null;
 }
 
 /** Payload of a Babel bridge /health response, or null when it is not one. */
@@ -139,6 +153,8 @@ export class RemoteBridgeChild {
   #desktopClientId = null;
   #desktopProofKey = null;
   #sharedSession = false;
+  #executionProfile;
+  #workspaceTrustRevision;
 
   /**
    * @param {object} options
@@ -147,7 +163,10 @@ export class RemoteBridgeChild {
    *   port, timers, close wiring) can be exercised deterministically without
    *   racing a real process exit.
    */
-  constructor({executable, entry, projectRoot, env = {}, inheritEnv = true, spawnChild = spawn}) {
+  constructor({executable, entry, projectRoot, executionProfile = 'safe_repo', workspaceTrustRevision = null, env = {}, inheritEnv = true, spawnChild = spawn}) {
+    if (!['host_native', 'safe_repo'].includes(executionProfile)) throw new TypeError('Invalid remote execution profile');
+    this.#executionProfile = executionProfile;
+    this.#workspaceTrustRevision = workspaceTrustRevision;
     if (!isAbsolute(executable)) throw new TypeError('The Node executable must be absolute');
     this.executable = executable;
     this.entry = entry;
@@ -171,6 +190,14 @@ export class RemoteBridgeChild {
 
   get sharedSession() {
     return this.#sharedSession;
+  }
+
+  get executionProfile() {
+    return this.#executionProfile;
+  }
+
+  get workspaceTrustRevision() {
+    return this.#workspaceTrustRevision;
   }
 
   get desktopClientId() {
@@ -201,6 +228,7 @@ export class RemoteBridgeChild {
     const serveCliArgs = buildRemoteServeArgs(this.entry, this.projectRoot, {
       port,
       sharedSession: useSharedSession,
+      executionProfile: this.#executionProfile,
     });
     const child = this.spawnChild(
       this.executable,
@@ -213,9 +241,9 @@ export class RemoteBridgeChild {
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
-        ...(this.inheritEnv ? process.env : {}),
-        ...this.env,
+        ...environmentForExecutionProfile({...(this.inheritEnv ? process.env : {}), ...this.env}, this.#executionProfile),
         BABEL_DESKTOP_IPC: '1',
+        ...(this.#workspaceTrustRevision ? { BABEL_DESKTOP_WORKSPACE_TRUST_REVISION: this.#workspaceTrustRevision } : {}),
         // Per-launch identity the bridge echoes on /health. Not a credential.
         BABEL_BRIDGE_INSTANCE: instance,
         ...(controllerId && proofKey
@@ -268,11 +296,13 @@ export class RemoteBridgeChild {
     child.stdout.on('data', onStdout);
     child.stderr.on('data', onStderr);
 
+    let childClosed = false;
     const earlyExit = new Promise((_, reject) => {
       child.once('error', () => {
         reject(new Error('Could not start the remote bridge. Check the selected CLI and local execution prerequisites.'));
       });
       child.once('close', (code, signal) => {
+        childClosed = true;
         reject(new Error(`Remote bridge exited before ready (code=${code ?? 'null'}, signal=${signal ?? 'null'})`));
       });
     });
@@ -322,9 +352,17 @@ export class RemoteBridgeChild {
       };
     } catch (error) {
       if (generation === this.#generation) {
-        this.#state = 'failed';
-        terminateChildTree(child);
-        this.#resetChild();
+        if (childClosed) {
+          this.#resetChild();
+          this.#state = 'failed';
+        } else {
+          this.stop();
+          const stopGeneration = this.#generation;
+          // A signal is not exit evidence. Keep the owned child and stopping
+          // state if this wait fails, so native admission cannot reopen.
+          await this.waitForOwnedChildExit();
+          if (stopGeneration === this.#generation && !this.#child) this.#state = 'failed';
+        }
       }
       throw error;
     } finally {
@@ -385,7 +423,6 @@ export class RemoteBridgeChild {
     }
     this.#state = 'stopping';
     this.#generation += 1;
-    terminateChildTree(child);
     const timer = setTimeout(() => {
       terminateChildTree(child);
     }, STOP_GRACE_MS);
@@ -400,6 +437,7 @@ export class RemoteBridgeChild {
       this.#resetChild();
       this.#state = 'stopped';
     });
+    terminateChildTree(child);
   }
 
   #resetChild() {

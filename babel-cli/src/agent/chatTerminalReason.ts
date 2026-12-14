@@ -29,7 +29,8 @@ import {
 export type { TerminalReasonCode };
 
 /** Shared next step when current checks have left a behavior unproven. */
-export const FOCUSED_VERIFICATION_ACTION = 'Review the executed cases and confirm a check for the missing requirement'
+export const FOCUSED_VERIFICATION_ACTION = 'Review the executed cases against the missing requirement.'
+export const UNBOUND_VERIFICATION_ACTION = 'Start a new task that names the expected result and an existing test that checks it. If coverage is missing, first ask to add a focused test for that result.'
 
 /**
  * A structured terminal reason. `cause_class` is intentionally a separate axis
@@ -213,6 +214,9 @@ export function terminalReasonFromFailureText(
   error: string | null | undefined,
 ): TerminalReason | undefined {
   if (!error) return undefined;
+  if (/^OBJECTIVE_BUDGET_UNAVAILABLE:/.test(error)) {
+    return { code: 'context_preparation_failed', cause_class: 'harness', detail: 'retained_task_allowance_unavailable' };
+  }
   const providerDetail = providerFailureDetail(error);
   if (providerDetail) return { code: providerDetail === 'credential_missing' ? 'external_dependency' : 'provider_failure', cause_class: providerDetail === 'credential_missing' ? 'environment' : 'provider', detail: providerDetail };
   // Compatibility for durable failures recorded before the typed producer.

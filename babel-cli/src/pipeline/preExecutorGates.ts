@@ -14,7 +14,7 @@
 
 import type { SwePlan } from '../schemas/agentContracts.js';
 import { validatePlanTargetsWithinEffectiveRoots } from './targetConsistency.js';
-import { injectVerificationStepsIntoPlan } from './planVerifierInjection.js';
+import { hasPlannedProjectSuite, injectVerificationStepsIntoPlan, type ProjectSuiteRequest } from './planVerifierInjection.js';
 import {
   buildCounterAgentCritiqueArtifact,
   buildAcceptedRevisedPlanArtifact,
@@ -29,6 +29,8 @@ export interface PreExecutorGateContext {
   approvedPlan: SwePlan;
   projectRoot: string;
   taskContext: string;
+  projectSuite?: ProjectSuiteRequest | null;
+  checklistReviewed?: boolean;
   intentContract: BabelIntentContract;
   babelRoot: string;
 }
@@ -72,10 +74,15 @@ export async function runPreExecutorSafetyGates(
     };
   }
 
-  // (2) Verifier step injection
-  const verifierInjection = injectVerificationStepsIntoPlan(plan, ctx.taskContext, ctx.projectRoot);
-  if (verifierInjection.injected) {
-    plan = verifierInjection.plan;
+  // (2) Keep the approved action set intact after the operator's checklist.
+  if (ctx.checklistReviewed) {
+    const command = ctx.projectSuite?.command;
+    if (command && !hasPlannedProjectSuite(plan, command)) {
+      return { ok: false, gate: 'ACTIVATION_GATE_FAIL',
+        reason: `The selected plan omits the requested project test suite (${command}) after the edits. No changes were applied.` };
+    }
+  } else {
+    plan = injectVerificationStepsIntoPlan(plan, ctx.taskContext, ctx.projectRoot, null).plan;
   }
 
   // (3) Counter-agent critique

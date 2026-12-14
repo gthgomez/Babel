@@ -4,13 +4,39 @@ import test from 'node:test';
 import {
   analyzeVerifierIdentity,
   classifyVerifierScope,
+  sameVerifierArgv,
   sameVerifierIdentity,
   satisfiesVerifierRequirement,
 } from './verifierIdentity.js';
 
+test('exact command evidence preserves paths, case, order, empty arguments and parse failures', () => {
+  assert.equal(sameVerifierArgv('node --test "file  name"', "node  --test 'file  name'"), true)
+  for (const [left, right] of [
+    ['node --test "file  name"', 'node --test "file name"'],
+    ['npm test', 'npm run test'],
+    ['npm test', './npm test'],
+    ['npm test', 'NPM test'],
+    ['npm test', 'npm test ""'],
+    ['node --test a b', 'node --test b a'],
+    ['node --test "bad', 'node --test "bad'],
+  ] as const) assert.equal(sameVerifierArgv(left, right), false, left)
+})
+
 test('classifies full-suite npm test', () => {
   assert.equal(classifyVerifierScope('npm test'), 'full');
   assert.equal(analyzeVerifierIdentity('npm test')?.family, 'npm-test');
+});
+
+test('only the exact Make test target has full-suite identity', () => {
+  assert.equal(analyzeVerifierIdentity('make test')?.family, 'make-test');
+  assert.equal(classifyVerifierScope('make test'), 'full');
+  for (const command of ['make -n test', 'make test other', 'make test -f other.mk', 'make TEST', 'make check', './make test', 'make.exe test']) {
+    assert.equal(classifyVerifierScope(command), 'unknown', command);
+    assert.equal(satisfiesVerifierRequirement('make test', command), false, command);
+  }
+  assert.equal(satisfiesVerifierRequirement('make test', 'node --test'), false);
+  assert.equal(satisfiesVerifierRequirement('make test', './make test'), false);
+  assert.equal(sameVerifierIdentity('make test', './make test'), false);
 });
 
 test('Python test-module families retain meaningful full and targeted scope', () => {

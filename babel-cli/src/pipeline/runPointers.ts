@@ -37,7 +37,7 @@ const custodyArtifacts = [
   { name: 'contract.json', projects: [], roots: [] },
 ] as const;
 
-function runBelongsToProject(runDir: string, project: string, expectedRoot?: string): boolean {
+function runBelongsToProject(runDir: string, project: string | undefined, expectedRoot?: string): boolean {
   if (!isAbsolute(runDir) || !lstatSync(runDir).isDirectory()) return false;
   const physical = realpathSync(runDir);
   if (normalizePath(physical) !== normalizePath(join(realpathSync(dirname(runDir)), basename(runDir)))) return false;
@@ -54,8 +54,10 @@ function runBelongsToProject(runDir: string, project: string, expectedRoot?: str
     if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
     for (const key of artifact.projects) {
       if (data[key] == null) continue;
-      if (data[key] !== project) return false;
-      named = true;
+      if (project !== undefined) {
+        if (data[key] !== project) return false;
+        named = true;
+      }
     }
     const roots = artifact.roots.map(key => data[key]);
     if (artifact.name === 'contract.json' && data['schema_version'] === 1 && data['mode'] === 'babel-lite-plan') {
@@ -73,7 +75,15 @@ function runBelongsToProject(runDir: string, project: string, expectedRoot?: str
       recordedRoot = actual;
     }
   }
-  return named || (expectedRoot !== undefined && recordedRoot === expectedRoot);
+  return expectedRoot !== undefined ? recordedRoot === expectedRoot : named;
+}
+
+/** Run-owned evidence, not a pointer label, establishes the selected project scope. */
+export function runMatchesProjectScope(runDir: string, project?: string, projectRoot?: string): boolean {
+  try {
+    return runBelongsToProject(runDir, project,
+      projectRoot ? normalizePath(realpathSync(projectRoot)) : undefined);
+  } catch { return false; }
 }
 
 /** Read the newest eligible pointer, including earlier filename formats. */
@@ -98,8 +108,10 @@ export function findLatestRunPointer(
     try {
       const pointer = JSON.parse(readFileSync(path, 'utf-8')) as LatestRunPointer | null;
       if (typeof pointer?.run_dir !== 'string' || !pointer.run_dir || !existsSync(pointer.run_dir)) continue;
-      if (project && (pointer.project !== project || !runBelongsToProject(pointer.run_dir, project,
-        projectRoot ? normalizePath(realpathSync(projectRoot)) : undefined))) continue;
+      if (project && pointer.project !== project) continue;
+      if ((project || projectRoot) && !runMatchesProjectScope(pointer.run_dir, project, projectRoot)) continue;
+      if (projectRoot && pointer.target_root !== undefined &&
+        normalizePath(realpathSync(pointer.target_root)) !== normalizePath(realpathSync(projectRoot))) continue;
       const timestamp = typeof pointer.created_at === 'string' ? Date.parse(pointer.created_at) : NaN;
       const activityMs = Number.isFinite(timestamp) ? timestamp : statSync(path).mtimeMs;
       if (!latest || activityMs > latest.activityMs) latest = { pointer, activityMs };

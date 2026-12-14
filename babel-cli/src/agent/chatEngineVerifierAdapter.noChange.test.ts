@@ -7,7 +7,8 @@ import * as fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { after, describe, mock, test, type TestContext } from 'node:test'
 
-import { captureChatVerifierReceipt, captureCompletionWorkspaceRevisionHash, prepareKernelVerifierInput, refreshChatCompletionVerifierCurrency, shouldReuseCachedVerifierReceipt, verifierEvidenceCaveats } from './chatEngineVerifierAdapter.js'
+import { captureChatVerifierReceipt, captureCompletionWorkspaceRevisionHash, prepareKernelVerifierInput, refreshChatCompletionVerifierCurrency, restorePersistedVerifierEvidence, shouldReuseCachedVerifierReceipt, verifierEvidenceCaveats } from './chatEngineVerifierAdapter.js'
+import { createSessionEventLog, markInterruptedToolsOnResume, parseSessionEventLog, recordToolProposed, recordToolStarted, recordToolTerminal, recordVerifierAttempt, serializeSessionEventLog } from './sessionEvents.js'
 import { evaluateCompletionGateForEngine } from './completionGatePolicy.js'
 import {
   bindChatVerifierReceipt,
@@ -17,6 +18,32 @@ import {
 
 const temporaryRoots: string[] = []
 const git = (root: string, args: string[]) => spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+
+test('cold recovery retains a verifier observation without granting authority to an interrupted await', async () => {
+  const root = project()
+  writeFileSync(join(root, 'value.txt'), 'correct\n')
+  const receipt = await captureChatVerifierReceipt({
+    projectRoot: root, command: 'npm test', exitCode: 0, summary: 'green',
+    mutationPaths: ['value.txt'], stdout: '# tests 1\n# pass 1\n# fail 0\n# skipped 0',
+  })
+  assert.ok(receipt)
+  const log = createSessionEventLog('interrupted-verifier-result')
+  const call = { turn_id: 'turn-1', tool_call_id: 'await-1', tool_name: 'await_command' }
+  recordToolProposed(log, call)
+  recordToolStarted(log, call)
+  recordVerifierAttempt(log, { ...call, command_preview: 'npm test', authoritative: true, exit_code: 0, receipt })
+  const interrupted = parseSessionEventLog(serializeSessionEventLog(log), log.session_id)
+  const ledger: (typeof receipt)[] = []
+  assert.equal(restorePersistedVerifierEvidence(interrupted, ledger), null)
+  assert.equal(markInterruptedToolsOnResume(interrupted).length, 1)
+  assert.equal(restorePersistedVerifierEvidence(interrupted, ledger), null)
+  assert.deepEqual(ledger, [])
+
+  recordToolTerminal(log, { ...call, exit_code: 0, content: 'tests passed' })
+  const completed = parseSessionEventLog(serializeSessionEventLog(log), log.session_id)
+  assert.equal(restorePersistedVerifierEvidence(completed, ledger)?.receiptId, receipt.receiptId)
+  assert.equal(ledger.length, 1)
+})
 
 test('completion refresh checks each receipt object once per invocation and observes later changes', async () => {
   const root = project()
@@ -59,9 +86,10 @@ function project(): string {
   return realpathSync.native(root)
 }
 
-test('declared npm Node tests preserve the runner pass count, including all-TODO results', async () => {
+test('declared npm and Make Node tests preserve the runner pass count, including all-TODO results', async () => {
   const root = project()
   writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test proof.test.cjs' } }))
+  writeFileSync(join(root, 'Makefile'), 'test:\n\tnode --test proof.test.cjs\n')
   writeFileSync(join(root, 'value.txt'), 'unchanged\n')
   for (const passed of [0, 1]) {
     writeFileSync(join(root, 'proof.test.cjs'), passed === 0
@@ -73,16 +101,18 @@ test('declared npm Node tests preserve the runner pass count, including all-TODO
       cwd: root, encoding: 'utf8', env: childEnv,
     })
     assert.equal(child.status, 0, child.stderr)
-    const receipt = await captureChatVerifierReceipt({
-      projectRoot: root, command: 'npm test', exitCode: child.status!, summary: child.stdout,
-      mutationPaths: ['value.txt'], stdout: child.stdout, stderr: child.stderr,
-    })
-    assert.ok(receipt)
-    assert.equal(receipt.tests_total, 1, `${child.stdout}\n${child.stderr}`)
-    assert.equal(receipt.tests_skipped, 0)
-    assert.equal(receipt.tests_passed, passed)
-    assert.equal(receipt.tests_failed, 0)
-    assert.equal(verifierEvidenceCaveats(receipt).some(message => message.includes('no passing tests')), passed === 0)
+    for (const command of ['npm test', 'make test']) {
+      const receipt = await captureChatVerifierReceipt({
+        projectRoot: root, command, exitCode: child.status!, summary: child.stdout,
+        mutationPaths: ['value.txt'], stdout: child.stdout, stderr: child.stderr,
+      })
+      assert.ok(receipt, command)
+      assert.equal(receipt.tests_total, 1, command)
+      assert.equal(receipt.tests_skipped, 0, command)
+      assert.equal(receipt.tests_passed, passed, command)
+      assert.equal(receipt.tests_failed, 0, command)
+      assert.equal(verifierEvidenceCaveats(receipt).some(message => message.includes('no passing tests')), passed === 0, command)
+    }
   }
 })
 
@@ -166,8 +196,12 @@ test('red and green verifier receipts in an unborn Git worktree use complete con
 
   const nonGit = project()
   writeFileSync(join(nonGit, 'solution.py'), 'def answer(): return 1\n')
-  assert.equal(await captureChatVerifierReceipt({ ...redInput, projectRoot: nonGit }), null,
-    'a non-Git workspace cannot turn fallback content into recovery authority')
+  const plainRed = await captureChatVerifierReceipt({ ...redInput, projectRoot: nonGit })
+  assert.ok(plainRed, 'a complete plain project can establish a red baseline')
+  assert.deepEqual(plainRed.boundRevision?.scope, { kind: 'files', paths: ['solution.py'] })
+  assert.equal(refreshChatVerifierReceiptStalenessSync(nonGit, plainRed)?.stale, false)
+  writeFileSync(join(nonGit, 'added.py'), 'new input')
+  assert.equal(refreshChatVerifierReceiptStalenessSync(nonGit, plainRed)?.stale, true)
 })
 
 for (const repositoryScope of [false, true]) {
@@ -364,7 +398,15 @@ describe('green verifier receipts for inspected no-change tasks', { concurrency:
       mutationPaths: [],
       allowRepositoryScopeForGreenNoChange: true,
     })
-    assert.equal(receipt, null, 'a path-only fallback hash cannot authorize green completion')
+    assert.ok(receipt)
+    assert.deepEqual(receipt.boundRevision?.scope, { kind: 'files', paths: ['verify.mjs'] })
+    assert.equal(receipt.boundRevision?.gitCommitHash, null)
+    assert.equal(toExecutorVerifierReceipt(receipt).ok, true)
+    assert.equal(refreshChatVerifierReceiptStalenessSync(root, receipt)?.stale, false)
+    const other = project()
+    writeFileSync(join(other, 'verify.mjs'), 'console.log("green")\n')
+    assert.equal(refreshChatVerifierReceiptStalenessSync(other, structuredClone(receipt))?.stale, true,
+      'identical bytes in another plain root cannot inherit authority')
 
     const unverified = await bindChatVerifierReceipt({
       projectRoot: root,
@@ -380,6 +422,7 @@ describe('green verifier receipts for inspected no-change tasks', { concurrency:
     if (!adapted.ok) assert.ok(adapted.errors.some((error) => /content-bound Git tree/i.test(error)))
 
     writeFileSync(join(root, 'verify.mjs'), 'console.log("changed after unverified receipt")\n')
+    assert.equal(refreshChatVerifierReceiptStalenessSync(root, receipt)?.stale, true)
     assert.equal(refreshChatVerifierReceiptStalenessSync(root, unverified)?.stale, true,
       'unknown repository content state is conservatively rejected at completion')
   })
@@ -515,9 +558,15 @@ describe('complete fresh proof beyond the cache discovery file limit', { concurr
     assert.equal(await captureChatVerifierReceipt(freshLargeInput(root)) === null, true)
   })
 
-  test('large nonGit input still cannot obtain fallback authority', async () => {
+  test('large plain input binds the complete fresh file set without cache reuse', async () => {
     const root = largeProject()
-    assert.equal(await captureChatVerifierReceipt(freshLargeInput(root)) === null, true)
+    const receipt = await captureChatVerifierReceipt(freshLargeInput(root))
+    assert.ok(receipt)
+    assert.equal(receipt.boundRevision?.scope?.kind, 'files')
+    assert.equal(refreshChatVerifierReceiptStalenessSync(root, receipt)?.stale, false)
+    assert.equal(shouldReuseCachedVerifierReceipt(root, receipt), false)
+    writeFileSync(join(root, 'aa40.txt'), 'changed outside mutation scope')
+    assert.equal(refreshChatVerifierReceiptStalenessSync(root, receipt)?.stale, true)
   })
 
   test('metadata admission rejects unreadable inputs after41 files before content access', async () => {
@@ -601,4 +650,23 @@ test('physical credential-class project root is denied through a directory alias
     assert.equal(await captureChatVerifierReceipt(freshLargeInput(alias)) === null, true)
     assert.equal(contentOpens, 0)
   } finally { mock.restoreAll(); syncBuiltinESMExports() }
+})
+
+
+test('a plain no-change verifier needs explicit scope and a safe, nonempty physical workspace', async () => {
+  const root = project()
+  const capture = () => captureChatVerifierReceipt({
+    projectRoot: root, command: 'npm test', exitCode: 0, summary: 'ok',
+    mutationPaths: [], allowRepositoryScopeForGreenNoChange: true,
+  })
+  assert.equal(await capture(), null)
+  writeFileSync(join(root, 'verify.mjs'), 'console.log("green")\n')
+  const receipt = await capture()
+  assert.ok(receipt)
+  writeFileSync(join(root, '.env'), '')
+  assert.equal(await capture(), null)
+  assert.equal(refreshChatVerifierReceiptStalenessSync(root, receipt)?.stale, true)
+  rmSync(join(root, '.env'))
+  mkdirSync(join(root, '.git'))
+  assert.equal(await capture(), null, 'malformed Git state is not a plain workspace')
 })

@@ -10,7 +10,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import type { BabelMode, ToolEffectClass } from '../executor/contracts.js';
+import type { BabelMode, ToolEffectClass, CompletionDecision } from '../executor/contracts.js';
 import { buildInstructionManifestV1 } from '../agent/instructionManifest.js';
 import {
   DEFAULT_PROTECTED_PATHS,
@@ -194,8 +194,11 @@ export function finalizeV9LiveSession(input: {
   status: string;
   reason: string;
   verifierSatisfied: boolean;
+  terminalOutcome?: TerminalOutcome;
+  completionDecision?: CompletionDecision;
 }): TerminalOutcome {
-  const outcome = outcomeForPipelineStatus(input.status, input.verifierSatisfied);
+  const outcome = input.terminalOutcome ?? (input.completionDecision?.finalOutcome !== 'PLAN_COMPLETE'
+    ? input.completionDecision?.finalOutcome : undefined) ?? outcomeForPipelineStatus(input.status, input.verifierSatisfied);
   recordCompletionDecision(input.runtime.sessionEvents, input.runtime.turnId, {
     requestedOutcome: outcome,
     finalOutcome: outcome,
@@ -203,6 +206,14 @@ export function finalizeV9LiveSession(input: {
     reason: input.reason,
     evidenceRefs: ['terminal_status_summary.json'],
     policyVersion: 'task-contract-v1',
+    ...(input.completionDecision ? {
+      requestedOutcome: input.completionDecision.requestedOutcome,
+      reason: input.completionDecision.reason,
+      evidenceRefs: [...input.completionDecision.evidenceRefs],
+      policyVersion: input.completionDecision.policyVersion,
+      ...(input.completionDecision.delivery ? { delivery: input.completionDecision.delivery } : {}),
+      ...(input.completionDecision.finalRevision ? { finalRevision: input.completionDecision.finalRevision } : {}),
+    } : {}),
   });
   recordTurnEnded(input.runtime.sessionEvents, {
     turn_id: input.runtime.turnId,
@@ -229,6 +240,8 @@ export function finalizeV9LiveSessionForPipeline(
     status: string;
     errors?: readonly string[];
     terminalSummary?: { next_recommended_operator_action: string };
+    terminalOutcome?: TerminalOutcome;
+    completionDecision?: CompletionDecision;
   },
   verifierSatisfied: boolean,
 ): void {
@@ -238,5 +251,7 @@ export function finalizeV9LiveSessionForPipeline(
     status: result.status,
     reason: result.errors?.[0] ?? result.terminalSummary?.next_recommended_operator_action ?? 'Pipeline finalized.',
     verifierSatisfied,
+    ...(result.terminalOutcome ? { terminalOutcome: result.terminalOutcome } : {}),
+    ...(result.completionDecision ? { completionDecision: result.completionDecision } : {}),
   });
 }

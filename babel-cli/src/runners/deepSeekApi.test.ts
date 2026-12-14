@@ -36,7 +36,7 @@ test('DeepSeek API runner calls the direct OpenAI-compatible endpoint', async ()
     };
     return new Response(
       JSON.stringify({
-        choices: [{ message: { content: '{"ok":true}' } }],
+        choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }],
         usage: {
           prompt_tokens: 1000,
           completion_tokens: 2000,
@@ -75,7 +75,7 @@ test('DeepSeek API runner normalizes a JSON completion when stream callback is p
   globalThis.fetch = (async () =>
     new Response(
       JSON.stringify({
-        choices: [{ message: { content: '{"ok":true}' } }],
+        choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }],
         usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
       }),
       { status: 200 },
@@ -103,7 +103,7 @@ test('DeepSeek API runner retries retryable HTTP failures', async () => {
     }
     return new Response(
       JSON.stringify({
-        choices: [{ message: { content: '{"status":"ok"}' } }],
+        choices: [{ finish_reason: 'stop', message: { content: '{"status":"ok"}' } }],
       }),
       { status: 200 },
     );
@@ -126,7 +126,7 @@ test('DeepSeek API runner throws structured Zod errors with parsed output', asyn
   globalThis.fetch = (async () =>
     new Response(
       JSON.stringify({
-        choices: [{ message: { content: '{"ok":false}' } }],
+        choices: [{ finish_reason: 'stop', message: { content: '{"ok":false}' } }],
       }),
       { status: 200 },
     )) as typeof fetch;
@@ -176,7 +176,7 @@ test('DeepSeek API runner conservatively prices input cache misses when cache sp
   globalThis.fetch = (async () =>
     new Response(
       JSON.stringify({
-        choices: [{ message: { content: '{"ok":true}' } }],
+        choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }],
         usage: {
           prompt_tokens: 1000,
           completion_tokens: 2000,
@@ -418,7 +418,6 @@ test('DeepSeek native stream rejects a malformed unterminated final SSE frame', 
   const { DeepSeekApiRunner } = await import('./deepSeekApi.js');
   globalThis.fetch = (async () => new Response(
     'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n' +
-      'data: [DONE]\n\n' +
       'data: {not-json}',
     { status: 200 },
   )) as typeof fetch;
@@ -513,7 +512,7 @@ test('DeepSeek retry callbacks record normalized successful lifecycle', async ()
     calls += 1;
     return calls === 1
       ? new Response('retry later', { status: 429 })
-      : new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }), { status: 200 });
+      : new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }] }), { status: 200 });
   }) as typeof fetch;
   const result = await new DeepSeekApiRunner('deepseek-v4-flash').execute(
     'return ok', z.object({ ok: z.literal(true) }), {
@@ -556,7 +555,7 @@ test('DeepSeek settles each retry before scheduling the next failed attempt', as
   globalThis.fetch = (async () => {
     calls += 1;
     if (calls < 3) return new Response('retry later', { status: 500 });
-    return new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }), { status: 200 });
+    return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }] }), { status: 200 });
   }) as typeof fetch;
   await new DeepSeekApiRunner('deepseek-v4-flash').execute(
     'return ok', z.object({ ok: z.literal(true) }), {

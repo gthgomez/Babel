@@ -7,6 +7,7 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process'
+import { resolve } from 'node:path'
 
 import { terminateChildTree } from '../processTree.js'
 
@@ -94,31 +95,38 @@ export interface BoundedExternalProcessResult {
  * overflow can settle descendants, not only the direct child. The promise
  * resolves exactly once; late `close`/`error` events cannot change the result.
  */
-export function runBoundedExternalProcess(
+export async function runBoundedExternalProcess(
   input: BoundedExternalProcessInput,
 ): Promise<BoundedExternalProcessResult> {
   const maxBytes = input.maxBytes ?? resolveExternalToolMaxOutputBytes(input.env ?? process.env)
   const timeoutMs = input.timeoutMs ?? resolveExternalToolTimeoutMs(input.env ?? process.env)
   const startedAt = Date.now()
+  const { authorizeWorkspaceExecution, assertWorkspaceExecutionTrust } = await import('../config/workspaceTrust.js')
+  const root = resolve(input.cwd ?? process.cwd())
+  try { await authorizeWorkspaceExecution(root) } catch (error) {
+    return { exit_code: 1, signal: null, timed_out: false, stdout: '', stderr: String(error instanceof Error ? error.message : error),
+      stdout_truncated: false, stderr_truncated: false, duration_ms: Date.now() - startedAt, settled: true }
+  }
 
   return new Promise<BoundedExternalProcessResult>((resolve) => {
     let child: ChildProcess
     try {
+      assertWorkspaceExecutionTrust(root)
       child = spawn(input.command, [...(input.args ?? [])], {
-        ...(input.cwd ? { cwd: input.cwd } : {}),
+        cwd: root,
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
         ...(input.env ? { env: input.env } : {}),
       })
-    } catch {
+    } catch (error) {
       resolve({
         exit_code: 1,
         signal: null,
         timed_out: false,
         stdout: '',
-        stderr: '',
+        stderr: String(error instanceof Error ? error.message : error),
         stdout_truncated: false,
         stderr_truncated: false,
         duration_ms: Date.now() - startedAt,

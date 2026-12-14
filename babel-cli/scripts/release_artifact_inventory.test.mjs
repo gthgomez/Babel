@@ -55,6 +55,7 @@ function files() {
     { path: 'dist/bridge/claude-agent-sdk-pin.json', size: 1 },
     { path: 'dist/bridge/claudeCodeIsolatedResolveWorker.mjs', size: 1 },
     { path: 'dist/authority/ownedFileAssertion.windows.ps1', size: 1 },
+    { path: 'dist/authority/hostGit.mjs', size: 1 },
     { path: 'dist/services/playbooks/a.json', size: 1 },
   ]
 }
@@ -66,7 +67,7 @@ test('the committed inventory classifies the real package payload', () => {
   const result = verifyPackedPayload({
     inventory,
     packageJson: JSON.parse(JSON.stringify({ bin: { babel: 'bin/babel.js', 'babel-agent': 'bin/babel.js', 'babel-harness': 'bin/babel.js' }, files: ['resources/', 'dist/**/*.js', 'bin/babel.js'] })),
-    files: ['LICENSE', 'README.md', 'package.json', 'bin/babel.js', 'dist/index.js', 'dist/cliEntryDispatch.js', 'dist/cli/build-info.json', 'dist/agent/x.js', 'dist/services/playbooks/a.json', 'dist/voice/vad-worker.mjs', 'dist/voice/audio-capture-worker.mjs', 'dist/bridge/claude-agent-sdk-pin.json', 'dist/bridge/claudeCodeIsolatedResolveWorker.mjs', 'dist/authority/ownedFileAssertion.windows.ps1', 'resources/prompt_catalog.yaml', 'resources/config/model-policy.json'].map(path => ({ path, size: 1 })),
+    files: ['LICENSE', 'README.md', 'package.json', 'bin/babel.js', 'dist/index.js', 'dist/cliEntryDispatch.js', 'dist/cli/build-info.json', 'dist/agent/x.js', 'dist/services/playbooks/a.json', 'dist/voice/vad-worker.mjs', 'dist/voice/audio-capture-worker.mjs', 'dist/bridge/claude-agent-sdk-pin.json', 'dist/bridge/claudeCodeIsolatedResolveWorker.mjs', 'dist/authority/ownedFileAssertion.windows.ps1', 'dist/authority/hostGit.mjs', 'resources/prompt_catalog.yaml', 'resources/config/model-policy.json'].map(path => ({ path, size: 1 })),
     readFile: readNodeBin,
   })
   assert.equal(result.status, 'PASS', JSON.stringify(result.problems))
@@ -81,7 +82,7 @@ test('payload manifest records bin aliases, required assets and class sizes', ()
     readFile: readNodeBin,
   })
   assert.deepEqual(manifest.bin, [{ alias: 'babel', target: 'bin/babel.js' }])
-  assert.equal(manifest.files, 17)
+  assert.equal(manifest.files, 18)
   assert.equal(manifest.testOnlyShipped, false)
   assert.ok(manifest.requiredAssets.includes('resources/prompt_catalog.yaml'))
 })
@@ -108,6 +109,8 @@ test('missing bin target, missing shebang, empty files glob and missing assets f
   assert.match(missing.problems.join('\n'), /required runtime asset missing: dist\/index.js/)
   const noIdentity = verifyPackedPayload({ inventory: fixtureInventory(), packageJson: packageJson(), files: files().filter(file => file.path !== 'dist/cli/build-info.json'), readFile: readNodeBin })
   assert.match(noIdentity.problems.join('\n'), /required runtime asset missing: dist\/cli\/build-info\.json/)
+  const noGitCustody = verifyPackedPayload({ inventory: fixtureInventory(), packageJson: packageJson(), files: files().filter(file => file.path !== 'dist/authority/hostGit.mjs'), readFile: readNodeBin })
+  assert.match(noGitCustody.problems.join('\n'), /required runtime asset missing: dist\/authority\/hostGit\.mjs/)
   const shebang = verifyPackedPayload({ inventory: fixtureInventory(), packageJson: packageJson(), files: files(), readFile: () => Buffer.from('not a node script') })
   assert.match(shebang.problems.join('\n'), /lacks a node shebang/)
 })

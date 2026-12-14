@@ -38,7 +38,6 @@ import {
 } from '../providerResponsePolicy.js';
 import { notifyProviderRetryOrFinalizeOnCallbackError } from '../providerRetryCallback.js';
 import {
-  getStreamIdleTimeoutMs,
   isProviderRequestDeadlineError,
   isStreamIdleTimeoutError,
   releaseStreamReader,
@@ -87,6 +86,11 @@ function hasReasoningDetailContent(detail: unknown): boolean {
 }
 
 export class OpenAiCompatibleRunner extends OpenAiCompatibleRunnerBase {
+  /** Capture a vendor-specific limitation with the request that disabled thinking. */
+  protected getNativeThinkingDisabledReason(): string | null {
+    return null
+  }
+
 async *executeWithToolsStream(
     messages: ProviderMessage[],
     tools: ToolDefinition[],
@@ -102,7 +106,8 @@ async *executeWithToolsStream(
     signal?.throwIfAborted();
     const requestTimeoutMs = this.getRequestTimeoutMs();
     const requestMaxRetries = Math.max(1, this.getRequestMaxRetries());
-    const streamIdleTimeoutMs = getStreamIdleTimeoutMs();
+    const streamIdleTimeoutMs = this.getStreamIdleTimeoutMs();
+    const thinkingDisabledReason = this.getNativeThinkingDisabledReason()
     const maxAttempts = requestMaxRetries;
 
     const buildBody = () => {
@@ -392,7 +397,7 @@ async *executeWithToolsStream(
         }
         campaignSession.settleUnknownOnOpenAdmission();
         this.lastInvocationMetadata = buildInvocationMetadata(this.providerId, this.model, Date.now() - startedAt);
-        if (isCallerCancelError(err, signal)) {
+        if (signal?.aborted || (!controller.signal.aborted && isCallerCancelError(err))) {
           lastError = new Error(`[${this.providerId}] Request cancelled`);
           settleRetry('cancelled');
           notifyPhase('provider_error', undefined, 'cancelled');
@@ -658,6 +663,7 @@ async *executeWithToolsStream(
       const metadata = buildStreamingInvocationMetadata(
         this.providerId, this.model, Date.now() - startedAt, streamState, sentOutputBudget,
       );
+      if (thinkingDisabledReason) metadata.thinking_disabled_reason = thinkingDisabledReason
       this.lastInvocationMetadata = isOpenRouter
         ? {
             ...metadata,
@@ -886,7 +892,8 @@ async *executeWithToolsStream(
           phase: { kind: 'response_normalization_failed', detail: disposition.finishReason } });
         yield {
           type: 'error', message: errMessage,
-          ...(disposition.finishReason === 'tool_calls' ? { terminalFailure: 'tool_completion_without_call' } : {}),
+          ...(disposition.finishReason === 'tool_calls' ? { terminalFailure: 'tool_completion_without_call' as const } :
+            disposition.finishReason === 'error' ? {} : { terminalFailure: 'response_rejected' as const }),
         };
         return;
       }
@@ -986,7 +993,7 @@ async *executeWithToolsStream(
       const errMessage = cancelled ? `[${this.providerId}] Request cancelled` : err instanceof Error ? err.message : String(err);
       settleStream({ stage: protocolError ? 'response_normalization' : 'stream', message: errMessage, interrupted: cancelled,
         phase: { kind: 'provider_error', detail: cancelled ? 'cancelled' : 'stream' } });
-      yield { type: 'error', message: errMessage };
+      yield { type: 'error', message: errMessage, ...(protocolError ? { terminalFailure: 'response_rejected' as const } : {}) };
     } finally {
       await releaseStreamReader(reader);
       if (!completionSent) {

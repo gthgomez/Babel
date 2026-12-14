@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs'
+import { singleProcessObservationCommand } from '../utils/processObservationRequest.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { matchingOutputLine } from '../agent/requested-output-line.js'
 import { currentForegroundEffects } from '../agent/foregroundEffectReceipt.js'
@@ -10,6 +11,7 @@ import { buildAgentEndpointV1 } from '../agent/agentEndpoint.js'
 import {
   canonicalCommandFromFrozenVerification,
   criterionExplicitlyNamesTrustedCommand,
+  commandsMatchForExecutableBinding,
   ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
 } from '../agent/taskAcceptanceExecutableBinding.js'
 import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
@@ -35,7 +37,7 @@ export const CHAT_CRITERION_VERIFIER_ENDPOINT_ID = 'verifier:chat-governed'
 const FOREGROUND_OBSERVER_ID = 'observer:chat-governed-foreground'
 const TEST_VERIFIER_FAMILIES = new Set([
   'npm-test', 'node-test', 'pytest', 'unittest', 'doctest', 'jest', 'vitest', 'mocha',
-  'go-test', 'cargo-test', 'gradle-test', 'deno-test', 'dotnet-test',
+  'go-test', 'cargo-test', 'gradle-test', 'deno-test', 'dotnet-test', 'make-test',
   'npx-pytest', 'npx-ava', 'npx-tap', 'npx-uvu',
 ])
 
@@ -124,7 +126,9 @@ function buildCriterionReceiptNode(input: {
  */
 function hasSoundReceiptBasis(requirement: TaskContractV1['acceptance'][number]): boolean {
   const command = canonicalCommandFromFrozenVerification(requirement.verification)
+  const observation = command && singleProcessObservationCommand(requirement.description)
   if (command && (criterionExplicitlyNamesTrustedCommand(requirement.description, command) ||
+      (observation && commandsMatchForExecutableBinding(observation, command)) ||
       commandOnlySuccessCriterion(requirement.description, command))) return true
   const target = requirement.verification.target
   return target?.startsWith(POINT_TARGET_PREFIX) === true ||
@@ -160,6 +164,7 @@ function hasAdmissibleCriterionResult(
     || requirement.type === 'integration_test'
     || requirement.type === 'e2e'
   const family = analyzeVerifierIdentity(receipt.command)?.family.toLowerCase() ?? ''
+  if (family === 'make-test' && (receipt.tests_passed === undefined || receipt.tests_failed === undefined)) return false
   const isTestCommand = TEST_VERIFIER_FAMILIES.has(family) || family.startsWith('npm-run-test:')
   if (typeof receipt.tests_total === 'number' || typeof receipt.tests_skipped === 'number') {
     const total = receipt.tests_total
@@ -256,11 +261,9 @@ export function publishCriterionEvidenceFromChatExecution(input: {
     ...(input.receipts ?? []),
     ...(input.receipt ? [input.receipt] : []),
   ].filter((entry, index, all) => all.indexOf(entry) === index)
-  if (
-    !input.hasMutation ||
-    !input.candidateSha ||
-    ledger.length === 0
-  ) {
+  // The same receipt can establish an already-satisfied requirement on the
+  // starting revision. A mutation is still required for patch certification.
+  if (!input.candidateSha || ledger.length === 0) {
     return foregroundSha
   }
   const repository = realpathSync.native(input.projectRoot)

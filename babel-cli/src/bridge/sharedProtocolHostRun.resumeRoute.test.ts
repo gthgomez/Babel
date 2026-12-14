@@ -24,6 +24,7 @@ describe('shared host-run resume route compatibility', () => {
   before(async () => {
     tmp = mkdtempSync(join(tmpdir(), 'babel-resume-route-'));
     server = new BridgeServer({
+      executionProfile: 'safe_repo',
       authToken: TOKEN,
       allowedWorkspaceRoot: tmp,
       allowedOrigins: ['http://127.0.0.1:*', 'http://localhost:*'],
@@ -63,7 +64,7 @@ describe('shared host-run resume route compatibility', () => {
 
   it('allows production-style second turn when model and provider match the saved thread route', async () => {
     const events: Record<string, unknown>[] = [];
-    const route = { provider: 'openrouter', model: 'deepseek/fixture' };
+    const route = { provider: 'openrouter', model: 'deepseek/fixture', executionProfile: 'safe_repo' };
     const firstCode = await executeSharedProtocolHostRun(
       {
         port,
@@ -103,6 +104,25 @@ describe('shared host-run resume route compatibility', () => {
         ?.result?.session_id,
       threadId,
     );
+    const methods: string[] = [];
+    const rejectedEvents: Record<string, unknown>[] = [];
+    const rejectedCode = await executeSharedProtocolHostRun({
+      port, projectRoot: tmp, task: 'third', runId: 'resume-route-profile-mismatch',
+      resumeThreadId: threadId, desktopClientId: desktopId, desktopProofKey,
+      ...route, executionProfile: 'host_native',
+      fetchImpl: async (input, init) => {
+        if (typeof init?.body === 'string') {
+          const body = JSON.parse(init.body) as { method?: string };
+          if (body.method) methods.push(body.method);
+        }
+        return fetch(input, init);
+      },
+    }, event => rejectedEvents.push(event));
+    assert.notEqual(rejectedCode, 0);
+    assert.ok(methods.includes('thread.resume'));
+    assert.equal(methods.includes('control.acquire'), false, 'mismatched policy cannot take control');
+    assert.equal(methods.includes('turn.submit'), false, 'mismatched policy cannot infer or execute');
+    assert.match(JSON.stringify(rejectedEvents), /execution profile differs/);
   });
 
   it('rejects a genuinely different model on resume before host RPC', () => {

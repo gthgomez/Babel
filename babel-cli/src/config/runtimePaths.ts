@@ -15,6 +15,10 @@ export interface RuntimePaths {
 
 const ownPackageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 
+function defaultUserStateRoot(env: NodeJS.ProcessEnv): string {
+  return join(env['USERPROFILE'] || env['HOME'] || homedir(), '.babel')
+}
+
 function sourceRoot(packageRoot: string): string {
   let current = packageRoot
   while (true) {
@@ -37,7 +41,7 @@ export function resolveRuntimePaths(
   const resourceRoot = isInstalled
     ? join(packageRoot, 'resources')
     : resolve(env['BABEL_ROOT'] || sourceRoot(packageRoot))
-  const userRoot = join(env['USERPROFILE'] || env['HOME'] || homedir(), '.babel')
+  const userRoot = defaultUserStateRoot(env)
   return {
     packageRoot,
     resourceRoot,
@@ -82,7 +86,14 @@ export function resolveRuntimeUserStateRoot(
   const paths = resolveRuntimePaths(env, packageRoot)
   return resolve(env['BABEL_STATE_DIR'] || (paths.isInstalled
     ? paths.userStateRoot
-    : join(env['USERPROFILE'] || env['HOME'] || homedir(), '.babel')))
+    : defaultUserStateRoot(env)))
+}
+
+/** Resolve operator workspace trust storage independently when Desktop shares it with the CLI. */
+export function resolveRuntimeWorkspaceTrustRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return env['BABEL_WORKSPACE_TRUST_SCOPE'] === 'user'
+    ? resolve(defaultUserStateRoot(env))
+    : resolveRuntimeUserStateRoot(env)
 }
 
 /** Keep project lock scope explicit, redirecting only the installed resource root. */

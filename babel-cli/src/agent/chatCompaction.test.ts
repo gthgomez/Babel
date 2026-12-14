@@ -895,11 +895,12 @@ describe('CompactionManager integration', () => {
     // Should use heuristic (didn't call LLM)
     assert.ok(result.length <= msgs.length);
     assert.strictEqual(result[0]!.role, 'system');
-    // No compaction summary from LLM
+    // Heuristic fallback retains bounded advisory context without invoking an LLM.
     const summaryMsgs = result.filter(
       (m) => m.name === 'compaction_summary',
     );
-    assert.strictEqual(summaryMsgs.length, 0);
+    assert.strictEqual(summaryMsgs.length, 1);
+    assert.equal(summaryMsgs[0]?.authoritative, false);
   });
 });
 

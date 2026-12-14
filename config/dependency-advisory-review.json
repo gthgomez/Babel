@@ -2,15 +2,15 @@
   "schemaVersion": 1,
   "source": "GitHub Advisory Database via gh api /advisories/<GHSA>",
   "reviewedAt": "2026-12-12",
-  "reviewer": "Release lock refresh for CLI and Desktop 0.4.0 (existing advisory snapshot)",
+  "reviewer": "CLI and Desktop 0.5.0 metadata-only lock refresh (existing advisory snapshot)",
   "locks": [
     {
       "path": "babel-cli/package-lock.json",
-      "sha256": "e8231218763b601f14b4446622dd89dbba0edbd093cec3db20a0900742990d44"
+      "sha256": "63f4dfd19eb42dddfe3c5a51dbf6c696b22088a9f00c5da583ab6fc2bdac6e2c"
     },
     {
       "path": "babel-desktop/package-lock.json",
-      "sha256": "911381b2eb85c6b52af2d4c0313cd604971d39dae24c489beaf7700f3f411ffd"
+      "sha256": "9d7dd2aaf8437f5f03464fae03cd29d6773c4ab7dc482536a35eef30dfd64303"
     }
   ],
   "advisories": [

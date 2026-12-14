@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,12 +16,11 @@ import {
   handleGrepTool,
   getApprovedReadRoots,
 } from './repoSearch.js';
-import { resetRipgrepDetection } from './ripgrep.js';
+import { detectRipgrep, resetRipgrepDetection } from './ripgrep.js';
 
 for (const fallback of [false, true]) {
-  test(`grep file/directory scopes return exact matches${fallback ? ' without ripgrep' : ''}`, async () => {
+  test(`grep file/directory scopes return exact matches${fallback ? ' without ripgrep' : ''}`, async t => {
     const root = mkdtempSync(join(tmpdir(), 'babel-grep-scope-'));
-    const priorPath = process.env['PATH'];
     try {
       mkdirSync(join(root, 'source/babel-cli/src/runners'), { recursive: true });
       mkdirSync(join(root, 'source/babel-cli/src/runners-other'), { recursive: true });
@@ -27,7 +28,15 @@ for (const fallback of [false, true]) {
       writeFileSync(join(root, file), 'export class DeepInfraApiRunner {}\n');
       writeFileSync(join(root, 'source/babel-cli/src/runners/with [brackets].ts'), 'export class OtherRunner {}\n');
       writeFileSync(join(root, 'source/babel-cli/src/runners-other/outside.ts'), 'export class UnrelatedRunner {}\n');
-      if (fallback) { process.env['PATH'] = ''; resetRipgrepDetection(); }
+      if (fallback) {
+        const spawn = childProcess.spawnSync;
+        t.mock.method(childProcess, 'spawnSync', ((...args: Parameters<typeof childProcess.spawnSync>) => {
+          if (Array.isArray(args[1]) && args[1].includes('--version')) return { status: null, stdout: '', stderr: '', error: new Error('Unavailable test helper') };
+          return spawn(...args);
+        }) as typeof childProcess.spawnSync);
+        syncBuiltinESMExports(); resetRipgrepDetection();
+        assert.equal(detectRipgrep(root), false);
+      }
       for (const scope of [file, file.replace(/\//g, '\\'), join(root, file)]) {
         const result = await grepContent(root, 'class', { path: scope });
         assert.equal(result.matches.length, 1);
@@ -43,7 +52,7 @@ for (const fallback of [false, true]) {
       assert.equal((await grepContent(root, 'class', { path: 'source/babel-cli/src/runners/with [brackets].ts' })).matches.length, 1);
       await assert.rejects(grepContent(root, 'class', { path: 'missing.ts' }), /ENOENT/);
     } finally {
-      if (priorPath === undefined) delete process.env['PATH']; else process.env['PATH'] = priorPath;
+      t.mock.restoreAll(); syncBuiltinESMExports();
       resetRipgrepDetection();
       rmSync(root, { recursive: true, force: true });
     }

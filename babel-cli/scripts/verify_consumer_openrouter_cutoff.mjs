@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { consumerEnvironment } from './consumer_environment.mjs'
+import { trustSyntheticWorkspace } from './consumer_workspace_trust.mjs'
 
 const model = 'deepseek-v4.1-flash-openrouter'
 const original = 'export const add = (a, b) => a - b\n'
@@ -35,7 +36,20 @@ function runFixture(bin, root, scenario) {
   }))
   writeFileSync(join(project, 'math.js'), original)
   writeFileSync(join(project, 'README.md'), '# Arithmetic fixture\n')
-  writeFileSync(join(project, 'wait.mjs'), 'setTimeout(() => {}, 1500)\n')
+  const ready = join(root, 'child-ready')
+  const release = join(root, 'child-release')
+  writeFileSync(join(project, 'wait.mjs'), `
+    import { existsSync, renameSync, writeFileSync } from 'node:fs'
+    const hold = setInterval(() => {
+      if (existsSync(${JSON.stringify(release)})) clearInterval(hold)
+    }, 25)
+    setTimeout(() => {
+      clearInterval(hold)
+      process.exitCode = 1
+    }, 45_000).unref()
+    writeFileSync(${JSON.stringify(ready + '.tmp')}, String(process.pid), { flag: 'wx' })
+    renameSync(${JSON.stringify(ready + '.tmp')}, ${JSON.stringify(ready)})
+  `)
   writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'cutoff-fixture', scripts: { wait: 'node wait.mjs' } }))
   function git(...args) {
     const result = spawnSync('git', args, { cwd: project, env, encoding: 'utf8', timeout: 30_000 })
@@ -45,26 +59,39 @@ function runFixture(bin, root, scenario) {
   git('init', '-q')
   git('add', '.')
   git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'Fixture')
+  if (scenario === 'uncertain') trustSyntheticWorkspace(bin, project, env)
   const steps = scenario === 'settled' ? [read, change]
     : scenario === 'uncertain' ? [wait]
       : scenario === 'positive' ? [read] : []
   writeFileSync(preload, `
     import ${JSON.stringify(new URL('./block_consumer_network.mjs', import.meta.url).href)}
-    import { appendFileSync } from 'node:fs'
+    import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+    import { setTimeout as delay } from 'node:timers/promises'
     const steps = ${JSON.stringify(steps)}
     const scenario = ${JSON.stringify(scenario)}
     const journal = ${JSON.stringify(journal)}
+    const ready = ${JSON.stringify(ready)}
     const mode = process.env.BABEL_CUTOFF_FIXTURE_MODE
+    const resumed = mode === 'continue'
+    const requestSteps = resumed ? (scenario === 'uncertain' ? [${JSON.stringify(read)}] : []) : steps
     let index = 0
     globalThis.fetch = async (url, request) => {
       if (String(url) !== 'https://openrouter.ai/api/v1/chat/completions') throw new Error('Unexpected fixture request')
       const body = JSON.parse(request.body)
       const n = ++index
+      let pendingChild = false
+      if (scenario === 'uncertain' && mode === 'initial' && n === steps.length + 1) {
+        const deadline = Date.now() + 10_000
+        while (!existsSync(ready) && Date.now() < deadline) await delay(25)
+        const pid = Number(readFileSync(ready, 'utf8'))
+        if (!Number.isInteger(pid) || pid <= 1) throw new Error('Invalid pending child PID')
+        process.kill(pid, 0)
+        pendingChild = true
+      }
       appendFileSync(journal, JSON.stringify({ mode, n, stream: body.stream,
-        maxTokens: body.max_tokens, effort: body.reasoning_effort ?? null, model: body.model }) + '\\n')
-      if (!body.stream || n > steps.length + 1) throw new Error('Unexpected extra provider dispatch')
-      const resumed = mode === 'continue'
-      const step = resumed ? undefined : steps[n - 1]
+        maxTokens: body.max_tokens, effort: body.reasoning_effort ?? null, model: body.model, pendingChild }) + '\\n')
+      if (!body.stream || n > requestSteps.length + 1) throw new Error('Unexpected extra provider dispatch')
+      const step = requestSteps[n - 1]
       const positive = resumed || scenario === 'positive'
       const delta = step ? { tool_calls: [{ index: 0, id: 'completed-' + n, type: 'function',
         function: { name: step.name, arguments: JSON.stringify(step.arguments) } }] }
@@ -172,7 +199,20 @@ function runFixture(bin, root, scenario) {
   assert.match(next, scenario === 'settled' ? /retained changes.*verification/ :
     scenario === 'uncertain' ? /reconcile any uncertain or in-flight effects/ : /This turn made no file changes/)
   if (scenario === 'uncertain') {
-    assert.ok(initial.some(event => event.kind === 'tool_started' && event.tool_name === 'run_command'))
+    const starts = initial.filter(event => event.kind === 'tool_started' && event.tool_name === 'run_command')
+    const acknowledgements = initial.filter(event => event.kind === 'background_acknowledged')
+    assert.equal(starts.length, 1)
+    assert.equal(acknowledgements.length, 1)
+    const [ack] = acknowledgements
+    assert.equal(ack.tool_call_id, starts[0].tool_call_id)
+    assert.equal(ack.exit_code, undefined)
+    assert.equal(wire.at(-1).pendingChild, true, 'the real child must still be pending when cutoff is delivered')
+    const nextInput = initial.find(event => event.kind === 'model_input_receipt' && event.seq > ack.seq)
+    assert.ok(nextInput?.delivered_tool_call_ids?.includes(ack.tool_call_id))
+    assert.ok(nextInput?.context_manifest?.expected_prior_event_ids?.includes(ack.tool_call_id))
+    assert.equal(initial.some(event => event.seq < last.seq && event.tool_call_id === ack.tool_call_id &&
+      (event.kind === 'tool_completed' || event.kind === 'tool_failed' || event.kind === 'tool_cancelled')), false,
+    'the launch must have no physical terminal before cutoff')
     assert.doesNotMatch(next, /made no file changes/)
   }
   if (scenario === 'missing' || scenario === 'generation-conflict') {
@@ -201,23 +241,38 @@ function runFixture(bin, root, scenario) {
   assert.deepEqual(trace(), wire)
   assert.deepEqual(charges(), frozen)
   assert.deepEqual(events(), initial)
-  if (scenario === 'zero') {
+  if (scenario === 'zero' || scenario === 'uncertain') {
     const continued = cli([...args, '--resume-chat', result.session_id, 'Continue'], 'continue')
-    assert.equal(trace().length, wire.length + 1, JSON.stringify(continued))
-    const after = events().filter(event => event.kind === 'model_result_delivery')
+    const continuedRequests = scenario === 'uncertain' ? 2 : 1
+    assert.equal(trace().length, wire.length + continuedRequests, JSON.stringify(continued))
+    const continuedEvents = events()
+    const after = continuedEvents.filter(event => event.kind === 'model_result_delivery')
     assert.deepEqual(after.slice(0, deliveries.length), deliveries)
-    assert.equal(after.length, deliveries.length + 1)
-    assert.equal(after.at(-1).provider_generation_id, 'gen-fixture-continue-1')
+    assert.equal(after.length, deliveries.length + continuedRequests)
+    assert.equal(after.at(-1).provider_generation_id, 'gen-fixture-continue-' + continuedRequests)
+    if (scenario === 'uncertain') {
+      assert.equal(continuedEvents.filter(event => event.kind === 'tool_started' && event.tool_name === 'run_command').length, 1)
+      assert.ok(continuedEvents.some(event => event.seq > last.seq &&
+        event.kind === 'tool_completed' && event.tool_name === 'read_file' && event.exit_code === 0))
+      assert.equal(readFileSync(join(project, 'math.js'), 'utf8'), original)
+    }
     const ids = Object.values(charges()).flatMap(entry => entry.chargeIds)
     assert.equal(new Set(ids).size, ids.length)
-    assert.equal(ids.length, wire.length + 1)
+    assert.equal(ids.length, wire.length + continuedRequests)
   }
   return { scenario, requests: wire.length, reasoning: last.actual_reasoning_tokens, restartReplayed: false,
-    retainedFile: scenario === 'settled', explicitContinue: scenario === 'zero' }
+    retainedFile: scenario === 'settled', explicitContinue: scenario === 'zero' || scenario === 'uncertain' }
 }
 
 export function verifyInstalledOpenRouterCutoff(bin, root) {
   const scenarios = ['zero', 'missing', 'settled', 'positive', 'generation-conflict', 'reasoning-conflict']
   if (process.platform !== 'win32') scenarios.push('uncertain')
-  return scenarios.map(scenario => runFixture(bin, join(root, scenario), scenario))
+  return scenarios.map(scenario => {
+    const fixtureRoot = join(root, scenario)
+    try {
+      return runFixture(bin, fixtureRoot, scenario)
+    } finally {
+      if (scenario === 'uncertain' && existsSync(fixtureRoot)) writeFileSync(join(fixtureRoot, 'child-release'), '')
+    }
+  })
 }

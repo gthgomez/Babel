@@ -37,6 +37,7 @@ import { buildInvocationMetadata } from '../runners/providerResponseMetadata.js'
 import type { RunnerCallbacks, ChatLlmRunner } from '../runners/base.js';
 import { isProviderId, type ProviderId } from '../runners/providerRegistry.js';
 import type { CompactionRecoveryPressure } from './compactionRequestPressure.js';
+import { summarizeDroppedTurns } from './compactionSummary.js';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -339,9 +340,15 @@ export class HeuristicTruncationStrategy implements CompactionStrategy {
         (m.name === 'working_state' ||
           (typeof m.content === 'string' && m.content.includes('<!-- BABEL_WORKING_STATE -->'))),
     );
+    const dropped = messages.slice(0, startIdx).filter(message => message !== systemMsg && !working.includes(message));
+    const summary: ChatMessage = {
+      role: 'assistant', name: 'compaction_summary', provenance: 'mixed',
+      authoritative: false, compactionCandidate: true,
+      content: summarizeDroppedTurns(dropped, { maxChars: Math.max(96, Math.min(8_000, _options.maxTokens * 1.2)) }),
+    };
     const result = systemMsg
-      ? [systemMsg, ...working, ...kept]
-      : [...working, ...kept];
+      ? [systemMsg, ...working, summary, ...kept]
+      : [...working, summary, ...kept];
 
     return result;
   }

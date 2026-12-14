@@ -2,6 +2,7 @@ import {
   buildPostWriteRepairMessage,
   computeCriticRepairCostCap,
   computePostWriteRepairWallMs,
+  needsShortRepairWindow,
   shouldEnterRepairBudget,
 } from './chatEngineCriticBudget.js';
 import { shouldShrinkWallForPostWriteRepair, type ChatEngineLimits } from '../config/chatEngineLimits.js';
@@ -15,7 +16,7 @@ export interface PostWriteRepairUpdate {
   wallEvent: PolicyEvent;
 }
 
-/** Compute the first-mutation repair window and its user-facing policy events. */
+/** Keep the granted wall for ordinary red/green work. Tighten it on a stall or rejection. */
 export function computePostWriteRepairBudget(input: {
   postWriteRepairWallCapMs: number | null;
   postWriteRepairRestrict: boolean;
@@ -31,24 +32,23 @@ export function computePostWriteRepairBudget(input: {
   criticStrikes: number;
   turnIndex: number;
 }): PostWriteRepairUpdate | null {
-  if (input.postWriteRepairWallCapMs != null || input.postWriteRepairRestrict) return null;
   if (input.taskClass === 'investigate') return null;
-  if (!shouldEnterRepairBudget({
-    hasMutation: input.hasMutation,
-    currentVerifierFailed: input.currentVerifierFailed,
-    criticRejected: input.criticRejected,
-    intervention: input.intervention,
-  })) return null;
+  if (!shouldEnterRepairBudget(input)) return null;
 
-  const shrinkWall = shouldShrinkWallForPostWriteRepair(input.limits.wallBudget);
+  const shrinkWall = needsShortRepairWindow(input) && shouldShrinkWallForPostWriteRepair(input.limits.wallBudget);
+  const entered = input.postWriteRepairWallCapMs != null || input.postWriteRepairRestrict;
+  // A persisted, shorter deadline is never replaced or extended. A session
+  // already in repair may still hit its first real non-progress intervention.
+  if (entered && (!shrinkWall || input.postWriteRepairWallCapMs !== input.limits.maxWallMs)) return null;
   const repairWall = shrinkWall
     ? computePostWriteRepairWallMs({ elapsedMs: input.elapsedMs, sessionMaxWallMs: input.limits.maxWallMs })
     : { capMs: input.limits.maxWallMs, repairWindowMs: Math.max(0, input.limits.maxWallMs - input.elapsedMs) };
   const { capMs, repairWindowMs } = repairWall;
+  if (entered && capMs >= input.limits.maxWallMs) return null;
 
   let criticRepairCostCapUsd: number | null = null;
   let costEvent: PolicyEvent | null = null;
-  if (input.criticRepairCostCapUsd == null) {
+  if (!entered && input.criticRepairCostCapUsd == null) {
     const { capUsd, repairWindowUsd } = computeCriticRepairCostCap({
       spentUsd: input.spentUsd,
       sessionMaxCostUsd: input.limits.maxCostUsd,

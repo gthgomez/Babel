@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 import {execFileSync,spawnSync} from 'node:child_process'
 import {ChatEngine} from './chatEngine.js'
+import { grantWorkspaceTrust, inspectWorkspaceTrust } from '../config/workspaceTrust.js'
 import type {ChatToolAction} from './chatToolDefinitions.js'
 import type {ToolContext} from '../localTools.js'
 import {createWorkingState,type WorkingState} from './codingLoop/workingState.js'
@@ -204,7 +205,7 @@ test('governed Python write/check/read/repair path avoids host bytecode drift', 
   const storage = mkdtempSync(join(tmpdir(), 'babel-python-recovery-cache-'))
   const root = join(storage, 'project'), runDir = join(storage, 'runtime')
   mkdirSync(root); mkdirSync(runDir)
-  const names = ['BABEL_LIVE','BABEL_RUNS_DIR','BABEL_EXECUTION_PROFILE','BABEL_BENCHMARK_DOCKER_IMAGE','BABEL_DOCKER_DISABLE','BABEL_ALLOW_HOST_FALLBACK','BABEL_BENCHMARK_DOCKER_EXTRA_ARGS'] as const
+  const names = ['BABEL_LIVE','BABEL_RUNS_DIR','BABEL_STATE_DIR','BABEL_CONFIG_DIR','BABEL_EXECUTION_PROFILE','BABEL_BENCHMARK_DOCKER_IMAGE','BABEL_DOCKER_DISABLE','BABEL_ALLOW_HOST_FALLBACK','BABEL_BENCHMARK_DOCKER_EXTRA_ARGS'] as const
   const old = names.map(name => [name, process.env[name]] as const)
   t.after(() => { for (const [name,value] of old) { if (value === undefined) delete process.env[name]; else process.env[name] = value }; resetDockerAvailabilityCache(); rmSync(storage, { recursive:true, force:true }) })
   process.env['BABEL_LIVE'] = 'true'; process.env['BABEL_RUNS_DIR'] = join(storage, 'runs'); process.env['BABEL_EXECUTION_PROFILE'] = 'safe_repo'
@@ -244,6 +245,9 @@ test('governed Python write/check/read/repair path avoids host bytecode drift', 
   })
 
   const task = 'Fix the failing doctest in solution.py. Run `python -m doctest solution.py -v` before completion. Preserve the examples.'
+  process.env['BABEL_STATE_DIR'] = join(storage, 'state')
+  process.env['BABEL_CONFIG_DIR'] = join(storage, 'config')
+  grantWorkspaceTrust(inspectWorkspaceTrust(root), process.env)
   const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task, projectRoot:root, requiredVerifierCommands:[command] })
   engine.admitUserSubmission({ userInput:task }, { model:'fixture-model', provider:'ollama' })
   const host = engine as unknown as {
@@ -268,8 +272,16 @@ test('governed Python write/check/read/repair path avoids host bytecode drift', 
 
   const firstEdit = await run({ type:'write_file', path:'solution.py', content:source })
   assert.doesNotMatch(firstEdit.observation, /CAPABILITY_DENIED|DENY_MISSING_AUTHORITY/)
-  assert.match(firstEdit.observation, /static_check solution\.py\nexit_code: 0/)
-  assert.equal(existsSync(join(root, '__pycache__')), false, 'the automatic host syntax check must not alter the project')
+  // A governed write cannot implicitly start a separate host interpreter.
+  // Exercise the explicit checker against the same revision before recovery.
+  assert.doesNotMatch(firstEdit.observation, /static_check/)
+  assert.equal(verifierRuns, 0)
+  const written = host.currentRecoveryBinding()?.workspaceRevision
+  assert.ok(written)
+  const syntax = await engine['runPostEditStaticCheck'](join(root, 'solution.py'))
+  assert.match(syntax ?? '', /^exit_code: 0/)
+  assert.equal(host.currentRecoveryBinding()?.workspaceRevision, written)
+  assert.equal(existsSync(join(root, '__pycache__')), false, 'the syntax check must not alter the project')
   assert.equal(readFileSync(join(root, 'solution.py'), 'utf8'), source)
   const initial = host.currentRecoveryBinding()
   assert.ok(initial?.workspaceRevision)

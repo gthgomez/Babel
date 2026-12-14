@@ -3,6 +3,7 @@ import {lstat,realpath,mkdir,mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {readProjectFile,resolveScoped} from './workspace.mjs';
+import {resolveHostGit,assertHostGitCurrent} from './host-git.mjs';
 
 const MAX_DIFF_BYTES=1024*1024;
 function git(root,args,{isolated=false,binary=false}={}){
@@ -10,7 +11,8 @@ function git(root,args,{isolated=false,binary=false}={}){
   for(const name of Object.keys(env))if(/^GIT_/i.test(name))delete env[name];
   Object.assign(env,{GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_NO_LAZY_FETCH:'1',GIT_NO_REPLACE_OBJECTS:'1',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null'});
   if(isolated)env.GIT_CEILING_DIRECTORIES=path.dirname(root);
-  return new Promise((resolve,reject)=>execFile('git',['--no-pager','--literal-pathspecs','-c','core.fsmonitor=false','-C',root,...args],{
+  const executable=resolveHostGit(root,env);assertHostGitCurrent(executable);
+  return new Promise((resolve,reject)=>execFile(executable.path,['--no-pager','--literal-pathspecs','-c','core.fsmonitor=false','-c','core.hooksPath=','-C',root,...args],{
     shell:false,windowsHide:true,timeout:10000,maxBuffer:MAX_DIFF_BYTES,encoding:binary?'buffer':'utf8',env,
   },(error,stdout)=>{
     if(error?.code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER')return resolve({code:0,text:stdout,truncated:true});

@@ -257,6 +257,34 @@ test('a live response with only closed results advances the no-progress guard on
   }
 })
 
+test('quoted stop prose leaves parity progress and closed read settlement unchanged', () => {
+  const root = tempDir('babel-settle-stop-prose-')
+  try {
+    for (const content of ['Documentation quotes a stop reason.', 'Documentation quotes CIRCUIT_BREAKER.']) {
+      const runtime = createParityRuntime('thread-stop-prose')
+      parityOnUserTurn(runtime, {
+        task: 'Read the documentation', model: 'fixture-model', provider: 'fixture-provider', projectRoot: root,
+      })
+      const report = (at_turn: number) => parityRecordToolBatch(runtime, {
+        at_turn, currentResponseTurnId: runtime.turnId,
+        toolCalls: [{ id: 'read', type: 'function', function: { name: 'read_file', arguments: '{"path":"docs.md"}' } }],
+        results: [{ tool_call_id: 'read', tool_name: 'read_file', content, exit_code: 0, target: 'docs.md', contentHash: content }],
+      })
+
+      assert.deepEqual(report(1).targetsRead, ['docs.md'])
+      const duplicate = report(2)
+      assert.deepEqual(duplicate.deltas, ['no_progress'])
+      assert.strictEqual(report(2), duplicate)
+      assert.equal(runtime.loop.terminal, false)
+      assert.equal(runtime.progress.receipts.length, 2)
+      assert.equal(terminals(runtime.sessionEvents.events).length, 1)
+      assert.equal(toolResults(runtime.eventLog.events), 1)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('late results follow call identity and a live sibling is still published', () => {
   const root = tempDir('babel-settle-identity-')
   try {

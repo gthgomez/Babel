@@ -4,7 +4,6 @@
 import { hasKnownNonPassingTests, nativeNodeResultCounts } from './nativeTestResultCounts.js';
 import { activeHostCheck } from '../sandboxHostCheck.js';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { sha256Canonical } from '../acceptance/canonical.js';
@@ -17,6 +16,7 @@ import { resolveExecutionProfile } from '../config/executionProfiles.js';
 import { resolveSandboxProjectPath } from '../utils/projectPath.js';
 import { isCredentialTargetPath } from './autonomyEnforcement.js';
 import { requireProjectRoot, type ChatScopeInput } from './chatExecutionScope.js';
+import { hasSettledVerifierResult } from './sessionEventCausality.js';
 
 import {
   bindChatVerifierReceipt,
@@ -35,7 +35,7 @@ import {
   recordVerifierAttempt,
   type SessionEventLog,
 } from './sessionEvents.js';
-import { discoverVerifierInputClosure, RevisionManager } from '../evidence/revisionBoundReceipt.js';
+import { capturePhysicalWorkspace, discoverVerifierInputClosure, RevisionManager } from '../evidence/revisionBoundReceipt.js';
 import {
   analyzeVerifierIdentity,
   verifierExecutionFingerprint,
@@ -50,31 +50,6 @@ import { resolveDeclaredTestCommand } from '../services/declaredTestCommand.js';
 
 export { parseExecutedTestCounts };
 
-/** True only for a real Git worktree with an unborn symbolic HEAD and no refs. */
-function isUnbornGitWorktree(projectRoot: string): boolean {
-  try {
-    const top = realpathSync.native(execFileSync('git', ['rev-parse', '--show-toplevel'], {
-      cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, windowsHide: true,
-    }).trim());
-    const root = realpathSync.native(projectRoot);
-    const rel = path.relative(top, root);
-    if (path.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${path.sep}`)) return false;
-    try {
-      execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {
-        cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, windowsHide: true,
-      });
-      return false;
-    } catch { /* A missing HEAD is only valid for a new, empty symbolic ref. */ }
-    const headRef = execFileSync('git', ['symbolic-ref', '--quiet', 'HEAD'], {
-      cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, windowsHide: true,
-    }).trim();
-    const refs = execFileSync('git', ['for-each-ref', '--format=%(refname)'], {
-      cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, windowsHide: true,
-    }).trim();
-    return headRef.length > 0 && refs.length === 0;
-  } catch { return false; }
-}
-
 /** Capture the live revision used by the streaming completion gate. */
 export function captureCompletionWorkspaceRevisionHash(
   scope: ChatScopeInput,
@@ -86,6 +61,8 @@ export function captureCompletionWorkspaceRevisionHash(
     try { if (receipt.executionContext.workspaceRoot !== realpathSync.native(root)) return undefined; }
     catch { return undefined; }
   }
+  if (receipt?.inputClosure?.mode === 'bound' && receipt.inputClosure.workspaceDigest !== undefined &&
+      capturePhysicalWorkspace(root)?.digest !== receipt.inputClosure.workspaceDigest) return undefined
   const bound = receipt?.boundRevision;
   if (!bound?.scope || (bound.gitBinding !== 'required' && bound.gitBinding !== 'optional')) return undefined;
   const relativePaths = toRepositoryRelativePaths(root, mutationPaths);
@@ -188,12 +165,17 @@ export async function captureChatVerifierReceipt(input: {
     input.exitCode !== 0 && mutationPaths.length === 0;
   const repositoryScopedGreenNoChange = input.allowRepositoryScopeForGreenNoChange === true &&
     input.exitCode === 0 && mutationPaths.length === 0;
-  const requestedRepositoryScope = repositoryScopedRed || repositoryScopedGreenNoChange || freshProof;
-  const contentOnlyScope = (repositoryScopedRed || repositoryScopedGreenNoChange) && isUnbornGitWorktree(input.projectRoot);
-  const repositoryScoped = requestedRepositoryScope && !contentOnlyScope;
-  const contentPaths = contentOnlyScope ? inputClosure.paths : [];
-  if (contentOnlyScope && contentPaths.length === 0) return null;
-  if (freshProof && mutationPaths.length === 0 && !requestedRepositoryScope) return null;
+  const explicitBaseline = repositoryScopedRed || repositoryScopedGreenNoChange
+  if (!explicitBaseline && freshProof && mutationPaths.length === 0) return null
+  const requestedRepositoryScope = explicitBaseline || freshProof
+  // Only a complete measurement can extend baseline support beyond committed
+  // repositories. A missing Git hash alone never licenses a content fallback.
+  const workspace = requestedRepositoryScope ? capturePhysicalWorkspace(input.projectRoot) : null
+  if (requestedRepositoryScope && !workspace) return null
+  const repositoryScoped = workspace?.kind === 'committed'
+  const contentOnlyScope = workspace?.kind === 'plain' || workspace?.kind === 'unborn'
+  const contentPaths = mutationPaths.length ? boundMutationPaths : inputClosure.paths
+  if (contentOnlyScope && inputClosure.paths.length === 0) return null
   try {
     const receipt = await bindChatVerifierReceipt({
       projectRoot: input.projectRoot,
@@ -217,7 +199,9 @@ export async function captureChatVerifierReceipt(input: {
       ...(input.execution ? { execution: input.execution } : {}),
       ...(input.executionContext ? { executionContext: input.executionContext } : {}),
     });
-    receipt.inputClosure = inputClosure;
+    if (contentOnlyScope && inputClosure.paths.some(file =>
+      receipt.boundRevision?.fileHashes[file] !== inputClosure.digests[file])) return null
+    receipt.inputClosure = workspace ? { ...inputClosure, workspaceDigest: workspace.digest } : inputClosure
     const resolvedCommand = resolveDeclaredTestCommand(input.projectRoot, input.command);
     const counts = parseExecutedTestCounts(
       `${input.stdout ?? ''}\n${input.stderr ?? ''}`,
@@ -353,6 +337,7 @@ export function restorePersistedVerifierEvidence(
   let latest: BoundChatVerifierReceipt | null = null;
   for (const event of log.events) {
     if (event.kind !== 'verifier_attempt' || !event.receipt || event.authoritative !== true) continue;
+    if (!hasSettledVerifierResult(log.events, event)) continue;
     if (event.session_id !== log.session_id || !Number.isSafeInteger(event.seq) || event.seq < 0) continue;
     const context = event.receipt.executionContext;
     const knownOwner = context && [context.workspaceRoot, context.taskId, context.contractHash]
@@ -433,6 +418,8 @@ export async function captureAndRecordVerifierReceipt(input: {
   executionBackend?: 'docker-container' | 'host-process';
   /** Frozen witnesses to reconcile with this attempt's actual runner report. */
   pointWitnesses?: readonly PointVerifierWitness[];
+  /** Host failure history for the same started invocation, even with a bound receipt. */
+  failedExecution?: import('./codingLoop/failedVerifierExecution.js').SettledFailedVerifierExecution
   /** The command was not started. A synthetic exit must not enter the ledger. */
   simulated?: boolean;
   /** Recheck suspended execution ownership/candidate immediately before publishing evidence. */
@@ -513,6 +500,9 @@ export async function captureAndRecordVerifierReceipt(input: {
     exit_code: input.exitCode,
     ...(input.toolCallId !== undefined ? { tool_call_id: input.toolCallId } : {}),
     receipt,
+    ...(input.failedExecution ? { failed_execution: {
+      ...input.failedExecution, order: { sessionId: input.sessionEvents.session_id, seq: input.sessionEvents.nextSeq },
+    } } : {}),
     ...(input.toolCallId && stdoutDigest && pointTarget && receipt.target === pointTarget ? { point_execution: {
       cases, stdout_digest: stdoutDigest,
       digest: pointExecutionDigest(receipt, cases, stdoutDigest, input.sessionEvents.session_id, input.turnId,

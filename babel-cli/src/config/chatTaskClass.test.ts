@@ -9,6 +9,7 @@ import {
   isMutationExecutionTask,
   listCodingProfileSummaries,
   normalizeChatTaskClass,
+  protectedEditTargets,
   resolveChatTaskClass,
   resolveChatTaskTune,
   resolveTaskShape,
@@ -17,6 +18,40 @@ import {
 import { resolveChatEngineLimits, isSweChatProfileEnabled } from './chatEngineLimits.js';
 
 describe('chatTaskClass', () => {
+  test('coordinated named preservation admits new test assets without erasing other requested work', () => {
+    const preserve = 'Leave `src/cart.js`, the existing `cart.test.js`, and "a.b.js" untouched.';
+    assert.deepEqual([...protectedEditTargets(preserve)], ['src/cart.js', 'cart.test.js', 'a.b.js'].map(target => ({ target, creationOnly: false })));
+    assert.deepEqual(resolveTaskShape('Add a new test. ' + preserve).verification,
+      { allowNewFiles: true, requiredAsset: 'created' });
+    assert.deepEqual(resolveTaskShape('Add a new test. ' + preserve + ' Run npm run test.').verification,
+      { allowNewFiles: true, requiredAsset: 'checked' });
+    assert.equal(resolveTaskShape('Add a new test and fix src/other.js. ' + preserve).operation, 'MUTATING');
+    assert.equal(resolveTaskShape('Add a new test. ' + preserve + ' Do not create files.').verification?.allowNewFiles ?? false, false);
+    assert.deepEqual([...protectedEditTargets('Do not keep cart.js unchanged.')], []);
+  });
+  test('a request for a risk assessment does not authorize the action under discussion', () => {
+    for (const question of [
+      'Is it safe to remove old.ts?', 'Would it be safe to rename these entry points?',
+      'Is deleting the legacy adapter safe?', 'Is it advisable to update the lockfile?',
+      'Is it safe to remove old.ts and update the imports?',
+      'Is it safe to remove old.ts and update the imports',
+      'Is it safe to remove old.ts? Also update the guide. Do not edit any files.',
+      'Would it be safe to delete the cache and remove the index?',
+      'Would removing the cache break offline mode?', 'Tell me whether I should edit settings.json.',
+    ]) {
+      assert.equal(resolveTaskShape(question).operation, 'READ_ONLY', question)
+      assert.equal(resolveTaskShape(question, 'CHANGE').operation, 'READ_ONLY', question)
+    }
+    for (const task of [
+      'Can you remove old.ts?', 'Safely remove old.ts.',
+      'Is it safe to remove old.ts? Then update the guide.',
+      'Is it safe to remove old.ts? Update the guide.',
+      'Is it safe to remove old.ts? Also update the guide.',
+      'Is it safe to remove old.ts. Please update the guide.',
+      'Would it be safe to change the default? If so, fix the implementation.',
+    ]) assert.notEqual(resolveTaskShape(task).operation, 'READ_ONLY', task)
+  })
+
   test('exercise-style input/output specifications are executable without edit verbs', () => {
     const task = '# Instructions\nGiven an input text, output it transposed.\nPad short rows on the left.';
     assert.equal(resolveTaskShape(task).operation, 'MUTATING');

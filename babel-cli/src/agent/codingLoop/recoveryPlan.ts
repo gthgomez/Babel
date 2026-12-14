@@ -151,6 +151,9 @@ function validateEdit(
       !sameRecoveryBinding(gate.binding, current) || !plan) {
     return { admitted: false, state, reason: 'unbound_or_missing_plan' }
   }
+  if (gate.reproduction && actual.targetIdentities.some(path => !gate.reproduction!.remainingTargets.includes(path))) {
+    return { admitted: false, state, reason: 'target_outside_failure_scope' }
+  }
   if (plan.recoveryGateRef !== gate.recoveryGateRef) return { admitted: false, state, reason: 'recovery_gate_ref_mismatch' }
   if (plan.criterionId !== state.lastVerifier?.identity) {
     return { admitted: false, state, reason: 'criterion_identity_mismatch' }
@@ -182,7 +185,8 @@ function validateEdit(
   const intentDigest = createHash('sha256').update(JSON.stringify([
     plan.hypothesisClass, [...plan.targetIdentities].sort(), plan.actionFamily, plan.criterionId,
   ])).digest('hex')
-  if (state.lastAdmittedPlan?.editFingerprint === actual.editFingerprint) {
+  if (state.lastAdmittedPlan?.editFingerprint === actual.editFingerprint ||
+      gate.noEffectEditFingerprints?.includes(actual.editFingerprint)) {
     return { admitted: false, state, reason: 'repeated_plan_or_edit' }
   }
   const admittedPlan: AdmittedRecoveryPlanV2 = {

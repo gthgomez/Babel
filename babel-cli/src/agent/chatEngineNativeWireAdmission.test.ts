@@ -168,12 +168,18 @@ test('a Python check created in the current task refreshes native wire guidance 
 
     const refreshed = systemPrompt()
     assert.match(refreshed, /Test discovery:.*python3? -m unittest discover/i)
+    assert.doesNotMatch(refreshed, /Test discovery:.*-m pytest/i)
     assert.doesNotMatch(refreshed, /host found no project test command/i)
     assert.deepEqual(state.discoveredTestCommands, [])
-    const reopened = new ChatEngine({ model: DEEPINFRA_POLICY.providerModelId,
+    const reopen = () => new ChatEngine({ model: DEEPINFRA_POLICY.providerModelId,
       task: 'Inspect verification options', projectRoot: root, providerRunner: runner as never,
       providerPolicy: DEEPINFRA_POLICY }) as unknown as Pick<typeof state, 'discoveredTestCommands'>
-    assert.deepEqual(reopened.discoveredTestCommands, [{ command: 'python -m pytest', source: 'convention (pytest config)' }])
+    assert.deepEqual(reopen().discoveredTestCommands, [], 'project metadata alone does not declare pytest')
+    writeFileSync(config, '[project]\nname = "example"\n[tool.pytest.ini_options]\ntestpaths = ["."]\n')
+    noteChatWorkspaceMutation(state)
+    assert.match(systemPrompt(), /Test discovery:.*python3? -m pytest/i)
+    assert.deepEqual(state.discoveredTestCommands, [], 'current admission remains frozen')
+    assert.deepEqual(reopen().discoveredTestCommands, [{ command: 'python -m pytest', source: 'convention (pytest config)' }])
 
     rmSync(path)
     rmSync(config)

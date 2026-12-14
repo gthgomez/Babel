@@ -1,11 +1,12 @@
 import { getTrustedBackgroundExecutionBackend, type BackgroundShellJob, type AwaitBackgroundShellResult } from './backgroundShell.js'
+import { bindBackgroundStart } from './chatBackgroundSettlement.js'
 import type { ChatEngineActionExecutorHost } from './chatEngineContracts.js'
 import { requireProjectRoot } from './chatExecutionScope.js'
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import { resolveVerifierCacheIdentity } from './chatEngineVerifierAdapter.js'
 import { settleChatVerifierResult } from './chatVerifierSettlement.js'
 import { invalidateChatPathReads, invalidateVerifierLedger } from './chatEngineSupport.js'
-import { discoverVerifierInputClosure, RevisionManager, compareRevisions, type WorkspaceRevision } from '../evidence/revisionBoundReceipt.js'
+import { freezeChatVerifierCandidate, chatVerifierCandidateCurrent } from './chatVerifierContext.js'
 import type { PolicyGatedExecutionResult } from './toolExecutor.js'
 
 interface BackgroundDispatch {
@@ -15,9 +16,8 @@ interface BackgroundDispatch {
   acceptedTaskId: string | undefined
   writeCount: number
   command: string
-  toolCallId: string
   identity: ReturnType<typeof resolveVerifierCacheIdentity>
-  candidate: WorkspaceRevision | null
+  candidate: ReturnType<typeof freezeChatVerifierCandidate>
   signal: AbortSignal | undefined
   owner: ReturnType<ChatEngineActionExecutorHost['currentVerifierOwner']>
   settled: boolean
@@ -43,19 +43,6 @@ export function isChatBackgroundOwnerCurrent(host: ChatEngineActionExecutorHost,
       dispatch.acceptedTaskId === host.taskAllowance?.acceptedTaskId))
 }
 
-function candidateRevision(projectRoot: string): WorkspaceRevision | null {
-  try {
-    let closure = discoverVerifierInputClosure(projectRoot)
-    // Match foreground receipt capture: larger input sets require a fresh,
-    // non-reusable closure rather than silently losing all verifier evidence.
-    if (closure.mode === 'unsupported' && closure.reason === 'Input closure exceeds the file cap') {
-      closure = discoverVerifierInputClosure(projectRoot, true)
-    }
-    if (closure.mode !== 'bound' || closure.paths.length === 0) return null
-    return RevisionManager.computeRevisionSync(projectRoot, closure.paths)
-  } catch { return null }
-}
-
 /** Capture execution provenance immediately before spawning, never when awaiting. */
 export function prepareChatBackgroundDispatch(
   host: ChatEngineActionExecutorHost,
@@ -74,9 +61,8 @@ export function prepareChatBackgroundDispatch(
     acceptedTaskId: host.taskAllowance?.acceptedTaskId,
     writeCount: host.writeCount,
     command,
-    toolCallId,
     identity: resolveVerifierCacheIdentity({ projectRoot, command, ...(cwd !== undefined ? { cwd } : {}) }),
-    candidate: isAuthoritativeVerifierCommand(command) ? candidateRevision(projectRoot) : null,
+    candidate: isAuthoritativeVerifierCommand(command) ? freezeChatVerifierCandidate(projectRoot) : null,
     signal,
     settled: false,
   }
@@ -85,7 +71,11 @@ export function prepareChatBackgroundDispatch(
   invalidateVerifierLedger(host, 'background command started')
   host.invalidateRepositoryContext([], 'background command started')
   invalidateChatPathReads(host, [])
-  return job => dispatches.set(job.done, dispatch)
+  const { sessionEvents, turnId } = host.parity
+  return job => {
+    dispatches.set(job.done, dispatch)
+    if (turnId) bindBackgroundStart(sessionEvents, turnId, toolCallId, dispatch.engineRunId, job)
+  }
 }
 
 /** A completed process enters the same receipt/repair path exactly once. */
@@ -93,14 +83,15 @@ export async function settleChatBackgroundVerifier(input: {
   host: ChatEngineActionExecutorHost
   job: BackgroundShellJob | undefined
   result: AwaitBackgroundShellResult
+  awaitCallId: string
   generation: number
   index: number
-}): Promise<{ notes: string[]; policyRejected?: boolean }> {
+}): Promise<{ notes: string[]; policyRejected?: boolean; verifierExecuted?: true }> {
   const { host, job, result, generation } = input
   const dispatch = job && dispatches.get(job.done)
   const ownsDispatch = () => dispatch !== undefined && job !== undefined &&
     isChatBackgroundOwnerCurrent(host, job, generation)
-  if (!dispatch || !job || !ownsDispatch() || result.timed_out ||
+  if (!dispatch || !job || result.id !== job.id || !ownsDispatch() || result.timed_out ||
     result.exit_code === null || !['completed', 'failed'].includes(result.status) || job.error) return { notes: [] }
   const completion = policyCompletions.get(job.done)
   if (!completion) return { notes: ['### verifier_receipt_unavailable\nBackground execution has no governed completion.'], policyRejected: true }
@@ -120,8 +111,7 @@ export async function settleChatBackgroundVerifier(input: {
     if (!ownsDispatch() || !dispatch.candidate || dispatch.writeCount !== host.writeCount) return false
     const identity = resolveVerifierCacheIdentity({ projectRoot, command: dispatch.command, cwd: job.cwd })
     if (identity.key !== dispatch.identity.key) return false
-    const current = candidateRevision(projectRoot)
-    return current !== null && !compareRevisions(dispatch.candidate, current).stale
+    return chatVerifierCandidateCurrent(projectRoot, dispatch.candidate)
   }
   const executionBackend = getTrustedBackgroundExecutionBackend(job)
   await settleChatVerifierResult({
@@ -131,7 +121,7 @@ export async function settleChatBackgroundVerifier(input: {
     ...(executionBackend ? { executionBackend } : {}),
     target: dispatch.command,
     tool: 'run_command',
-    meta: { index: input.index, idempotencyKey: dispatch.toolCallId },
+    meta: { index: input.index, idempotencyKey: input.awaitCallId },
     ownerGeneration: generation,
     confirmedShellMutation: false,
     obsParts: notes,
@@ -146,5 +136,8 @@ export async function settleChatBackgroundVerifier(input: {
   }
   host.invalidateRepositoryContext([], 'background command settled')
   invalidateChatPathReads(host, [])
-  return { notes }
+  const turnId = String(host.parity.turnId ?? host._turnIndex)
+  const verifierExecuted = host.parity.sessionEvents.events.some(event => event.kind === 'verifier_attempt' &&
+    event.turn_id === turnId && event.tool_call_id === input.awaitCallId && event.authoritative)
+  return { notes, ...(verifierExecuted ? { verifierExecuted: true as const } : {}) }
 }

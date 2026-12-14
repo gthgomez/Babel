@@ -7,6 +7,7 @@ import * as readline from 'node:readline/promises';
 import { invokedCliName } from '../cli/commandName.js';
 import { isReadOnlyChat } from '../agent/chatReadOnly.js';
 import { readRuntimeMode } from '../config/runtimeMode.js';
+import { isExplicitDryRunEnabled } from '../config/dryRun.js';
 import { PLAN_APPLY_UNAVAILABLE_REASON } from '../agent/planHandoff.js';
 import { withSavedPlanApplication, type SavedPlan } from '../services/savedPlan.js';
 
@@ -74,7 +75,7 @@ export async function promptPlanApproval(task: string, autoApprove = false): Pro
 /** Saved-Plan apply is advertised only when this profile could admit it. */
 export function planApplyCapability(savedPlanId: string | null, env: NodeJS.ProcessEnv = process.env): { available: boolean; reason: string | null } {
   if (!savedPlanId) return { available: false, reason: null }
-  if (isReadOnlyChat(env) || /^(?:1|true)$/i.test(env['BABEL_DRY_RUN'] ?? '') || readRuntimeMode(env) === 'plan') {
+  if (isReadOnlyChat(env) || isExplicitDryRunEnabled(env) || readRuntimeMode(env) === 'plan') {
     return { available: false, reason: 'Current read-only permissions block plan application.' }
   }
   return { available: true, reason: null }

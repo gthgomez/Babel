@@ -1,6 +1,8 @@
 import type { SessionEvent } from './sessionEvents.js'
+import { hasSettledVerifierResult } from './sessionEventCausality.js'
 import { redactSecrets } from '../utils/redaction.js'
 import { HOST_CHECK_UNAVAILABLE } from './host-check-reasons.js'
+import { UNBOUND_VERIFICATION_ACTION } from './chatTerminalReason.js'
 
 /** Render untrusted labels as bounded quoted data, never as commands or markup. */
 function label(value: unknown): string {
@@ -17,7 +19,7 @@ export function focusedCheckAction(events: readonly SessionEvent[]): string | un
   const row = decision.acceptance_evidence.find(item => item?.required === true &&
     item.status === 'missing' && item.proof_plan === 'propose_focused_check')
   const description = label(row?.description)
-  if (description) return `Review which cases assert ${description}. If coverage is missing, add a failing example on the original revision and confirm it passes on the patch.`
+  if (description) return `This task has no check bound to ${description}. ${UNBOUND_VERIFICATION_ACTION}`
 }
 
 /** Summarize a turn without assigning verification credit. Never reuse an older check's diagnosis. */
@@ -34,7 +36,7 @@ export function checkFollowUp(events: readonly SessionEvent[]): {
     const reason = HOST_CHECK_UNAVAILABLE.find(item => item === last.detail)
     return reason ? { unavailable: reason } : {}
   }
-  if (last.kind !== 'verifier_attempt' || !last.tool_call_id ||
+  if (last.kind !== 'verifier_attempt' || !last.tool_call_id || !hasSettledVerifierResult(events, last) ||
       events.some(event => event.seq > last.seq && (event.kind === 'mutation_batch' ||
         ((event.kind === 'tool_cancelled' || event.kind === 'tool_started') && (event.tool_name === 'test_run' || event.tool_name === 'run_command'))))) return {}
   const snapshot = last.receipt?.host_check?.kind === 'private-node-snapshot' &&

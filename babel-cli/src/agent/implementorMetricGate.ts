@@ -15,7 +15,6 @@ import { computeToolsBeforeFirstWrite } from './firstMoveCard.js';
 import { isConfirmedMutation, type MutationEffectStatus } from './mutationTools.js';
 import {
   classifyEmptyPatchHonesty,
-  detectEnvBlockedFromText,
   detectEnvBlockedFromToolLog,
 } from './implementorPolicy.js';
 
@@ -225,6 +224,9 @@ export function sampleFromToolLog(input: {
     effect_status?: MutationEffectStatus;
     effect_scope?: import('./mutationTools.js').MutationEffectScope;
     mutation_paths?: string[];
+    processExecuted?: boolean;
+    processCompleted?: boolean;
+    exit_code?: number;
   }>;
   answer?: string;
   should_mutate?: boolean;
@@ -247,9 +249,7 @@ export function sampleFromToolLog(input: {
     })),
   );
   const envOpts = { hasAnyWrites: write_count > 0 };
-  const env_blocked =
-    detectEnvBlockedFromText(input.answer ?? '', envOpts) ||
-    detectEnvBlockedFromToolLog(input.toolCalls, envOpts);
+  const env_blocked = detectEnvBlockedFromToolLog(input.toolCalls, envOpts);
   return {
     id: input.id,
     recorded_at: input.recorded_at ?? new Date().toISOString(),
@@ -317,18 +317,10 @@ export function sampleFromHarnessPayload(
   const patch = payload['patch_reality'] as { empty_patch?: boolean } | undefined;
   const empty_patch =
     typeof patch?.empty_patch === 'boolean' ? patch.empty_patch : write_count === 0;
-  const answer =
-    typeof payload['answer'] === 'string'
-      ? payload['answer']
-      : typeof (payload['cli_payload'] as { answer?: string } | undefined)?.answer ===
-          'string'
-        ? (payload['cli_payload'] as { answer: string }).answer
-        : '';
   const envOpts = { hasAnyWrites: write_count > 0 };
   const env_blocked =
     payload['env_blocked'] === true ||
     payload['status'] === 'ENV_BLOCKED' ||
-    detectEnvBlockedFromText(answer, envOpts) ||
     detectEnvBlockedFromToolLog(toolCalls, envOpts);
 
   return {

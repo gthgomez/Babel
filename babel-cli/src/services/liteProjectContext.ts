@@ -104,14 +104,20 @@ function readFileSnippet(repoPath: string, relativePath: string, maxChars: numbe
 
 export function formatRepoMapPromptSection(repoMap: RepoMap, maxEntries = 30): string {
   const entries = repoMap.entries.slice(0, Math.max(1, maxEntries));
+  const coverage = repoMap.coverage;
+  const partial = !coverage?.complete || entries.length < repoMap.entries.length;
+  const scope = partial
+    ? `Coverage: partial; showing ${entries.length} of ${repoMap.files_indexed} indexed files. ` +
+      'Use targeted directory, grep or symbol discovery to locate omitted owners and tests.'
+    : `Coverage: complete within the selected index scope; showing ${entries.length} files.`;
   if (entries.length === 0) {
-    return '## Repo Map (symbols)\nNo indexed source files were available.';
+    return `## Repo Map (symbols)\nNo indexed source files were available.\n${scope}`;
   }
   const lines = entries.map((entry) => {
     const symbolText = entry.symbols.length > 0 ? ` — ${entry.symbols.slice(0, 6).join(', ')}` : '';
     return `- ${entry.path}${symbolText}`;
   });
-  return ['## Repo Map (symbols)', `Files indexed: ${repoMap.files_indexed}`, ...lines].join('\n');
+  return ['## Repo Map (symbols)', `Files indexed: ${repoMap.files_indexed}`, scope, ...lines].join('\n');
 }
 
 // Memoized git info — git metadata is stable within a session

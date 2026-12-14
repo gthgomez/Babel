@@ -153,15 +153,17 @@ test('Pri-3: env_blocked payload forces ENV_BLOCKED + BLOCKED_EXTERNAL not polic
     {
       status: 'blocked',
       outcome: 'BLOCKED_POLICY', // mislabeled upstream — harness must correct
-      answer: 'ENV_BLOCKED: ModuleNotFoundError: No module named x',
+      answer: 'Verification could not start.',
       usage: completedResult('x').usage,
       conversation: [],
       toolCalls: [
         {
           tool: 'run_command',
           target: 'pytest',
-          detail: "ModuleNotFoundError: No module named 'openlibrary'",
-          error: "ModuleNotFoundError: No module named 'openlibrary'",
+          detail: 'Host executable launch failed',
+          error: 'spawn pytest ENOENT',
+          processExecuted: false,
+          processCompleted: false,
         },
       ],
     },
@@ -739,7 +741,7 @@ test('headless next actions distinguish uncovered behavior from a missing or fai
     verifierReceipt: receipt,
   }
   const payload = buildChatRunPayload(result, context)
-  assert.deepEqual(payload['next'], ['Review the executed cases and confirm a check for the missing requirement'])
+  assert.deepEqual(payload['next'], ['Review the executed cases against the missing requirement.'])
   assert.equal(payload['terminal_outcome'], 'UNVERIFIED_PATCH')
   assert.equal((payload['completion_verification'] as { status: string }).status, 'not_run')
   const { focusedVerificationNeeded, ...noGuidance } = result
@@ -1004,9 +1006,9 @@ describe('completion_verification in buildChatRunPayload', () => {
         const receipt = { command: 'npm test', exit_code: 0, summary: 'Observed', receiptId: 'first-receipt', authority: true }
         recordToolProposed(log, first)
         recordToolStarted(log, first)
-        recordToolTerminal(log, { ...first, exit_code: 0 })
         recordVerifierAttempt(log, { turn_id: turnId, command_preview: receipt.command, exit_code: 0,
           tool_call_id: first.tool_call_id, authoritative: true, receipt })
+        recordToolTerminal(log, { ...first, exit_code: 0 })
         if (historical) recordMutationBatch(log, turnId, { paths: ['orders.js'], changed_bytes: 1, status: 'committed' })
         recordToolProposed(log, later)
         if (withheld) {
@@ -1068,9 +1070,9 @@ describe('completion_verification in buildChatRunPayload', () => {
         const settled = { ...first, tool_call_id: 'settled' }
         recordToolProposed(log, settled)
         recordToolStarted(log, settled)
-        recordToolTerminal(log, { ...settled, exit_code: 0 })
         recordVerifierAttempt(log, { turn_id: turnId, command_preview: receipt.command, exit_code: 0,
           tool_call_id: settled.tool_call_id, authoritative: true, receipt: { ...receipt, receiptId: 'latest-receipt' } })
+        recordToolTerminal(log, { ...settled, exit_code: 0 })
         flushSessionEventLog(runDir, log)
         const latest = buildChatRunPayload({ ...completedResult('done'), runDir, toolCalls: calls,
           gatePolicy: 'strict', turnTelemetry: telemetry }, { task: 'Run the project tests.', projectRoot: dir })
@@ -1103,9 +1105,9 @@ describe('completion_verification in buildChatRunPayload', () => {
         const receipt = { command: 'npm test', exit_code: exit, summary: 'Observed', receiptId: 'test-receipt', authority: true };
         recordToolProposed(log, tool);
         recordToolStarted(log, tool);
-        recordToolTerminal(log, { ...tool, exit_code: exit });
         recordVerifierAttempt(log, { turn_id: turnId, command_preview: receipt.command, exit_code: exit,
           tool_call_id: tool.tool_call_id, authoritative: true, receipt });
+        recordToolTerminal(log, { ...tool, exit_code: exit });
         if (historical) recordMutationBatch(log, turnId, { paths: ['calculator.ts'], changed_bytes: 1, status: 'committed' });
         flushSessionEventLog(runDir, log);
         const telemetry = new ChatTurnTelemetryCollector(0, () => 10).finalize({

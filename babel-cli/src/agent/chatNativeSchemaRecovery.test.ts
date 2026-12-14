@@ -4,6 +4,7 @@ import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {ChatEngine} from './chatEngine.js'
+import { isolateChatProfile } from '../testinfra/chatProfile.js'
 import {OpenRouterApiRunner} from '../runners/openRouterApi.js'
 import type {ToolStreamEvent} from '../runners/base.js'
 import {validateProviderMessageProtocol,type WireProviderMessage} from '../runners/providerMessages.js'
@@ -15,6 +16,7 @@ test(`native schema recovery: ${scenario} preserves whole-batch denial and settl
   writeFileSync(join(root,'fixture.txt'),'ORIGINAL_FIXTURE\n')
   const names=['BABEL_NATIVE_TOOLS','BABEL_TOOL_PROFILE','BABEL_COMPACTION'] as const
   const previous=names.map(name=>[name,process.env[name]] as const)
+  isolateChatProfile(t)
   process.env['BABEL_NATIVE_TOOLS']='enabled';process.env['BABEL_TOOL_PROFILE']='legacy';process.env['BABEL_COMPACTION']='off'
   t.after(()=>{for(const [name,value]of previous){if(value===undefined)delete process.env[name];else process.env[name]=value}rmSync(root,{recursive:true,force:true})})
   let cancelCurrent=()=>{}

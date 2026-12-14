@@ -251,6 +251,42 @@ describe('governedApplyPatch multi-file transactional atomicity', () => {
       }
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
+
+  test('a stale contextual insertion stops the entire batch before dispatch in either file order', async () => {
+    const root = tmpRoot('babel-patch-insertion-')
+    try {
+      const first = join(root, 'first.txt')
+      const second = join(root, 'second.txt')
+      const edit = '--- a/first.txt\n+++ b/first.txt\n@@ -1 +1 @@\n-before\n+after\n'
+      const insert = '--- a/second.txt\n+++ b/second.txt\n@@ -3 +3,2 @@\n anchor\n+fallback\n'
+      for (const patch of [edit + insert, insert + edit]) {
+        writeFileSync(first, 'before\n')
+        writeFileSync(second, 'start\nfinal\n')
+        let dispatches = 0
+        const options = {
+          projectRoot: root, context: ctx(root), executor: createToolExecutor(),
+          onBeforeExecutorExecute: () => { dispatches++ },
+        }
+        const rejected = await governedApplyPatch({ patch }, options)
+        assert.equal(rejected.exit_code, 1, rejected.observation)
+        assert.equal(assessGovernedApplyPatchEffect(rejected).status, 'confirmed_no_change')
+        assert.equal(rejected.preDispatchNoEffect, true)
+        assert.equal(dispatches, 0)
+        assert.match(rejected.observation, /second\.txt[\s\S]*reread/i)
+        assert.equal(readFileSync(first, 'utf8'), 'before\n')
+        assert.equal(readFileSync(second, 'utf8'), 'start\nfinal\n')
+
+        writeFileSync(second, 'header\nstart\nanchor\nfinal\n')
+        const applied = await governedApplyPatch({ patch }, options)
+        assert.equal(applied.exit_code, 0, applied.observation)
+        assert.equal(assessGovernedApplyPatchEffect(applied).status, 'confirmed_change')
+        assert.equal(dispatches, 2)
+        assert.equal(readFileSync(first, 'utf8'), 'after\n')
+        assert.equal(readFileSync(second, 'utf8'), 'header\nstart\nanchor\nfallback\nfinal\n')
+      }
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
   test('creation refuses targets that appear after the transaction snapshot and preserves their bytes', async () => {
     for (const competitorContent of ['concurrent bytes\n', '']) {
       const root = tmpRoot('babel-patch-create-race-');

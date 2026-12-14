@@ -1,10 +1,8 @@
 /**
  * Deterministic compaction summary for dropped conversation turns.
  *
- * Scope: this helper is used by the inline ChatEngine heuristic compaction
- * (`compactHeuristicConversation`). The strategy fallback in chatCompaction
- * (`HeuristicTruncationStrategy`) does not call it and still drops the oldest
- * rows without a summary; its durable capsule retains the original task.
+ * Shared by inline and strategy heuristic compaction. Conversation excerpts
+ * remain advisory; only separately captured host state feeds the capsule.
  *
  * A dropped user turn carries task constraints and must never be reduced to a
  * fixed excerpt or silently discarded. Tool first lines are secondary.
@@ -73,10 +71,13 @@ export function summarizeDroppedTurns(
   const userFacts: string[] = [];
   const toolCandidates: string[] = [];
   for (const m of dropped) {
-    if (m.role === 'tool' && m.content) {
+    if (m.name === 'compaction_summary' && m.content) {
+      userFacts.push(`- Earlier advisory context: ${formatCompactedUserTurn(m.content)}`);
+    } else if ((m.role === 'tool' || m.role === 'assistant') && m.content && toolCandidates.length < COMPACTED_TOOL_FACT_LIMIT) {
       const firstLine = m.content.split('\n')[0]?.trim();
-      if (firstLine && firstLine.length > 10 && firstLine.length < 200 && toolCandidates.length < COMPACTED_TOOL_FACT_LIMIT) {
-        toolCandidates.push(`- ${firstLine}`);
+      if (firstLine && firstLine.length > 10) {
+        const excerpt = firstLine.length > 512 ? `${firstLine.slice(0, 512)} …[excerpt truncated]` : firstLine;
+        toolCandidates.push(`- ${m.role === 'assistant' ? 'Assistant context (unverified)' : 'Tool observation'}: ${excerpt}`);
       }
     } else if (m.role === 'user' && m.content) {
       userFacts.push(`- ${formatCompactedUserTurn(m.content)}`);
@@ -92,7 +93,7 @@ export function summarizeDroppedTurns(
     return `[${dropped.length} earlier messages compacted for length; tool detail omitted by compaction budget]`;
   }
 
-  const prefix = `[Compacted ${dropped.length} messages. User constraints and key context:\n`;
+  const prefix = `[Compacted ${dropped.length} messages. User turns and advisory context:\n`;
   const suffix = ']';
   const userText = userFacts.join('\n');
   const budget = options.maxChars;

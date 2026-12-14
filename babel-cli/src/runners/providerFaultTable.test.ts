@@ -416,7 +416,7 @@ describe('Canary B: Provider Fault Table Verification', () => {
     globalThis.fetch = (async () =>
       makeSseResponse([
         'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}',
-        'data: {"error":{"message":"upstream overloaded","type":"server_error"}}',
+        'data: {"error":{"message":"upstream overloaded","type":"server_error","code":"rate_limit_exceeded"}}',
         'data: [DONE]',
       ])) as typeof fetch;
 
@@ -425,7 +425,8 @@ describe('Canary B: Provider Fault Table Verification', () => {
     assert.ok(errEvent);
     if (errEvent?.type === 'error') {
       assert.match(errEvent.message, /provider stream error/i);
-      assert.match(errEvent.message, /upstream overloaded/);
+      assert.match(errEvent.message, /rate_limit_exceeded/)
+      assert.doesNotMatch(errEvent.message, /upstream overloaded/, 'raw provider error text stays private')
     }
     assert.equal(events.some((e) => e.type === 'done'), false);
   });

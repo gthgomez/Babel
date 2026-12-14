@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { classifyChatTaskIntent } from './chatEngineTaskIntent.js'
 import { beginUserSubmission } from './turnRuntime.js'
-import { analyzeTaskShape, hasExplicitEditDenial, resolveTaskShape } from '../config/chatTaskClass.js'
+import { analyzeTaskShape, hasExplicitEditDenial, requestsImplementation, resolveTaskShape } from '../config/chatTaskClass.js'
 
 test('keeps evidence and read-only directives from granting execution authority', () => {
   for (const task of [
@@ -32,7 +32,12 @@ test('recognizes actionable work attached to a greeting or review request', () =
 test('routes an exact foreground command for execution even when a requirement repeats it', () => {
   for (const command of ['node tools/export.mjs', 'node --test test.mjs']) {
     const request = `Run \`${command}\`.\nRequirements:\n- \`${command}\` must pass.`
-    assert.equal(resolveTaskShape(request).operation, 'MUTATING', request)
+    const shape = resolveTaskShape(request)
+    if (command === 'node --test test.mjs') {
+      assert.equal(shape.operation, 'READ_ONLY')
+      assert.deepEqual(shape.verificationOnly, [command])
+    } else assert.equal(shape.operation, 'MUTATING', request)
+    assert.equal(requestsImplementation(request), false)
     assert.equal(resolveTaskShape(request, 'READ_ONLY').operation, 'READ_ONLY')
     assert.equal(resolveTaskShape(`${request}\nDo not edit files.`).operation, 'READ_ONLY')
   }
@@ -471,7 +476,6 @@ test('context, examples, commands and questions alone do not request a project o
     'Input:\n```text\nMake regions.csv from the input.\n```',
     '> Join the exports and give me a summary.csv.',
     'Only describe the conversion. Don’t write any files.',
-    'The files are local. Run make summary.csv.',
     'Run the project tests.',
     'The command should support tabs. Run the project tests.',
     'The command should support tabs. How can I get that right?',
@@ -486,6 +490,14 @@ test('context, examples, commands and questions alone do not request a project o
     assert.equal(state.effectiveOperation, 'READ_ONLY', request)
     assert.equal(state.taskIntent, 'explain', request)
   }
+})
+
+test('an explicit make command requests a process, independently of artifact creation intent', () => {
+  const task = 'The files are local. Run make summary.csv.'
+  assert.equal(requestsImplementation(task), false)
+  assert.equal(resolveTaskShape(task).operation, 'MUTATING')
+  assert.equal(resolveTaskShape(task + ' Do not run commands.').operation, 'READ_ONLY')
+  assert.equal(resolveTaskShape(task, 'READ_ONLY').operation, 'READ_ONLY')
 })
 
 test('reported project requests and assessment prompts do not supply an action', () => {

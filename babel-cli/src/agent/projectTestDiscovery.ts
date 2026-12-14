@@ -12,6 +12,7 @@
 
 import { join } from 'node:path';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { detectPackageManager } from '../services/projectOnboarding.js';
 
 /**
  * Discovered test command with a source label for traceability.
@@ -26,15 +27,16 @@ export interface DiscoveredTestCommand {
  * Checks scripts.test and any script whose name contains "test".
  */
 export function testCommandsFromPackageJson(
-  pkg: { scripts?: Record<string, string> } | null | undefined,
+  pkg: { scripts?: Record<string, string>; packageManager?: string } | null | undefined,
+  manager: 'npm' | 'pnpm' | 'yarn' | 'bun' = 'npm',
 ): DiscoveredTestCommand[] {
   if (!pkg?.scripts) return [];
   const out: DiscoveredTestCommand[] = [];
   for (const [name, command] of Object.entries(pkg.scripts)) {
     if (typeof command === 'string' && command.trim()) {
-      if (name === 'test' || /\btest\b/.test(name)) {
+      if ((name === 'test' || /\btest\b/.test(name)) && name.length <= 128 && /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(name)) {
         out.push({
-          command: name === 'test' ? 'npm test' : `npm run ${name}`,
+          command: manager === 'npm' ? name === 'test' ? 'npm test' : `npm run ${name}` : `${manager} run ${name}`,
           source: `package.json scripts.${name}`,
         });
       }
@@ -73,6 +75,8 @@ export function testCommandsFromConventions(opts: {
   hasCargoToml: boolean;       // Cargo.toml (Rust)
   hasGoMod: boolean;           // go.mod (Go)
   hasGradleBuild: boolean;     // build.gradle or build.gradle.kts
+  hasGradleWrapper?: boolean;
+  unittestStartDirectory?: 'test' | 'tests';
   hasMavenPom: boolean;        // pom.xml
 }): DiscoveredTestCommand[] {
   const out: DiscoveredTestCommand[] = [];
@@ -81,7 +85,7 @@ export function testCommandsFromConventions(opts: {
   }
   if (opts.hasUnittestFiles) {
     const python = process.platform === 'win32' ? 'python' : 'python3'
-    out.push({ command: `${python} -m unittest discover`, source: 'convention (Python test files)' })
+    out.push({ command: `${python} -m unittest discover${opts.unittestStartDirectory ? ` -s ${opts.unittestStartDirectory}` : ''}`, source: 'convention (Python test files)' })
   }
   if (opts.hasJestConfig) {
     out.push({ command: 'npx jest', source: 'convention (jest config)' });
@@ -93,7 +97,8 @@ export function testCommandsFromConventions(opts: {
     out.push({ command: 'go test ./...', source: 'convention (go.mod)' });
   }
   if (opts.hasGradleBuild) {
-    out.push({ command: './gradlew test', source: 'convention (Gradle)' });
+    const runner = opts.hasGradleWrapper ? process.platform === 'win32' ? '.\\gradlew.bat' : './gradlew' : 'gradle';
+    out.push({ command: `${runner} test`, source: 'convention (Gradle)' });
   }
   if (opts.hasMavenPom) {
     out.push({ command: 'mvn test', source: 'convention (Maven)' });
@@ -137,12 +142,12 @@ export function formatTestCommandsForGate(
 
 /** Give the provider the current workspace's development check options. */
 export function formatTestDiscoveryGuidance(commands: DiscoveredTestCommand[]): string {
-  const npmRunPrefix = 'npm run '
   const safeCommands = commands.filter(({ command }) => {
     // Package script names come from the repository. Only offer plain tokens
     // as command arguments in the system prompt.
-    if (!command.startsWith(npmRunPrefix)) return true
-    const name = command.slice(npmRunPrefix.length)
+    const script = /^(?:npm|pnpm|yarn|bun) run (.*)$/s.exec(command)
+    if (!script) return true
+    const name = script[1] ?? ''
     return name.length <= 128 && /^[A-Za-z0-9_]/.test(name) && !/[^A-Za-z0-9_.:-]/.test(name)
   })
   const listed = formatTestCommandsForGate(safeCommands)
@@ -173,7 +178,9 @@ export function discoverProjectTestCommands(
     const pkgPath = join(projectRoot, 'package.json');
     if (existsSync(pkgPath)) {
       const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8')) as unknown;
-      found.push(testCommandsFromPackageJson(pkg as { scripts?: Record<string, string> }));
+      const packageJson = pkg && typeof pkg === 'object' && !Array.isArray(pkg) ? pkg as Record<string, unknown> : null;
+      found.push(testCommandsFromPackageJson(packageJson as { scripts?: Record<string, string> } | null,
+        detectPackageManager(projectRoot, packageJson)));
     }
   } catch {
     // ignore parse failures
@@ -199,16 +206,26 @@ export function discoverProjectTestCommands(
   })();
   const rootEntries = entries.map(entry => entry.name)
   const rootFiles = new Set(rootEntries.map((e) => e.toLowerCase()));
+  const configContains = (file: string, pattern: RegExp): boolean => {
+    try { return pattern.test(readFileSync(join(projectRoot, file), 'utf8')); } catch { return false; }
+  };
+  const hasRootUnittest = entries.some(entry => entry.isFile() && /^test_.*\.py$/.test(entry.name));
+  const unittestDirectory = (['tests', 'test'] as const).find(name => {
+    if (!entries.some(entry => entry.name === name && entry.isDirectory())) return false;
+    try { return readdirSync(join(projectRoot, name), { withFileTypes: true }).some(entry => entry.isFile() && /^test_.*\.py$/.test(entry.name)); }
+    catch { return false; }
+  });
 
   found.push(
     testCommandsFromConventions({
       hasPytestConfig:
         rootFiles.has('pytest.ini') ||
-        rootFiles.has('pyproject.toml') ||
-        rootFiles.has('setup.cfg') ||
+        configContains('pyproject.toml', /^\s*\[tool\.pytest(?:\.ini_options)?\]\s*$/m) ||
+        configContains('setup.cfg', /^\s*\[tool:pytest\]\s*$/m) ||
         rootFiles.has('conftest.py'),
       hasUnittestFiles: options.includeUnittestHints === true &&
-        entries.some(entry => entry.isFile() && /^test_.*\.py$/.test(entry.name)),
+        (hasRootUnittest || unittestDirectory !== undefined),
+      ...(!hasRootUnittest && unittestDirectory ? { unittestStartDirectory: unittestDirectory } : {}),
       hasJestConfig:
         rootFiles.has('jest.config.js') ||
         rootFiles.has('jest.config.ts') ||
@@ -219,6 +236,7 @@ export function discoverProjectTestCommands(
       hasGoMod: rootFiles.has('go.mod'),
       hasGradleBuild:
         rootFiles.has('build.gradle') || rootFiles.has('build.gradle.kts'),
+      hasGradleWrapper: rootFiles.has(process.platform === 'win32' ? 'gradlew.bat' : 'gradlew'),
       hasMavenPom: rootFiles.has('pom.xml'),
     }),
   );

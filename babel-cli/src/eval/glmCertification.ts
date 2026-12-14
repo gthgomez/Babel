@@ -6,6 +6,7 @@
  * keeps missing evidence distinct from a failed gate.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import {
@@ -396,30 +397,38 @@ function evaluateStage(
     );
     if (verifierAttempts.length === 0)
       missing.push("verifier attempt");
-    const successfulVerifier = verifierAttempts.find(
+    const successfulVerifiers = verifierAttempts.filter(
       (event) => event.exit_code === 0 && event.authoritative === true,
     );
-    if (verifierAttempts.length > 0 && !successfulVerifier) {
+    if (verifierAttempts.length > 0 && successfulVerifiers.length === 0) {
       violations.push(
         "no successful authoritative verifier receipt exists for the mutation",
       );
     }
-    if (successfulVerifier) {
-      const subsequentInput = inputs.find((input) => input.seq > successfulVerifier.seq);
-      if (!subsequentInput) {
-        missing.push("verifier result delivered into a subsequent inference");
-      } else if (!successfulVerifier.tool_call_id) {
-        missing.push("verifier tool-call correlation");
-      } else if (!(subsequentInput.delivered_tool_call_ids ?? []).includes(successfulVerifier.tool_call_id)) {
-        missing.push(
-          `verifier result ${successfulVerifier.tool_call_id} was not delivered into inference ${subsequentInput.inference_id}`,
-        );
-      } else {
-        facts.push(
-          `successful verifier result ${successfulVerifier.tool_call_id} was delivered into inference ${subsequentInput.inference_id}`,
-        );
-      }
+    const latestMutation = Math.max(-1, ...mutationBatches.map((event) => event.seq));
+    let delivered = false;
+    for (const verifier of successfulVerifiers) {
+      const callId = verifier.tool_call_id;
+      if (!callId || verifier.seq <= latestMutation) continue;
+      // Physical completion of a background launch does not replace the handle
+      // the model saw. The verifier receipt names the await call that returned output.
+      if (events.some((event) => event.kind === "background_acknowledged" &&
+        event.turn_id === verifier.turn_id && event.tool_call_id === callId)) continue;
+      const commandDigest = createHash("sha256").update(verifier.receipt?.command ?? verifier.command_preview).digest("hex");
+      const output = events.find((event) => event.kind === "tool_completed" &&
+        event.turn_id === verifier.turn_id && event.tool_call_id === callId &&
+        event.seq > latestMutation && event.exit_code === 0 && event.output_digest && !event.preDispatchNoEffect &&
+        event.verifier_stdout_digest && event.verifier_command_digest === commandDigest);
+      if (!output) continue;
+      const subsequentInput = inputs.find((input) => input.turn_id === verifier.turn_id &&
+        input.seq > Math.max(verifier.seq, output.seq) && input.delivered_tool_call_ids?.includes(callId));
+      if (!subsequentInput) continue;
+      facts.push(`successful verifier result ${callId} was delivered into inference ${subsequentInput.inference_id}`);
+      delivered = true;
+      break;
     }
+    if (successfulVerifiers.length > 0 && !delivered)
+      missing.push("verifier result delivered into a subsequent inference for the final mutation");
   }
   if (stage === "C5") {
     const completionDecisions = events.filter(

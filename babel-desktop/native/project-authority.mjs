@@ -3,6 +3,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {lstat,realpath,open,mkdir,rename,rm} from 'node:fs/promises';
 import {dirname,isAbsolute,join,resolve,relative,sep} from 'node:path';
+import {resolveHostGit,assertHostGitCurrent} from './host-git.mjs';
 
 const exec=promisify(execFile);
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -19,7 +20,8 @@ function gitEnvironment(){
   return {...env,LC_ALL:'C',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_NO_LAZY_FETCH:'1',GIT_NO_REPLACE_OBJECTS:'1'};
 }
 async function git(root,args){
-  return exec('git',['-c','core.fsmonitor=false','-C',root,...args],{env:gitEnvironment(),windowsHide:true,timeout:3000,maxBuffer:16384,encoding:'utf8'});
+  const executable=resolveHostGit(root);assertHostGitCurrent(executable);
+  return exec(executable.path,['--no-pager','-c','core.fsmonitor=false','-c','core.hooksPath=','-C',root,...args],{env:gitEnvironment(),windowsHide:true,timeout:3000,maxBuffer:16384,encoding:'utf8'});
 }
 
 /** Observe directory and Git ownership independently of branch/HEAD movement. */
@@ -101,10 +103,35 @@ export class ProjectAuthority {
       const identity=await inspectProjectIdentity(root);
       if(epoch!==this.#epoch||!sameIdentity(identity,confirmedIdentity))throw new Error('Project identity or authority changed while confirming trust.');
       const revision=this.#state.revision+1;
-      await this.#persist({...this.#state,revision,grants:[...this.#state.grants.filter(item=>rootKey(item.identity.root)!==rootKey(identity.root)),{identity,revision,grantedAt:new Date().toISOString()}]});
-      // A concurrent revoke fences immediately and queues a durable removal.
-      if(epoch===this.#epoch)this.#fenced.delete(rootKey(identity.root));
-      return this.inspect(root);
+      const grant={identity,revision,grantedAt:new Date().toISOString()};
+      const grantReceipt={identity,revision};
+      try{
+        await this.#persist({...this.#state,revision,grants:[...this.#state.grants.filter(item=>rootKey(item.identity.root)!==rootKey(identity.root)),grant]});
+        // A concurrent revoke fences immediately and queues a durable removal.
+        if(epoch===this.#epoch)this.#fenced.delete(rootKey(identity.root));
+        return {...await this.inspect(root),grantReceipt};
+      }catch(error){
+        // The state owner can attest a committed grant even if later inspection or
+        // cleanup fails. Fence that exact owned record before returning its receipt.
+        if(this.#state.grants.includes(grant)){
+          this.#epoch++;this.#fenced.add(rootKey(identity.root));
+          if(error&&typeof error==='object')Object.defineProperty(error,'projectTrustGrantReceipt',{value:grantReceipt});
+        }
+        throw error;
+      }
+    });
+  }
+  /** Conditional compensation uses the existing queue and never fences a superseding grant. */
+  revokeIfCurrent(expected){
+    return this.#serialize(async()=>{
+      if(!expected?.identity?.root||!Number.isSafeInteger(expected.revision))throw new Error('An exact project trust grant receipt is required for compensation.');
+      const grant=this.#state.grants.find(item=>sameIdentity(item.identity,expected.identity)&&item.revision===expected.revision);
+      if(!grant)throw new Error('Project trust changed before compensation; its newer decision was preserved.');
+      const epoch=this.#epoch,identity=await inspectProjectIdentity(expected.identity.root);
+      if(epoch!==this.#epoch||!sameIdentity(identity,expected.identity)||!this.#state.grants.includes(grant))throw new Error('Project identity or authority changed before compensation.');
+      this.#epoch++;this.#fenced.add(rootKey(identity.root));
+      await this.#persist({...this.#state,revision:this.#state.revision+1,grants:this.#state.grants.filter(item=>item!==grant)});
+      return {revoked:true};
     });
   }
   revoke(root){
@@ -130,6 +157,13 @@ export class ProjectAuthority {
     const epoch=this.#epoch,scope=await this.inspect(root);
     if(epoch!==this.#epoch||!scope.trusted)throw new Error('Trust this exact project before granting access.');
     return {...scope,epoch};
+  }
+  async read(root,operation){
+    const epoch=this.#epoch,identity=await inspectProjectIdentity(root);
+    const result=await operation(identity.root);
+    const current=await inspectProjectIdentity(root);
+    if(epoch!==this.#epoch||!sameIdentity(identity,current))throw new Error('Project identity changed during inspection.');
+    return result;
   }
   isCurrent(admission){
     return !this.#readOnly&&admission?.epoch===this.#epoch&&!this.#fenced.has(rootKey(admission?.identity?.root))&&this.#state.grants.some(grant=>sameIdentity(grant.identity,admission?.identity)&&grant.revision===admission?.revision);

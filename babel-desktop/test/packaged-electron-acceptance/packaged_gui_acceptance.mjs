@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {_electron as electron} from 'playwright';
 import {parseBuildMetadata} from '../../native/identity.mjs';
 import {HISTORY_SESSION_ID, assertAcceptanceSource, assertFixtureTaskReceipt, assertReadOnlyDenial, buildPackagedLaunchEnvironment, writePackagedAcceptanceProfile} from './packaged-fixture-lane.mjs';
-import {assertRepairBaseline, assertRepairComplete} from './packaged-repair-fixture.mjs';
+import {assertRepairBaseline, assertRepairComplete, assertRepairEvidence, REPAIR_TASK} from './packaged-repair-fixture.mjs';
 import {startScriptedProvider} from './scripted-provider.mjs';
 import {cleanupOwnedFixture} from './owned-cleanup.mjs';
 
@@ -107,6 +107,7 @@ async function submitFixtureTask(window, {task, projectRoot, allowVerifier, expe
       window.__packagedAcceptanceEvents.push({kind: packet?.kind, code: packet?.code, displayLimited: packet?.displayLimited, type: event?.type,
         tool: event?.item?.tool, detail: event?.item?.detail, command: event?.item?.command,
         cwd: event?.item?.cwd, outcome: event?.result?.terminal_outcome, userStatus: event?.result?.user_status,
+        delivery: event?.result?.delivery,
         verification: event?.result?.verification?.status, approvalRequired: event?.result?.approval_required});
     });
   });
@@ -244,7 +245,7 @@ async function main() {
     });
     await waitForPackagedPreload(window);
 
-    const info = await evaluateInPackagedWindow(window, async () => {
+    let info = await evaluateInPackagedWindow(window, async () => {
       if (!window.babelDesktop?.getInfo) return {preloadMissing: true};
       return await window.babelDesktop.getInfo();
     });
@@ -276,6 +277,61 @@ async function main() {
     if (badge !== 'BABEL CLI') throw new Error(`unexpected harness badge: ${badge}`);
     if (await window.locator('.reference-answer').count()) throw new Error('Packaged app must not show a simulated reference conversation');
     checks.push('renderer starts on the real harness without simulated reference content');
+
+    stage = 'execution-profile-choice';
+    identity.initialExecutionProfile = {
+      ready: info.ready,
+      selected: info.executionProfileSelection?.profile,
+      effective: info.engine?.executionProfile,
+      error: info.executionProfileSelection?.error,
+      projectTrusted: info.projectAuthority?.trusted,
+    };
+    if (info.ready !== false || info.engine?.readiness?.ready !== false ||
+        info.executionProfileSelection?.profile !== null || info.engine?.executionProfile !== null ||
+        !/Choose Host or Docker/.test(info.executionProfileSelection?.error ?? '')) {
+      throw new Error('Unselected project execution profile must block readiness before the UI choice');
+    }
+    if (info.projectAuthority?.trusted !== true) throw new Error('Explicitly preauthorized fixture trust is unavailable');
+    if (info.projectRoot !== fixtures.projectRoot || info.projectAuthority?.identity?.id !== fixtures.projectIdentityId) {
+      throw new Error('Initial Setup must remain bound to the exact fixture project before choosing execution');
+    }
+    if (!await window.locator('#send-button').isDisabled()) throw new Error('Send must remain blocked before the project execution choice');
+    checks.push('unselected project execution profile blocks readiness and sending despite fixture trust');
+    journeys.projectTrust = {status: 'preauthorized fixture', nativeDialogExercised: false};
+
+    const setup = window.locator('#dialog');
+    await setup.waitFor({state: 'visible', timeout: 30_000});
+    if (!(await window.locator('#dialog-title').innerText()).includes('BABEL SETUP')) throw new Error('Expected Setup for the initial execution choice');
+    const profileChoice = window.locator('#dialog #execution-profile');
+    if (await profileChoice.inputValue() !== '') throw new Error('Installed profile fixture must begin without a saved execution choice');
+    if (!(await setup.innerText()).includes('Host has no OS sandbox')) throw new Error('Host execution boundary must be visible before selection');
+    await profileChoice.selectOption('host_native');
+    await window.locator('#dialog [data-action="save-execution-profile"]').click();
+    await window.waitForFunction(() => {
+      const choice = document.querySelector('#dialog #execution-profile');
+      const save = document.querySelector('#dialog [data-action="save-execution-profile"]');
+      return choice?.value === 'host_native' && !choice.disabled && save && !save.disabled;
+    }, null, {timeout: 60_000});
+    info = await evaluateInPackagedWindow(window, () => window.babelDesktop.getInfo());
+    const savedPreferences = JSON.parse(await readFile(join(profile, 'ui-connection.json'), 'utf8'));
+    if (info.executionProfileSelection?.profile !== 'host_native' || info.engine?.executionProfile !== 'host_native' ||
+        info.executionProfileSelection?.error !== null || info.projectRoot !== fixtures.projectRoot ||
+        savedPreferences.executionProfile !== 'host_native' || savedPreferences.executionProfileRoot !== fixtures.projectRoot ||
+        savedPreferences.executionProfileIdentity !== fixtures.projectIdentityId) {
+      throw new Error('Installed Host UI selection did not persist for the exact fixture project identity');
+    }
+    if (await profileChoice.inputValue() !== 'host_native') throw new Error('Saved Host choice must remain visible in Setup');
+    Object.assign(identity.ipc, {
+      connectionReady: info.ready,
+      executionReady: info.diagnostics?.ready,
+      docker: info.diagnostics?.docker,
+      engineReadinessReady: info.engine?.readiness?.ready,
+      executionProfile: info.engine?.executionProfile,
+    });
+    journeys.executionProfileChoice = {status: 'executed', transport: 'installed Setup select and Save project execution choice',
+      profile: 'host_native', physicalProjectBindingVerified: true, visibleChoicePreserved: true};
+    checks.push('installed Setup saves the visible Host choice bound to the physical project');
+    await connectLiveFromPackagedStartupDialog(window);
 
     if (info.ready !== true || info.projectName !== 'acceptance-project') {
       throw new Error(`fixture project not connected (ready=${info.ready}, project=${info.projectName})`);
@@ -407,14 +463,18 @@ async function main() {
     stage = 'repair-task';
     provider.selectScenario('repair');
     taskMayBeActive = true;
-    const repair = await submitFixtureTask(window, {task: 'Investigate why parser_test fails and fix it.\nRequirements:\n- `npm test` passes.',
+    const repair = await submitFixtureTask(window, {task: REPAIR_TASK,
       projectRoot: fixtures.projectRoot, allowVerifier: true, expectedOutcome: 'VERIFIED_COMPLETE', expectedStatus: 'complete'});
     taskMayBeActive = false;
     if (!repair.events.some(event => event.type === 'run_complete' && event.outcome === 'VERIFIED_COMPLETE')) throw new Error('repair task did not report verified completion');
     await provider.waitForCounts(5, 0);
     stage = 'independent-oracle';
     const independent = await assertRepairComplete(fixtures.projectRoot);
-    journeys.repair = {status: 'executed', terminal: 'VERIFIED_COMPLETE', approvals: repair.approvals, independent};
+    const evidence = await assertRepairEvidence(fixtures.projectRoot, dirname(fixtures.runsRoot),
+      repair.events.find(event => event.type === 'run_complete')?.delivery);
+    const message = window.locator('.assistant-message').last();
+    await message.getByText('Ready for review · Behavior verified', {exact: true}).waitFor({state: 'visible', timeout: 10_000});
+    journeys.repair = {status: 'executed', terminal: 'VERIFIED_COMPLETE', approvals: repair.approvals, independent, evidence};
     checks.push('installed renderer completes the repair with independent passing behavior and scoped Git diff');
     await window.screenshot({path: join(artifacts, 'packaged-electron-repair.png'), fullPage: true});
     stage = 'screenshots';
@@ -480,6 +540,7 @@ async function main() {
   untestedJourneys.push(
     'live-provider task execution and authentication',
     'chooseProject native open-directory dialog automation',
+    'native project-trust confirmation dialog (fixture trust is explicitly preauthorized)',
     'interactive NSIS installer failure dialog visibility (lifecycle exercises corrupt payload rejection without Electron UI)',
   );
   if (!journeys.readOnlyTask) journeys.readOnlyTask = {status: 'not completed', stage};

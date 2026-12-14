@@ -9,6 +9,11 @@ function normalizeEvidenceStepTarget(tool: string, target: unknown): string {
   return raw;
 }
 
+export function hasRepeatedPlannedActions(plan: SwePlan): boolean {
+  const actions = plan.minimal_action_set.map(({ tool, target }) => JSON.stringify([tool, normalizeEvidenceStepTarget(tool, target)]));
+  return new Set(actions).size !== actions.length;
+}
+
 /** Match controller-recorded verified results to every approved action. */
 export function arePlannedActionsSatisfied(
   approvedPlan: SwePlan,

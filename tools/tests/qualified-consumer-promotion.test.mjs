@@ -25,7 +25,7 @@ const payloadPaths = [
   'bin/check-node-engine.mjs',
   'dist/voice/audio-capture-worker.mjs', 'dist/voice/vad-worker.mjs',
   'dist/bridge/claude-agent-sdk-pin.json', 'dist/bridge/opencode-acp-source-pin.json',
-  'dist/bridge/claudeCodeIsolatedResolveWorker.mjs', 'dist/authority/ownedFileAssertion.windows.ps1',
+  'dist/bridge/claudeCodeIsolatedResolveWorker.mjs', 'dist/authority/ownedFileAssertion.windows.ps1', 'dist/authority/hostGit.mjs',
   'dist/services/playbooks/single-file.json', 'dist/tools/tool-manifest.json',
 ]
 const tree = spawnSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' })
@@ -80,7 +80,7 @@ function fixtureCandidate(root, {sourceSha, version = pkg.version, bytes = 'qual
       files: packedFiles.length,
       unpackedBytes: packedFiles.reduce((total, file) => total + file.size, 0),
       bin,
-      requiredAssets: ['LICENSE', 'resources/prompt_catalog.yaml', 'dist/index.js', 'dist/cliEntryDispatch.js', 'dist/cli/build-info.json', 'dist/voice/audio-capture-worker.mjs', 'dist/voice/vad-worker.mjs', 'dist/bridge/claude-agent-sdk-pin.json', 'dist/bridge/claudeCodeIsolatedResolveWorker.mjs', 'dist/authority/ownedFileAssertion.windows.ps1'],
+      requiredAssets: ['LICENSE', 'resources/prompt_catalog.yaml', 'dist/index.js', 'dist/cliEntryDispatch.js', 'dist/cli/build-info.json', 'dist/voice/audio-capture-worker.mjs', 'dist/voice/vad-worker.mjs', 'dist/bridge/claude-agent-sdk-pin.json', 'dist/bridge/claudeCodeIsolatedResolveWorker.mjs', 'dist/authority/ownedFileAssertion.windows.ps1', 'dist/authority/hostGit.mjs'],
       testOnlyShipped: false,
     },
     advisories: {

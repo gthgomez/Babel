@@ -53,6 +53,7 @@ export type SessionEventKind =
   | 'provider_retry_settled'
   | 'tool_proposed'
   | 'tool_started'
+  | 'background_acknowledged'
   | 'tool_completed'
   | 'tool_failed'
   | 'tool_cancelled'
@@ -271,6 +272,13 @@ export type SessionEvent =
       foreground_criterion_id?: string;
     })
   | (SessionEventBase & {
+      /** A job handle was returned. No physical exit or verification is implied. */
+      kind: 'background_acknowledged';
+      tool_call_id: string;
+      tool_name: 'run_command';
+      idempotency_key: string;
+    })
+  | (SessionEventBase & {
       kind: 'tool_completed';
       preDispatchNoEffect?: true;
       tool_call_id: string;
@@ -374,6 +382,7 @@ export type SessionEvent =
       reason: string;
       evidence_refs: string[];
       policy_version: string;
+      delivery?: import('../executor/deliveryStatus.js').DeliveryStatus;
       acceptance_evidence?: CriterionEvidenceResultV1[];
       acceptance_evidence_omitted?: number;
       /** D03: structured reason code — `reason` stays free-text/diagnostic. */
@@ -488,7 +497,7 @@ export type SessionEventLogRestoreCode = 'SESSION_EVENT_LOG_MISSING' | 'SESSION_
 
 export type ToolLifecycleEvent = Extract<
   SessionEvent,
-  { kind: 'tool_proposed' | 'tool_started' | 'tool_completed' | 'tool_failed' | 'tool_cancelled' }
+  { kind: 'tool_proposed' | 'tool_started' | 'background_acknowledged' | 'tool_completed' | 'tool_failed' | 'tool_cancelled' }
 >;
 
 

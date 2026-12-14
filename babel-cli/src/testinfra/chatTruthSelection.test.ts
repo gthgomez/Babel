@@ -26,6 +26,17 @@ test('required Chat truth selection includes focused accounting, Chronicle and b
     'src/testinfra/chatTruthSelection.test.ts',
     'src/testinfra/requiredTapSummary.test.ts',
     'src/agent/recoveryBarrierA2.test.ts',
+    'src/agent/host-check.integration.test.ts',
+    'src/agent/host-check-other-work.integration.test.ts',
+    'src/agent/host-check-readback.integration.test.ts',
+    'src/agent/host-check-verifier.integration.test.ts',
+    'src/agent/host-check-silent.integration.test.ts',
+    'src/agent/host-check-platform.integration.test.ts',
+    'src/agent/verificationOnly.integration.test.ts',
+    'src/agent/verificationOnlyReports.integration.test.ts',
+    'src/agent/verificationOnlyBoundaries.integration.test.ts',
+    'src/agent/verificationOnlyGenerated.integration.test.ts',
+    'src/agent/verificationOnlyDiagnostic.integration.test.ts',
   ]) {
     assert.ok(files.has(required), `${required} is missing from the required selection`)
   }

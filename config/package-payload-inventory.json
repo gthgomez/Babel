@@ -172,6 +172,10 @@
       "class": "core",
       "capability": "v9 orchestrator"
     },
+    "dist/ownedFileReplacement.js": {
+      "class": "core",
+      "capability": "owned file capture, exclusive replacement and witnessed Undo"
+    },
     "dist/pipeline": {
       "class": "core",
       "capability": "pipeline executor loop"

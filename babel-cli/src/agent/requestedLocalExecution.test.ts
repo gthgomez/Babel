@@ -40,6 +40,97 @@ function admit(activeProse: readonly string[]) {
   })
 }
 
+test('a required ordinary suite checks the current repair without a duplicate one-shot obligation', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-suite-effect-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const command of ['npm test', 'cargo test', 'pytest']) {
+    for (const configured of [true, false]) {
+      const task = (configured ? 'Fix the balance and the label. ' : 'Fix the rounding bug in the balance calculation. ') + 'Run ' + command + '.'
+      const contract = resolveLiveSessionAuthority({
+        mode: 'chat', task, projectRoot, verifierRequirements: configured ? [command] : [],
+      }).taskContract
+      assert.deepEqual(contract.verifier_requirements, [command], task)
+      assert.equal(contract.acceptance.some(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND), false, task)
+      assert.ok(contract.acceptance.some(item => item.required), task)
+    }
+  }
+})
+
+test('ordinary correction requests and product qualifiers keep the required suite current', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-correction-suite-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const edit of ['Rectify the total', 'Adjust the timeout', 'Amend the calculation', 'Fix the displayed total for discounted orders']) {
+    const task = edit + '. Run npm test.'
+    const contract = resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot, verifierRequirements: ['npm test'] }).taskContract
+    assert.deepEqual(contract.verifier_requirements, ['npm test'], task)
+    assert.equal(contract.acceptance.some(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND), false, task)
+  }
+})
+
+test('attached execution limits and other actions do not grant routine suite retries', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-attached-limits-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const task of [
+    'Fix the balance and keep npm test to one launch. Run npm test.',
+    'Run npm test. Fix the balance and halt.',
+    'Run npm test. Fix the balance and pause.',
+    'Fix the balance and label. Run npm test.',
+    'Fix the rounding bug in the parser with zero retries. Run npm test.',
+    'Fix the balance and regenerate the report by launching the exporter. Run npm test.',
+    'Fix the balance with no retries. Run npm test.',
+    'Fix the balance in a single pass. Run npm test.',
+    'Adjust the total for one run. Run npm test.',
+    'Rectify the timeout for a single invocation. Run npm test.',
+    'Fix the total for now. Run npm test.',
+    'Fix the balance, then seek approval. Run npm test.',
+    'Run npm test. If it fails, fix the balance and stop and rerun it.',
+    'Fix the balance. Run node --test.',
+  ]) {
+    const command = task.includes('node --test') ? 'node --test' : 'npm test'
+    const contract = resolveLiveSessionAuthority({
+      mode: 'chat', task, projectRoot, verifierRequirements: [command],
+    }).taskContract
+    assert.equal(contract.acceptance.filter(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND).length, 1, task)
+  }
+})
+
+test('a suite mention cannot reopen a limited or different foreground operation', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-foreground-fence-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const [request, requirement] of [
+    ['Run npm test once.', 'npm test'],
+    ['Run npm test. Do not rerun it.', 'npm test'],
+    ['Run npm test. Only one execution is allowed.', 'npm test'],
+    ['Run npm test. At most 1 invocation is permitted.', 'npm test'],
+    ['A second execution is forbidden. Run npm test.', 'npm test'],
+    ['Run npm test. Wait for my permission before doing anything else.', 'npm test'],
+    ['Run make test.', 'make test'],
+    ['Run ctest.', 'ctest'],
+    ['Run npm run tally.', 'npm run tally'],
+    ['Run npm run test:publish.', 'npm run test:publish'],
+    ['Run npm test -- --update.', 'npm test -- --update'],
+    ['Run npm test.', 'cargo test'],
+    ['Run node report.mjs.', 'npm test'],
+  ] as const) {
+    const task = 'Fix the balance. ' + request
+    const contract = resolveLiveSessionAuthority({
+      mode: 'chat', task, projectRoot, verifierRequirements: [requirement],
+    }).taskContract
+    assert.equal(contract.acceptance.filter(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND).length, 1, task)
+  }
+})
+
+test('equivalent verifier argv retain the required check without adding a new foreground obligation', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-suite-argv-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  const task = 'Repair the label. Run `npm test`.'
+  const contract = resolveLiveSessionAuthority({
+    mode: 'chat', task, projectRoot, verifierRequirements: ['npm  test'],
+  }).taskContract
+  assert.equal(contract.verifier_requirements.length, 1)
+  assert.equal(contract.acceptance.some(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND), false)
+})
+
 test('freezes exact required foreground argv and does not retain a command in provenance', () => {
   const admitted = admit([directRequest])
   const refs = admitted.provenance
@@ -142,6 +233,59 @@ test('binds an exact one-time npm script in fresh owner prose without changing a
       request, activeProse: [request], existingCriteria: [], amendment: true,
     }).criteria.length, 0)
   }
+})
+
+test('one-time binding separates literal argv, count modifiers and quoted output operands', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-once-grammar-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const task of [
+    'Run npm run tally once to create "summary.csv".',
+    "Run npm run tally once to create 'summary.csv'.",
+    'Execute `npm run tally` exactly once to create `summary.csv`.',
+    'Run npm run tally to create summary.csv exactly once.',
+    'Run npm run tally only once to create summary.csv.',
+    'Run npm run tally just one time to create summary.csv.',
+  ]) {
+    const { taskContract } = resolveLiveSessionAuthority({ mode: 'chat', projectRoot, task })
+    const effect = requestedForegroundEffect(taskContract, { type: 'run_command', command: 'npm run tally' }, projectRoot)
+    assert.ok(effect, task)
+    assert.deepEqual(effect.argv, ['npm', 'run', 'tally'], task)
+    assert.equal(effect.observedOutputPath, 'summary.csv', task)
+    assert.equal(isOneTimeNpmForegroundRequest(taskContract, 'npm run tally'), true, task)
+    assert.equal(substitutesRequestedProcessOutput(taskContract.provenance.records, [task], {
+      type: 'write_file', path: 'summary.csv', content: 'substitute',
+    }, projectRoot), true, task)
+    const denied = [task, 'Do not touch summary.csv.']
+    assert.equal(admit(denied).criteria.length, 0, task)
+    assert.equal(taskProhibitsDeclaredJob(denied, 'npm run tally', projectRoot), true, task)
+    assert.equal(taskProhibitsDeclaredJob(denied, 'npm run other', projectRoot), false, task)
+  }
+  for (const [task, command, path] of [
+    ['Run node tally.mjs once.', 'node tally.mjs', undefined],
+    ['Run node tally.mjs once to create report.once.csv.', 'node tally.mjs', 'report.once.csv'],
+    ['Run node tally.mjs --format csv only once to create "a summary.csv".', 'node tally.mjs --format csv', 'a summary.csv'],
+    ['Run widget report "once" exactly once to create out/report.json.', 'widget report once', 'out/report.json'],
+  ] as const) {
+    const { taskContract } = resolveLiveSessionAuthority({ mode: 'chat', projectRoot, task })
+    const effect = requestedForegroundEffect(taskContract, { type: 'run_command', command }, projectRoot)
+    assert.ok(effect, task)
+    assert.equal(effect.observedOutputPath, path, task)
+    assert.equal(isOneTimeNpmForegroundRequest(taskContract, command), false, task)
+    assert.equal(requestedForegroundEffect(taskContract, { type: 'run_command', command: command + ' --extra' }, projectRoot), undefined, task)
+  }
+  for (const path of ['credentials.json', '".env"', '`secrets/key.txt`']) {
+    const task = `Run node tally.mjs only once to write ${path}.`
+    assert.equal(admit([task]).criteria.length, 0, task)
+    assert.equal(taskProhibitsDeclaredJob([task], 'node tally.mjs', projectRoot), true, task)
+  }
+  for (const request of [
+    'Run node tally.mjs once if inputs are ready.',
+    'Run node tally.mjs once to create summary.csv if inputs are ready.',
+    'Run npm run tally to create summary.csv once and explain the answer.',
+    'Run npm run tally once to create summary.csv exactly once.',
+    'Run node tally.mjs once. Do not execute commands.',
+    'Run node tally.mjs only once to create summary.csv. Do not touch summary.csv.',
+  ]) assert.equal(admit([request]).criteria.length, 0, request)
 })
 
 test('one-time scripts keep their literal argv and distinguish requested files from a bare run', t => {
@@ -289,7 +433,6 @@ test('joined, conditional and passive one-time requests do not grant a command',
     'The note says “Run npm run tally once.”',
     'Run npm run tally once. Do not run shell commands.',
     'Read-only. Run npm run tally once.',
-    'Run node tally.mjs once.',
   ]) assert.equal(admit([request]).criteria.length, 0, request)
 })
 
@@ -365,6 +508,19 @@ test('explicit test edit restrictions guard additions, replacements and mixed pa
   const root = process.cwd()
   const writesTest = { type: 'write_file', path: '/project/test_development.py', content: 'test fixture' } as const
   assert.equal(taskProhibitsDirectTestEdit(prose, writesTest, root), true)
+  for (const restriction of [
+    'Do not correct the test suite.', 'Do not rectify existing regression tests.',
+    'Never adjust hidden tests.', 'Repair the code without amending the test suite.',
+    'Do not adjust our test files.', 'Do not change the API or the test suite.',
+    'Do not touch the existing hidden tests.', 'Do not amend the tests.',
+    'Do not change the API or amend tests.', 'Do not rectify `src/code.ts` or tests.',
+    'Never change the API, adjust scripts, or amend the test suite.',
+    'Correct the total, do not amend tests.',
+    'Do not adjust data or update the existing regression tests.',
+  ]) {
+    assert.equal(taskProhibitsDirectTestEdit([restriction], writesTest, root), true, restriction)
+    assert.equal(taskProhibitsDirectTestEdit([restriction], { ...writesTest, path: 'label.py' }, root), false, restriction)
+  }
   for (const path of ['test.py', 'test.js', 'test-label.js', 'candidate_test.go'])
     assert.equal(taskProhibitsDirectTestEdit(prose, { ...writesTest, path }, root), true)
   assert.equal(taskProhibitsDirectTestEdit(['Never modify the test files.'], {
@@ -385,10 +541,21 @@ test('explicit test edit restrictions guard additions, replacements and mixed pa
   assert.equal(taskProhibitsDirectTestEdit(['Do not add new tests.'], writesTest, root), true)
   assert.equal(taskProhibitsDirectTestEdit(['Do not add new tests.'], { ...writesTest, path: 'src/agent/requestedLocalExecution.test.ts' }, root), true)
   assert.equal(taskProhibitsDirectTestEdit(['Do not change the existing tests.'], writesTest, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Do not change the existing tests.'], writesTest, root, 'verification-asset'), false)
+  for (const denial of ['Do not add new tests.', 'Do not change tests.', 'Do not change existing tests or add new tests.']) {
+    assert.equal(taskProhibitsDirectTestEdit([denial], writesTest, root, 'verification-asset'), true, denial)
+  }
   const addsTest = {
     type: 'apply_patch', patch: '--- /dev/null\n+++ b/test_development.py\n@@ -0,0 +1 @@\n+new\n',
   } as const
   assert.equal(taskProhibitsDirectTestEdit(['Do not change the existing tests.'], addsTest, root), false)
+  const replaceTest = { type: 'str_replace', file_path: 'test_label.py', old_str: 'name', new_str: 'label' } as const
+  for (const clause of ['Do not change the API or add tests.', 'Do not add scripts or tests.', 'Do not add new tests.']) {
+    assert.equal(taskProhibitsDirectTestEdit([clause], addsTest, root), true, clause)
+    assert.equal(taskProhibitsDirectTestEdit([clause], replaceTest, root), false, clause)
+  }
+  assert.equal(taskProhibitsDirectTestEdit(['Do not add scripts or modify tests.'], replaceTest, root), true)
+  assert.equal(taskProhibitsDirectTestEdit(['Do not change "src/code.ts" or tests.'], replaceTest, root), true)
   for (const request of ['Do not add new tests and do not modify existing tests.',
     'Do not add new tests or change existing tests.', 'Do not add or edit any new or existing test files.',
     'Do not add or change tests in this task.', 'Do not add or change tests, just run them.']) {

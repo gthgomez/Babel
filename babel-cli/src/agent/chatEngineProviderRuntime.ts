@@ -1,5 +1,5 @@
 import { createProviderRunner, ProviderEngine } from '../runners/providerEngine.js'
-import { chatToolTransportForProvider, isProviderId } from '../runners/providerRegistry.js'
+import { chatToolTransportForProvider, isProviderId, providerSupportsOperation } from '../runners/providerRegistry.js'
 import type { ChatLlmRunner } from '../runners/base.js'
 /** Provider selection and inference orchestration; accounting remains owner-scoped. */
 import { OllamaApiRunner } from '../runners/ollamaApi.js'
@@ -35,7 +35,8 @@ import { availableChatTools } from './chatToolAvailability.js'
 import type { TaskOperation } from '../config/chatTaskClass.js'
 import {
   nativeTurnFromStream,
-  ProviderOutputTruncatedError,
+  isRejectedProviderResponse,
+  nativeStreamFailure,
 } from './chatNativeTurn.js'
 import { nativeToolUseToChatAction } from './chatEngineSupport.js'
 import { terminalReasonFromFailureText, type TerminalReason } from './chatTerminalReason.js'
@@ -108,14 +109,20 @@ export function resolveChatDeliberationRunner(
 /** An explicit fallback model stays on the selected provider and account. */
 export function resolveChatFallbackRunner(
   current: ChatProviderRunner | null,
-  options: Pick<ChatEngineOptions, 'providerRunner' | 'fallbackModel'>,
+  options: Pick<ChatEngineOptions, 'providerRunner' | 'fallbackModel' | 'model'>,
   modelPolicy: ResolvedModelPolicy | undefined,
 ): ChatProviderRunner | null {
-  if (options.providerRunner) return options.providerRunner
-  if (!options.fallbackModel || !modelPolicy || modelPolicy.provider === 'opencode-go') return null
-  if (modelPolicy.provider === 'command-code' || isExactOpenRouterRoute(modelPolicy)) return null
+  const target = options.fallbackModel?.trim()
+  if (!target || modelPolicy?.provider === 'opencode-go') return null
+  if (modelPolicy?.provider === 'command-code' || isExactOpenRouterRoute(modelPolicy)) return null
+  if (options.providerRunner) {
+    // An injected runner is pinned to its selected model. Do not silently
+    // reuse it for a different requested fallback or resolve ambient keys.
+    return target === (modelPolicy?.providerModelId ?? options.model) ? options.providerRunner : null
+  }
+  if (!modelPolicy) return null
   if (current) return current
-  return resolveChatDeliberationRunner(null, { ...modelPolicy, providerModelId: options.fallbackModel })
+  return resolveChatDeliberationRunner(null, { ...modelPolicy, providerModelId: target })
 }
 
 /** Synthesis inherits the same selection and credentials as deliberation. */
@@ -223,7 +230,22 @@ function runnerChatProvider(runner: ChatProviderRunner): string | null {
  * runners keep the previous capability-based behavior.
  */
 export function shouldUseChatNativeTools(runner: ChatProviderRunner): boolean {
-  if (chatToolTransportForProvider(runnerChatProvider(runner)) === 'text') return false
+  const profile = process.env['BABEL_TOOL_PROFILE']
+  if (profile === 'text') return false
+  // Explicit native enablement with a legacy fallback is a supported combination.
+  if (profile === 'legacy' && process.env['BABEL_NATIVE_TOOLS'] !== 'enabled') return false
+  const provider = runnerChatProvider(runner)
+  if (profile === 'native') {
+    if (process.env['BABEL_NATIVE_TOOLS'] === 'disabled') {
+      throw new Error('Native tools were requested but BABEL_NATIVE_TOOLS is disabled.')
+    }
+    if (typeof runner.executeWithToolsStream !== 'function' ||
+        (provider && isProviderId(provider) && !providerSupportsOperation(provider, 'native_tool_stream'))) {
+      throw new Error('Native tool streaming is unavailable for this runner. Select a supported tool profile.')
+    }
+    return true
+  }
+  if (chatToolTransportForProvider(provider) === 'text') return false
   return (
     process.env['BABEL_NATIVE_TOOLS'] !== 'disabled' &&
     typeof runner.executeWithToolsStream === 'function'
@@ -339,7 +361,7 @@ export async function deliberateChatTurn(
           break
         }
         case 'error':
-          throw new Error(event.message)
+          throw nativeStreamFailure(event)
         case 'done':
           nativeFinishReason = event.finishReason
           break
@@ -425,7 +447,7 @@ export interface ChatFallbackInput {
   err: any
   turn: number
   ownerGeneration: number | undefined
-  options: Pick<ChatEngineOptions, 'model'>
+  options: Pick<ChatEngineOptions, 'model' | 'fallbackModel'>
   modelPolicy: ResolvedModelPolicy | undefined
   isSubmissionCurrent: (generation: number) => boolean
   cancelled: (error: unknown) => ChatEvent | null
@@ -460,10 +482,7 @@ export async function* resolveChatFallbackOrFail(
     yield cancelled
     return null
   }
-  if (
-    err instanceof ProviderOutputTruncatedError ||
-    /finish_reason: length/i.test(err?.message ?? '')
-  ) {
+  if (isRejectedProviderResponse(err)) {
     yield input.failed(err?.message ?? String(err))
     return null
   }
@@ -500,7 +519,7 @@ export async function* resolveChatFallbackOrFail(
     yield input.failed(`${err.message} [LIVE_MODEL_POLICY] exact Go route refuses provider substitution`)
     return null
   }
-  const fallback = input.resolveFallback()
+  const fallback = input.options.fallbackModel?.trim() ? input.resolveFallback() : null
   if (!fallback) {
     yield input.failed(err.message)
     return null

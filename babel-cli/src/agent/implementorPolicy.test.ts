@@ -85,7 +85,7 @@ describe('implementorPolicy', () => {
     );
     assert.equal(detectEnvBlockedFromText('all tests passed'), false);
     assert.equal(
-      detectEnvBlockedFromToolLog([{ tool: 'run_command', error: 'python was not found' }]),
+      detectEnvBlockedFromToolLog([{ tool: 'run_command', error: 'python was not found', processExecuted: false }]),
       true,
     );
     assert.equal(
@@ -95,6 +95,7 @@ describe('implementorPolicy', () => {
     assert.equal(
       resolveImplementorHarnessFields({
         answer: 'pytest: command not found',
+        toolCalls: [{ tool: 'test_run', error: 'pytest: command not found', processExecuted: false }],
         hasAnyWrites: false,
         emptyPatch: true,
         legacyAnswerStatus: 'ANSWER_READY',

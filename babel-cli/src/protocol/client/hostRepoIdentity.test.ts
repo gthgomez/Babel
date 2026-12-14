@@ -375,11 +375,7 @@ test('D04 protocol hydration identity', { concurrency: false }, async (t) => {
     }
   });
 
-  await t.test('R0-4: the durable log records an advisory root fingerprint (canonical continuity)', async (tc) => {
-    if (process.platform === 'win32') {
-      tc.skip('filesystem inode identity is unavailable on this platform');
-      return;
-    }
+  await t.test('R0-4: the durable log records an advisory root fingerprint (canonical continuity)', async () => {
     const fixture = withTempRunsDir();
     const repoRoot = mkdtempSync(join(tmpdir(), 'r0-4-repo-'));
     try {
@@ -391,6 +387,11 @@ test('D04 protocol hydration identity', { concurrency: false }, async (t) => {
       const fingerprint = resolveSavedRepoFingerprintFromLog(log);
       assert.ok(fingerprint, 'a filesystem fingerprint is recorded at turn start');
       assert.deepEqual(fingerprint, repoRootFingerprint(repoRoot), 'fingerprint matches the root');
+      const legacy = resolveRepoIdentityOnResume(repoRoot, repoRoot, {
+        ...fingerprint, inode: Number.MAX_SAFE_INTEGER + 1,
+      });
+      assert.equal(legacy.status, 'unknown', 'a potentially rounded legacy ID cannot establish replacement');
+      assert.equal(legacy.ok, false);
       // The same repository verifies against its own recorded fingerprint.
       assert.equal(
         validateRepoIdentityOnResume(log, repoRoot).status,

@@ -77,6 +77,7 @@ import {
   type OpenCodeAcpLaunchOverride,
 } from './openCodeAcpRuntime.js';
 import { createHarnessAwareEngineFactory } from './harnessEngineFactory.js';
+import { resolveBridgeExecutionPolicy } from './nativeExecutionPolicy.js';
 import {
   ClaudeCodeAgentRuntimeRegistry,
   type ClaudeCodeCredentialResolver,
@@ -88,6 +89,8 @@ import { IntegrationTlsServer, type IntegrationTlsOptions } from './integrationT
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
 export interface BridgeServerOptions {
+  /** Server-owner selection; client RPC cannot broaden this boundary. */
+  executionProfile?: string;
   /** Listen port. Default: 4545 (or BABEL_BRIDGE_PORT env, or bridge.json). */
   port?: number;
   /** Auth token. Auto-generated if not provided. */
@@ -290,6 +293,7 @@ export class BridgeServer {
 
   constructor(options?: BridgeServerOptions) {
     this.options = options ?? {};
+    const nativeExecutionPolicy = resolveBridgeExecutionPolicy(this.options.executionProfile);
 
     // Load config from file, with env/option overrides
     const config = loadBridgeConfig();
@@ -341,6 +345,7 @@ export class BridgeServer {
     this.protocolGateway =
       this.options.protocolGateway ??
       new ProtocolGateway({
+        nativeExecutionPolicy,
         allowedWorkspaceRoot: this.options.allowedWorkspaceRoot ?? process.cwd(),
         enforceControlLease,
         commandCodeRegistry: this.commandCodeRegistry,
@@ -361,6 +366,7 @@ export class BridgeServer {
             this.commandCodeRegistry,
             this.openCodeRegistry,
             this.claudeCodeRegistry,
+            nativeExecutionPolicy,
           ),
       });
     this.devicePairing =

@@ -3,13 +3,39 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { classifyResolvedCommand, commandControlledRoots, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, resolveLinuxSystemPython3, type CommandResolverOptions } from './commandResolver.js';
+import { classifyResolvedCommand, commandControlledRoots, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, resolveLinuxHostPython3, resolveLinuxSystemPython3, type CommandResolverOptions } from './commandResolver.js';
 
 test('controlled roots include configured repository and shadow paths only', () => {
   assert.deepEqual(commandControlledRoots('/workspace/repo', '/tmp/shadow'), ['/workspace/repo', '/tmp/shadow']);
   assert.deepEqual(commandControlledRoots('/workspace/repo'), ['/workspace/repo']);
   assert.deepEqual(commandControlledRoots(undefined, '/tmp/shadow'), ['/tmp/shadow']);
   assert.deepEqual(commandControlledRoots(), []);
+});
+
+test('readonly mounted host toolchains preserve PATH, name, project and file identity checks', () => {
+  const options: CommandResolverOptions = {
+    platform: 'linux', cwd: '/workspace/repo',
+    env: { PATH: '/tmp/mounted/bin' }, hostPath: '/tmp/mounted/bin',
+    controlledRoots: ['/workspace/repo'], trustedRoots: [],
+    isFile: path => path === '/tmp/mounted/bin/npm',
+    realpath: path => path,
+    fileIdentity: () => 'mounted-file-v1',
+    effectiveUid: 1000, ownerUid: () => 2000,
+    isWritableByCurrentUser: () => true, isWritableByOtherPrincipal: () => true,
+    isReadOnlyHostMount: path => path.startsWith('/tmp/mounted/'),
+  };
+  const mounted = resolveCommandExecutable('npm', options);
+  assert.equal(mounted?.trusted, true);
+  assert.equal(mounted?.requiresReadOnlyMount, true);
+  assert.equal(classifyResolvedCommand(mounted!, ['test']).executionRisk, 'project_code');
+  assert.equal(resolveCommandExecutable('npm', { ...options, isReadOnlyHostMount: () => false })?.trusted, false);
+  assert.equal(resolveCommandExecutable('npm', { ...options, controlledRoots: ['/tmp/mounted'] })?.trusted, false);
+  assert.equal(resolveCommandExecutable('npm', { ...options, hostPath: '/other/operator/bin' })?.trusted, false);
+  assert.equal(resolveCommandExecutable('npm', { ...options, fileIdentity: () => undefined })?.trusted, false);
+  assert.equal(resolveCommandExecutable('npm', { ...options, realpath: path => path.endsWith('/npm') ? '/tmp/mounted/bin/node' : path })?.trusted, false);
+  assert.equal(isResolvedCommandCurrent(mounted!, { realpath: path => path, fileIdentity: () => 'mounted-file-v2' }), false);
+  assert.equal(isResolvedCommandCurrent(mounted!, { realpath: path => path, fileIdentity: () => 'mounted-file-v1', isReadOnlyHostMount: () => false }), false);
+  assert.equal(isResolvedCommandCurrent(mounted!, { realpath: path => path, fileIdentity: () => 'mounted-file-v1', isReadOnlyHostMount: () => true }), true);
 });
 
 test('PATH shadow is resolved and classified as project code without executing it', () => {
@@ -95,6 +121,49 @@ test('Linux foreground Python fallback pins the protected system interpreter ind
     }), null)
   }
 });
+
+test('Linux foreground Python can select a protected operator installation without following task PATH', () => {
+  const alias = '/opt/operator-tools/bin/python3'
+  const canonical = '/opt/operator-tools/bin/python3.13'
+  const shadow = '/workspace/repo/python3'
+  const options: CommandResolverOptions = {
+    platform: 'linux', cwd: '/workspace/repo', env: { PATH: '/workspace/repo:/mutable/bin' },
+    hostPath: '/opt/operator-tools/bin', controlledRoots: ['/workspace/repo'],
+    isFile: path => path === alias || path === shadow,
+    realpath: path => path === alias ? canonical : path,
+    fileIdentity: () => 'host-python-v1', effectiveUid: 1000,
+    ownerUid: path => path.startsWith('/opt/operator-tools') ? 1000 : 0,
+    isOwnedByCurrentUser: path => path.startsWith('/opt/operator-tools'),
+    isWritableByCurrentUser: path => path.startsWith('/opt/operator-tools'),
+    isWritableByOtherPrincipal: () => false,
+  }
+  assert.equal(resolveCommandExecutable('python3', options)?.trusted, false, 'the task-selected shadow is not host tooling')
+  const host = resolveLinuxHostPython3(options)
+  assert.equal(host?.path, canonical)
+  assert.equal(host?.trusted, true)
+  assert.equal(classifyResolvedCommand(host!, ['report.py'], { invokedBase: 'python3' }).executionRisk, 'project_code')
+  assert.equal(resolveLinuxHostPython3({ ...options, hostPath: '/mutable/bin' }), null, 'current PATH does not become startup provenance')
+  assert.equal(resolveLinuxHostPython3({ ...options, controlledRoots: ['/workspace/repo', '/opt/operator-tools'] }), null)
+  assert.equal(resolveLinuxHostPython3({ ...options, isWritableByOtherPrincipal: path => path === '/opt/operator-tools' }), null)
+  assert.equal(resolveLinuxHostPython3({ ...options, ownerUid: () => 2000 }), null)
+  assert.equal(resolveLinuxHostPython3({ ...options, fileIdentity: () => undefined }), null)
+  assert.equal(resolveLinuxHostPython3({ ...options, realpath: path => path === alias ? canonical + '-wrapper' : path }), null)
+  assert.equal(resolveLinuxHostPython3({ ...options, platform: 'darwin' }), null)
+  assert.equal(isResolvedCommandCurrent(host!, { realpath: path => path, fileIdentity: () => 'host-python-v2' }), false)
+})
+
+test('Linux host Python retains the protected system fallback when no startup candidate qualifies', () => {
+  const system = '/usr/bin/python3.13'
+  const result = resolveLinuxHostPython3({
+    platform: 'linux', cwd: '/workspace/repo', env: { PATH: '/workspace/repo' }, hostPath: '/mutable/bin',
+    controlledRoots: ['/workspace/repo'], isFile: path => path === '/usr/bin/python3',
+    realpath: path => path === '/usr/bin/python3' ? system : path,
+    fileIdentity: () => 'system-python', effectiveUid: 1000, ownerUid: () => 0,
+    isOwnedByCurrentUser: () => false, isWritableByCurrentUser: () => false, isWritableByOtherPrincipal: () => false,
+  })
+  assert.equal(result?.path, system)
+  assert.equal(result?.trusted, true)
+})
 
 test('Windows CPython sibling alias retains pinned executable identity and project-code policy', () => {
   const install = 'C:\\Toolchain\\Python';

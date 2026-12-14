@@ -3,11 +3,53 @@ import { test } from 'node:test'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { applyWorkingStateEvent, createWorkingState, formatWorkingStateBlock, recordControllerRecoveryStrategy, restoreWorkingStateSnapshot } from './workingState.js'
 import { actualRecoveryEdit, admitObservedEdit, admitRecoveryPlan, formatRecoveryPlanRejection, recoveryObservationId } from './recoveryPlan.js'
 import { createSessionEventLog, parseSessionEventLog, recordWorkingStateSnapshot, serializeSessionEventLog } from '../sessionEvents.js'
 import { ChatToolActionSchema, buildChatToolDefinitions } from '../chatToolDefinitions.js'
 import { parseTextToolTurn } from '../textToolParser.js'
+
+const recoveryModule = new URL('./recoveryPlan.ts', import.meta.url).href
+const toolsModule = new URL('../chatToolDefinitions.ts', import.meta.url).href
+const decisionModule = new URL('../chatDecisionRequest.ts', import.meta.url).href
+const choiceModule = new URL('../decisionChoice.ts', import.meta.url).href
+
+for (const entry of ['./recoveryPlan.ts', '../sessionEvents.ts', '../taskObjectiveLifecycle.ts',
+  '../verificationDecisionApproval.ts', '../chatDecisionRequest.ts', '../chatToolDefinitions.ts']) {
+  test(`recovery schema initializes from ${entry} in a fresh process`, () => {
+    const script = `
+      import assert from 'node:assert/strict'
+      await import(${JSON.stringify(new URL(entry, import.meta.url).href)})
+      const { RecoveryPlanProposalSchema } = await import(${JSON.stringify(recoveryModule)})
+      const { ChatToolActionSchema } = await import(${JSON.stringify(toolsModule)})
+      const decision = await import(${JSON.stringify(decisionModule)})
+      const choice = await import(${JSON.stringify(choiceModule)})
+      assert.equal(decision.matchesDecisionChoice, choice.matchesDecisionChoice)
+      assert.equal(decision.decisionHasExecutionLimits, choice.decisionHasExecutionLimits)
+      const proposal = {
+        schemaVersion: 2, recoveryGateRef: 'a'.repeat(32), workspaceRevision: 'revision',
+        hypothesisClass: 'logic', targetIdentities: ['parser.ts'], actionFamily: 'write_file',
+        criterionId: 'node --test parser.test.mjs', supportingObservationIds: ['a'.repeat(16)],
+      }
+      assert.equal(RecoveryPlanProposalSchema.safeParse(proposal).success, true)
+      assert.equal(RecoveryPlanProposalSchema.safeParse({ ...proposal, targetIdentities: [] }).success, false)
+      const write = { type: 'write_file', path: 'parser.ts', content: 'change', repair_plan: proposal }
+      assert.equal(ChatToolActionSchema.safeParse(write).success, true)
+      assert.equal(ChatToolActionSchema.safeParse({ ...write, repair_plan: { ...proposal, recoveryGateRef: '' } }).success, false)
+      assert.equal(choice.matchesDecisionChoice(['Approve local checks', 'Stop'], 'Approve local checks'), true)
+      assert.equal(choice.matchesDecisionChoice(['Approve local checks', 'Stop'], 'Approve'), false)
+      assert.equal(choice.decisionHasExecutionLimits('Do not run checks', 'choice'), true)
+    `
+    const env = { ...process.env }
+    delete env.NODE_TEST_CONTEXT
+    const result = spawnSync(process.execPath, [
+      '--import', new URL('../../testinfra/register-no-ambient-inference.mjs', import.meta.url).href,
+      '--import', import.meta.resolve('tsx'), '--input-type=module', '--eval', script,
+    ], { encoding: 'utf8', env, timeout: 30_000, windowsHide: true })
+    assert.equal(result.status, 0, `${entry}: ${result.error?.message ?? ''}\n${result.stdout}\n${result.stderr}`)
+  })
+}
 
 const binding = {
   schemaVersion: 2 as const, taskId: 'task', contractHash: 'contract', sessionId: 'session',
@@ -259,26 +301,44 @@ test('admitted repair is single-use and a later candidate cannot replay it', () 
   assert.equal(admitRecoveryPlan(drifted, proposal(state), changedEdit, { ...binding, workspaceRevision: 'revision-B' }).admitted, false)
 })
 
-test('a proven no-effect repair grants one new admission without replaying the old permit', () => {
+test('each proven no-effect repair permits a changed edit without replaying the old permit', () => {
   const initial = readyState()
   const first = admitRecoveryPlan(initial, proposal(initial), changedEdit, binding)
   assert.equal(first.admitted, true)
   const consumed = applyWorkingStateEvent(first.state, { type: 'recovery_plan_consumed' })
   const corrected = { ...changedEdit, editFingerprint: 'corrected-v2', exactFingerprint: 'corrected-exact' }
   assert.equal(admitRecoveryPlan(consumed, proposal(initial), corrected, binding).admitted, false)
+  const wrongEffect = applyWorkingStateEvent(consumed, {
+    type: 'recovery_proven_no_effect', fingerprint: corrected.exactFingerprint,
+  })
+  assert.equal(wrongEffect.recoveryGate?.permitConsumed, true)
+  const restored = restoreWorkingStateSnapshot(consumed)
+  assert.ok(restored)
+  const staleEffect = applyWorkingStateEvent(restored, {
+    type: 'recovery_proven_no_effect', fingerprint: changedEdit.exactFingerprint,
+  })
+  assert.equal(staleEffect.recoveryGate?.permitConsumed, true)
   const noEffect = applyWorkingStateEvent(consumed, {
     type: 'recovery_proven_no_effect', fingerprint: changedEdit.exactFingerprint,
   })
   assert.equal(admitRecoveryPlan(noEffect, proposal(initial), changedEdit, binding).admitted, false)
-  const second = admitRecoveryPlan(noEffect, proposal(initial), corrected, binding)
+  const legacy = structuredClone(noEffect)
+  delete legacy.recoveryGate!.noEffectEditFingerprints
+  const recoveredLegacy = restoreWorkingStateSnapshot(legacy)
+  assert.ok(recoveredLegacy)
+  const second = admitRecoveryPlan(recoveredLegacy, proposal(initial), corrected, binding)
   assert.equal(second.admitted, true)
   const spent = applyWorkingStateEvent(second.state, { type: 'recovery_plan_consumed' })
-  const bounded = applyWorkingStateEvent(spent, {
+  const reopened = applyWorkingStateEvent(spent, {
     type: 'recovery_proven_no_effect', fingerprint: corrected.exactFingerprint,
   })
-  assert.equal(admitRecoveryPlan(bounded, proposal(initial), {
+  const recovered = restoreWorkingStateSnapshot(reopened)
+  assert.ok(recovered)
+  assert.equal(admitRecoveryPlan(recovered, proposal(initial), changedEdit, binding).admitted, false)
+  assert.equal(admitRecoveryPlan(recovered, proposal(initial), corrected, binding).admitted, false)
+  assert.equal(admitRecoveryPlan(recovered, proposal(initial), {
     ...corrected, editFingerprint: 'third-v2', exactFingerprint: 'third-exact',
-  }, binding).admitted, false)
+  }, binding).admitted, true)
 })
 
 test('edit identity preserves significant newlines, whitespace, and per-file patch association', () => {

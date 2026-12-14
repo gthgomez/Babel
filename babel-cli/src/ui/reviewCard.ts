@@ -11,6 +11,7 @@ import type {
 } from '../schemas/agentContracts.js';
 import { FOCUSED_VERIFICATION_ACTION, terminalReasonGuidance } from '../agent/chatTerminalReason.js';
 import { dim, error, muted, success, warning } from './theme.js';
+import type { DeliveryStatus } from '../executor/deliveryStatus.js';
 
 export type ReviewCardKind =
   | 'VERIFIED_COMPLETE'
@@ -39,6 +40,7 @@ export interface ReviewCardInput {
   verification?: ReviewVerification | null | undefined;
   foregroundExecutionObserved?: boolean | undefined;
   focusedVerificationNeeded?: true | undefined;
+  delivery?: DeliveryStatus | undefined;
   verifierReportedNoPasses?: boolean | undefined;
   verificationPolicy?: 'none' | 'required' | 'strict' | 'not_applicable' | undefined;
   verificationApplicability?: 'applicable' | 'not_applicable' | 'optional' | undefined;
@@ -297,6 +299,10 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
 
   const lines: string[] = [];
   lines.push(paintTitle(kind, title, isVerificationNotApplicable));
+  if (input.delivery) {
+    lines.push(`Ready for review: ${input.delivery.ready_for_review ? 'Yes' : 'Not established'}`);
+    lines.push(`Behavior verified: ${input.delivery.behavior_verified ? 'Yes' : 'Not established'}`);
+  }
 
   if (files.length > 0) {
     lines.push(dim(`Changed files (${files.length})`));

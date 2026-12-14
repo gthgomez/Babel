@@ -11,6 +11,7 @@ import {
   handleMcpResourceList,
   handleMcpResourceRead,
   handleMcpToolSearch,
+  runWithMcpExecutionRoot,
 } from '../../tools/mcpTransport.js';
 import { renderErrorPanel } from '../../ui/renderers.js';
 import { accentBright, muted, primary, padRight } from '../../ui/theme.js';
@@ -47,7 +48,17 @@ export async function printMcpResult(
 
 // ── MCP Servers ──────────────────────────────────────────────────────────────
 
-export async function handleMcpServers(_ctx: ReplContext, args: string[]): Promise<void> {
+export async function handleMcpServers(ctx: ReplContext, args: string[]): Promise<void> {
+  // Only execution commands resolve a project. Registry diagnostics remain
+  // available without a selected target or executable workspace trust.
+  const subcommand = args[0]?.toLowerCase();
+  if (['tools', 'resources', 'resource', 'prompts', 'prompt'].includes(subcommand ?? '')) {
+    return runWithMcpExecutionRoot(ctx.resolveCurrentTarget().targetRoot, () => handleMcpServersInRoot(args));
+  }
+  return handleMcpServersInRoot(args);
+}
+
+async function handleMcpServersInRoot(args: string[]): Promise<void> {
   const subcommand = args[0]?.toLowerCase();
   if (subcommand === 'doctor') {
     console.log('\n' + formatMcpDoctorHuman(runMcpDoctor()));

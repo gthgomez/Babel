@@ -1,4 +1,5 @@
 import type { SessionEvent } from './sessionEvents.js';
+import { hasSettledVerifierResult } from './sessionEventCausality.js';
 
 export type ChatCausalReadiness = 'ready' | 'incomplete' | 'contradictory';
 
@@ -43,7 +44,7 @@ export interface ChatCausalEvidenceView {
   unknowns: string[];
 }
 
-function nodeForEvent(event: SessionEvent): ChatCausalEvidenceNode {
+function nodeForEvent(event: SessionEvent, events: readonly SessionEvent[]): ChatCausalEvidenceNode {
   const base: ChatCausalEvidenceNode = {
     seq: event.seq,
     event_id: event.event_id,
@@ -90,7 +91,7 @@ function nodeForEvent(event: SessionEvent): ChatCausalEvidenceNode {
       ...base,
       ...(event.tool_call_id ? { tool_call_id: event.tool_call_id } : {}),
       ...(event.exit_code !== undefined ? { exit_code: event.exit_code } : {}),
-      status: event.authoritative ? 'authoritative' : 'non_authoritative',
+      status: event.authoritative && hasSettledVerifierResult(events, event) ? 'authoritative' : 'non_authoritative',
     };
   }
   if (event.kind === 'mutation_batch') {
@@ -109,7 +110,7 @@ export function buildChatCausalEvidence(
   options: ChatCausalEvidenceOptions = {},
 ): ChatCausalEvidenceView {
   const orderedEvents = [...events].sort((left, right) => left.seq - right.seq);
-  const nodes = orderedEvents.map(nodeForEvent);
+  const nodes = orderedEvents.map(event => nodeForEvent(event, orderedEvents));
   const contradictions: string[] = [];
   const unknowns: string[] = [];
   let durability: ChatCausalEvidenceView['durability'] = 'unverified';

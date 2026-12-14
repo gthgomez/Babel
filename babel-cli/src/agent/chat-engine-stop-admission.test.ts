@@ -58,7 +58,7 @@ if (!isSyntheticProviderFixtureReady()) {
   const { OpenCodeGoApiRunner } = await import('../runners/openCodeGoApi.js')
   const { OpenCodeGoBudget } = await import('../runners/openCodeGoBudget.js')
   const { createParityRuntime, parityOnUserTurn, paritySettleProposeTools, paritySettleToolStarted, paritySettleToolNotStarted } = await import('./chatEngineParityBridge.js')
-  const { recordToolTerminal } = await import('./sessionEvents.js')
+  const { loadSessionEventLogFromDir, recordToolTerminal } = await import('./sessionEvents.js')
   const { createRunControl, RunStoppedError } = await import('../runtime/run-control.js')
   const { globalCostTracker } = await import('../services/costTracker.js')
   const { CompactionManager, LLMSummarizeCompaction } = await import('./chatCompaction.js')
@@ -190,6 +190,22 @@ if (!isSyntheticProviderFixtureReady()) {
       const terminal = events.find(event => event.type === 'done')
       assert.equal(terminal?.reason_code, 'physical_settlement_unknown')
       assert.match(terminal?.answer ?? '', /may still be running/i)
+      const history = loadSessionEventLogFromDir(engine['engineRunDir'])
+      assert.ok(history)
+      const interrupted = history.events.filter(event =>
+        event.kind === 'tool_cancelled' && event.tool_call_id === 'command-0' &&
+        event.recovery_state === 'TOOL_OUTCOME_UNKNOWN' && !!event.args_digest)
+      assert.equal(interrupted.length, 1, 'unknown process settlement must survive a cold restore')
+      assert.equal(history.events.some(event => event.kind === 'tool_failed' && event.tool_call_id === 'command-0'), false)
+      assert.equal(history.events.some(event => event.kind === 'tool_started' && event.tool_call_id === 'command-1'), false)
+      const restored = new ChatEngine({ task: 'Continue the fixture.', projectRoot: root, providerRunner: runner as never,
+        model: 'deepseek-v4-flash', providerPolicy: policy, toolExecutorForTesting: executor })
+      restored.restoreSessionEvents(history)
+      for (const type of ['run_command', 'test_run'] as const) {
+        assert.equal(restored['recoveredOperationDispatchAuthorization']({ type, command: 'node -e "void 0"' }).allowed, false)
+      }
+      assert.equal(restored['recoveredOperationDispatchAuthorization']({ type: 'run_command', command: 'node -e "void 1"' }).allowed, false)
+      assert.equal(restored['recoveredOperationDispatchAuthorization']({ type: 'read_file', path: 'src/read-0.txt' }).allowed, true)
       const beforeSuccessor = modelStarts
       const successorEvents = []
       for await (const event of engine.submitMessageStream('Continue the fixture.')) successorEvents.push(event)

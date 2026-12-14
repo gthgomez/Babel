@@ -15,6 +15,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { FtsSearchIndex, type FtsSearchHit } from './ftsIndex.js';
 import { VectorIndex } from './vectorIndex.js';
 import { resolveRuntimePaths, resolveRuntimeRunsDir } from '../config/runtimePaths.js';
+import { maskCodeTrivia } from '../utils/codeLexing.js';
 
 export interface FileDocument {
   id: string;
@@ -349,10 +350,11 @@ export function extractSymbols(content: string, extension: string): string[] {
   if (!patterns) return [];
 
   const symbols = new Set<string>();
+  const code = maskCodeTrivia(content, ext);
   for (const { pattern } of patterns) {
     // Clone regex to reset lastIndex for patterns with global flag
     const re = new RegExp(pattern.source, pattern.flags);
-    for (const match of content.matchAll(re)) {
+    for (const match of code.matchAll(re)) {
       const symbol = match[1]?.trim();
       if (symbol) {
         symbols.add(symbol);
@@ -821,11 +823,9 @@ export async function collectTextFiles(
     return allFiles;
   }
 
-  const isProjRoot =
-    projectRoot &&
-    (process.platform === 'win32'
-      ? resolvedDir.toLowerCase() === projectRoot.toLowerCase()
-      : resolvedDir === projectRoot);
+  const projectRelative = projectRoot ? relative(projectRoot, resolvedDir) : undefined;
+  const isProjectPath = projectRelative !== undefined &&
+    !isAbsolute(projectRelative) && projectRelative !== '..' && !projectRelative.startsWith(`..${sep}`);
 
   // Depth guard — applies to project root AND sibling roots alike.
   if (currentDepth > maxDepth) {
@@ -834,7 +834,7 @@ export async function collectTextFiles(
   }
 
   // If we are scanning a sibling approved read root (not project root), enforce task-token guard.
-  if (!isProjRoot && projectRoot) {
+  if (!isProjectPath && projectRoot) {
     // At depth 1 (immediate children of an approved read root), check folder token match
     if (currentDepth === 1 && options.taskTokens && options.taskTokens.length > 0) {
       const base = basename(resolvedDir).toLowerCase();

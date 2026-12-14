@@ -7,7 +7,7 @@
 
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { hasExplicitEditDenial, isReadOnlyTaskFrame, resolveTaskShape, stripTaskRequestPrefix } from '../config/chatTaskClass.js';
+import { hasExplicitEditDenial, isReadOnlyTaskFrame, resolveTaskShape, stripScopedEditProhibitions, stripTaskRequestPrefix, type VerificationTaskScope } from '../config/chatTaskClass.js';
 
 import type { OrchestratorManifest } from '../schemas/agentContracts.js';
 import {
@@ -34,6 +34,8 @@ export type SemanticExpectation =
 
 export interface BoundedTaskContract {
   readOnly: boolean;
+  verification?: VerificationTaskScope;
+  verificationOnly?: readonly string[];
   bounded: boolean;
   requestedTargets: string[];
   contentTargets: string[];
@@ -273,11 +275,18 @@ export function buildSemanticExpectationsFromTask(taskText: string): SemanticExp
 
 // ─── Bounded task contract ────────────────────────────────────────────────────
 
-export function extractRequestedFileTargets(userRequest: string): string[] {
-  const matches =
+/** Inspection must account for all named inputs, including dotted test files
+ * and extensions that do not qualify as requested write targets. */
+export function extractInspectionFileTargets(userRequest: string): string[] {
+  return uniqueStrings(
     String(userRequest ?? '').match(
       /(?:[A-Za-z]:[\\/])?[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.[A-Za-z0-9_-]{1,12}/g,
-    ) ?? [];
+    ) ?? [],
+  )
+}
+
+export function extractRequestedFileTargets(userRequest: string): string[] {
+  const matches = extractInspectionFileTargets(userRequest)
   const filtered = matches.filter((match) => {
     const normalized = match.trim().toLowerCase();
     if (NON_FILE_DOTTED_TOKENS.has(normalized)) {
@@ -339,7 +348,7 @@ function lastRegexIndex(value: string, pattern: RegExp): number {
   return lastIndex;
 }
 
-function isWriteRequestedTarget(userRequest: string, target: string): boolean {
+function requestedTargetIntent(userRequest: string, target: string): 'write' | 'reference' | 'unspecified' {
   const escapedTarget = target.split(/[\\/]/).map(escapeRegExp).join('[\\\\/]');
   const targetPattern = new RegExp(escapedTarget, 'ig');
   const writeIntentPattern =
@@ -349,6 +358,7 @@ function isWriteRequestedTarget(userRequest: string, target: string): boolean {
   const noModifyIntentPattern =
     /\b(?:do\s+not|don't|must\s+not|should\s+not|never)\s+(?:modify|edit|change|rewrite|touch|alter|update|write)\b|\b(?:without|no)\s+(?:modification|changes?|edits?)\b|\b(?:preserve|leave|keep)\b[^.;,\r\n]{0,80}\b(?:unchanged|unmodified|as-is|intact)\b/i;
 
+  let explicitlyReferenced = false;
   for (const match of userRequest.matchAll(targetPattern)) {
     const index = match.index ?? -1;
     if (index < 0) continue;
@@ -360,6 +370,11 @@ function isWriteRequestedTarget(userRequest: string, target: string): boolean {
     const before = beforeWindow.split(/\bthen\b|[,;]/i).at(-1) ?? beforeWindow;
     const after = afterWindow.split(/\b(?:and|then)\b|[,.;]/i)[0] ?? afterWindow;
     const context = `${before} ${after}`;
+    if (/^\x60?["']?\s+(?:as\s+(?:a|the)\s+reference|for\s+(?:reference|context))\b/i.test(afterWindow) ||
+        /\b(?:use|using|consult|consulting)\s+(?:(?:the\s+)?file\s+)?[\x60"']?$/i.test(beforeWindow)) {
+      explicitlyReferenced = true;
+      continue;
+    }
     if (
       /\b(?:gives?|produces?|equals?|matches?|same\s+as|identical\s+to|exactly)\s*$/i.test(
         beforeWindow,
@@ -368,7 +383,7 @@ function isWriteRequestedTarget(userRequest: string, target: string): boolean {
       continue;
     }
     if (/\b(?:your\s+)?final\s+outputs?\s+should\b/i.test(beforeWindow)) {
-      return true;
+      return 'write';
     }
     if (noModifyIntentPattern.test(context)) {
       continue;
@@ -376,11 +391,11 @@ function isWriteRequestedTarget(userRequest: string, target: string): boolean {
     const lastWrite = lastRegexIndex(context, writeIntentPattern);
     const lastRead = lastRegexIndex(context, readIntentPattern);
     if (lastWrite >= 0 && lastWrite >= lastRead) {
-      return true;
+      return 'write';
     }
   }
 
-  return false;
+  return explicitlyReferenced ? 'reference' : 'unspecified';
 }
 
 function isExternalBenchmarkRequest(rawTask: string): boolean {
@@ -388,10 +403,11 @@ function isExternalBenchmarkRequest(rawTask: string): boolean {
 }
 
 export function normalizeRequestedFileTargetsForBoundedContract(userRequest: string): string[] {
-  const namedOutputTargets = extractNamedOutputTargets(userRequest);
+  const outputRequest = stripScopedEditProhibitions(userRequest);
+  const namedOutputTargets = extractNamedOutputTargets(outputRequest);
   const namedOutputTargetSet = new Set(namedOutputTargets.map((target) => target.toLowerCase()));
   const requestedTargets = uniqueStrings([
-    ...extractRequestedFileTargets(userRequest),
+    ...extractRequestedFileTargets(outputRequest),
     ...namedOutputTargets,
   ]).map((target) => normalizePathForComparison(target));
 
@@ -408,19 +424,23 @@ export function normalizeRequestedFileTargetsForBoundedContract(userRequest: str
     return !pathLikeBasenames.has(target.toLowerCase());
   });
 
-  const writeTargets = deDuplicatedTargets.filter(
-    (target) =>
-      namedOutputTargetSet.has(target.toLowerCase()) || isWriteRequestedTarget(userRequest, target),
-  );
-  return writeTargets.length > 0 ? writeTargets : deDuplicatedTargets;
+  const targetIntents = deDuplicatedTargets.map(target => ({
+    target,
+    intent: namedOutputTargetSet.has(target.toLowerCase()) ? 'write' : requestedTargetIntent(outputRequest, target),
+  }));
+  const writeTargets = targetIntents.filter(entry => entry.intent === 'write');
+  return (writeTargets.length > 0 ? writeTargets : targetIntents.filter(entry => entry.intent !== 'reference'))
+    .map(entry => entry.target);
 }
 
 /** Write postconditions from the original owner request, never generated handoff prose. */
 export function getRequestedTargetContract(rawTask: string): BoundedTaskContract {
   // Mentioned input paths remain useful for discovery, but a read-only task
   // must never turn them into mandatory file_write postconditions.
-  const inspection = /^(?:read|inspect|list|view|scan|check|open|find|locate)\b/i.test(stripTaskRequestPrefix(rawTask)) && resolveTaskShape(rawTask).operation==='READ_ONLY';
-  const readOnly = hasExplicitEditDenial(rawTask) || isReadOnlyTaskFrame(rawTask) || inspection;
+  const shape = resolveTaskShape(rawTask);
+  const verificationOnly = shape.verificationOnly;
+  const verification = shape.verificationOnly ? undefined : shape.verification;
+  const readOnly = hasExplicitEditDenial(rawTask) || isReadOnlyTaskFrame(rawTask) || shape.operation === 'READ_ONLY' || verification !== undefined || verificationOnly !== undefined;
   const requestedTargets = readOnly
     ? [] : normalizeRequestedFileTargetsForBoundedContract(rawTask);
   const reportTarget = requestedTargets.find((target) => isWriteReportTarget(target)) ?? null;
@@ -491,6 +511,8 @@ export function getRequestedTargetContract(rawTask: string): BoundedTaskContract
 
   return {
     readOnly,
+    ...(verification ? { verification } : {}),
+    ...(verificationOnly ? { verificationOnly } : {}),
     bounded: requestedTargets.length > 0 && requestedTargets.length <= 4,
     requestedTargets,
     contentTargets,
@@ -503,8 +525,33 @@ export function getRequestedTargetContract(rawTask: string): BoundedTaskContract
 
 // ─── Prompt line builders ─────────────────────────────────────────────────────
 
+function verificationTaskLines(scope: VerificationTaskScope): string[] {
+  return [
+    '--- BEHAVIORAL VERIFICATION TASK ---',
+    'Named implementation paths are inspection inputs, not required write outputs. Keep the implementation and all existing tests unchanged.',
+    ...(scope.requiredAsset === 'created' ? [] : ['Use test_run for relevant single-process local verifier commands and report the results and their coverage. Inspection alone does not fulfill requested behavioral verification.']),
+    scope.allowNewFiles
+      ? 'New verification assets may be created in test/spec/verification paths or conventional check/test files. You may correct only files this task created whose identity and bytes remain unchanged since its last write; pre-existing files cannot be overwritten.'
+      : 'Do not create or modify files. Use permitted existing checks.',
+    ...(scope.requiredAsset ? [scope.requiredAsset === 'checked'
+      ? 'Create a new verification file and then exercise it with the requested check. Report which check included the new file and its actual result.'
+      : 'Create the requested separate verification file. Respect any restrictions on running checks.'] : []),
+    'A failed check does not authorize an implementation repair. Task command/path restrictions, Plan mode, physical trust and executor authority still apply.',
+    'Host-native execution is not a filesystem immutability sandbox. An observed green command alone does not prove the entire requested behavioral contract.',
+  ];
+}
+
+function exactVerificationLines(commands: readonly string[]): string[] {
+  return ['--- EXACT PROCESS VERIFICATION ---',
+    'Inspect as needed, execute only the exact requested foreground checks, and report their actual results. No file edits or new verification assets are authorized.',
+    ...commands.map(command => `Requested check: ${command}`),
+    'A failed check is an observation, not permission to repair implementation. All command/path constraints, Plan mode and physical trust still apply.']
+}
+
 export function getBoundedTaskPlanningLines(rawTask: string): string[] {
   const contract = getRequestedTargetContract(rawTask);
+  if (contract.verificationOnly) return exactVerificationLines(contract.verificationOnly);
+  if (contract.verification) return verificationTaskLines(contract.verification);
   if(contract.readOnly)return ['--- READ-ONLY TASK CONTRACT ---','Named paths are inspection inputs. Do not propose file_write steps.'];
   const exactInvariantLines = formatExactInvariantPromptLines(contract.exactInvariants, 'planning');
   if (!contract.bounded) {
@@ -565,6 +612,8 @@ export function getBoundedTaskPlanningLines(rawTask: string): string[] {
 
 export function getBoundedTaskQaLines(rawTask: string): string[] {
   const contract = getRequestedTargetContract(rawTask);
+  if (contract.verificationOnly) return exactVerificationLines(contract.verificationOnly);
+  if (contract.verification) return verificationTaskLines(contract.verification);
   if(contract.readOnly)return ['--- READ-ONLY TASK CONTRACT REVIEW ---','Named paths are inspection inputs, not required write outputs. Reject all file_write steps.'];
   const exactInvariantLines = formatExactInvariantPromptLines(contract.exactInvariants, 'qa');
   if (!contract.bounded) {
@@ -611,6 +660,8 @@ export function getBoundedTaskQaLines(rawTask: string): string[] {
 
 export function getBoundedExecutorContractLines(rawTask: string): string[] {
   const contract = getRequestedTargetContract(rawTask);
+  if (contract.verificationOnly) return exactVerificationLines(contract.verificationOnly);
+  if (contract.verification) return verificationTaskLines(contract.verification);
   const exactInvariantLines = formatExactInvariantPromptLines(contract.exactInvariants, 'executor');
   if (!contract.bounded) {
     return exactInvariantLines;

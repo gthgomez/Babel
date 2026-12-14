@@ -12,6 +12,7 @@ import {
   splitPublicApiPreservationStatement,
 } from './publicApiPreservation.js'
 import type { TaskContractProvenanceRecord } from './taskContract.js'
+import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
 
 function surfaceFixture(t: { after: (fn: () => void) => void }): string {
   const root = mkdtempSync(join(tmpdir(), 'babel-api-preservation-'))
@@ -190,4 +191,68 @@ test('an unreadable freeze record fails closed', t => {
       ref,
     )
   }
+})
+
+test('unqualified and public API protections preserve the same behavioral remainder', () => {
+  for (const clause of [
+    'without changing the API.', 'without modifying the existing API.',
+    'without changing the public API.', 'without changing the contract.',
+    'without altering the API surface.', 'without any API changes.',
+    'without breaking the API.', 'without breaking the public contract.',
+  ]) {
+    const task = 'Fix the parser ' + clause
+    assert.deepEqual(splitPublicApiPreservationStatement(task), {
+      behaviors: ['Fix the parser'], preservations: [clause],
+    }, task)
+    assert.equal(publicApiPreservationMode(task), clause.includes('breaking') ? 'compatible' : 'exact', task)
+  }
+  for (const clause of [
+    'Preserve the API.', 'Preserve the public API.', 'Preserve its contract.',
+    'Keep the existing API unchanged.', 'No changes to the API.',
+    'Do not change the API.', 'The API must remain stable.',
+  ]) {
+    const task = 'Fix the parser. ' + clause
+    assert.deepEqual(splitPublicApiPreservationStatement(task), {
+      behaviors: ['Fix the parser.'], preservations: [clause],
+    }, task)
+    assert.equal(publicApiPreservationMode(task), 'exact', task)
+  }
+})
+
+test('a change to API implementation details is not a request to freeze exports', () => {
+  for (const task of [
+    'Preserve the API key.', 'Preserve the API response format.', 'Update the API.',
+    'Preserve the API documentation.', 'Preserve the order of contract terms.',
+    'Do not change API tokens.', 'Without changing the API request body.',
+  ]) assert.equal(splitPublicApiPreservationStatement(task), null, task)
+})
+
+test('frozen acceptance enforces a surface constraint even when it shares an object list with tests', t => {
+  for (const task of [
+    'Fix the rounding bug without changing the API.',
+    'Fix the rounding bug. Preserve its public API.',
+    'Fix the rounding bug without modifying any tests or the API.',
+    'Fix the rounding bug without modifying the API or any tests.',
+    'Fix the rounding bug. Do not change tests, package scripts, or public APIs.',
+  ]) {
+    const root = surfaceFixture(t)
+    const contract = resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: root }).taskContract
+    assert.ok(contract.acceptance.some(row => row.required && row.description.includes('Fix the rounding bug')), task)
+    const input = { records: contract.provenance.records, projectRoot: root }
+    writeFileSync(join(root, 'src', 'value.mjs'), 'export const value = 2\n')
+    assert.equal(publicApiPreservationViolation(input), null, task)
+    writeFileSync(join(root, 'src', 'value.mjs'), 'export const replacement = 2\n')
+    assert.match(publicApiPreservationViolation(input) ?? '', /removed or renamed/, task)
+  }
+})
+
+test('keep unsplit restrictions mandatory and only split owner prose at its original offset', () => {
+  for (const clause of ['Do not edit the API or the tests.', 'Do not change tests or the API.']) {
+    assert.equal(splitPublicApiPreservationStatement(clause), null, clause)
+    assert.equal(publicApiPreservationMode('Keep public APIs compatible. ' + clause), 'exact', clause)
+  }
+  assert.deepEqual(
+    splitPublicApiPreservationStatement('Replace “Preserve the API.” in the docs without modifying the public API.'),
+    { behaviors: ['Replace “Preserve the API.” in the docs'], preservations: ['without modifying the public API.'] },
+  )
 })

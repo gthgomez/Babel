@@ -33,6 +33,7 @@ const singleChoice = z.array(z.object({
   index: z.literal(0).optional(),
   delta: z.object({
     content: optionalString,
+    refusal: z.unknown().optional(),
     reasoning_content: optionalString,
     // OpenRouter can also expose reasoning through these additive deltas.
     // They are observed for diagnostics without changing content delivery.
@@ -40,7 +41,7 @@ const singleChoice = z.array(z.object({
     reasoning_details: z.unknown().optional(),
     tool_calls: z.array(toolDelta).nullish(),
   }).nullish(),
-  message: z.object({ content: optionalString }).nullish(),
+  message: z.object({ content: optionalString, refusal: z.unknown().optional() }).nullish(),
   finish_reason: optionalString,
 })).max(1).nullish();
 
@@ -73,7 +74,13 @@ export function readSingleChatCompletionsChoice(
   if (!parsed.success) {
     throw new MalformedChatCompletionsResponseError(`${source} (expected a single choice at index 0 with valid fields)`);
   }
-  return parsed.data?.[0];
+  const choice = parsed.data?.[0];
+  if ([choice?.delta?.refusal, choice?.message?.refusal].some(value => value != null && value !== '')) {
+    // A normal stop does not override an explicit refusal. Never forward its
+    // text or the accompanying tool payload to the assistant or diagnostics.
+    throw new MalformedChatCompletionsResponseError('Provider refused the response (finish_reason: content_filter)');
+  }
+  return choice;
 }
 
 /** Enforce the shared single-choice and no-output-after-finish contract. */

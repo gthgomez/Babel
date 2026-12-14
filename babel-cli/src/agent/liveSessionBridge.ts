@@ -18,8 +18,11 @@ import {
 import { randomUUID } from 'node:crypto';
 import {normalizeChatExecutionScope} from './chatExecutionScope.js';
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
-import { explicitNodeTestFileArgs, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
+import { explicitNodeTestFileArgs, isBareBuiltInVerifier, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
+import { singleProcessObservationCommand } from '../utils/processObservationRequest.js';
+import { sameVerifierArgv, uniqueVerifierCommands } from '../services/verifierIdentity.js'
+import { isRepairWithSuite } from './task-edit-constraints.js'
 import { bindRequestedOutputLine } from './requested-output-line.js';
 import { hasRequestedLocalExecution, requestedLocalExecutionAcceptance, taskProhibitsRequestedCommand } from './requestedLocalExecution.js';
 import {
@@ -28,7 +31,6 @@ import {
   explicitCriterionVerifierCommands,
   mergeTrustedVerifierCommands,
   projectFreshPointRequirements,
-  relevanceBoundVerifierCommands,
   relevanceBoundVerifierInputFiles,
 } from './taskAcceptanceExecutableBinding.js';
 import { isExplicitPointEntry, snapshotPointVerifierInputs } from './pointVerifierWitness.js';
@@ -360,6 +362,14 @@ export function resolveLiveSessionAuthority(input: {
     const argv = parseForegroundCommandClause(clause);
     return argv ? [formatArgvAsCommand(argv)] : [];
   });
+  // Do not give a required suite a second obligation that forbids checking a later revision.
+  // Only an unqualified literal in a mixed task can use this path. Discovery,
+  // coverage aliases and arbitrary scripts cannot opt an operation into retry.
+  const requiredChecks = input.verifierRequirements?.length ? input.verifierRequirements : resolvedTaskVerifiers
+  const routineChecks = input.projectRoot ? foregroundVerifiers.filter(command =>
+    isBareBuiltInVerifier(command) && requiredChecks.some(required => sameVerifierArgv(required, command)) &&
+    isRepairWithSuite(inferredMeaning.activeProse, command) &&
+    !taskProhibitsRequestedCommand(inferredMeaning.activeProse, command, input.projectRoot)) : []
   // A task-authored test command constrains point evidence even if its
   // inputs are missing or unsupported. Never substitute a discovered script.
   const preferredPointVerifiers = [...declaredVerifiers, ...resolvedTaskVerifiers, ...foregroundVerifiers]
@@ -370,8 +380,13 @@ export function resolveLiveSessionAuthority(input: {
     ? declaredVerifiers.filter(command => (isExplicitPointEntry(command) || /^npm\s+run\s+test$/.test(command)) &&
         resolvedTaskVerifiers.some(resolved => commandsMatchForExecutableBinding(command, resolved)))
     : [];
+  const observation = scope.kind === 'project' && input.projectRoot && inferredMeaning.structurallyComplete && !inferredMeaning.unresolved &&
+    inferredMeaning.criteria.length === 1 ? singleProcessObservationCommand(input.task) : null;
+  const observedVerifier = observation === null ? undefined : resolvedTaskVerifiers.find(command =>
+    isBareBuiltInVerifier(command) && commandsMatchForExecutableBinding(command, observation));
   const trustedVerifierCommands = mergeTrustedVerifierCommands({
-    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...resolvedPointVerifiers],
+    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...resolvedPointVerifiers,
+      ...(observedVerifier ? [observedVerifier] : [])],
     projectTestCommands: input.projectTestCommands ?? [],
   }).filter(command => !taskProhibitsRequestedCommand(inferredMeaning.activeProse, command, input.projectRoot))
   const existingVerifierInputFiles = input.projectRoot
@@ -390,6 +405,7 @@ export function resolveLiveSessionAuthority(input: {
     trustedVerifierCommands,
     preferredPointVerifiers,
     existingVerifierInputFiles,
+    ...(observedVerifier ? { freshProcessObservation: observedVerifier } : {}),
     publicApiFrozen: publicApiRecords.length > 0,
     ...(input.projectRoot ? { defaultWorkingDirectory: '.', projectRoot: input.projectRoot } : {}),
   });
@@ -410,13 +426,14 @@ export function resolveLiveSessionAuthority(input: {
       protectedPaths.add(path);
     }
   }
-  // A relevance-bound witness is a required verifier for this objective, not
-  // only descriptive evidence: completion must cover it with a current green
-  // receipt.
-  const requiredVerifierCommands = [...new Set([
+  // Freeze every required executable criterion in order, including named
+  // scripts. Discovery alone never contributes a completion obligation.
+  const boundRequiredCommands = contractVerifierCommands(meaning.criteria.filter(item => item.required));
+  const requiredVerifierCommands = uniqueVerifierCommands([
     ...(input.verifierRequirements ?? []),
-    ...relevanceBoundVerifierCommands(meaning),
-  ])].filter(command => !taskProhibitsRequestedCommand(meaning.activeProse, command, input.projectRoot));
+    ...routineChecks,
+    ...boundRequiredCommands,
+  ]).filter(command => !taskProhibitsRequestedCommand(meaning.activeProse, command, input.projectRoot))
   const amendmentInputRecords = input.projectRoot && scope.kind === 'project'
     ? requiredVerifierCommands.flatMap(command => {
         const inputs = snapshotPointVerifierInputs(input.projectRoot!, command, protectedPaths);
@@ -425,12 +442,14 @@ export function resolveLiveSessionAuthority(input: {
     : [];
   // Only fresh project contracts acquire these criteria. Retained contracts
   // are loaded and continued with their original hashed acceptance rows.
-  const requestedExecution = scope.kind === 'project'
+  const observationBound = observedVerifier && boundRequiredCommands.some(command => sameVerifierArgv(command, observedVerifier));
+  const requestedExecution = scope.kind === 'project' && !observationBound
     ? requestedLocalExecutionAcceptance({
         request: input.task,
         activeProse: meaning.activeProse,
         ...(input.projectRoot ? { projectRoot: input.projectRoot } : {}),
         existingCriteria: meaning.criteria,
+        requiredRoutineChecks: routineChecks.filter(command => requiredVerifierCommands.some(required => sameVerifierArgv(required, command))),
       })
     : { criteria: [], provenance: [] };
   const replacesUnresolvedCommandMeaning = requestedExecution.criteria.length === 1 &&

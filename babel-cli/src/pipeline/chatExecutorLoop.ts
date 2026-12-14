@@ -13,7 +13,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolCallLog, SwePlan, ActionStep } from '../schemas/agentContracts.js';
 import type { ToolCallRequest, ToolContext, ToolResult } from '../localTools.js';
-import { executeExecutorTool } from './executorToolDispatch.js';
+import { executeExecutorTool, scopeVerificationExecutorKernel } from './executorToolDispatch.js';
 import { EvidenceBundle } from '../evidence.js';
 import { BABEL_ROOT } from '../cli/constants.js';
 import { writeValidatedExecutionReport } from './executionReports.js';
@@ -22,6 +22,7 @@ import { verifyChatCreatedOutputs } from './chatCompletion.js';
 import { getRequestedTargetContract } from '../stages/taskShape.js';
 import { createExecutorKernel } from '../executor/kernel.js';
 import { hashFinalRevisionFile } from '../authority/finalRevision.js';
+import { isLocalVerificationCommand } from '../agent/verificationTask.js';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -71,13 +72,22 @@ export async function runChatExecutorLoop(
   rawTask: string,
   toolContext: Pick<ToolContext, 'signal' | 'projectRoot'> = {},
 ): Promise<ChatExecutorResult> {
-  const readOnlyTask = getRequestedTargetContract(rawTask).readOnly;
+  const taskContract = getRequestedTargetContract(rawTask);
+  const readOnlyTask = taskContract.readOnly;
+  const verification = taskContract.verification ?? (taskContract.verificationOnly ? { allowNewFiles: false } : undefined);
+  const runControl = createRunControl({ runId: evidence.runId, turnId: 'chat-plan', generation: 1 });
   // Model-generated plans cannot grant effects denied by the owner's request.
-  const kernel = createExecutorKernel(readOnlyTask ? 'plan' : 'deep');
+  const baseKernel = createExecutorKernel(readOnlyTask && !verification ? 'plan' : 'deep');
+  const verificationKernel = verification ? scopeVerificationExecutorKernel(baseKernel, {
+    projectRoot: toolContext.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? null,
+    task: rawTask, allowNewFiles: verification.allowNewFiles,
+    ...(taskContract.verificationOnly ? { commands: taskContract.verificationOnly } : {}),
+    isCurrent: () => !runControl.stop() && !runControl.signal.aborted && !toolContext.signal?.aborted,
+  }) : undefined;
+  const kernel = verificationKernel ?? baseKernel;
   const toolCallLog: ToolCallLog[] = [];
   const changedFiles: string[] = [];
   const steps = approvedPlan.minimal_action_set;
-  const runControl = createRunControl({ runId: evidence.runId, turnId: 'chat-plan', generation: 1 });
   const cancel = (): void => {
     runControl.requestStop({ owner: runControl.owner, kind: 'cancelled', reasonCode: 'cancelled', source: 'user' });
   };
@@ -85,7 +95,15 @@ export async function runChatExecutorLoop(
   if (toolContext.signal?.aborted) cancel();
 
   const finish = (failureReason?: string, haltedAtStep = 1): ChatExecutorResult => {
-    const haltReason = failureReason ?? verifyChatCreatedOutputs(rawTask, toolContext.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? BABEL_ROOT) ?? undefined;
+    const requiredAsset = taskContract.verification?.requiredAsset;
+    const missingAsset = requiredAsset && !verificationKernel?.hasCompletedNewAsset(requiredAsset === 'checked')
+      ? requiredAsset === 'checked' ? 'No completed requested check exercised a current task-created verification file.'
+        : 'The requested new verification file was not created.' : undefined;
+    const missingVerification = verification && requiredAsset !== 'created' && !toolCallLog.some(entry =>
+      entry.processExecuted === true && entry.processCompleted === true && entry.simulated !== true &&
+      !entry.denial && isLocalVerificationCommand(entry.target))
+      ? 'Requested behavioral verification has no completed relevant local check.' : undefined;
+    const haltReason = failureReason ?? missingAsset ?? missingVerification ?? verifyChatCreatedOutputs(rawTask, toolContext.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? BABEL_ROOT) ?? undefined;
     const halted = haltReason !== undefined;
     runControl.requestStop({ owner: runControl.owner, kind: halted ? 'failed' : 'completed', reasonCode: halted ? 'chat_halted' : 'tools_complete', source: 'executor' });
     toolContext.signal?.removeEventListener('abort', cancel);

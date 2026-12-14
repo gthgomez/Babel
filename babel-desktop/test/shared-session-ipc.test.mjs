@@ -11,7 +11,7 @@ test('shared-session serve argv includes --shared-session', async () => {
   const entry = join(tmpdir(), 'babel-cli', 'dist', 'index.js');
   const root = join(tmpdir(), 'project');
   const args = buildRemoteServeArgs(entry, root, { port: 4545, sharedSession: true });
-  assert.deepEqual(args, [entry, 'remote', 'serve', '--port', '4545', '--project', root, '--shared-session']);
+  assert.deepEqual(args, [entry, 'remote', 'serve', '--port', '4545', '--project', root, '--execution-profile', 'safe_repo', '--shared-session']);
 });
 
 test('loopback protocol headers carry the desktop controller id', async () => {

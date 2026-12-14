@@ -29,6 +29,7 @@ export function refuseAcceptanceBridgeUnlessAllowed(): void {
 }
 
 export interface StartAcceptanceBridgeOptions {
+  executionProfile?: string;
   port: number;
   workspace: string;
   allowedOrigins: string[];
@@ -42,6 +43,7 @@ export async function startAcceptanceBridge(
 ): Promise<BridgeServer> {
   refuseAcceptanceBridgeUnlessAllowed();
   const server = new BridgeServer({
+    ...(options.executionProfile !== undefined ? { executionProfile: options.executionProfile } : {}),
     port: options.port,
     allowedWorkspaceRoot: options.workspace,
     allowedOrigins: options.allowedOrigins,

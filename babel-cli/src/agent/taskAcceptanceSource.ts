@@ -125,7 +125,7 @@ export function assertCanonicalAcceptanceAmendments(
       }
     } else {
       let authorized = false
-      try { authorized = isAcceptanceAddition(started.task) } catch { fail() }
+      try { authorized = isAcceptanceAddition(started.task, descriptor.schema_version) } catch { fail() }
       if (!authorized) fail()
       if (descriptor.kind === 'add') {
         if (source.attempt_id !== publisher.attempt_id || group.pendingMigrations.length) fail()

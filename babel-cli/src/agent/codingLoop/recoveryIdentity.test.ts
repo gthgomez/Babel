@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -90,12 +91,12 @@ test('an unborn Git workspace receives a physical content binding and later comm
   }
 })
 
-for (const captureFailure of ['oversized input', 'credential metadata', 'non-Git workspace', 'escaping symlink'] as const) {
-  test(`${captureFailure} cannot produce a recovery workspace revision`, (t) => {
+for (const git of [true, false]) for (const captureFailure of ['oversized input', 'credential metadata', 'escaping symlink'] as const) {
+  test(`${git ? 'Git' : 'plain'} ${captureFailure} cannot produce a recovery workspace revision`, (t) => {
     const root = mkdtempSync(join(tmpdir(), 'babel-recovery-capture-truth-'))
     try {
       writeFileSync(join(root, 'source.ts'), 'export const value = 1\n')
-      if (captureFailure !== 'non-Git workspace') {
+      if (git) {
         execFileSync('git', ['init', '-q'], { cwd: root, windowsHide: true })
         execFileSync('git', ['add', 'source.ts'], { cwd: root, windowsHide: true })
         execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'fixture'], {
@@ -106,7 +107,7 @@ for (const captureFailure of ['oversized input', 'credential metadata', 'non-Git
       if (captureFailure === 'oversized input') writeFileSync(join(root, 'large.bin'), Buffer.alloc(1_000_001))
       if (captureFailure === 'credential metadata') {
         writeFileSync(join(root, '.env'), '')
-        execFileSync('git', ['add', '.env'], { cwd: root, windowsHide: true })
+        if (git) execFileSync('git', ['add', '.env'], { cwd: root, windowsHide: true })
       }
       if (captureFailure === 'escaping symlink') {
         const external = mkdtempSync(join(tmpdir(), 'babel-recovery-external-'))
@@ -127,3 +128,83 @@ for (const captureFailure of ['oversized input', 'credential metadata', 'non-Git
     }
   })
 }
+
+
+test('plain recovery binds physical roots and stable bytes independently of timestamps', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-recovery-plain-'))
+  const other = mkdtempSync(join(tmpdir(), 'babel-recovery-other-'))
+  t.after(() => { for (const dir of [root, other]) rmSync(dir, { recursive: true, force: true }) })
+  for (const dir of [root, other]) writeFileSync(join(dir, 'main.js'), 'original')
+  const initial = recoveryWorkspaceRevision(root)
+  assert.ok(initial)
+  assert.equal(recoveryWorkspaceRevision(root), initial)
+  assert.notEqual(recoveryWorkspaceRevision(other), initial)
+  writeFileSync(join(root, 'main.js'), 'modified')
+  assert.notEqual(recoveryWorkspaceRevision(root), initial)
+  writeFileSync(join(root, 'main.js'), 'original')
+  assert.equal(recoveryWorkspaceRevision(root), initial)
+  if (process.platform !== 'win32') {
+    chmodSync(join(root, 'main.js'), 0o700)
+    assert.notEqual(recoveryWorkspaceRevision(root), initial)
+  }
+  mkdirSync(join(root, '.git'))
+  assert.equal(recoveryWorkspaceRevision(root), null, 'broken Git metadata cannot silently fall back to plain')
+})
+
+for (const git of [true, false]) {
+  test(`${git ? 'Git' : 'plain'} recovery compares only the selected project and preserves unedited inputs`, t => {
+    const root = mkdtempSync(join(tmpdir(), 'babel-recovery-nested-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const project = join(root, 'app')
+    mkdirSync(project)
+    writeFileSync(join(project, 'main.js'), 'old')
+    writeFileSync(join(project, '.gitignore'), 'generated.js\nnode_modules/\n')
+    writeFileSync(join(project, 'generated.js'), 'generated')
+    mkdirSync(join(project, 'node_modules'))
+    writeFileSync(join(project, 'node_modules', 'input.js'), 'dependency')
+    if (git) {
+      execFileSync('git', ['init', '-q'], { cwd: root })
+      execFileSync('git', ['add', '.'], { cwd: root })
+      execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'fixture'], { cwd: root })
+    }
+    const compare = () => recoveryWorkspaceRevision(project, ['main.js', 'created.js'])
+    const before = compare()
+    assert.ok(before)
+    writeFileSync(join(root, 'sibling.js'), 'changed outside the nested project')
+    writeFileSync(join(project, 'main.js'), 'new')
+    writeFileSync(join(project, 'created.js'), 'added')
+    assert.equal(compare(), before, 'only an explicit edit target can be compared separately')
+    writeFileSync(join(project, 'generated.js'), 'different')
+    assert.notEqual(compare(), before, 'ignored changes remain visible')
+    writeFileSync(join(project, 'generated.js'), 'generated')
+    writeFileSync(join(project, 'node_modules', 'input.js'), 'changed')
+    assert.notEqual(compare(), before, 'dependency changes remain visible')
+    writeFileSync(join(project, 'node_modules', 'input.js'), 'dependency')
+    assert.equal(compare(), before)
+    if (git) {
+      execFileSync('git', ['add', 'app/main.js'], { cwd: root })
+      assert.notEqual(compare(), before, 'staging an omitted target changes the Git index')
+    }
+    assert.equal(recoveryWorkspaceRevision(project, ['../outside']), null)
+    assert.equal(recoveryWorkspaceRevision(project, ['node_modules']), null)
+  })
+}
+
+test('plain capture fails closed on addition during the content read', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-recovery-race-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'main.js'), 'original')
+  const read = fs.readSync
+  let added = false
+  const mockRead = t.mock.method(fs, 'readSync', (...args: Parameters<typeof fs.readSync>) => {
+    if (!added) {
+      added = true
+      writeFileSync(join(root, 'added.js'), 'added')
+    }
+    return read(...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mockRead.mock.restore(); syncBuiltinESMExports() })
+  assert.equal(recoveryWorkspaceRevision(root), null)
+  assert.equal(added, true)
+})

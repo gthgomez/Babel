@@ -1,7 +1,7 @@
-import { ChatEngine } from '../agent/chatEngine.js';
 import type { SessionDescriptor } from '../executor/contracts.js';
-import type { ProtocolHostState } from '../protocol/client/host.js';
-import { buildPreparedTurn } from '../executor/modeAdapters.js';
+import { createNativeProtocolEngine, type ProtocolHostState } from '../protocol/client/host.js';
+import { withExecutionPolicyChoice, type ExecutionPolicyChoice } from '../config/executionPolicySelection.js';
+import { nativeThreadExecutionPolicy, resolveBridgeExecutionPolicy } from './nativeExecutionPolicy.js';
 import { createCommandCodeHarnessEngine } from './commandCodeHarnessEngine.js';
 import { createOpenCodeHarnessEngine } from './openCodeHarnessEngine.js';
 import { createClaudeCodeHarnessEngine } from './claudeCodeHarnessEngine.js';
@@ -11,21 +11,6 @@ import type { ClaudeCodeAgentRuntimeRegistry } from './claudeCodeAgentRuntime.js
 import { probeCommandCodeInstallation } from './commandCodeCliDiscovery.js';
 import { probeOpenCodeInstallation } from './openCodeCliDiscovery.js';
 
-function defaultNativeEngine(descriptor: SessionDescriptor): ChatEngine {
-  const prepared = buildPreparedTurn(descriptor);
-  const engine = new ChatEngine({
-    task: prepared.task,
-    projectRoot: prepared.projectRoot,
-    runtimeMode: 'direct',
-    ...(prepared.model !== 'default' ? { model: prepared.model } : {}),
-    ...(prepared.provider !== 'default' ? { provider: prepared.provider } : {}),
-    executionProfile: prepared.mode === 'plan' ? 'plan' : prepared.mode === 'deep' ? 'deep' : 'chat',
-    hardPlanMode: prepared.mode === 'plan',
-  });
-  engine.assignRunId(descriptor.threadId);
-  return engine;
-}
-
 /**
  * Protocol-host engine router: native ChatEngine vs Command Code own-CLI ACP adapter.
  */
@@ -33,12 +18,14 @@ export function createHarnessAwareEngineFactory(
   commandCodeRegistry: CommandCodeAcpRuntimeRegistry,
   openCodeRegistry: OpenCodeAcpRuntimeRegistry,
   claudeCodeRegistry?: ClaudeCodeAgentRuntimeRegistry,
+  executionPolicy: Readonly<ExecutionPolicyChoice> = resolveBridgeExecutionPolicy(),
 ): ProtocolHostState['engineFactory'] {
-  return (descriptor: SessionDescriptor) => {
+  return (descriptor: SessionDescriptor, retained = false) => {
     switch (descriptor.harness_adapter_id) {
       case undefined:
       case 'babel-native':
-        return defaultNativeEngine(descriptor);
+        const policy = nativeThreadExecutionPolicy(descriptor, executionPolicy, true);
+        return withExecutionPolicyChoice(policy, () => createNativeProtocolEngine(descriptor, retained, policy));
       case 'command-code':
         return createCommandCodeHarnessEngine({ descriptor, registry: commandCodeRegistry });
       case 'opencode':

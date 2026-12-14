@@ -34,6 +34,7 @@ export function buildPipelineFinalTerminalState(input: {
   resultStatus: string;
   terminalContext: PipelineTerminalContext;
   verifierContractSummary: VerifierContractSummary;
+  needsVerification?: boolean;
   /** Host final-revision witness attached to the terminal summary. */
   finalRevision?: import('../authority/finalRevision.js').FinalRevisionWitnessV1 | null;
   /** Stale/authority condition that must be visible even without a tool failure. */
@@ -73,6 +74,10 @@ export function buildPipelineFinalTerminalState(input: {
     verifierContractSummary: input.verifierContractSummary,
     ...(input.finalRevision !== undefined ? { finalRevision: input.finalRevision } : {}),
   });
+  if (input.needsVerification && (status === 'COMPLETE' || status === 'COMPLETE_NO_MODIFICATION')) {
+    terminalSummary.next_recommended_operator_action =
+      'Verify the requested behavior on the current project files before relying on the result.';
+  }
 
   return {
     status,

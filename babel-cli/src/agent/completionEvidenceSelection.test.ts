@@ -8,10 +8,12 @@ import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
 import type { RequiredVerifierRecord } from '../executor/contracts.js'
 import { parseCommandArgv } from '../utils/commandArgv.js'
 import {
+  buildGateFeedbackForEngine,
   evaluateCompletionGateForEngine,
   evaluateExecuteCompletionHonesty,
   hasInspectedNoChangeEvidence,
   resolveCompletionVerificationContext,
+  selectCompletionProof,
   type VerifierReceipt,
 } from './completionGatePolicy.js'
 
@@ -49,11 +51,66 @@ test('coverage green survives a later plain green in a different execution slot'
   assert.equal(honest(['npm test -- --coverage'], [receipt('npm test -- --coverage', 1), receipt('npm test', 2)]).allow, true)
 })
 
+test('host-bound verifier checks require each exact argv before finalization', () => {
+  const full = 'npm test'
+  const alias = 'npm run test'
+  const named = 'npm run test:unit'
+  const partial = (commands: string[], executed: string, missing: string) => {
+    const current = [receipt(executed, 1)]
+    assert.equal(gate(commands, current), 'reject')
+    const feedback = buildGateFeedbackForEngine({
+      task: 'Fix the implementation.', taskClass: 'general_swe', hasAnyWrites: true,
+      requiredVerifierCommands: commands, requiredVerifiers: commands.map(required), verifierOwner: owner,
+      projectTestCommands: [full, named, 'npm run test:optional'],
+      toolCallLog: [], executedVerifierLedger: current, lastVerifierReceipt: current[0], currentWorkspaceRevisionHash: 'revision',
+    })
+    assert.deepEqual(feedback.missingVerifierCommands, [missing])
+    assert.ok(feedback.message.includes(missing))
+    assert.ok(!feedback.message.includes(JSON.stringify(executed)))
+    assert.ok(!feedback.message.includes('test:optional'))
+    assert.equal(gate(commands, [...current, receipt(missing, 2)]), 'allow')
+  }
+  partial([full], alias, full)
+  partial([full, named], full, named)
+  partial([named, full], named, full)
+  partial(['node --test Value.test.js'], 'node --test', 'node --test Value.test.js')
+  assert.equal(gate([full], [receipt(full, 1), receipt(full, 2, { exit_code: 1 }), receipt(alias, 3)]), 'reject')
+})
+
 test('current covering green supersedes stale red including stale last display receipt', () => {
   const red = receipt('node --test', 1, { stale: true, exit_code: 1 })
   const green = receipt('node --test', 2)
   assert.equal(gate(['node --test'], [red, green], { lastVerifierReceipt: red }), 'allow')
   assert.equal(gate(['node --test'], [red]), 'reject')
+})
+
+test('only unresolved current relevant skipped suites can block a covering green', () => {
+  const command = 'npm test'
+  const skipped = { tests_total: 3, tests_skipped: 3, tests_passed: 0, summary: '# tests 3\n# skipped 3' }
+  const green = receipt(command, 2)
+  const proof = (receipts: VerifierReceipt[]) => selectCompletionProof({
+    requiredVerifiers: [required(command)], owner, currentRevisionHash: 'revision', receipts,
+  })
+  for (const [reason, other] of [
+    ['superseded', receipt(command, 1, skipped)],
+    ['stale', receipt(command, 3, { ...skipped, stale: true })],
+    ['old revision', receipt(command, 3, { ...skipped, boundRevision: { ...green.boundRevision, compositeTreeHash: 'old' } })],
+    ['other owner', receipt(command, 3, { ...skipped, executionContext: { ...executionContext, taskId: 'different' } })],
+    ['other session', receipt(command, 3, { ...skipped, order: { seq: 3, sessionId: 'earlier' } })],
+    ['different environment', receipt(command, 3, { ...skipped, executionContext: { ...executionContext, environmentFingerprint: 'old' } })],
+    ['optional', receipt('node --test', 3, skipped)],
+    ['non-authoritative', receipt(command, 3, { ...skipped, authority: false })],
+  ] as const) {
+    const ledger = [green, other]
+    assert.deepEqual(proof(ledger).integrityFindings, [], reason)
+    assert.equal(honest([command], ledger).allow, true, reason)
+    assert.equal(gate([command], ledger), 'allow', reason)
+  }
+  const latest = receipt(command, 3, skipped)
+  assert.deepEqual(proof([latest, green]).integrityFindings, ['tests_deleted'])
+  assert.equal(honest([command], [latest, green]).allow, false)
+  assert.equal(gate([command], [latest, green]), 'reject')
+  assert.equal(gate([command], [green], { adversarial: { tests_deleted: true } }), 'reject')
 })
 
 test('a settled retained change counts without requiring a second edit, but still requires current proof', () => {

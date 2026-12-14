@@ -18,6 +18,9 @@ import {
   resolveChatTaskClass,
   resolveTaskShape,
   hasExplicitEditDenial,
+  permitsVerificationAssets,
+  protectedTestRequest,
+  isReadOnlyTaskFrame,
   type ChatTaskClass,
   type TaskOperation,
   type VerificationPolicy,
@@ -25,6 +28,7 @@ import {
   type RequestedTaskOperation,
 } from '../config/chatTaskClass.js';
 import { resolveCompletionVerificationContext } from './completionGatePolicy.js';
+import { verificationRestrictionSources, type VerificationApprovalProjection, type VerificationDecisionReplyV1 } from './verificationDecisionApproval.js';
 
 export type TurnTaskIntent = 'execute' | 'explain';
 
@@ -78,6 +82,8 @@ export interface TurnRuntimeSnapshot extends TurnRuntimeCounters {
   durableObjective?: string;
   /** Ordered amendments applied after the objective. */
   amendments?: string[];
+  /** Projection of fulfilled, canonically bound verification conditions. */
+  verificationApproval?: VerificationApprovalProjection;
 }
 
 export interface BeginUserSubmissionInput {
@@ -92,14 +98,18 @@ export interface BeginUserSubmissionInput {
   operation?: RequestedTaskOperation | undefined;
   /** Cold replay uses the accepted objective operation instead of fresh classification. */
   replayOperation?: TaskOperation | 'legacy';
+  /** A replay must not infer permission to create files from a read-only event. */
+  replayVerificationFiles?: boolean
   /**
    * Explicit continuation linkage: preserve counters/verifier-facing state
    * from the previous submission. Default false = isolate.
    */
   continueTask?: boolean;
-  /** Classifier when taskIntent is omitted. */
-  classifyIntent: (text: string) => TurnTaskIntent;
+  /** @deprecated The accepted operation now supplies intent. Kept for older callers. */
+  classifyIntent?: (text: string) => TurnTaskIntent
   previous?: TurnRuntimeSnapshot | null;
+  /** Host-derived from a current structured decision; never a submission option. */
+  verificationApproval?: VerificationApprovalProjection;
 }
 
 export type UserSubmissionInput = Pick<BeginUserSubmissionInput,'userInput'|'taskIntent'|'continueTask'|'operation'>;
@@ -108,6 +118,7 @@ export interface PreparedUserSubmission {
   runtime: TurnRuntimeSnapshot;
   objectiveDisposition: 'initial'|'preserve'|'replace';
   decisionContinuation?: true;
+  verificationDecisionReply?: VerificationDecisionReplyV1;
 }
 
 export function emptyTurnCounters(): TurnRuntimeCounters {
@@ -141,15 +152,20 @@ export function isContinuationPrompt(taskText: string): boolean {
   return CONTINUATION_PROMPT_RE.test(taskText.trim());
 }
 
-const STATUS_PROMPT_RE = /^(?:status\??|what(?:'s| is) (?:the )?status\??|where are we\??)$/i;
-const AMENDMENT_PROMPT_RE = /^(?:also|additionally|and)\b/i;
+const STATUS_PROMPT_RE = /^(?:(?:also|and|additionally)[,:]?\s+)?(?:(?:current\s+)?status|what(?:['’]s| is) (?:the )?(?:current )?status|where are we|how(?:['’]s| is) it going|any updates?)\??$/i
+const AMENDMENT_PROMPT_RE = /^(?:please\s+)?(?:also|additionally|and)\b/i;
+
+/** A correction retaining the task cannot silently replace its objective. */
+export function isRetainedCorrection(taskText: string): boolean {
+  return /\b(?:keep|retain|preserve)\s+(?:all\s+)?(?:the\s+)?(?:other|remaining|previous|existing)\s+(?:requirements|constraints|instructions)\b/i.test(taskText)
+}
 
 export function isStatusPrompt(taskText: string): boolean {
   return STATUS_PROMPT_RE.test(taskText.trim());
 }
 
 export function isAmendmentPrompt(taskText: string): boolean {
-  return AMENDMENT_PROMPT_RE.test(taskText.trim());
+  return AMENDMENT_PROMPT_RE.test(taskText.trim()) || isRetainedCorrection(taskText);
 }
 
 /**
@@ -160,60 +176,59 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const prev = input.previous ?? null;
   const continueTask = input.continueTask === true && prev != null;
   const continuationGesture = !continueTask && prev != null && isContinuationPrompt(input.userInput);
-  const statusQuestion = !continueTask && prev != null && isStatusPrompt(input.userInput);
-  const amendment = !continueTask && prev != null && isAmendmentPrompt(input.userInput);
-  const durableObjective = (continueTask || continuationGesture || statusQuestion || amendment) && prev
-    ? prev.durableObjective ?? prev.taskText
-    : input.userInput;
-  const amendments = (continueTask || continuationGesture || statusQuestion || amendment) && prev
-    ? [...(prev.amendments ?? [])]
-    : [];
-  if (amendment) amendments.push(input.userInput.trim());
-  const taskText = amendments.length > 0 ? [durableObjective, ...amendments].join('\n') : durableObjective;
-  // Operation/class freeze for explicit continuation and bare continuation
-  // gestures; counters still isolate unless continueTask is true.
-  // An amendment is reclassified from the preserved objective plus the new text.
-  const carryOperation = (input.operation === undefined || input.operation === 'AUTO')
-    && (continueTask || continuationGesture || statusQuestion)
-    && !amendment;
-  const submissionIndex = (prev?.submissionIndex ?? 0) + 1;
+  const statusQuestion = prev != null && isStatusPrompt(input.userInput)
+  const amendment = prev != null && !statusQuestion && isAmendmentPrompt(input.userInput)
+  const linked = continueTask || continuationGesture || statusQuestion || amendment
+  const durableObjective = linked && prev ? prev.durableObjective ?? prev.taskText : input.userInput
+  const amendments = linked && prev ? [...(prev.amendments ?? [])] : []
+  const newDenial = continueTask && (hasExplicitEditDenial(input.userInput) ||
+    (prev?.taskShape?.operation !== 'READ_ONLY' && protectedTestRequest(input.userInput) !== undefined))
+  // Do not guess which limits the dispatcher understands. Keep each
+  // substantive linked submission in order, without promoting it to a new
+  // objective or widening the operation accepted for the original task.
+  const supplemental = continueTask && !statusQuestion && !isContinuationPrompt(input.userInput) &&
+    input.userInput.trim().length > 0 && input.userInput !== prev?.taskText && input.userInput !== durableObjective
+  if (amendment || supplemental) amendments.push(input.userInput.trim())
+  const taskText = amendments.length > 0 ? [durableObjective, ...amendments].join('\n') : durableObjective
+  const verificationApproval = linked ? input.verificationApproval ?? prev?.verificationApproval : undefined
+  const restrictionText = verificationApproval ? verificationRestrictionSources({
+    durableObjective, amendments, taskText, verificationApproval,
+  }).join('\n') : taskText
+  const submissionIndex = (prev?.submissionIndex ?? 0) + 1
 
-  // P-A: a status question is a READ-ONLY presentation of the live objective.
-  // It must not inherit the prior submission's mutation operation (which would
-  // classify it `execute` and inject a mutation mandate) while the objective is
-  // preserved. It keeps the durable objective and prior counters so a later
-  // explicit `continue` can still resume the task. An explicit CHANGE wins.
-  const statusPresentation = statusQuestion && input.operation !== 'CHANGE';
-
-  const classifiedShape = carryOperation && prev?.taskShape
+  // The current question cannot change the operation recorded for the
+  // objective. A later bare continuation resumes that accepted operation.
+  const statusPresentation = statusQuestion || (continueTask && !newDenial && isReadOnlyTaskFrame(input.userInput))
+  const carryOperation = linked && !amendment
+  const replayOperation = input.replayOperation === 'legacy' ? undefined : input.replayOperation
+  const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
-    : resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy');
-  const replayOperation = input.replayOperation === 'legacy' ? undefined : input.replayOperation;
+    : resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy', replayOperation, input.replayVerificationFiles)
+  let classifiedShape = amendment && prev?.taskShape?.verificationOnly
+    ? { ...proposedShape, verificationOnly: prev.taskShape.verificationOnly }
+    : proposedShape
+  if (linked && prev?.taskShape?.operation === 'READ_ONLY') {
+    const { verification: _newVerification, ...retained } = classifiedShape
+    classifiedShape = { ...retained, ...(prev.taskShape.verification
+      ? { verification: { allowNewFiles: (input.verificationApproval?.allowNewFiles ?? prev.taskShape.verification.allowNewFiles) &&
+        permitsVerificationAssets(restrictionText) } } : {}) }
+  }
+  // An amendment can narrow a retained objective. A new, independent
+  // submission is required to replace a read-only grant.
   const preserveReadOnly = input.replayOperation !== 'legacy' &&
-    amendment && input.operation !== 'CHANGE' && prev?.taskShape?.operation === 'READ_ONLY';
-  const narrowerOperation = preserveReadOnly || input.operation === 'READ_ONLY' ||
-    // An explicit continuation retains the objective but cannot discard a
-    // new restriction on this submission, even with a carried CHANGE mode.
-    (continueTask && hasExplicitEditDenial(input.userInput)) ||
-    (replayOperation !== undefined && hasExplicitEditDenial(taskText));
-  const taskShape: TaskShape = {
-    ...classifiedShape,
-    operation: narrowerOperation ? 'READ_ONLY' : replayOperation ?? classifiedShape.operation,
-  };
-  const effectiveOperation: TaskOperation =
-    statusPresentation || narrowerOperation
-      ? 'READ_ONLY'
-      : carryOperation && replayOperation === undefined && prev && !prev.presentationOnly
-        // A continuation after a status presentation resumes the objective's
-        // real operation, not the read-only presentation's operation.
-        ? prev.effectiveOperation ?? taskShape.operation
-        : taskShape.operation;
+    linked && prev?.taskShape?.operation === 'READ_ONLY'
+  const taskShape: TaskShape = preserveReadOnly || newDenial || input.operation === 'READ_ONLY' || replayOperation === 'READ_ONLY'
+    ? { ...classifiedShape, operation: 'READ_ONLY',
+      ...((newDenial || input.operation === 'READ_ONLY') && classifiedShape.verification
+        ? { verification: { allowNewFiles: false } } : {}) }
+    : classifiedShape
+  const effectiveOperation: TaskOperation = statusPresentation ? 'READ_ONLY' : taskShape.operation
 
-  const taskIntent: TurnTaskIntent =
-    effectiveOperation === 'READ_ONLY' ? 'explain'
-      : input.operation === 'CHANGE' ? 'execute'
-      : input.taskIntent ??
-        (continueTask && prev?.stickyIntent ? prev.stickyIntent : input.classifyIntent(input.userInput));
+  // An accepted operation is stronger evidence than classifying a gesture or
+  // an isolated amendment as if it were a fresh user request.
+  const taskIntent: TurnTaskIntent = effectiveOperation === 'READ_ONLY' ? 'explain'
+    : input.operation === 'CHANGE' ? 'execute'
+    : input.taskIntent ?? (carryOperation && prev?.stickyIntent ? prev.stickyIntent : 'execute')
 
   const taskClass = carryOperation && prev
     ? prev.taskClass
@@ -223,7 +238,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
         taskShape,
       });
 
-  const gatePolicy = resolveCompletionVerificationContext({
+  const gatePolicy = statusPresentation || taskShape.advisory ? 'none' : resolveCompletionVerificationContext({
     taskClass,
     task: taskText,
     ...(input.requiredVerifierCommands !== undefined
@@ -254,6 +269,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
     taskText,
     durableObjective,
     amendments,
+    ...(verificationApproval ? { verificationApproval } : {}),
     taskIntent,
     taskClass,
     taskShape,
@@ -261,9 +277,10 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
     gatePolicy,
     // A status presentation keeps the task's sticky intent so a later explicit
     // `continue` resumes the real task rather than the read-only presentation.
-    stickyIntent: statusPresentation && prev ? prev.stickyIntent ?? prev.taskIntent : taskIntent,
+    stickyIntent: statusPresentation && prev && (statusQuestion || !input.taskIntent)
+      ? prev.stickyIntent ?? prev.taskIntent : taskIntent,
     continuedTask: continueTask || statusPresentation,
-    objectiveContinuation: continueTask || continuationGesture || statusQuestion || amendment,
+    objectiveContinuation: linked,
     ...(statusPresentation ? { presentationOnly: true } : {}),
     projectRoot: input.projectRoot,
     ...(input.executionScope?{executionScope:input.executionScope}:{}),

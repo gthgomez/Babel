@@ -283,6 +283,7 @@ export async function executeIsolatedBreakerProcessV1(input: {
     findings: [],
   });
   try {
+    const { authorizeWorkspaceExecution, assertWorkspaceExecutionTrust } = await import('../config/workspaceTrust.js')
     assertBreakerReadOnly(input.contract.capabilities, {
       execution_domain: input.contract.execution_domain,
     });
@@ -292,6 +293,7 @@ export async function executeIsolatedBreakerProcessV1(input: {
       input.contract.credential_access
     )
       return unknown();
+    await authorizeWorkspaceExecution(input.project_root)
     const sandbox = mkdtempSync(join(tmpdir(), "babel-breaker-"));
     try {
       const snapshot = join(sandbox, "project");
@@ -304,6 +306,7 @@ export async function executeIsolatedBreakerProcessV1(input: {
         },
       });
       const before = directoryFingerprint(snapshot);
+      assertWorkspaceExecutionTrust(input.project_root)
       const result = spawnSync(input.executable, [...input.args], {
         cwd: snapshot,
         shell: false,

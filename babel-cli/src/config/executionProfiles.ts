@@ -166,14 +166,14 @@ const PROFILES: Record<ExecutionProfileName, ExecutionProfile> = {
     disallowedTools: [],
     promptLines: {
       orchestrator: [
-        'Local development commands may be available; still prefer the smallest safe command set.',
+        'Use intrinsic host inspection only. Project-code tests and builds require a different authorized execution profile.',
       ],
       swe: [
         'dev_local may run intrinsic host inspection commands (rg, git status, cat) without Docker.',
         'Project-code execution (npm/cargo/go/java/gradle tests and builds) is denied without Docker isolation.',
       ],
-      qa: ['Confirm local build-tool usage is necessary and bounded to the target project.'],
-      executor: ['Use local build commands only when they directly verify the approved task.'],
+      qa: ['Do not propose project-code tests or builds under dev_local; report the execution-profile limitation.'],
+      executor: ['Run intrinsic inspection commands only; do not execute project-code tests or builds under dev_local.'],
     },
   },
   benchmark_container: {

@@ -3,6 +3,7 @@ import type {
   ChatEngineStreamingLoopHost,
   TaskIntent,
 } from "./chatEngine.js";
+import { formatBudgetKillAnswer } from "./chatEngineCriticBudget.js";
 import { syncEffectiveGatePolicyAtCompletion } from "./completionGatePolicy.js";
 import {
   formatPreservedUnverifiedTerminalAnswer,
@@ -22,7 +23,6 @@ export async function* finalizeStreamingTurnLimit(input: {
   const {
     host,
     submissionGeneration,
-    allToolObservations,
     effectiveExecutePolicy,
     effectiveIntent,
     maxTurns,
@@ -74,27 +74,16 @@ export async function* finalizeStreamingTurnLimit(input: {
     }
   }
 
-  const maxTurnAnswer = await host
-    .synthesizeAnswer(allToolObservations, {
-      onAnswerChunk: (_chunk) => {},
-    }, input.currentRequest)
-    .catch(() => "");
-  // R0-8: synthesis is a suspension point; a superseded generator must not
-  // append to the new task's conversation.
+  // The admitted turn allowance is already exhausted. Format the retained
+  // ledger locally; another synthesis or critic request would spend authority
+  // that this submission does not have, especially on repeated Continue.
+  const maxTurnAnswer = formatBudgetKillAnswer(
+    host.terminalLimiterReason,
+    host.toolCallLog,
+    host.lastCriticReceipt?.verdict,
+  );
   if (!host.isSubmissionCurrent(submissionGeneration)) return;
   host.conversation.push({ role: "assistant", content: maxTurnAnswer });
-
-  // R1: Check synthesized answer for BLOCKED before gate — must come
-  // before the gate check since BLOCKED is a valid terminal outcome
-  // that bypasses the write/verifier gate.
-  const maxTurnBlockedReport = host.detectAndBuildBlockedReport(maxTurnAnswer);
-  if (maxTurnBlockedReport) {
-    if (!host.isSubmissionCurrent(submissionGeneration)) return;
-    yield host.streamDone(maxTurnAnswer, {
-      blockedReport: maxTurnBlockedReport,
-    });
-    return;
-  }
 
   if (effectiveExecutePolicy) {
     host.gatePolicy = syncEffectiveGatePolicyAtCompletion({
@@ -112,46 +101,6 @@ export async function* finalizeStreamingTurnLimit(input: {
       yield host.streamFailed(
         `Turn limit exceeded. ${host.buildRejectionMessage()}`,
       );
-      return;
-    }
-
-    // Critic on stream max-turn completion: terminal — reject becomes hard-block.
-    const terminalCritic = await host.runAsymmetricDiffCritic(
-      maxTurnAnswer,
-      {
-        onThought: (_t) => {
-          /* no-op on terminal stream path */
-        },
-      },
-      effectiveIntent,
-      { terminal: true },
-    );
-    // R0-8: terminal critic inference is a suspension point. Do not read
-    // its receipt or emit any terminal evidence after ownership changes.
-    if (!host.isSubmissionCurrent(submissionGeneration)) return;
-    if (host.lastCriticReceipt && host.lastCriticReceipt.skippedReason !== 'non_execute') {
-      yield {
-        type: "thought",
-        text: `[Diff critic: ${host.lastCriticReceipt.verdict}]`,
-      };
-      if (!host.isSubmissionCurrent(submissionGeneration)) return;
-    }
-    if (terminalCritic === "block" || terminalCritic === "reject") {
-      const report = host.buildCriticBlockedReport(
-        host.lastCriticReceipt ?? {
-          verdict: "reject",
-          reasons: ["critic reject at turn limit"],
-          confidence: 1,
-        },
-      );
-      const blockedAnswer = host.buildCriticBlockedAnswer(report);
-      if (!host.isSubmissionCurrent(submissionGeneration)) return;
-      yield host.streamDone(blockedAnswer, {
-        blockedReport: report,
-        ...(host.lastCriticReceipt
-          ? { criticReceipt: host.lastCriticReceipt }
-          : {}),
-      });
       return;
     }
   }

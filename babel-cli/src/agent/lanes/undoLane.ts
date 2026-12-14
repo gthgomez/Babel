@@ -1,9 +1,9 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { readLatestRunPointer } from '../../cli/helpers.js';
-import type { LiteResultPayload } from '../../cli/structuredOutput.js';
-import { findCheckpoint, listCheckpoints, restoreCheckpoint } from '../../services/checkpoints.js';
+import { buildCheckpointPayload, getLatestRestorableCheckpointId, type LiteResultPayload } from '../../cli/structuredOutput.js';
+import { findCheckpoint, restoreCheckpoint } from '../../services/checkpoints.js';
 import { buildRecoveryAssessment } from '../../services/recovery.js';
 import { baseReadOnlyLitePayload, type AgentLaneContext } from '../contracts.js';
 import {
@@ -65,28 +65,11 @@ function resolveUndoRunDir(project?: string, projectRoot?: string): string | nul
   }
 
   for (const runDir of [...new Set(candidates)]) {
-    if (resolveLatestCheckpointId(runDir)) {
+    if (getLatestRestorableCheckpointId(runDir)) {
       return runDir;
     }
   }
   return null;
-}
-
-function resolveLatestCheckpointId(runDir: string): string | null {
-  const smallFixPath = join(runDir, 'small_fix_checkpoint.json');
-  if (existsSync(smallFixPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(smallFixPath, 'utf-8')) as { checkpoint_id?: string };
-      if (typeof parsed.checkpoint_id === 'string' && parsed.checkpoint_id.length > 0) {
-        return parsed.checkpoint_id;
-      }
-    } catch {
-      // fall through
-    }
-  }
-  const index = listCheckpoints(runDir);
-  const latest = index.checkpoints.at(-1);
-  return latest?.id ?? null;
 }
 
 export function runUndoLane(context: AgentLaneContext): UndoLaneResult {
@@ -98,7 +81,7 @@ export function runUndoLane(context: AgentLaneContext): UndoLaneResult {
     );
   }
 
-  const checkpointId = resolveLatestCheckpointId(runDir);
+  const checkpointId = getLatestRestorableCheckpointId(runDir);
   if (!checkpointId) {
     throw new Error(
       `No checkpoint found for run ${runDir}. Mutation lanes create checkpoints before writes.`,
@@ -164,10 +147,9 @@ export function runUndoLane(context: AgentLaneContext): UndoLaneResult {
     recovered_after_schema_retry: false,
     changed_files: restore.restored_files,
     checkpoint: {
-      required: true,
-      available: true,
-      restore_command: `babel undo`,
-      inspect_command: `babel checkpoint list --run "${runDir}"`,
+      ...buildCheckpointPayload(runDir, restore.restored_files),
+      // The source checkpoint has already been applied; it is not an undo of this undo.
+      restore_command: null,
     },
     evidence: {
       run_dir: artifacts.runDir,
@@ -181,7 +163,7 @@ export function runUndoLane(context: AgentLaneContext): UndoLaneResult {
     `Checkpoint: ${checkpointId}`,
     `Source run: ${runDir}`,
     restore.restored_files.length > 0 ? `Restored files: ${restore.restored_files.join(', ')}` : '',
-    `Rollback: babel undo`,
+    `Inspect checkpoint: ${payload.checkpoint.inspect_command}`,
   ]
     .filter(Boolean)
     .join('\n');

@@ -9,6 +9,7 @@ import type { TerminalOutcome, TerminalReasonCode } from '../../schemas/agentCon
 import { isRecordedWorkspaceChange } from './verifierCheckProjection.js';
 import type { VerifierReceipt } from '../../agent/completionGatePolicy.js';
 import type { SessionEvent } from '../../agent/sessionEvents.js';
+import { hasSettledVerifierResult } from '../../agent/sessionEventCausality.js';
 import {
   projectChatTerminal,
   type ChatStatus,
@@ -278,6 +279,7 @@ export function mapSessionEventsToCanonicalTurnEvents(
 ): CanonicalTurnEvent[] {
   const out: CanonicalTurnEvent[] = [];
   for (const ev of events) {
+    if (ev.kind === 'verifier_attempt' && !hasSettledVerifierResult(events, ev)) continue;
     const mapped = mapSessionEventToCanonicalTurnEvent(ev);
     if (mapped) out.push(mapped);
   }

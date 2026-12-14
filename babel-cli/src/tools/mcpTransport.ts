@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { realpathSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 
 import { trace, SpanStatusCode, type Span } from '@opentelemetry/api';
 import { z } from 'zod';
@@ -18,6 +20,23 @@ import { terminateChildTree } from '../processTree.js';
 
 /** Hard limit (ms) for a single MCP server round-trip. */
 const MCP_TIMEOUT_MS = 15_000;
+
+const executionRootScope = new AsyncLocalStorage<string | null>();
+
+/** Bind a host-admitted physical root across every MCP handshake and nested
+ * tool call. An absent root deliberately shadows any enclosing scope: neither
+ * the launcher's cwd nor another session can authorize this invocation. */
+export function runWithMcpExecutionRoot<T>(root: string | undefined, run: () => Promise<T>): Promise<T> {
+  let physicalRoot: string | null = null;
+  try { if (root && isAbsolute(root)) physicalRoot = realpathSync.native(root); } catch { /* fail closed at dispatch */ }
+  return executionRootScope.run(physicalRoot, run);
+}
+
+function requireMcpExecutionRoot(): string {
+  const root = executionRootScope.getStore();
+  if (!root) throw new Error('[MCP_EXECUTION_ROOT_REQUIRED] MCP execution requires an explicit admitted project or host root. No process started.');
+  return root;
+}
 
 /** Stop the owned server and bound both graceful close and forced cleanup. */
 async function closeMcpChild(child: ChildProcess, closed: Promise<void>, closeObserved: boolean): Promise<boolean> {
@@ -831,12 +850,8 @@ const JsonRpcToolsCallRequestSchema = z.object({
   method: z.literal('tools/call'),
   params: z.object({
     name: z.string().min(1),
-    arguments: z
-      .record(z.string(), z.unknown())
-      .refine(
-        (value) => Object.keys(value).length > 0,
-        'tools/call arguments must include at least one field.',
-      ),
+    // Zero-argument tools (for example graph index status) are valid MCP calls.
+    arguments: z.record(z.string(), z.unknown()).default({}),
   }),
 });
 
@@ -1190,9 +1205,18 @@ async function executeMcpMethodImpl(
     );
   }
 
+  const { authorizeWorkspaceExecution, assertWorkspaceExecutionTrust } = await import('../config/workspaceTrust.js');
+  let executionRoot: string;
+  try { executionRoot = requireMcpExecutionRoot(); await authorizeWorkspaceExecution(executionRoot); }
+  catch (error) {
+    return buildMcpResult(server, 'server_lookup', 'failure', 1, '',
+      String(error instanceof Error ? error.message : error), 'workspace_trust_required', ['execution:not_started']);
+  }
   return new Promise<ToolResult>((resolve) => {
     const invocation = buildSpawnInvocation(config.command, config.args);
+    assertWorkspaceExecutionTrust(executionRoot);
     const child = spawn(invocation.command, invocation.args, {
+      cwd: executionRoot,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: getSafeEnv(),
     });
@@ -1674,9 +1698,19 @@ export async function handleMcpRequest(
     );
   }
 
+  const { authorizeWorkspaceExecution, assertWorkspaceExecutionTrust } = await import('../config/workspaceTrust.js');
+  let executionRoot: string;
+  try { executionRoot = requireMcpExecutionRoot(); await authorizeWorkspaceExecution(executionRoot); }
+  catch (error) {
+    endSpan(_span, SpanStatusCode.ERROR);
+    return buildMcpResult(req.server, 'server_lookup', 'failure', 1, '',
+      String(error instanceof Error ? error.message : error), 'workspace_trust_required', ['execution:not_started']);
+  }
   return new Promise<ToolResult>((resolve) => {
     const invocation = buildSpawnInvocation(config.command, config.args);
+    assertWorkspaceExecutionTrust(executionRoot);
     const child = spawn(invocation.command, invocation.args, {
+      cwd: executionRoot,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: getSafeEnv(),
     });

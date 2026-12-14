@@ -23,6 +23,11 @@ function parseBoolean(value: string | undefined): boolean | null {
   return null;
 }
 
+/** Whether the operator explicitly requested simulation for this invocation. */
+export function isExplicitDryRunEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBoolean(env['BABEL_DRY_RUN']) === true
+}
+
 function getRuntimeFlagsPath(env: NodeJS.ProcessEnv): string {
   return join(resolveRuntimePaths(env).userConfigRoot, 'runtime-flags.json');
 }
@@ -45,7 +50,7 @@ export function resolveExecutorDryRun(
   env: NodeJS.ProcessEnv = process.env,
 ): ExecutorDryRunResolution {
   const explicitDryRun = parseBoolean(env['BABEL_DRY_RUN']);
-  if (explicitDryRun === true) {
+  if (isExplicitDryRunEnabled(env)) {
     return {
       dryRun: true,
       source: 'session',

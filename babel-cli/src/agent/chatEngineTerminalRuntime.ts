@@ -1,6 +1,8 @@
+import { deliveryForOutcome } from '../executor/deliveryStatus.js'
 /** Terminal projection, result assembly, and durable evidence settlement. */
 import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
 import { formatArgvAsCommand } from '../utils/commandArgv.js'
 import { classifyVerifierScope, verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import {
@@ -45,6 +47,7 @@ import {
   untestedPathsAfterLastGreenVerifier,
 } from '../authority/finalRevision.js'
 import {
+  UNBOUND_VERIFICATION_ACTION,
   terminalReasonFromClassification,
   terminalReasonFromFailureText,
   terminalReasonFromOutcome,
@@ -83,7 +86,7 @@ import {
   CHILD_READ_DEFAULT_ROUNDS,
   CHILD_MUTATION_DEFAULT_ROUNDS,
 } from './childSpec.js'
-import { confirmedMutationPaths } from './mutationTools.js'
+import { confirmedMutationPaths, isDirectMutationTool } from './mutationTools.js'
 import { detectAndBuildBlockedReport } from './chatEngineSupport.js'
 import type { ThreadDecisionContext, ThreadTerminalResponse } from './threadEventLog.js'
 import { checkFollowUp } from './check-follow-up.js'
@@ -93,17 +96,14 @@ import type {
   FinalizeParityTurnResult,
 } from './chatEngineParityBridge.js'
 import {
-  classifyChatTaskIntent,
   isConversationalTurnText,
 } from './chatEngineTaskIntent.js'
 import {
-  hasExplicitEditDenial,
-  isReadOnlyTaskFrame,
-  stripFencedCodeBodies,
+  requestsImplementation,
   stripTaskRequestPrefix,
 } from '../config/chatTaskClass.js'
 import { isSessionEventPersistenceFailure } from './sessionEventDiagnostics.js'
-import { mandatoryVerifierProse, requestsProjectTests } from '../config/verifierIntent.js'
+import { mandatoryVerifierProse, requestsBehaviorVerification, requestsProjectTests } from '../config/verifierIntent.js'
 import { areAllRequiredVerifiersSatisfied, hasInspectedNoChangeEvidence, isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import { refreshChatVerifierReceiptStalenessSync } from '../evidence/chatRevisionBinding.js'
 import {
@@ -112,6 +112,7 @@ import {
 } from './preservedUnverifiedTerminal.js'
 import { requestedChatJsonKind } from './chatResponseContract.js'
 import { describeUnverifiedVerifierStatus } from './unverifiedFileDelivery.js'
+import { matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import { requiredLocalExecutionBlock } from './requestedLocalExecution.js'
 
 export const SESSION_EVENT_PERSISTENCE_FINALIZE_MESSAGE =
@@ -219,7 +220,7 @@ function appendCriterionEvidenceSummary(
       const missingBindingAfterCheck = focusedVerificationNeeded && needsBehavioralCheck(item)
       const label = `- ${singleLineEvidence(item.description, missingBindingAfterCheck ? 320 : 180)} [${singleLineEvidence(item.requirement_id, 80)}]`
       if (missingBindingAfterCheck) {
-        return `${label}: No accepted check is bound to this requirement. Review the executed cases and confirm an exact check as acceptance evidence. Add a case only if this behavior is uncovered.`
+        return `${label}: No accepted check is bound to this requirement. ${UNBOUND_VERIFICATION_ACTION}`
       }
       const requirement = contract?.acceptance.find(candidate => candidate.id === item.requirement_id)
       if (requirement?.verification.target?.startsWith('foreground-line:v1:') && item.status === 'missing') {
@@ -280,6 +281,7 @@ type TerminalAnswerInput = {
   requiredExecutionBlocked?: boolean
   requiredVerifierFailure?: CompletionDecision['requiredVerifierFailure']
   task: string
+  implementation: boolean
   toolCallLog: ChatTerminalSnapshot['evidence']['observability']['toolCallLog']
   verifierReceipt?: BoundChatVerifierReceipt | null | undefined
   selectedVerifierReceipts?: readonly BoundChatVerifierReceipt[]
@@ -295,9 +297,10 @@ type TerminalAnswerInput = {
 
 function formatTerminalDelivery(input: TerminalAnswerInput): { answer: string; focusedVerificationNeeded?: true } {
   const guidance = input.status === 'completed' && input.outcome === 'UNVERIFIED_PATCH' &&
-    input.hasMutation && input.finalRevision?.status !== 'stale' && input.answer.trim() &&
+    (input.hasMutation || input.implementation || requestsBehaviorVerification(input.task)) &&
+    input.finalRevision?.status !== 'stale' && input.answer.trim() &&
     !satisfiesRequestedBareJsonAnswer(input.answer, input.task)
-    ? describeSelectedVerifierResults(input.selectedVerifierReceipts ?? [], input.acceptanceEvidence ?? [])
+    ? describeSelectedVerifierResults(input.selectedVerifierReceipts ?? [], input.acceptanceEvidence ?? [], input.hasMutation)
     : undefined
   return {
     answer: formatTerminalAnswerForOutcome(input, guidance),
@@ -308,9 +311,11 @@ function formatTerminalDelivery(input: TerminalAnswerInput): { answer: string; f
 function describeSelectedVerifierResults(
   receipts: readonly BoundChatVerifierReceipt[],
   criteria: readonly CriterionEvidenceResultV1[],
+  hasMutation: boolean,
 ): { status: string; focusedVerificationNeeded: boolean } | undefined {
   if (!criteria.some(needsBehavioralCheck)) return undefined
 
+  const subject = hasMutation ? 'current changes' : 'current workspace'
   const completedChecks = new Map<string, string>()
   const noPassingTests = new Set<string>()
   const failedChecks = new Map<string, number>()
@@ -342,9 +347,9 @@ function describeSelectedVerifierResults(
     if (total === undefined || skipped === undefined || total <= skipped) continue
     if (passed === undefined) {
       // A package-manager receipt can attest the process exit without an exact pass count.
-      completedChecks.set(command, `${command} exited 0 on the current changes. Its receipt does not record a pass count.`)
+      completedChecks.set(command, `${command} exited 0 on the ${subject}. Its receipt does not record a pass count.`)
     } else if (passed > 0 && passed <= total - skipped && receipt.tests_failed === 0) {
-      completedChecks.set(command, `Passing tests were recorded for ${command} on the current changes. The receipt records ${passed} passed and ${skipped} skipped.`)
+      completedChecks.set(command, `Passing tests were recorded for ${command} on the ${subject}. The receipt records ${passed} passed and ${skipped} skipped.`)
     }
   }
 
@@ -353,7 +358,7 @@ function describeSelectedVerifierResults(
     messages.push(`${command} exited 0 and recorded no passing tests.`)
   }
   for (const [command, exitCode] of failedChecks) {
-    messages.push(`${command} most recently returned exit status ${exitCode} on the current changes.`)
+    messages.push(`${command} most recently returned exit status ${exitCode} on the ${subject}.`)
   }
   if (messages.length === 0) return undefined
   const focusedVerificationNeeded = completedChecks.size > 0 && noPassingTests.size === 0 && failedChecks.size === 0
@@ -383,6 +388,23 @@ function formatTerminalAnswerForOutcome(
       '---',
       input.answer,
     ].join('\n')
+  }
+  const denied = blockedRecovery && hasDeniedEdit(input.toolCallLog)
+  if (!input.hasMutation && input.implementation &&
+      (denied || input.outcome === 'AGENT_FAILURE' || (unverifiedTerminal && input.finalRevision?.status !== 'stale'))) {
+    const explanation = denied
+      ? 'The requested edit was denied. The repair remains incomplete.'
+      : 'Babel could not confirm that the current workspace already satisfies the requested change.'
+    const facts = [
+      `Completion status: ${input.outcome}.`,
+      'Babel recorded no workspace edits.',
+      explanation,
+      guidance?.status,
+    ].filter(Boolean).join('\n')
+    const report = appendCriterionEvidenceSummary(
+      facts, input.acceptanceEvidence, input.acceptanceEvidenceOmitted, input.contract, guidance?.focusedVerificationNeeded,
+    )
+    return [report, '', 'Unverified model response:', '---', input.answer].join('\n')
   }
   if (input.status === 'failed') {
     return failureExplanationWithKnownVerifierState(input.answer, input.verifierReceipt)
@@ -414,9 +436,14 @@ function formatTerminalAnswerForOutcome(
   }
   if (unverifiedTerminal && !input.hasMutation && requestedReadOnlyCheck(input.task) &&
       !input.answer.startsWith(UNVERIFIED_COMPLETION_MARKER)) {
-    return [
+    const facts = [
       UNVERIFIED_COMPLETION_MARKER,
-      'Requested verification remains unconfirmed. Run the requested check on the current workspace and review its result.',
+      'Requested verification remains unconfirmed. Review the observed checks and their coverage; obtain any missing evidence within the task\'s permissions.',
+      guidance?.status ?? describeUnverifiedVerifierStatus(input.toolCallLog),
+    ].join('\n')
+    return [
+      appendCriterionEvidenceSummary(facts, input.acceptanceEvidence, input.acceptanceEvidenceOmitted,
+        input.contract, guidance?.focusedVerificationNeeded),
       '',
       'Unverified model response:',
       '---',
@@ -520,6 +547,8 @@ export interface ChatTerminalSnapshot {
     turnId: string | null
     taskContract: TaskContractV1 | undefined
     acceptedOperation?: import('../config/chatTaskClass.js').TaskOperation | undefined
+    presentationOnly?: boolean
+    conditionalRepairCommand?: string | null | undefined
   }
   outcome: {
     hasMutation: boolean
@@ -565,6 +594,7 @@ export interface ChatTerminalEffects {
     hasMutation: boolean,
     /** Publication-time final-revision witness for no-change/read-only claims. */
     finalRevision?: FinalRevisionWitnessV1,
+    requireNoChangeAcceptance?: boolean,
   ) => ReturnType<ExecutorKernel['completion']['decide']> & {
     /** Presentation-only receipts selected as current proof of the required commands. */
     selectedVerifierReceipts?: readonly BoundChatVerifierReceipt[]
@@ -608,13 +638,28 @@ export type ChatStreamDoneExtra = {
 /** A recorded, successful source read (detail text is not required here). */
 function hasSuccessfulSourceRead(
   log: ChatTerminalSnapshot['evidence']['observability']['toolCallLog'],
+  task?: string,
+  projectRoot?: string,
 ): boolean {
-  return log.some(
+  const reads = log.filter(
     (entry) =>
       (entry.tool === 'read_file' || entry.tool === 'read_range') &&
       !entry.error &&
       (entry.exit_code === undefined || entry.exit_code === 0),
   )
+  const targets = namedInspectionPaths(task ?? '')
+  if (!targets.length || !projectRoot) return reads.length > 0
+  const physicalName = (target: string) => {
+    const normalized = resolve(projectRoot, target.replace(/\\/g, '/'))
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+  }
+  return targets.every(target => reads.some(entry => physicalName(entry.target) === physicalName(target)))
+}
+
+function namedInspectionPaths(task: string): string[] {
+  const prose = inferFreshTaskAcceptance(task).activeProse.join('\n').replace(/https?:\/\/\S+/gi, '')
+  return [...new Set([...prose.matchAll(/(?:^|[\s`"'(])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,11})(?=[\s`"'),:;!?]|\.$|$)/g)]
+    .map(match => match[1]!.replace(/\.$/, '')))]
 }
 
 /**
@@ -636,6 +681,7 @@ function hasSuccessfulSourceRead(
  */
 function taskRequiresRepositoryInspection(task: string): boolean {
   if (isConversationalTurnText(task)) return false
+  if (namedInspectionPaths(task).length > 0) return true
   // Only explanatory/informational requests claim repository understanding.
   // A raw read attempt that failed is handled by the completion gate, not
   // turned into a second, text-only success claim.
@@ -666,108 +712,74 @@ function requestedReadOnlyCheck(task: string): { commands: string[], fullSuite: 
     }
   }
   const fullSuite = requestsProjectTests(prose)
-  return commands.length || fullSuite ? { commands, fullSuite } : undefined
+  return commands.length || fullSuite || requestsBehaviorVerification(task) ? { commands, fullSuite } : undefined
 }
 
-/** Inspection can prove no change is needed; zero writes alone cannot. */
+function implementationRequested(snapshot: ChatTerminalSnapshot): boolean {
+  const { acceptedOperation, options, executionProfile, presentationOnly } = snapshot.context
+  if (presentationOnly || executionProfile === 'plan') return false
+  // Effective permissions may narrow execution, but they cannot replace an
+  // implementation request with a successful informational answer.
+  return (acceptedOperation !== undefined && acceptedOperation !== 'READ_ONLY') ||
+    requestsImplementation(options.task)
+}
+
+function hasDeniedEdit(log: TerminalAnswerInput['toolCallLog']): boolean {
+  return log.some(entry => entry.error === 'blocked' && isDirectMutationTool(entry.tool))
+}
+
+/** No-edit work still needs positive evidence for its requested deliverable. */
 export function normalizeInspectedNoChange(
   snapshot: ChatTerminalSnapshot,
   outcome: TerminalOutcome,
 ): TerminalOutcome {
-  const implementation = snapshot.context.acceptedOperation !== undefined
-    ? snapshot.context.acceptedOperation !== 'READ_ONLY'
-    : classifyChatTaskIntent(snapshot.context.options.task) === 'execute'
-  if (outcome !== 'NO_CHANGE_REQUIRED') return outcome
   const { projectRoot, task } = snapshot.context.options
-  const requestedCheck = !implementation && projectRoot && snapshot.context.executionProfile !== 'plan'
-    ? requestedReadOnlyCheck(task) : undefined
-  if (projectRoot && (implementation || requestedCheck))
+  if (snapshot.context.presentationOnly || snapshot.context.executionProfile === 'plan' ||
+      snapshot.outcome.hasMutation) return outcome
+  const condition = snapshot.context.conditionalRepairCommand
+  if (outcome !== 'VERIFIED_COMPLETE' && outcome !== 'UNVERIFIED_PATCH' && outcome !== 'NO_CHANGE_REQUIRED') return outcome
+  const conditional = condition !== undefined
+  const implementation = implementationRequested(snapshot)
+  const log = snapshot.evidence.observability.toolCallLog
+  if (!conditional && implementation && hasDeniedEdit(log)) return 'BLOCKED_POLICY'
+  if (outcome !== 'NO_CHANGE_REQUIRED' && !conditional) return outcome
+
+  const requestedCheck = conditional || !implementation ? requestedReadOnlyCheck(task) : undefined
+  if (projectRoot && (implementation || requestedCheck || conditional))
     refreshChatVerifierReceiptStalenessSync(projectRoot, snapshot.outcome.lastVerifierReceipt)
   const verifier = snapshot.outcome.lastVerifierReceipt
   const greenCurrentVerifier = verifier?.authority === true && verifier.exit_code === 0 && verifier.stale === false
-  if (requestedCheck && projectRoot) {
-    // For multiple checks, use the engine's current, owner-bound evidence selection.
-    // Never fill missing checks from tool logs or historical successes.
-    if (!greenCurrentVerifier) return 'UNVERIFIED_PATCH'
-    const multiple = requestedCheck.commands.length + Number(requestedCheck.fullSuite) > 1
-    const receipts = multiple ? snapshot.outcome.currentCheckReceipts?.() ?? [verifier] : [verifier]
+  if (requestedCheck || conditional) {
+    // A command counts only for its owner and the current revision. A last
+    // receipt is a compatibility fallback for hosts without ledger selection.
+    if (!projectRoot || !greenCurrentVerifier || snapshot.outcome.verifierTampered) return 'UNVERIFIED_PATCH'
+    const receipts = snapshot.outcome.currentCheckReceipts?.() ?? [verifier]
     const passed = receipts.filter(receipt => {
       refreshChatVerifierReceiptStalenessSync(projectRoot, receipt)
       return receipt.authority === true && receipt.exit_code === 0 && receipt.stale === false &&
         receipt.boundRevision && receipt.tests_total !== 0 && receipt.tests_passed !== 0 &&
-        (receipt.tests_total === undefined || receipt.tests_total !== receipt.tests_skipped)
-    }).map(receipt => receipt.command)
-    if ((requestedCheck.fullSuite && !passed.some(command => classifyVerifierScope(command) === 'full')) ||
-        !areAllRequiredVerifiersSatisfied(requestedCheck.commands, passed)) return 'UNVERIFIED_PATCH'
+        !receipt.tests_failed && (receipt.tests_total === undefined || receipt.tests_total !== receipt.tests_skipped)
+    })
+    if (conditional && (!condition || !passed.some(receipt =>
+      matchesForegroundCommandLimit(condition, receipt.command, projectRoot, receipt.working_directory)))) {
+      return 'UNVERIFIED_PATCH'
+    }
+    const commands = passed.map(receipt => receipt.command)
+    if (passed.length === 0 ||
+        (requestedCheck?.fullSuite && !commands.some(command => classifyVerifierScope(command) === 'full')) ||
+        !areAllRequiredVerifiersSatisfied(requestedCheck?.commands, commands)) return 'UNVERIFIED_PATCH'
+    if (conditional) return 'NO_CHANGE_REQUIRED'
   }
   if (implementation) {
-    return !hasInspectedNoChangeEvidence(snapshot.evidence.observability.toolCallLog) && !greenCurrentVerifier
-      ? 'AGENT_FAILURE' : outcome
+    if (!hasInspectedNoChangeEvidence(log) && !greenCurrentVerifier) return 'AGENT_FAILURE'
+    // Only the kernel can confirm a frozen contract against the current
+    // criterion graph. Neither an inspection nor a bare green is that proof.
+    if (!snapshot.context.taskContract?.frozen || snapshot.outcome.verifierTampered) return 'UNVERIFIED_PATCH'
+    return outcome
   }
-  // TF-11: an informational repository answer still needs at least one
-  // successful source observation. Without it the result is an unverified
-  // inspection, not a successful explanation.
-  // Exception (landed ordinary-admission contract): when the operator's
-  // acceptance explicitly forbids edits AND the engine durably refused a
-  // native mutation attempt in this turn, the no-change terminal is
-  // engine-adjudicated — the recorded write denial plus zero mutations
-  // proves the no-change acceptance — so the turn completes
-  // NO_CHANGE_REQUIRED without demanding source reads. Either half alone
-  // keeps the demotion: a bare edit-denial with no engine-refused write
-  // still has the explanation as its deliverable, and a refused write
-  // without the operator's no-edit contract is not the admission flow.
-  if (
-    snapshot.context.options.projectRoot !== undefined &&
-    taskRequiresRepositoryInspection(snapshot.context.options.task) &&
-    !hasSuccessfulSourceRead(snapshot.evidence.observability.toolCallLog) &&
-    !greenCurrentVerifier &&
-    !engineAdjudicatedNoChangeAcceptance(snapshot)
-  ) {
-    return 'UNVERIFIED_PATCH'
-  }
+  if (projectRoot && taskRequiresRepositoryInspection(task) && !hasSuccessfulSourceRead(log, task, projectRoot) &&
+      !(greenCurrentVerifier && namedInspectionPaths(task).length === 0)) return 'UNVERIFIED_PATCH'
   return outcome
-}
-
-/**
- * True when the operator's task acceptance explicitly forbids edits and the
- * engine's durable tool log records a refused native mutation attempt for
- * this turn. That combination is the engine-adjudicated no-change flow the
- * ordinary read-only admission contract pins (an ordinary prepared no-change
- * task whose native write proposal is denied completes NO_CHANGE_REQUIRED).
- * An informational question is excluded: its deliverable is the grounded
- * answer, which a denied write does not provide.
- */
-function taskRequestsEdit(task: string): boolean {
-  const text = stripFencedCodeBodies(task)
-  // Only the part before an edit-denial clause can request an edit. An
-  // incidental edit verb later in an explanation ("how the update flow works")
-  // does not make the task an edit request.
-  const denial = text.search(
-    /\b(?:without|do\s+not|don'?t|must\s+not|never|no)\b[^.\n]{0,40}\b(?:edit|editing|modify|modifying|change|changing|write|writing|touch|touching)\b/i,
-  )
-  const scope = stripTaskRequestPrefix(denial > 0 ? text.slice(0, denial) : text)
-  if (isReadOnlyTaskFrame(scope)) return false
-  return /(?:^|[.!?;\n,]\s*|\band\s+)(?:fix|repair|change|update|implement|make|ensure|add|remove|delete|create|refactor|migrate|upgrade|replace|rename|apply|extend|adjust|write|edit|modify)\b/i.test(
-    scope,
-  )
-}
-
-function engineAdjudicatedNoChangeAcceptance(
-  snapshot: ChatTerminalSnapshot,
-): boolean {
-  const log = snapshot.evidence.observability.toolCallLog
-  const refusedMutation = log.some(
-    (entry) =>
-      entry.error === 'blocked' &&
-      (entry.tool === 'write_file' ||
-        entry.tool === 'str_replace' ||
-        entry.tool === 'apply_patch'),
-  )
-  return (
-    refusedMutation &&
-    hasExplicitEditDenial(snapshot.context.options.task) &&
-    taskRequestsEdit(snapshot.context.options.task)
-  )
 }
 
 /** Finalize a completed stream through the kernel decision and durable parity owner. */
@@ -829,10 +841,12 @@ export function completeChatStream(
     !needsHumanDecision &&
     !extra?.blockedReport &&
     !snapshot.outcome.budgetExceeded
+  const implementation = implementationRequested(snapshot)
   const decision = effects.decideCompletion(
     planCompletion ? 'PLAN_COMPLETE' : requestedOutcome,
     hasMutation,
     publicationRevisionWitness(snapshot, planCompletion ? 'PLAN_COMPLETE' : requestedOutcome),
+    (implementation || requestsBehaviorVerification(snapshot.context.options.task)) && snapshot.context.conditionalRepairCommand === undefined,
   )
   const decisionOutcome =
     decision.finalOutcome === 'PLAN_COMPLETE'
@@ -869,6 +883,7 @@ export function completeChatStream(
       ? outcomeFromReasonCode(terminalReason.code)
       : undefined
   const outcome = reasonOutcome ?? decisionOutcome
+  const deliveryStatus = deliveryForOutcome(decision.delivery, outcome)
   const completionDecisionPayload = {
     requestedOutcome: decision.requestedOutcome,
     finalOutcome: outcome,
@@ -876,6 +891,7 @@ export function completeChatStream(
     reason: decision.reason,
     evidenceRefs: decision.evidenceRefs,
     policyVersion: decision.policyVersion,
+    ...(deliveryStatus ? { delivery: deliveryStatus } : {}),
     ...(decision.finalRevision ? { finalRevision: decision.finalRevision } : {}),
     ...(decision.stalePaths?.length ? { stalePaths: [...decision.stalePaths] } : {}),
     ...(decision.acceptanceEvidence ? { acceptanceEvidence: decision.acceptanceEvidence } : {}),
@@ -926,6 +942,7 @@ export function completeChatStream(
     status: terminal.status,
     hasMutation,
     task: snapshot.context.options.task,
+    implementation,
     toolCallLog: snapshot.evidence.observability.toolCallLog,
     checkReview: checkFollowUp(snapshot.evidence.sessionEvents.events.filter(event => event.turn_id === snapshot.context.turnId)),
     ...(requiredExecution ? { requiredExecutionBlocked: true } : {}),
@@ -983,6 +1000,7 @@ export function completeChatStream(
     event.command_digest === event.foreground_effect.command_digest)
   const event = buildStreamDone(snapshot.evidence.observability, deliveredAnswer, {
     outcome: terminal.outcome!,
+    dedupeHitCount: snapshot.presentation.dedupeHitCount,
     status: terminal.status,
     ...(foregroundExecutionObserved ? { foregroundExecutionObserved: true } : {}),
     ...(decision.finalOutcome === 'PLAN_COMPLETE'
@@ -1003,7 +1021,8 @@ export function completeChatStream(
       ? { gatePolicy: snapshot.outcome.gatePolicy }
       : {}),
   })
-  return delivery.focusedVerificationNeeded ? { ...event, focusedVerificationNeeded: true } : event
+  return { ...event, ...(deliveryStatus ? { delivery: deliveryStatus } : {}),
+    ...(delivery.focusedVerificationNeeded ? { focusedVerificationNeeded: true } : {}) }
 }
 
 /** Project failed streams without inventing unknown terminal causes. */
@@ -1387,12 +1406,14 @@ export function assembleChatResult(
   }
   const planCompletion =
     snapshot.context.executionProfile === 'plan' && finalStatus === 'completed'
+  const implementation = implementationRequested(snapshot)
   const kernelDecision =
     outcome !== undefined && finalStatus !== 'failed'
       ? effects.decideCompletion(
           planCompletion ? 'PLAN_COMPLETE' : outcome,
           hasMutation,
           publicationRevisionWitness(snapshot, planCompletion ? 'PLAN_COMPLETE' : outcome),
+          (implementation || requestsBehaviorVerification(snapshot.context.options.task)) && snapshot.context.conditionalRepairCommand === undefined,
         )
       : null
   const authoritativeOutcome: TerminalOutcome | undefined =
@@ -1430,15 +1451,17 @@ export function assembleChatResult(
     (terminalReason?.code && terminalReason.code !== 'verification_failed'
       ? outcomeFromReasonCode(terminalReason.code)
       : undefined) ?? authoritativeOutcome
+  const deliveryStatus = deliveryForOutcome(kernelDecision?.delivery, projectedOutcome)
   const completionDecisionPayload =
     kernelDecision && !superseded
       ? {
           requestedOutcome: kernelDecision.requestedOutcome,
-          finalOutcome: authoritativeOutcome ?? kernelDecision.finalOutcome,
+          finalOutcome: projectedOutcome ?? kernelDecision.finalOutcome,
           allowed: kernelDecision.allowed,
           reason: kernelDecision.reason,
           evidenceRefs: kernelDecision.evidenceRefs,
           policyVersion: kernelDecision.policyVersion,
+          ...(deliveryStatus ? { delivery: deliveryStatus } : {}),
           ...(kernelDecision.finalRevision ? { finalRevision: kernelDecision.finalRevision } : {}),
           ...(kernelDecision.stalePaths?.length ? { stalePaths: [...kernelDecision.stalePaths] } : {}),
           ...(kernelDecision.acceptanceEvidence
@@ -1489,6 +1512,7 @@ export function assembleChatResult(
         status: terminal.status,
         hasMutation,
         task: snapshot.context.options.task,
+        implementation,
         toolCallLog: snapshot.evidence.observability.toolCallLog,
         verifierReceipt: snapshot.outcome.lastVerifierReceipt,
         checkReview: checkFollowUp(snapshot.evidence.sessionEvents.events.filter(event => event.turn_id === snapshot.context.turnId)),
@@ -1550,6 +1574,7 @@ export function assembleChatResult(
       ? { planOutcome: 'PLAN_COMPLETE' as const }
       : {}),
     ...(finalizeResult.committed && delivery?.focusedVerificationNeeded ? { focusedVerificationNeeded: true } : {}),
+    ...(finalizeResult.committed && deliveryStatus ? { delivery: deliveryStatus } : {}),
     answer: deliveredAnswer ?? '',
     usage: globalCostTracker.getSessionSummary(),
     lastRequestPromptTokens: snapshot.presentation.lastRequestPromptTokens,

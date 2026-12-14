@@ -78,7 +78,7 @@ export interface ChatEngineP11Host {
   readonly parity: ParityRuntime;
   readonly taskAllowance: ChatTaskAllowanceSnapshot | null;
   readonly taskClass: ChatTaskClass;
-  readonly toolCallLog: ReadonlyArray<{ index: number; tool: string; exit_code?: number }>;
+  readonly toolCallLog: ReadonlyArray<{ index: number; tool: string; exit_code?: number; toolCallId?: string; preDispatchNoEffect?: true }>;
   readonly workingState: WorkingState;
   isSubmissionCurrent(generation: number): boolean;
   shouldUseTextTools(): boolean;
@@ -506,6 +506,17 @@ export class ChatEngineP11Authority {
     const logEntry = [...this.host.toolCallLog]
       .reverse()
       .find((entry) => entry.index === meta.index && entry.tool === chatActionToolName(action));
+    if (logEntry?.preDispatchNoEffect === true && logEntry.toolCallId === operationId) {
+      const lifecycle = this.host.parity.sessionEvents.events.filter(event =>
+        'tool_call_id' in event && 'idempotency_key' in event &&
+        (event.tool_call_id === operationId || event.idempotency_key === operationId));
+      const proposed = lifecycle[0];
+      if (lifecycle.length === 1 && proposed?.kind === 'tool_proposed' && proposed.turn_id === turnId &&
+          proposed.tool_call_id === operationId && proposed.idempotency_key === operationId &&
+          proposed.tool_name === logEntry.tool) return;
+      // Missing, reused or started identities do not establish prevention.
+      // Their ordinary capture and recovery checks remain authoritative.
+    }
     const previousObservation = this.host.p11ObservationRefs.find(
       (observation) => observation.invocation.operation_id === operationId,
     );
@@ -812,15 +823,25 @@ export class ChatEngineP11Authority {
     ) return false;
 
     const events = this.host.parity.sessionEvents.events;
+    const belongsToInvocation = (event: SessionEventLog['events'][number]) =>
+      'tool_call_id' in event && event.turn_id === invocation.turn_id &&
+      event.tool_call_id === invocation.operation_id &&
+      'idempotency_key' in event && event.idempotency_key === invocation.operation_id;
     return events.some(event =>
       event.kind === 'user_submitted' && event.turn_id === invocation.turn_id && event.task_id === taskId,
-    ) && events.some(event =>
-      (event.kind === 'tool_completed' || event.kind === 'tool_failed') &&
-      event.turn_id === invocation.turn_id &&
-      event.tool_call_id === invocation.operation_id &&
-      event.idempotency_key === invocation.operation_id &&
-      event.preDispatchNoEffect !== true,
-    );
+    ) && events.some(event => {
+      if (!belongsToInvocation(event)) return false;
+      if (event.kind === 'tool_completed' || event.kind === 'tool_failed') return event.preDispatchNoEffect !== true;
+      // A cached/limited read returns controller feedback without entering the
+      // tool. Its durable result is recoverable context, never proof that a new
+      // read or effect executed. Unknown physical outcomes still fail closed.
+      return event.kind === 'tool_cancelled' && event.recovery_state === 'TOOL_NOT_STARTED' &&
+        event.effect_class === 'read_only' &&
+        !events.some(candidate => candidate.kind === 'tool_started' && belongsToInvocation(candidate)) &&
+        this.host.parity.eventLog.events.some(result => result.kind === 'tool_result' &&
+          result.turn_id === invocation.turn_id && result.tool_call_id === invocation.operation_id &&
+          result.tool_name === event.tool_name && !result.context_copy);
+    });
   }
 
   private hasUnauthorizedSettledObservation(

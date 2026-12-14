@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0] — Unreleased
+
+- CLI and Desktop share workspace trust. In a fresh workspace, inspect the project first, then grant execution trust when prompted. For an unattended CLI run, review the workspace and grant trust with `babel trust --project-root <path> --yes` before running project code.
+- Verification requests preserve literal command arguments and recognize when a location phrase refers to the current workspace. Results identify which checks ran and which task requirements still need evidence.
+- Background verification requires an observed result from the matching command. After an interrupted run, Babel preserves recorded work, keeps uncertain effects visible and prevents automatic replay of unsettled commands.
+- Delivery reports distinguish patches ready for review from behavior verified against the current files. A patch with incomplete acceptance evidence still returns CLI exit code 6.
+- The prompt catalog remains at version 3.
+
 ## [0.4.0] — 2026-12-12
 
 ### Coding loop

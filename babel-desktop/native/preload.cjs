@@ -2,7 +2,7 @@
 const {contextBridge, ipcRenderer} = require('electron');
 // A fixed, narrow interface. No generic IPC, Node, shell, or stored-key retrieval API.
 contextBridge.exposeInMainWorld('babelDesktop',Object.freeze({
-  getInfo:()=>ipcRenderer.invoke('babel:get-info'),
+  getInfo:options=>ipcRenderer.invoke('babel:get-info',options),
   copyText:text=>ipcRenderer.invoke('babel:copy-text',text),
   searchSessions:query=>ipcRenderer.invoke('babel:search-sessions',query),
   readSessionMessage:request=>ipcRenderer.invoke('babel:read-session-message',request),
@@ -15,8 +15,9 @@ contextBridge.exposeInMainWorld('babelDesktop',Object.freeze({
     ipcRenderer.on('babel:prepare-draft-close',handler);
     return ()=>ipcRenderer.removeListener('babel:prepare-draft-close',handler);
   },
-  refreshDiagnostics:()=>ipcRenderer.invoke('babel:refresh-diagnostics'),
+  refreshDiagnostics:options=>ipcRenderer.invoke('babel:refresh-diagnostics',options),
   configureSandbox:options=>ipcRenderer.invoke('babel:configure-sandbox',options),
+  setExecutionProfile:options=>ipcRenderer.invoke('babel:set-execution-profile',options),
   providerCredentialStatus:options=>ipcRenderer.invoke('babel:provider-credential-status',options),
   checkConnection:options=>ipcRenderer.invoke('babel:check-connection',options),
   removeProviderCredential:options=>ipcRenderer.invoke('babel:remove-provider-credential',options),

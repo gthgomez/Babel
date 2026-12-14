@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { consumerEnvironment } from './consumer_environment.mjs'
+import { trustSyntheticWorkspace } from './consumer_workspace_trust.mjs'
 
 const model = 'deepseek-v4.1-flash-openrouter'
 const original = 'export const add = (a, b) => a - b\n'
@@ -110,8 +111,22 @@ function fixture(bin, root, { useDefaults = false, files, sequence } = {}) {
   function runFiles() {
     return readdirSync(runs, { recursive: true })
   }
+  function runInTerminal(name, args, steps, mode) {
+    const script = join(root, `${name}-input.json`)
+    const transcript = join(root, `${name}-terminal.txt`)
+    writeFileSync(script, JSON.stringify(steps))
+    const result = exec('python3', [fileURLToPath(new URL('./pty_driver.py', import.meta.url)), '--script', script, '--cwd',
+      project, '--rows', '43', '--cols', '160', '--ordered', '--transcript', transcript, '--',
+      process.execPath, bin, ...args], mode, [0, 1, 2])
+    const receipt = JSON.parse(result)
+    assert.equal(receipt.ok, true, receipt.error ?? 'Installed terminal input failed')
+    assert.equal(receipt.exit_code, 0, 'Installed terminal command must exit by itself with code 0')
+    return { receipt, transcript: readFileSync(transcript, 'utf8') }
+  }
   return {
     project,
+    runInTerminal,
+    trustExecution: () => trustSyntheticWorkspace(bin, project, env),
     run: (mode, task, extra = []) => JSON.parse(exec(process.execPath, [
       bin, 'run', '--mode', 'chat-headless', '--json', '--project-root', project, '--execution-profile', 'host_native', ...extra, task,
     ], mode, recordedChatOutcomes)),
@@ -125,19 +140,38 @@ function fixture(bin, root, { useDefaults = false, files, sequence } = {}) {
         return { path, ...receipts }
       }),
     requests: () => existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [],
-    resumeInTerminal: (sessionId, steps, mode) => {
-      const script = join(root, 'resume-input.json')
-      const transcript = join(root, 'resume-terminal.txt')
-      writeFileSync(script, JSON.stringify([
-        { wait_for:'Input ›', timeout_ms:14000 }, ...steps,
-        { send:'/exit' }, { key:'enter' }, { wait_for:'Babel session ended', timeout_ms:9000 },
-      ]))
-      exec('python3', [fileURLToPath(new URL('./pty_driver.py', import.meta.url)), '--script', script, '--cwd',
-        project, '--rows', '43', '--cols', '160', '--ordered', '--transcript', transcript, '--',
-        process.execPath, bin, 'conversation', 'resume', sessionId], mode)
-      return readFileSync(transcript, 'utf8')
-    },
+    resumeInTerminal: (sessionId, steps, mode) => runInTerminal('resume', ['conversation', 'resume', sessionId], [
+      { wait_for:'Input ›', timeout_ms:14000 }, ...steps,
+      { send:'/exit' }, { key:'enter' }, { wait_for:'Babel session ended', timeout_ms:9000 },
+    ], mode).transcript,
   }
+}
+
+export function verifyInstalledAskTerminal(bin, root) {
+  const f = fixture(bin, root)
+  f.trustExecution()
+  const { receipt, transcript } = f.runInTerminal('ask', [
+    'run', '--mode', 'chat', '--ask', '--output-format', 'stream-json',
+    '--project-root', f.project, '--execution-profile', 'host_native', '--', acceptedTask,
+  ], [
+    { wait_for: 'Do you want to allow writing changes to:' },
+    { wait_for: 'a + b' },
+    { wait_for: 'Enter=select' },
+    { key: 'y' },
+    { wait_for: 'Proposed dangerous tool execution:' },
+    { wait_for: 'npm test' },
+    { wait_for: 'Enter=select' },
+    { key: 'y' },
+    { wait_for: '"type":"run_complete"' },
+  ], 'fresh')
+  assert.equal(receipt.tty_mode_restored, true)
+  assert.ok(transcript.includes('"terminal_outcome":"VERIFIED_COMPLETE"'))
+  assert.equal(readFileSync(join(f.project, 'math.js'), 'utf8'), repaired)
+  assert.equal(readFileSync(join(f.project, 'visible.test.mjs'), 'utf8'), originalTest)
+  const runs = f.events().filter(event => event.kind === 'tool_completed' && event.tool_name === 'test_run')
+  assert.deepEqual(runs.map(event => event.exit_code), [0])
+  return { outcome: 'VERIFIED_COMPLETE', verifiedCommand: 'npm test', verifierExecutions: runs.length,
+    terminalRestored: receipt.tty_mode_restored, exitCode: receipt.exit_code }
 }
 
 export function verifyInstalledExplanationScope(bin, root) {
@@ -158,12 +192,22 @@ export function verifyInstalledExplanationScope(bin, root) {
   assertReadOnly(fixture(bin, join(root, 'explicit denial'), { useDefaults: true }),
     'Don’t edit any files. Explain how to add a button.')
   const explicit = fixture(bin, join(root, 'explicit multi-file task'))
+  explicit.trustExecution()
   explicit.run('explicit', 'The parser and formatter disagree. Fix math.js to add the numbers, and update format.js to uppercase trimmed labels.')
   assert.ok(explicit.requests().some(row => row.stream && row.tools.includes('str_replace')))
   assert.equal(readFileSync(join(explicit.project, 'math.js'), 'utf8'), repaired)
   assert.equal(readFileSync(join(explicit.project, 'format.js'), 'utf8'), upperLabel)
 
+  const preservesInterface = fixture(bin, join(root, 'scoped repair and verification'))
+  preservesInterface.trustExecution()
+  preservesInterface.run('fresh', 'Fix the addition in math.js without changing its existing interface, and verify it with tests.')
+  assert.ok(preservesInterface.requests().some(row => row.stream && row.tools.includes('str_replace')))
+  assert.equal(readFileSync(join(preservesInterface.project, 'math.js'), 'utf8'), repaired)
+  assert.equal(readFileSync(join(preservesInterface.project, 'visible.test.mjs'), 'utf8'), originalTest)
+  assert.ok(preservesInterface.events().some(event => event.kind === 'tool_completed' && event.tool_name === 'test_run' && event.exit_code === 0))
+
   const ordinary = fixture(bin, join(root, 'ordinary request'), { useDefaults: true })
+  ordinary.trustExecution()
   const notes = join(ordinary.project, 'notes.txt')
   writeFileSync(notes, 'developer notes')
   const delivered = ordinary.run('explicit', 'Let the team preview uppercase labels and accurate sums.')
@@ -176,12 +220,13 @@ export function verifyInstalledExplanationScope(bin, root) {
 
   // The integer example passes, but addition alone does not round a fractional sum.
   const partial = fixture(bin, join(root, 'partial proof'))
+  partial.trustExecution()
   const result = partial.run('fresh', 'Fix math.js so add rounds every sum down to a whole number.\nRequirements:\n- npm test must pass.')
   assert.equal(readFileSync(join(partial.project, 'math.js'), 'utf8'), repaired)
   assert.ok(partial.events().some(event => event.kind === 'tool_completed' && event.tool_name === 'test_run' && event.exit_code === 0))
   assert.equal(result.terminal_outcome, 'UNVERIFIED_PATCH')
   return { explanationRequests, advertisedEditOrShell: false, dispatchedEditOrShell: false, explicitMultiFileEdit: true,
-    ordinaryMultiFileEdit: true, explicitDenialPreserved: true, partialProof: result.terminal_outcome }
+    ordinaryMultiFileEdit: true, explicitDenialPreserved: true, scopedInterfaceAndVerification: true, partialProof: result.terminal_outcome }
 }
 
 export function verifyInstalledResumeCustody(bin, root) {
@@ -194,6 +239,7 @@ export function verifyInstalledResumeCustody(bin, root) {
   for (const { route, testContents } of routes) {
     const changed = testContents !== originalTest
     const f = fixture(bin, join(root, `${route}-${changed ? 'changed' : 'unchanged'}`))
+    f.trustExecution()
     const fresh = f.run('fresh', acceptedTask)
     assert.equal(fresh.terminal_outcome, 'VERIFIED_COMPLETE')
     assert.equal(readFileSync(join(f.project, 'math.js'), 'utf8'), repaired)
@@ -252,6 +298,7 @@ export function verifyInstalledResumeCustody(bin, root) {
   assert.equal(continued.terminal_outcome, 'NO_CHANGE_REQUIRED')
 
   const replacement = fixture(bin, join(root, 'replacement'))
+  replacement.trustExecution()
   const oldTask = replacement.run('fresh', acceptedTask)
   const admissions = ['--resume-chat', oldTask.session_id]
   replacement.run('resume', 'Continue', admissions)
@@ -293,6 +340,7 @@ export function verifyInstalledCodingLoop(bin, root) {
     // The provider stops without proposing either test. The host must drive both checks.
     const sequence = [...patch, answer, ...(repair ? [...fix, answer] : [])]
     const f = fixture(bin, join(root, repair ? 'repair' : 'wrong'), { useDefaults: true, files: pricing, sequence })
+    f.trustExecution()
     const notes = join(f.project, 'notes.txt')
     writeFileSync(notes, 'uncommitted text\n')
     const report = f.run('feature', 'Let customers see the full price with shipping at checkout.')

@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -1342,6 +1343,53 @@ test('shellExecAsync Python verification keeps bytecode out of the workspace', a
   assert.equal(result.exit_code, 0, result.stderr);
   assert.match(result.stderr, /Ran 1 test/);
   assert.equal(existsSync(join(fixture.projectRoot, '__pycache__')), false);
+});
+
+test('host dispatch compares native paths on both sides and rejects a changed native root', async t => {
+  const fixture = makeFixture();
+  const previous = process.env['BABEL_EXECUTION_PROFILE'];
+  const native = realpathSync.native;
+  const alias = realpathSync(fixture.projectRoot);
+  let physical = alias + '-expanded';
+  try {
+    process.env['BABEL_EXECUTION_PROFILE'] = 'host_native';
+    t.mock.method(realpathSync, 'native', (path: string) => path === alias ? physical : native(path));
+    syncBuiltinESMExports();
+    const executor = new SafeExecutor(alias);
+    const current = executor.shellExec('node --version', alias, 5_000);
+    assert.equal(current.process_started, true, current.stderr);
+    assert.equal(getTrustedHostShellInvocation(current)?.cwd, physical);
+    physical += '-replaced';
+    const changed = await executor.shellExecAsync('node --version', alias, 5_000);
+    assert.equal(changed.process_started, undefined);
+    assert.equal(changed.denial?.reason_code, 'executable_identity_changed');
+    assert.equal(getTrustedHostShellInvocation(changed), undefined);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    if (previous === undefined) delete process.env['BABEL_EXECUTION_PROFILE'];
+    else process.env['BABEL_EXECUTION_PROFILE'] = previous;
+    fixture.cleanup();
+  }
+});
+
+test('a replacement directory at the same path cannot inherit a host launch', async () => {
+  const fixture = makeFixture();
+  const previous = process.env['BABEL_EXECUTION_PROFILE'];
+  try {
+    process.env['BABEL_EXECUTION_PROFILE'] = 'host_native';
+    const executor = new SafeExecutor(fixture.projectRoot);
+    renameSync(fixture.projectRoot, fixture.projectRoot + '-original');
+    mkdirSync(fixture.projectRoot);
+    const result = await executor.shellExecAsync('node --version', fixture.projectRoot, 5_000);
+    assert.equal(result.process_started, undefined);
+    assert.equal(result.denial?.reason_code, 'executable_identity_changed');
+    assert.equal(getTrustedHostShellInvocation(result), undefined);
+  } finally {
+    if (previous === undefined) delete process.env['BABEL_EXECUTION_PROFILE'];
+    else process.env['BABEL_EXECUTION_PROFILE'] = previous;
+    fixture.cleanup();
+  }
 });
 
 test('declared foreground output never starts when native cwd custody cannot be resolved', async (t) => {

@@ -6,6 +6,7 @@ import type { ValidMode } from '../cli/constants.js';
 import {
   buildAskResultPayload,
   buildLiteResultPayload,
+  buildCheckpointPayload,
   formatAskResultHuman,
   formatLiteResultHuman,
   getSchemaRetrySummary,
@@ -91,27 +92,8 @@ function getSmallFixCheckpointPayload(
   changedFiles: string[],
   writeOutcomeUnknown = false,
 ): LiteResultPayload['checkpoint'] {
-  const required = changedFiles.length > 0 || writeOutcomeUnknown;
-  let checkpointId: string | null = null;
-  if (runDir) {
-    const smallFixCheckpointPath = join(runDir, 'small_fix_checkpoint.json');
-    if (existsSync(smallFixCheckpointPath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(smallFixCheckpointPath, 'utf-8')) as {
-          checkpoint_id?: string;
-        };
-        checkpointId = typeof parsed.checkpoint_id === 'string' ? parsed.checkpoint_id : null;
-      } catch {
-        checkpointId = null;
-      }
-    }
-  }
-  return {
-    required,
-    available: checkpointId !== null,
-    restore_command: checkpointId ? 'babel undo' : null,
-    inspect_command: runDir ? `babel checkpoint list --run "${runDir}"` : null,
-  };
+  const checkpoint = buildCheckpointPayload(runDir, changedFiles);
+  return { ...checkpoint, required: checkpoint.required || writeOutcomeUnknown };
 }
 
 export function buildSmallFixLitePayload(
@@ -383,7 +365,7 @@ export class AgentSession {
       return this.runRouted();
     }
     if (verb === 'ask') {
-      if (this.options.systemContext) return this.runChat();
+      if (this.options.systemContext && !this.options.askDiscovery) return this.runChat();
       return this.runAsk();
     }
     if (verb === 'plan') return this.runPlan();
@@ -396,8 +378,8 @@ export class AgentSession {
   }
 
   /**
-   * CLI ask mode — single LLM call with structured JSON output.
-   * Chat mode routes through {@link runChat} instead (multi-turn ChatEngine).
+   * Explicit project questions use read-only discovery and answer synthesis.
+   * Embedded single-answer sessions retain their existing fast path.
    */
   async runAsk(): Promise<AgentSessionResult> {
     let onChunk: ((chunk: string) => void) | undefined;
@@ -412,7 +394,10 @@ export class AgentSession {
       };
     }
 
-    const askResult = await runAskAnswerFastPath({
+    const answerPath = this.options.askDiscovery ? runAskAnswerPath : runAskAnswerFastPath
+    const askResult = await answerPath({
+      ...(this.options.workspaceRoot !== undefined ? { workspaceRoot: this.options.workspaceRoot } : {}),
+      ...(this.options.toolStream ? { toolStream: this.options.toolStream } : {}),
       ...(this.options.freshOpenCodeGoReadTask ? { freshOpenCodeGoReadTask: true } : {}),
       ...(this.options.signal ? { signal: this.options.signal } : {}),
       task: this.options.task,
@@ -436,7 +421,7 @@ export class AgentSession {
     if (this.options.stream) {
       const streamedAnswer = streamedAnswerChunks.join('');
       process.stdout.write(
-        streamedAnswer.trim().length > 0 ? streamedAnswer : askResult.answer.answer,
+        !this.options.askDiscovery && streamedAnswer.trim().length > 0 ? streamedAnswer : askResult.answer.answer,
       );
       process.stdout.write('\n');
     }

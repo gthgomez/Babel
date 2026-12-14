@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { resolve } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 
 import {
@@ -78,8 +79,12 @@ export class CommandCodeAcpTransport {
 
   async start(): Promise<AcpNegotiatedCodec> {
     if (this.codec) return this.codec;
+    const { authorizeWorkspaceExecution, assertWorkspaceExecutionTrust } = await import('../config/workspaceTrust.js');
+    const executionRoot = resolve(this.options.cwd);
+    await authorizeWorkspaceExecution(executionRoot);
+    assertWorkspaceExecutionTrust(executionRoot);
     const child = spawn(this.options.command, this.options.args, {
-      cwd: this.options.cwd,
+      cwd: executionRoot,
       env: buildIntegrationChildEnv(this.options.env ?? process.env),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,

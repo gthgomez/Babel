@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { stripQuotedTaskEvidence } from '../config/chatTaskClass.js'
+import { foregroundTaskClauses } from '../utils/commandArgv.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import { deepFreeze } from '../acceptance/freeze.js'
 import {
@@ -22,8 +24,8 @@ import {
   explicitCriterionVerifierLink,
   requiresPointEvidence,
 } from './taskAcceptanceExecutableBinding.js'
-import { isRequestedOperationAmendmentRef, requestedLocalExecutionAcceptance, REQUESTED_LOCAL_EXECUTION_KIND } from './requestedLocalExecution.js'
-import { isAmendmentPrompt, isStatusPrompt } from './turnRuntime.js'
+import { isRequestedOperationAmendmentRef, requestedLocalExecutionAcceptance, REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
+import { isAmendmentPrompt, isRetainedCorrection, isStatusPrompt } from './turnRuntime.js'
 import { POINT_TARGET_PREFIX, pointTargetForCase, pointVerifierCaseInputDigest, pointVerifierCaseRef, pointVerifierInputRefPrefix, pointVerifierWitness,
   snapshotPointVerifierInputs, type PointVerifierCase } from './pointVerifierWitness.js'
 import { taskProhibitsCommand } from './taskCommandProhibitions.js'
@@ -33,7 +35,7 @@ type AmendmentPointBinding = { criterion_id: string; command: string; input_ref:
   ({ target: string } | { case: PointVerifierCase })
 export interface TaskAcceptanceDescriptorV1 {
   /** V4 applies current command restrictions and requires case evidence for point links. */
-  schema_version: 1 | 2 | 3 | 4 | 5 | 6
+  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
   kind: 'add' | 'initialize' | 'migrate_addition'
   amendment_id: string
   task_id: string
@@ -68,14 +70,28 @@ function isStandaloneAcceptanceStatus(input: string): boolean {
   return isStatusPrompt(prose) || /^what(?:'s| is) (?:the )?current status\??$/i.test(prose)
 }
 
-/** Continuity syntax alone never authorizes changing frozen acceptance. */
-export function isAcceptanceAddition(input: string): boolean {
+const ADDITIVE_EDIT = /^(?:please\s+)?(?:also|additionally|and)\b[\s,:]+(?:update|implement|fix|repair|document|extend)\s+\S/i
+const LATER_WAIVER = /(?:[,;!?]\s*|\.\s+|\b(?:and|but|then|also|instead)\s+)(?:(?:please|then|also)\s+){0,2}(?:skip|remove|drop|ignore|waive|replace|stop requiring|no longer|(?:do not|don['’]t)\s+(?:run|require))\b/i
+
+function singleActiveAddition(input: string): boolean {
+  const prose = stripQuotedTaskEvidence(input)
+  return !/[\r\n?]/.test(prose) && !LATER_WAIVER.test(prose) &&
+    /^(?:please\s+)?(?:also|additionally|and)\b[\s,:]+\w+\s+[^\s.,:;!?]/i.test(input.trim()) &&
+    foregroundTaskClauses([prose]).length === 1
+}
+
+/** Earlier descriptors and migrations retain their original admission grammar. */
+export function isAcceptanceAddition(input: string, version: TaskAcceptanceDescriptorV1['schema_version'] = 7): boolean {
   if (!isAmendmentPrompt(input)) return false
-  const directive = input.trim().replace(/^(?:also|additionally|and)\b[\s,:]*/i, '')
-  if (/^(?:skip|remove|drop|ignore|waive|replace|stop requiring|no longer)\b/i.test(directive))
+  const directive = input.trim().replace(/^(?:please\s+)?(?:also|additionally|and)\b[\s,:]*/i, '')
+  if (/^(?:skip|remove|drop|ignore|waive|replace|stop requiring|no longer)\b/i.test(directive) ||
+      (version === 8 && !/[\r\n]/.test(input) && LATER_WAIVER.test(stripQuotedTaskEvidence(directive))))
     throw new Error('TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED: Required checks cannot be waived by ambiguous prose; identify an explicit task change instead')
-  const positive = /^(?:require|preserve|ensure|support|add|include|keep|maintain|reject|prevent|display|return|allow|validate|run|test)\b/i.test(directive)
+  const positive = /^(?:require|preserve|ensure|support|add|include|keep|maintain|reject|prevent|display|return|allow|validate|run|test)\b/i.test(directive) ||
+    (version === 8 && ADDITIVE_EDIT.test(input.trim()) && singleActiveAddition(input))
   if (!positive && isStandaloneAcceptanceStatus(directive)) return false
+  if (!positive && isRetainedCorrection(input))
+    throw new Error('TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED: This correction was not applied; the current task and constraints remain. Restate the complete revised task, including every requirement and restriction to retain, as a new request.')
   if (!positive || directive.endsWith('?') && !directive.includes('\n'))
     throw new Error('TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED: State the additional observable requirement explicitly')
   return true
@@ -95,7 +111,19 @@ export function projectTaskAcceptanceRevision(
   unresolved: boolean
 } {
   const interpretationVersion = requireAcceptanceMeaningVersion(previous.provenance.records, previous)
-  const inferred = inferTaskAcceptanceForVersion(userInput, interpretationVersion)
+  let inferred = inferTaskAcceptanceForVersion(userInput, interpretationVersion)
+  // V8 amendments can retain a single active instruction that an older
+  // contract interpreted as an empty section ("Also add ..."). No partial
+  // parsing, changes to earlier descriptors, or reclassification of commands.
+  if (kind === 'add' && version === 8 && inferred.unresolved &&
+      inferred.sources.every(source => source.status === 'unresolved') &&
+      singleActiveAddition(userInput) && isAcceptanceAddition(userInput, version)) {
+    const active = inferTaskAcceptanceForVersion(userInput, 9)
+    if (active.structurallyComplete && !active.unresolved && active.sources.length === 1 &&
+        active.sources[0]?.status === 'inferred' && active.criteria[0]?.description === userInput.trim()) {
+      inferred = { ...active, interpretation_version: interpretationVersion }
+    }
+  }
   const meaning = version === 1 ? inferred : bindExecutableVerifiersToTaskAcceptance({
     meaning: inferred,
     trustedVerifierCommands: previous.verifier_requirements,
@@ -116,7 +144,7 @@ export function projectTaskAcceptanceRevision(
     let frozenRef = binding.input_ref
     if (version === 5 && 'target' in binding) {
       target = binding.target
-    } else if (version === 6 && 'case' in binding && point.modulePath &&
+    } else if (version >= 6 && 'case' in binding && point.modulePath &&
         binding.input_ref.startsWith(`${pointVerifierInputRefPrefix(binding.command)}${pointVerifierCaseInputDigest(binding.case)}:`)) {
       target = pointTargetForCase(binding.case, point.modulePath, point)
       frozenRef = pointVerifierCaseRef(binding.input_ref, target)
@@ -132,6 +160,7 @@ export function projectTaskAcceptanceRevision(
     existingCriteria: [...retained, ...standard],
     amendment: true,
     replayV3: version === 3,
+    foregroundGrammar: version >= 7 ? 'argv' : 'quoted',
   }) : undefined
   const soleSource = requested?.sources.length === 1 ? requested.sources[0] : undefined
   const soleExplicitEffect = soleSource !== undefined &&
@@ -206,14 +235,31 @@ export function createTaskAcceptanceRevision(
   if (kind === 'initialize') {
     if (!isLegacyAcceptancePlaceholder(current) || source.userInput !== current.user_request)
       throw new Error('TASK_ACCEPTANCE_INITIALIZATION_UNAVAILABLE')
-  } else if (!isAcceptanceAddition(source.userInput)) return null
+  } else if (!isAcceptanceAddition(source.userInput, kind === 'add' ? 8 : 2)) return null
+  // A retained verifier cannot both be required and be newly forbidden.
+  // Use the same command interpretation as dispatch. Historical replay
+  // remains independent of project files on the current machine.
+  if (kind === 'add' && current.verifier_requirements.length > 0) {
+    const active = inferTaskAcceptanceForVersion(source.userInput, 9).activeProse
+    if (current.verifier_requirements.some(command => taskProhibitsRequestedCommand(active, command, projectRoot)))
+      throw new Error('TASK_ACCEPTANCE_AMENDMENT_UNSUPPORTED: The new limit conflicts with a required check. No change was applied. Restate the complete task with the revised check requirements and restrictions.')
+  }
   // Only a new user addition can admit a new runtime obligation. Legacy
   // initialization and migration still use their historical V2 semantics.
-  const initialVersion = kind === 'add' ? 4 : 2
-  const projected = projectTaskAcceptanceRevision(current, source.userInput, kind, initialVersion)
+  const legacyVersion = kind === 'add' ? 4 : 2
+  const legacyProjection = projectTaskAcceptanceRevision(current, source.userInput, kind, legacyVersion)
+  const literal = kind === 'add'
+    ? projectTaskAcceptanceRevision(current, source.userInput, kind, 7) : legacyProjection
+  // Newly accepted syntax must also be recorded when its rows happen to
+  // match a historical projection. Replay checks both the grammar and rows.
+  const needsActiveLine = kind === 'add' && (literal.unresolved || ADDITIVE_EDIT.test(source.userInput.trim()))
+  const projected = needsActiveLine
+    ? projectTaskAcceptanceRevision(current, source.userInput, kind, 8) : literal
+  const initialVersion = needsActiveLine ? 8 :
+    sha256Canonical(projected) === sha256Canonical(legacyProjection) ? legacyVersion : 7
   const points = kind === 'add' && projectRoot && !projected.unresolved
     ? captureAmendmentPoints(current, source.userInput, projected.added, projectRoot) : []
-  const version = points.length ? 6 : initialVersion
+  const version = points.length && initialVersion < 7 ? 6 : initialVersion
   const { added, meaningSources, operationRefs, unresolved } = points.length
     ? projectTaskAcceptanceRevision(current, source.userInput, kind, version, points) : projected
   // Existing descriptors must replay exactly. Do not mint a new descriptor
@@ -270,7 +316,8 @@ export function isTaskAcceptanceDescriptor(value:unknown):value is TaskAcceptanc
     'previous_contract_hash', 'source_attempt_id', 'input_digest', 'text_digest', 'added_acceptance', 'meaning_sources']
   if (descriptor.schema_version === 3 || (descriptor.schema_version >= 4 && Object.hasOwn(descriptor, 'requested_execution_refs')))
     fields.push('requested_execution_refs')
-  const hasPointBindings = descriptor.schema_version === 5 || descriptor.schema_version === 6
+  const hasPointBindings = descriptor.schema_version === 5 || descriptor.schema_version === 6 ||
+    ((descriptor.schema_version === 7 || descriptor.schema_version === 8) && Object.hasOwn(descriptor, 'point_bindings'))
   if (hasPointBindings) fields.push('point_bindings')
   const points = descriptor.point_bindings
   const validPoints = !hasPointBindings || (
@@ -300,7 +347,7 @@ export function isTaskAcceptanceDescriptor(value:unknown):value is TaskAcceptanc
   )
   return Object.keys(descriptor).length===fields.length&&fields.every(field=>Object.hasOwn(descriptor,field))&&
     validOperationRefs && validPoints && (descriptor.schema_version===1||descriptor.schema_version===2||descriptor.schema_version===3||
-      ((descriptor.schema_version===4||hasPointBindings)&&descriptor.kind==='add'))&&['add','initialize','migrate_addition'].includes(descriptor.kind)&&
+      ((descriptor.schema_version===4||descriptor.schema_version===7||descriptor.schema_version===8||hasPointBindings)&&descriptor.kind==='add'))&&['add','initialize','migrate_addition'].includes(descriptor.kind)&&
     [descriptor.amendment_id,descriptor.task_id,descriptor.previous_contract_id,descriptor.source_attempt_id].every(field=>typeof field==='string'&&field.length>0&&field.length<=512)&&
     /^[0-9a-f]{32,64}$/.test(descriptor.previous_contract_hash)&&/^[0-9a-f]{64}$/.test(descriptor.input_digest)&&/^[0-9a-f]{64}$/.test(descriptor.text_digest)&&
     Array.isArray(descriptor.added_acceptance)&&descriptor.added_acceptance.length>0&&descriptor.added_acceptance.length<=128&&

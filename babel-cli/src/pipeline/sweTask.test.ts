@@ -63,8 +63,8 @@ test('buildSweTask: includes the VERIFICATION RULE section', async () => {
   assert.ok(result.includes('VERIFICATION RULE'), 'VERIFICATION RULE section must be present');
   assert.ok(result.includes('NON-NEGOTIABLE'), 'VERIFICATION RULE should be marked NON-NEGOTIABLE');
   assert.ok(
-    result.includes('plans are BLOCKED without this'),
-    'VERIFICATION RULE should warn about blocked plans',
+    result.includes('Missing or stale required verification blocks verified completion'),
+    'VERIFICATION RULE should require current evidence before verified completion',
   );
 });
 
@@ -132,8 +132,8 @@ test('buildSweTask: includes concrete verification examples', async () => {
   const { buildSweTask } = await import('../pipeline/sweTask.js');
   const result = buildSweTask(minimalManifest(), 'test task', [], undefined);
 
-  assert.ok(result.includes('CONCRETE EXAMPLES of valid plans'));
-  assert.ok(result.includes('NEGATIVE EXAMPLES'));
+  assert.match(result, /file_read src\/math\.js, file_write src\/math\.js, and test_run npm test/);
+  assert.match(result, /file_write hello\.txt, then file_read hello\.txt/);
 });
 
 test('buildSweTask: includes "Do NOT wrap commands" guidance', async () => {
@@ -391,7 +391,10 @@ test('buildSweTask: evidence section includes post-edit verification guidance', 
   const result = buildSweTask(minimalManifest(), 'test task', [], undefined, 'some evidence');
 
   assert.ok(result.includes('post-edit verification step'));
-  assert.ok(result.includes('shell_exec or test_run before any file_write'));
+  assert.match(result, /post-edit verification step after the final file_write/);
+  assert.match(result, /Run every user-required verifier verbatim in its authorized phase and scope/);
+  assert.match(result, /For file contents, use file_read/);
+  assert.doesNotMatch(result, /(?:shell_exec:\s*|shell_exec with ")type ["<]|before any file_write/i);
 });
 
 test('buildSweTask: evidence section mentions reading prior read-only passes', async () => {

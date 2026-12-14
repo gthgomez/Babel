@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resetDockerAvailabilityCache, setDockerAvailableForTest } from '../config/benchmarkContainer.js';
+import { inferIntentContract } from '../services/liteFullRouter.js';
+import { runPreExecutorSafetyGates } from './preExecutorGates.js';
 
 import type { SwePlan } from '../schemas/agentContracts.js';
 import {
@@ -11,6 +13,7 @@ import {
   hasImplementationVerificationStrategy,
   injectVerificationStepsIntoPlan,
   plannedVerificationCommandsFromPlan,
+  resolveProjectSuiteRequest,
 } from './planVerifierInjection.js';
 
 function basePlan(): SwePlan {
@@ -61,6 +64,33 @@ test('extractRequiredVerifierCommandsFromTask parses run-before-completing wordi
   assert.deepEqual(commands, ['npm test']);
 });
 
+test('named npm scripts remain required in any list position and Markdown spelling', () => {
+  const commands = ['npm test', 'npm run test:unit', 'npm run test:integration']
+  for (const first of commands) for (const second of commands.filter(item => item !== first)) {
+    const ordered = [first, second, ...commands.filter(item => item !== first && item !== second)]
+    for (const heading of ['Requirements:', '## Acceptance criteria', '### Requirements:']) {
+      for (const quoted of [true, false]) {
+        const task = [heading, ...ordered.map(command => '- ' + (quoted ? '`' + command + '`' : command) + ' must pass.'),
+          '', '## Optional', '- npm run test:diagnostic must pass.'].join('\n')
+        assert.deepEqual(extractRequiredVerifierCommandsFromTask(task), ordered, task)
+        assert.deepEqual(injectVerificationStepsIntoPlan(basePlan(), task, null).commands, ordered, task)
+      }
+    }
+  }
+})
+
+test('named commands are recognized in explicit lists and do not open authorization for arbitrary scripts', () => {
+  const commands = ['npm test', 'npm run test:unit']
+  assert.deepEqual(extractRequiredVerifierCommandsFromTask('Verifier commands: npm test && npm run test:unit'), commands)
+  assert.deepEqual(extractRequiredVerifierCommandsFromTask('Verifier commands: npm run deploy'), [])
+  const task = [
+    'Requirements:', 'npm test must pass.', 'npm run test:unit must pass.',
+    'Do not run npm run test:denied.', 'npm run test:optional must pass if possible.',
+    'Notes:', 'npm run test:extra must pass.',
+  ].join('\n')
+  assert.deepEqual(extractRequiredVerifierCommandsFromTask(task), commands)
+})
+
 test('verifier commands shown inside a fenced example are not task requirements', () => {
   const task = [
     'Fix parser behavior.',
@@ -107,6 +137,55 @@ test('injectVerificationStepsIntoPlan discovers npm test from package.json when 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a requested project suite runs after the patch even if the plan already checks the baseline', () => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-verifier-inject-'));
+  try {
+    writeFileSync(join(root, 'package.json'), '{"scripts":{"test:unit":"node --test","test":"node --test"}}');
+    const plan = injectVerificationStepsIntoPlan(basePlan(), 'Fix src/math.js. Run npm test.', root).plan;
+    const task = 'Fix src/math.js without changing its interface, and verify it with tests.';
+    const result = injectVerificationStepsIntoPlan(plan, task, root);
+    assert.equal(result.injected, true);
+    assert.deepEqual(result.commands, ['npm test']);
+    assert.deepEqual(result.plan.minimal_action_set.map(step => [step.tool, step.target]), [
+      ['test_run', 'npm test'], ['file_write', 'src/math.js'], ['test_run', 'npm test'],
+    ]);
+    assert.equal(injectVerificationStepsIntoPlan(result.plan, task, root).injected, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the pre-executor gate preserves a reviewed plan and refuses a deselected required suite', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-checklist-scope-'));
+  try {
+    writeFileSync(join(root, 'package.json'), '{"scripts":{"test":"node --test"}}');
+    const task = 'Fix src/math.js. Verify it with tests.';
+    const ctx = { projectRoot: root, taskContext: task, intentContract: inferIntentContract(task),
+      projectSuite: resolveProjectSuiteRequest(task, root), checklistReviewed: true, babelRoot: root };
+    const initial = basePlan();
+    const approved = injectVerificationStepsIntoPlan(initial, task, root, ctx.projectSuite).plan;
+    assert.equal((await runPreExecutorSafetyGates({ ...ctx, approvedPlan: approved })).ok, true);
+    for (const selected of [initial, { ...approved, minimal_action_set: approved.minimal_action_set.map(step =>
+      step.tool === 'test_run' ? { ...step, target: 'npm test -- --coverage' } : step) }]) {
+      const result = await runPreExecutorSafetyGates({ ...ctx, approvedPlan: selected });
+      assert.equal(result.ok, false);
+      if (!result.ok) assert.match(result.reason, /selected plan omits/);
+    }
+    assert.deepEqual(resolveProjectSuiteRequest('Fix src/math.js. Run the project tests. Run npm run test:unit before completing.', root),
+      { command: 'npm test' });
+    const combined = 'Fix src/math.js. Verify it with tests.\nVerifier commands: npm run typecheck';
+    const mixed = injectVerificationStepsIntoPlan(initial, combined, root);
+    assert.deepEqual(mixed.plan.minimal_action_set.map(step => step.target), ['src/math.js', 'npm run typecheck', 'npm test']);
+    const named = 'Fix src/math.js. Verify it with tests.\nVerifier commands: npm test';
+    const namedSuite = resolveProjectSuiteRequest(named, root);
+    assert.deepEqual(namedSuite, { command: 'npm test' });
+    assert.deepEqual(injectVerificationStepsIntoPlan(initial, named, root, namedSuite).plan.minimal_action_set.map(step => step.target),
+      ['src/math.js', 'npm test']);
+    const prohibited = 'Fix src/math.js. Verify it with tests. Do not run tests.';
+    assert.deepEqual(injectVerificationStepsIntoPlan(initial, prohibited, root).commands, []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('hasImplementationVerificationStrategy accepts verification text on implementation steps', () => {

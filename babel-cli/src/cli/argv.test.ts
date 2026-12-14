@@ -7,6 +7,17 @@ const registered = new Set(createCliProgram().commands.flatMap(command => [comma
 const rewriteArgv = (argv: string[], names: ReadonlySet<string> = registered) => rewrite(argv, names);
 
 describe('rewriteArgv', () => {
+  it('never turns an Ask invocation into an ordinary Work prompt', () => {
+    assert.ok(registered.has('ask'))
+    for (const prefix of [[], ['--connection', 'local']]) {
+      const args = ['node', 'babel', ...prefix, 'ask', '--headless', '--json', 'Fix the broken import.']
+      assert.deepEqual(rewriteArgv(args), args)
+    }
+    const ask = createCliProgram().commands.find(command => command.name() === 'ask')
+    assert.ok(ask?.options.some(option => option.long === '--headless'))
+    assert.ok(!ask?.options.some(option => ['--yes', '--approve', '--mode', '--provider'].includes(option.long!)))
+  })
+
   it('uses actual registrations for exec, daemon, goal and provider help', () => {
     for (const name of ['exec', 'daemon', 'goal', 'provider']) {
       const args = ['node', 'babel', name, '--help']; assert.deepEqual(rewriteArgv(args), args)

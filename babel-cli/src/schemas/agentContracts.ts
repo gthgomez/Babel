@@ -1402,12 +1402,22 @@ export const ToolCallLogSchema = z.object({
   fingerprint: z.string().optional(),
   retry_forbidden: z.boolean().optional(),
   mutation_paths: z.array(z.string().min(1)).optional(),
+  /** Host transaction assessment; a successful exit alone is not a changed candidate. */
+  effect_status: z.enum(['confirmed_change', 'confirmed_no_change', 'indeterminate', 'not_applicable']).optional(),
+  effect_scope: z.enum(['parent_candidate', 'isolated_child', 'unknown']).optional(),
   /** `final-revision-v1`: raw-byte hash of the content a read delivered. */
   read_revision_hash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   /** Host-origin: a dry-run/simulated command did not execute. */
   simulated: z.boolean().optional(),
   processExecuted: z.boolean().optional(),
   processCompleted: z.boolean().optional(),
+  /** Deep only. The host binds the started invocation to the measured workspace. */
+  verifier_revision: z.object({
+    schema_version: z.literal(1),
+    before: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+    after: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+    result_digest: z.string().regex(/^[a-f0-9]{64}$/),
+  }).strict().optional(),
 });
 export type ToolCallLog = z.infer<typeof ToolCallLogSchema>;
 

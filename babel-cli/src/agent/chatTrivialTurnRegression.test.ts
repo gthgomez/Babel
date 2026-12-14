@@ -386,7 +386,7 @@ describe('per-round budget terminal precedes continuation mechanisms', () => {
 });
 
 describe('generation boundaries (thinking without tools) segment streams', () => {
-  test('engine emits thinking between consecutive text-only generations', async () => {
+  test('engine emits progress across rejected generations without streaming their answers', async () => {
     const state = { calls: 0 };
     const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
       // Mutation-shaped fixture: this test exercises the execute-intent
@@ -400,27 +400,9 @@ describe('generation boundaries (thinking without tools) segment streams', () =>
 
     const events = await collect(engine, 'fix the login page', 'execute');
     const types = events.map((e) => e.type);
-    let found = false;
-    for (let i = 0; i < types.length && !found; i++) {
-      if (types[i] !== 'answer_chunk') continue;
-      for (let j = i + 1; j < types.length && !found; j++) {
-        if (types[j] === 'tool_start') break; // tool boundary is a different seam
-        if (types[j] !== 'thinking') continue;
-        for (let k = j + 1; k < types.length; k++) {
-          if (types[k] === 'answer_chunk') {
-            found = true; // chunkA … thinking … chunkB with no tool between
-            break;
-          }
-          if (types[k] === 'done' || types[k] === 'failed' || types[k] === 'cancelled') break;
-        }
-      }
-    }
-    assert.equal(
-      state.calls >= 2,
-      true,
-      `expected at least two generations, got ${state.calls} provider calls`,
-    );
-    assert.equal(found, true, `expected a thinking boundary between answer generations, got: ${types.join(',')}`);
+    assert.ok(state.calls >= 2, 'expected consecutive generations');
+    assert.ok(types.filter(type => type === 'thinking').length >= 2, 'progress must remain visible');
+    assert.equal(events.some(e => e.type === 'answer_chunk' && e.text.includes('Still reasoning')), false);
   });
 
   test('dispatch forwards generation boundaries to the renderer', async () => {
@@ -512,7 +494,7 @@ describe('assistant stream segments at tool boundaries', () => {  test('answer �
 });
 
 describe('non-streaming path preserves generation boundaries', () => {
-  test('submitMessage adapter segments generations and tools like streaming', async () => {
+  test('submitMessage adapter preserves tool progress and withholds rejected generations', async () => {
     const { ConversationalRenderer } = await import('../ui/waterfall.js');
     const { runChatEngineOnce } = await import('../interactive/execution/chatCore.js');
     const originalWrite = process.stdout.write.bind(process.stdout);
@@ -529,9 +511,8 @@ describe('non-streaming path preserves generation boundaries', () => {
         projectRoot: wsRoot,
         maxTurns: 6,
       });
-      // Round 1 streams text (generation A). Round 2 emits tool_use. Round 3
-      // declares BLOCKED with tool evidence — an honest terminal that lets an
-      // execute-intent run finish without writes.
+      // The initial unsupported answer and the later model-declared blocks
+      // should never enter the renderer as committed assistant messages.
       stubNativeRunner(engine, {
         executeWithToolsStream: async function* () {
           state.calls += 1;
@@ -539,8 +520,7 @@ describe('non-streaming path preserves generation boundaries', () => {
             yield { type: 'text_delta' as const, text: 'Generation A text.' };
             yield { type: 'done' as const, finishReason: 'stop' };
           } else if (state.calls === 2) {
-            // R0-A: a genuine tool failure (missing file) is real evidence of a
-            // blocking condition; a successful read would not be.
+            // A missing source is visible tool progress.
             yield {
               type: 'tool_use' as const,
               id: 't1',
@@ -588,33 +568,13 @@ describe('non-streaming path preserves generation boundaries', () => {
         // does not erase a prior completion strike.
         assert.equal(state.calls, 2 + MAX_COMPLETION_RECOVERY_RETRIES);
 
-        // Real lifecycle first: stop() flushes the active generation-B cell.
+        // Stop first so a pending assistant cell would be visible here.
         renderer.stop();
         const committed = renderer.getCommittedHistoryCells();
         const relevant = committed
           .map((c) => c.kind)
           .filter((k) => k === 'assistant_message' || k === 'tool_call');
-        assert.deepEqual(
-          relevant,
-          [
-            'assistant_message',
-            'tool_call',
-            'assistant_message',
-            'assistant_message',
-            'assistant_message',
-          ],
-          `non-stream mode must segment generations AND tools like streaming, got: ${JSON.stringify(relevant)}`,
-        );
-        const messages = committed
-          .filter((c) => c.kind === 'assistant_message')
-          .map((c) => (c.payload as { message?: string }).message);
-        assert.equal(messages[0], 'Generation A text.');
-        assert.match(messages[1] ?? '', /BLOCKED: src\/missing-login\.ts could not be read/);
-        assert.doesNotMatch(
-          messages.join('|'),
-          /Generation A text\.Generation/,
-          'generations must not concatenate in non-stream mode either',
-        );
+        assert.deepEqual(relevant, ['tool_call']);
       } finally {
         renderer.stop();
       }

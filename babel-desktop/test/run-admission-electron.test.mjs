@@ -48,6 +48,7 @@ await import(${JSON.stringify(new URL('../native/main.mjs',import.meta.url).href
     let page=await launch();
     await assert.rejects(()=>submit(page,'untrusted'),/trust/i);
     await page.evaluate(()=>window.babelDesktop.trustProject());
+    await page.evaluate(projectRoot=>window.babelDesktop.setExecutionProfile({profile:'host_native',projectRoot}),project);
     assert.equal((await submit(page,'same-submission')).started,true);
     assert.deepEqual(await submit(page,'same-submission'),{started:false,reason:'run_already_admitted'});
     await page.reload();await page.waitForFunction(()=>!!window.babelDesktop);

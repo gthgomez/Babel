@@ -13,6 +13,7 @@ import type { ProviderInvocationStarted, RunnerCallbacks, RunnerInvocationMetada
 import { globalCostTracker, type UsageAttribution } from '../services/costTracker.js';
 import { settlementReportedCostUsd } from '../services/settlementReportedCost.js';
 import { buildContextManifest, type ContextDeliveryMode } from './contextManifest.js';
+import { observedToolCallIds } from './sessionEventCausality.js';
 import { buildModelRouteReceipt, hashRouteReference, type ModelRouteStage } from './modelRouteReceipt.js';
 import {
   recordCapabilityBindingReceipt,
@@ -300,14 +301,7 @@ export function buildProviderRetryCallbacks(host: ChatProviderRetryHost, context
         host.pendingUsageChargeId = event.inference_id;
         retryCount = 0;
         const recordedParentRequestId = event.parent_request_id ?? parentRequestId;
-        const derivedExpectedPriorEventIds = host.parity.sessionEvents.events
-          .filter(
-            (prior) =>
-              prior.kind === 'tool_completed' ||
-              prior.kind === 'tool_failed' ||
-              prior.kind === 'tool_cancelled',
-          )
-          .map((prior) => prior.tool_call_id);
+        const derivedExpectedPriorEventIds = [...observedToolCallIds(host.parity.sessionEvents.events)];
         const compactionEvents = host.parity.sessionEvents.events.filter(
           (prior) =>
             prior.kind === 'compaction_summary' ||

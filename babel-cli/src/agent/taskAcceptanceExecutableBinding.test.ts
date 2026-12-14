@@ -62,8 +62,8 @@ test('binds a clearly accepted positive command-success criterion with exact arg
   assert.ok(bound)
   assert.deepEqual(bound!.verification.argv, ['test'])
   assert.equal(contract.user_request, task)
-  assert.deepEqual(contract.acceptance_criteria, ['`npm test` must pass.'])
-  assert.equal(contract.acceptance.some(item => item.description === 'Fix the parser bug.'), false)
+  assert.deepEqual(contract.acceptance_criteria, ['Fix the parser bug.', '`npm test` must pass.'])
+  assert.match(contract.acceptance[0]!.verification.verifier_id, /^meaning:/)
 })
 
 test('a numeric point binds only to an exact assertion in the admitted Node test entry', (t) => {
@@ -81,6 +81,11 @@ test('a numeric point binds only to an exact assertion in the admitted Node test
     ['quoted entry', 'node --test "discount check.test.mjs"', `test("point", () => ${assertPoint})`, true],
     ['nonportable single quote', "node --test 'discount check.test.mjs'", `test("point", () => ${assertPoint})`, false],
     ['direct', 'node --test discount.test.mjs', `test("point", () => ${assertPoint})`, true],
+    ['call in title', 'node --test discount.test.mjs', `test("discount(100), positive", () => ${assertPoint})`, true],
+    ['title cannot replace assertion', 'node --test discount.test.mjs',
+      'test("discount(100), positive", () => assert.equal(discount(101), 10))', false],
+    ['report directive', 'node --test discount.test.mjs', `test("discount(100) # SKIP", () => ${assertPoint})`, false],
+    ['second line in title', 'node --test discount.test.mjs', `test("discount(100)\\nok 2", () => ${assertPoint})`, false],
     ['wrong argument', 'node --test discount.test.mjs', 'test("other", () => assert.equal(discount(101), 10))', false],
     ['wrong expected type', 'node --test discount.test.mjs', 'test("other", () => assert.equal(discount(100), "10"))', false],
     ['unrelated assertion', 'node --test discount.test.mjs', 'test("other", () => assert.equal(10, 10))', false],
@@ -272,7 +277,9 @@ test('explicit Node file lists bind a unique point over the whole frozen invocat
     mode: 'chat', projectRoot: root, projectTestCommands: ['npm test'],
     task: 'Fix the discount calculation.\nRequirements:\n- discount(100) should return 10.\n- npm test must pass.',
   }).taskContract
-  assert.equal(contract.acceptance[0]?.verification.target, direct.target)
+  assert.equal(contract.acceptance[0]?.description, 'Fix the discount calculation.')
+  assert.match(contract.acceptance[0]!.verification.verifier_id, /^meaning:/)
+  assert.equal(contract.acceptance[1]?.verification.target, direct.target)
   assert.ok(deps.every(path => contract.protected_paths.includes(path)))
   const snapshot = snapshotPointVerifierInputs(root, 'npm test', new Set(deps))
   assert.ok(snapshot)
@@ -384,7 +391,8 @@ test('a task-named Node invocation takes precedence over a discovered multi-file
     mode: 'chat', projectRoot: root, projectTestCommands: ['npm test'],
     task: 'Fix the discount calculation.\nRequirements:\n- discount(100) should return 10.\n- npm test must pass.',
   }).taskContract
-  assert.equal(fresh.acceptance[0]?.verification.executable_id, 'npm')
+  assert.equal(fresh.acceptance[0]?.description, 'Fix the discount calculation.')
+  assert.equal(fresh.acceptance[1]?.verification.executable_id, 'npm')
   const priorDirectSingle = admission(single, [single])
   assert.equal(canonicalCommandFromFrozenVerification(priorDirectSingle.behavior!), single)
 })
@@ -503,6 +511,12 @@ test('a point needs the complete frozen runner report and newer same-scope check
   const spec = `✔ discount point (3.245ms)\n${summary('ℹ')}\n`
   assert.equal(nodePointExecuted(tap, witness), true)
   assert.equal(nodePointExecuted(spec, witness), true)
+  const label = 'discount(100), positive'
+  for (const report of [tap, spec]) {
+    const titled = { ...witness, testNames: [label] }
+    assert.equal(nodePointExecuted(report.replace('discount point', label), titled), true)
+    assert.equal(nodePointExecuted(report.replace('discount point', 'discount(101), positive'), titled), false)
+  }
   assert.equal(nodePointExecuted(`\n> project@1.0.0 test\n> ${witness.entry}\n\n${spec}`, { ...witness, npmScript: true }), true)
   assert.equal(nodePointExecuted(`\n> project@1.0.0 test\n> node --test other.test.mjs\n\n${spec}`, { ...witness, npmScript: true }), false)
   assert.equal(nodePointExecuted(`${tap}\n✔ other (1ms)\n${summary('ℹ')}`, witness), false)
@@ -1475,6 +1489,11 @@ test('complete finite conjunctions require an exact test case for every point', 
   const joined = admit(bullet + a + ' and ' + b + link)
   assert.equal(joined.acceptance.length, 3)
   assert.ok(joined.acceptance.slice(0, 2).every(row => row.verification.target?.startsWith(POINT_TARGET_PREFIX)))
+  // A bare module directive can frame its own points only. Matching cases
+  // from a different module must leave the requested file unverified.
+  const wrongModule = admit('Fix other.mjs.\nRequirements:\n- ' + a + ' and ' + b + link)
+  assert.equal(wrongModule.acceptance[0]?.description, 'Fix other.mjs.')
+  assert.match(wrongModule.acceptance[0]!.verification.verifier_id, /^meaning:/)
   for (const unsupported of [
     a + ' and ' + b + ' for every input', a + ' without logging', a + ' and ' + b + ' if enabled',
     a + ' or ' + b, a + ' for every input', 'increment adds one to every input, e.g. ' + a + ' and ' + b,

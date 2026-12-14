@@ -5,6 +5,7 @@ import { constrainNewSessionPolicy, recordNewSessionPolicy } from '../../config/
 import { resolveEffectiveExecutionBoundary } from '../../config/effectiveExecutionBoundary.js';
 import { acquireSessionPolicyLease, type SessionPolicyLease } from '../../config/sessionPolicyLease.js';
 import { checkFollowUp, focusedCheckAction } from '../../agent/check-follow-up.js'
+import { hasSettledVerifierResult } from '../../agent/sessionEventCausality.js';
 import { missingVerifierDiagnostic } from '../projection/missingVerifier.js'
 import { isHistoricalVerifierCheck, isRecordedWorkspaceChange, projectRecordedVerifierChecks } from '../projection/verifierCheckProjection.js';
 import { chatInspectionCoverage } from '../../agent/chatInspectionCoverage.js';
@@ -421,6 +422,7 @@ export async function consumeChatStream(
   let doneOutcome: ChatResult['outcome'];
   let foregroundExecutionObserved: true | undefined;
   let focusedVerificationNeeded: true | undefined;
+  let delivery: ChatResult['delivery'];
   let doneBudgetExceeded = false;
   let doneTurnTelemetry: import('../../agent/chatTurnTelemetry.js').ChatTurnTelemetryRecord | undefined;
   let doneAccountingWarnings: string[] | undefined;
@@ -513,6 +515,7 @@ export async function consumeChatStream(
         doneOutcome = event.outcome;
         foregroundExecutionObserved = event.foregroundExecutionObserved;
         focusedVerificationNeeded = event.focusedVerificationNeeded;
+        delivery = event.delivery;
         doneStatus = event.status;
         doneBudgetExceeded = event.budgetExceeded === true;
         doneTurnTelemetry = event.turnTelemetry ?? doneTurnTelemetry;
@@ -586,6 +589,7 @@ export async function consumeChatStream(
     ...(doneGatePolicy != null ? { gatePolicy: doneGatePolicy } : {}),
     ...(foregroundExecutionObserved ? { foregroundExecutionObserved } : {}),
     ...(focusedVerificationNeeded ? { focusedVerificationNeeded } : {}),
+    ...(delivery ? { delivery } : {}),
     ...(doneToolCallAggregates !== undefined ? { toolCallAggregates: doneToolCallAggregates } : {}),
   });
 }
@@ -1244,7 +1248,8 @@ export function buildChatRunPayload(
   const interrupted = budgetStop || result.reason_detail === 'output_truncated';
   const checkReceiptId = displayedCheck?.receiptId;
   const interruptedAttempt = interrupted && displayedCheck && checkReceiptId !== undefined ? turnEvents.find(event =>
-    event.kind === 'verifier_attempt' && event.authoritative &&
+    event.kind === 'verifier_attempt' && event.authoritative && event.tool_call_id !== undefined &&
+    hasSettledVerifierResult(turnEvents, event) &&
     event.receipt?.receiptId === checkReceiptId && event.receipt.authority === true &&
     event.receipt.command === displayedCheck.command && event.receipt.exit_code === displayedCheck.exit_code
   ) : undefined;
@@ -1335,6 +1340,7 @@ export function buildChatRunPayload(
     : displayedCheck ? [displayedCheck.command] : [];
   payload['verifier_receipt_settlement_count'] = turnEvents.length > 0 ? recordedChecks.length : null;
   // Ensure terminal_outcome is always visible on the run payload when known.
+  if (result.delivery) payload['delivery'] = result.delivery;
   if (result.outcome !== undefined) {
     payload['terminal_outcome'] = result.outcome;
   }
@@ -1353,12 +1359,13 @@ export function buildChatRunPayload(
     payload['reason_detail'] = result.reason_detail;
   }
   const review = checkFollowUp(turnEvents)
+  const unboundCheckAction = result.focusedVerificationNeeded ? focusedCheckAction(turnEvents) : undefined;
   const cutoffActions = chatLengthStopActions(result, journal?.kind === 'valid' ? journal.log : undefined);
   if (cutoffActions) payload['next'] = cutoffActions;
   else if (isExecute && result.outcome === 'UNVERIFIED_PATCH' && result.focusedVerificationNeeded &&
       !result.reason_code && !result.verifierTampered && displayedCheck?.exit_code === 0 &&
       !displayedCheck.historical && Array.isArray(payload['next']) && payload['next'].length === 0) {
-    payload['next'] = [focusedCheckAction(turnEvents) ?? FOCUSED_VERIFICATION_ACTION]
+    payload['next'] = [unboundCheckAction ?? FOCUSED_VERIFICATION_ACTION]
   } else if (isExecute && !result.verifierTampered && review.failure && displayedCheck &&
       !displayedCheck.historical && displayedCheck.exit_code !== 0 && result.reason_code === 'verification_failed' &&
       Array.isArray(payload['next']) && payload['next'].length === 0) {
@@ -1430,12 +1437,8 @@ export function buildChatRunPayload(
       if (budgetStop) reason += ' The task budget ran out.'
     } else if (displayedCheck) {
       const owner = interruptedReceipt?.executionContext;
-      const settledTool = interruptedAttempt?.kind === 'verifier_attempt' && interruptedAttempt.tool_call_id &&
-        turnEvents.some(event => (event.kind === 'tool_completed' || event.kind === 'tool_failed') &&
-          event.tool_call_id === interruptedAttempt.tool_call_id && !event.preDispatchNoEffect &&
-          event.exit_code === displayedCheck.exit_code);
       const boundToTask = contract && owner?.taskId === contract.task_id && owner.contractHash === contract.contract_hash &&
-        settledTool && interruptedCurrency?.stale === false && (
+        interruptedCurrency?.stale === false && (
           (owner.workingDirectory === owner.workspaceRoot &&
             requiredCommands.some(command => commandsMatchForExecutableBinding(command, displayedCheck.command))) ||
           requiredCriteria.some(({ verification: criterion }) =>
@@ -1495,7 +1498,9 @@ export function buildChatRunPayload(
       result.outcome !== 'VERIFIED_COMPLETE' && result.outcome !== 'NO_CHANGE_REQUIRED') {
       status = 'not_run';
       required = gatePolicy === 'required' || gatePolicy === 'strict';
-      reason = `Check "${verifier.command}" passed; the recorded outcome does not establish completion verification.`;
+      reason = unboundCheckAction
+        ? `Check "${verifier.command}" passed. A required behavior still has no bound check.`
+        : `Check "${verifier.command}" passed. The run did not establish completion verification.`;
       verification = verifier;
     } else {
       status = verifier.exit_code === 0 ? 'pass' : 'fail';
@@ -1884,7 +1889,7 @@ export async function runCliChatTask(input: {
   sessionId?: string;
   sessionLease?: SessionPolicyLease;
   onSessionLeaseAdopted?: () => void;
-}): Promise<{ payload: Record<string, unknown>; exitCode: number }> {
+}): Promise<{ payload: Record<string, unknown>; exitCode: number; answerRendered: boolean }> {
   const outputFormat = input.outputFormat ?? 'text';
   const scope=normalizeChatExecutionScope(input);
   if(scope.kind==='conversation'&&(input.project||input.workspaceRoot||input.instructionRoot))throw new Error('Conflicting project context in conversation scope');
@@ -1901,6 +1906,7 @@ export async function runCliChatTask(input: {
 
   const useConversational = shouldUseConversationalRenderer(outputFormat);
   const convRenderer = useConversational ? new ConversationalRenderer() : null;
+  let answerRendered = false;
 
   const preRunCost = globalCostTracker.getSessionSummary().totalCostUSD;
 
@@ -1945,7 +1951,7 @@ export async function runCliChatTask(input: {
       })
     : undefined;
 
-  const result = await runChatEngineOnce({
+  const runOneShot = () => runChatEngineOnce({
     task: input.task,
     ...(input.instructionRoot ? { instructionRoot: input.instructionRoot } : {}),
     target,
@@ -1958,18 +1964,36 @@ export async function runCliChatTask(input: {
     ...(input.allowExpensive === true ? { allowExpensive: true } : {}),
     ...(input.lockedFiles && input.lockedFiles.length > 0 ? { lockedFiles: input.lockedFiles } : {}),
     convRenderer,
+    onChatEvent: event => {
+      if (convRenderer && event.type === 'answer_chunk' && event.text.length > 0) answerRendered = true;
+    },
     ...(input.onStreamEvent ? { onStreamEvent: input.onStreamEvent } : {}),
     ...(resumedEngine ? { engine: resumedEngine } : {}),
     ...(input.engineFactory ? { engineFactory: input.engineFactory } : {}),
     ...(input.executionProfile ? { executionProfile: input.executionProfile } : {}),
     ...(executionPolicy ? { executionPolicy } : {}),
     runtimeMode,
-  }).finally(()=>resumedEngine?.closeAdmissionStore());
+  });
 
-  // The engine owns durable transcript settlement before yielding terminal.
-
-  if (outputFormat === 'text') {
-    finishConversationalRenderer(convRenderer, result, preRunCost);
+  // Keep the Windows console raw while renderer and approval handlers trade ownership.
+  // The individual dialogs still acquire and release their own input handlers.
+  const idleWindowsInput = process.platform === 'win32' && convRenderer !== null &&
+    process.env['BABEL_ASK'] === 'true' && !desktopApprovalEnabled() && process.stdin.isTTY &&
+    !process.stdin.isRaw && process.stdin.readableFlowing !== true ? process.stdin : undefined;
+  let result: ChatRunResult;
+  try {
+    try {
+      idleWindowsInput?.setRawMode(true);
+      result = await runOneShot();
+    } finally {
+      resumedEngine?.closeAdmissionStore();
+    }
+    if (convRenderer) finishConversationalRenderer(convRenderer, result, preRunCost);
+  } finally {
+    if (idleWindowsInput) {
+      idleWindowsInput.pause();
+      if (idleWindowsInput.isRaw) idleWindowsInput.setRawMode(false);
+    }
   }
 
   const payload = buildChatRunPayload(result, {
@@ -1989,6 +2013,7 @@ export async function runCliChatTask(input: {
   return {
     payload,
     exitCode: exitCodeForChatResult(result),
+    answerRendered,
   };
 }
 

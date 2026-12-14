@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 
 import { ChatEngine, type ChatEvent } from './chatEngine.js';
+import { attachSessionAdmissionStore } from '../interactive/execution/chatTransport.js';
 import type { ToolStreamEvent } from '../runners/base.js';
 import {
   executeActionWithPolicy,
@@ -166,7 +167,7 @@ function terminal(events: ChatEvent[]): Extract<ChatEvent, { type: 'done' }> {
 }
 
 describe('ordinary coding-loop behaviors', () => {
-  test('live verifier certification follows engine continuation and fresh-task lifecycle', async () => {
+  test('a fresh task needs its own permission to run a baseline verifier', async () => {
     const root = project();
     const configDir = mkdtempSync(join(tmpdir(), 'babel-coding-loop-config-'));
     roots.push(configDir);
@@ -215,11 +216,17 @@ describe('ordinary coding-loop behaviors', () => {
       assert.equal(observations.at(-1), true, 'explicit continuation preserves same-task verifier authority');
 
       engine.applyUserSubmission({ userInput: 'Explain the repository license.' });
-      await executeActionWithPolicy(verifier, 'workspace_write', context, {
+      const denied = await executeActionWithPolicy(verifier, 'read_only', context, {
         executor: executor(verifier), mode: 'chat', isolationAvailable: true, hostFallbackAllowed: true,
       });
-      assert.equal(observations.at(-1), false, 'fresh engine submission retires previous task certification');
-      assert.deepEqual(observations, [true, true, false]);
+      assert.equal(denied.policyBlocked, true);
+      assert.deepEqual(observations, [true, true], 'the old edit cannot authorize a denied fresh-task check');
+      const authorized = await executeActionWithPolicy(verifier, 'workspace_write', context, {
+        executor: executor(verifier), mode: 'chat', isolationAvailable: true, hostFallbackAllowed: true,
+      });
+      assert.equal(authorized.policyBlocked, false);
+      assert.deepEqual(observations, [true, true, true], 'a permitted baseline check can execute before any new edit');
+      assert.equal(isInvocationLive(), false, 'the invocation never changes default simulation outside dispatch');
     } finally {
       resetCircuitBreakerForRun(runId);
       resetCircuitBreaker();
@@ -407,6 +414,7 @@ describe('ordinary coding-loop behaviors', () => {
         [{ type: 'text_delta', text: 'Updated version.txt from the current search result and verified it with npm test.' },
           { type: 'done', finishReason: 'stop' }],
       ]);
+      attachSessionAdmissionStore(engine);
       const nativeFetch = globalThis.fetch;
       globalThis.fetch = async (input) => {
         assert.match(String(input), /^https:\/\/duckduckgo\.com\/html\//);
@@ -421,8 +429,13 @@ describe('ordinary coding-loop behaviors', () => {
         assert.equal(runner.requests[0]?.toolChoice, 'auto');
         assert.equal(readFileSync(join(root, 'version.txt'), 'utf8'), 'version=9.9.9\n');
         assert.ok(events.some((event) => event.type === 'tool_start' && event.tool === 'web_search'));
-        assert.equal(terminal(events).outcome, 'UNVERIFIED_PATCH');
+        const result = terminal(events);
+        assert.equal(result.verifierReceipt?.command, 'npm test');
+        assert.equal(result.verifierReceipt?.exit_code, 0);
+        assert.equal(result.verifierReceipt?.stale, false);
+        assert.equal(result.outcome, 'UNVERIFIED_PATCH');
       } finally {
+        engine.closeAdmissionStore();
         globalThis.fetch = nativeFetch;
       }
     });
@@ -461,8 +474,15 @@ describe('ordinary coding-loop behaviors', () => {
       assert.equal(after.status, baseline.status, 'the real verifier remains at the same baseline result afterward');
       assert.match(after.stderr, /pre-existing baseline failure/);
       assert.equal(engine.getTurnRuntimeSnapshot()?.effectiveOperation, 'READ_ONLY');
-      assert.equal(terminal(events).outcome, 'NO_CHANGE_REQUIRED');
-      assert.notEqual(terminal(events).outcome, 'VERIFIED_COMPLETE', 'baseline-red evidence cannot certify the read-only report');
+      const result = terminal(events);
+      assert.equal(result.verifierReceipt?.exit_code, 1);
+      assert.equal(result.outcome, 'AGENT_FAILURE');
+      assert.equal(result.reason_code, 'verification_failed');
+      assert.match(result.answer, /^Required verification failed\. "npm test" exited 1\. Babel recorded no workspace edits\./);
+      assert.match(result.answer, /already failing on the unchanged baseline/);
+      assert.doesNotMatch(result.answer, /run the requested check/i);
+      const decision = engine.getParityRuntime().sessionEvents.events.find(event => event.kind === 'completion_decision');
+      assert.equal(decision?.final_outcome, result.outcome);
       assert.ok(runner.calls() <= 4, 'baseline reporting remains within the explicit turn ceiling');
     });
   });

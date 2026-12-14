@@ -338,7 +338,8 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     host.workingState.lastMutation = { path: 'source.txt', at: Date.now() };
     recordMutationBatch(host.parity.sessionEvents, '0', { paths: ['source.txt'] });
     const executor = new ChatEngineActionExecutor(host);
-    const run = (action: ChatToolAction, signal?: AbortSignal) => dispatch(executor, projectRoot, runDir, action, controls.ownerGeneration, randomUUID(), signal);
+    const run = (action: ChatToolAction, signal?: AbortSignal, callId: string = randomUUID()) =>
+      dispatch(executor, projectRoot, runDir, action, controls.ownerGeneration, callId, signal);
     const start = async (detached = false, signal?: AbortSignal) => {
       const result = await run({ type: 'run_command', command: 'npm test', background: true, detached }, signal);
       const taskId = result.observation.match(/task_id="(bg-\d+)"/)?.[1];
@@ -448,8 +449,11 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     try {
       const taskId = await f.start();
       assert.equal(f.host.executedVerifierLedger.length, 0, 'starting a job is not verification');
-      const completed = await f.run({ type: 'await_command', task_id: taskId });
+      const completed = await f.run({ type: 'await_command', task_id: taskId }, undefined, 'await-verifier-output');
       assert.equal(f.host.executedVerifierLedger.length, 1, completed.observation);
+      assert.equal(f.host.parity.sessionEvents.events.find(e => e.kind === 'verifier_attempt')?.tool_call_id,
+        'await-verifier-output');
+      assert.equal(f.host.toolCallLog.filter(e => e.tool === 'await_command').at(-1)?.verifierExecuted, true);
       assert.equal(f.host.lastVerifierReceipt?.command, 'npm test');
       assert.equal(f.host.lastVerifierReceipt?.exit_code, 0);
       assert.equal(f.host.lastVerifierReceipt?.working_directory, '.');
@@ -619,12 +623,18 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { f.close(); }
   });
 
-  for (const changed of ['candidate', 'owner', 'generation', 'session', 'environment', 'cancelled'] as const) {
+  for (const changed of ['candidate', 'dependency', 'owner', 'generation', 'session', 'environment', 'cancelled'] as const) {
     test(`background result cannot certify after ${changed} changes`, { skip: windowsBackgroundSkip }, async () => {
       const f = verifierFixture('1', 100);
       const priorNodeEnv = process.env['NODE_ENV'];
       try {
+        const dependency = join(f.projectRoot, 'node_modules', 'input.js')
+        if (changed === 'dependency') {
+          mkdirSync(join(f.projectRoot, 'node_modules'), { recursive: true })
+          writeFileSync(dependency, 'before')
+        }
         const taskId = await f.start();
+        if (changed === 'dependency') writeFileSync(dependency, 'after')
         if (changed === 'candidate') writeFileSync(join(f.projectRoot, 'added.txt'), 'new candidate');
         if (changed === 'owner') f.controls.taskAllowance = allowance('new-owner', 'new-task');
         if (changed === 'generation') f.controls.ownerGeneration = 2;
