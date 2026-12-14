@@ -83,6 +83,7 @@ test('git helper registration hash matches verifier CRLF normalization', () => {
   }
 });
 const paths = [
+  ".github/workflows/desktop-install.yml",
   ".github/workflows/publish-npm.yml",
   ".github/workflows/release.yml",
   ".github/workflows/typecheck.yml",

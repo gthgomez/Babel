@@ -15,11 +15,11 @@ description: >-
 # /babel-pr-review
 
 Technical reference for optional Babel PR tooling. Contributor review and merge
-policy is owned only by [AGENTS.md](../../../AGENTS.md#independent-review-and-merge).
+policy is owned only by [AGENTS.md](../../../AGENTS.md#delivery).
 [Babel PR Review](../../../docs/BABEL_PR_REVIEW.md) describes the evidence surfaces.
 
 Custom Babel certification and receipts are optional advisory tooling. They do
-not replace independent review, the base-rooted gate, required CI, live GitHub
+not replace independent review, required CI, live GitHub
 rules, actual merge permission, or the owner's task authorization. A changed
 head invalidates earlier review coverage and check results. Do not claim process
 or sandbox isolation without evidence.
@@ -52,9 +52,9 @@ Determine the target repository and trust separation:
   - Invariant: Babel evaluator code remains separate from the target candidate; record the trusted installation's source revision and version digest. Publishing requires a clean trusted installation.
   - Target candidate changes cannot modify Babel evaluator code. Ancestry check against target base history is bypassed because Babel is external to the target repo.
 
-These are optional controller trust modes, not GitHub merge authorization. The
-GitHub gate uses the immutable base's evaluator and risk policy; candidate code
-cannot change that evaluator for its own merge.
+These trust modes apply to controller claims. Use the trusted target revision
+and live rules for contributor delivery. Missing optional helpers block only
+the operations that require them.
 
 ## 3. Operations & Commands
 
@@ -103,14 +103,9 @@ node "$babelRoot\babel-cli\dist\index.js" review readiness --repo-root <target-r
 - Exit 0: `READY` for the optional subsystem's evidence evaluation.
 - Exit 2: `REPAIR` / `INSUFFICIENT` / `ESCALATE`; inspect its findings and missing evidence.
 
-Neither exit code grants GitHub merge permission. For a Babel merge decision,
-use the trusted base-rooted gate specified by the GitHub workflow, bound to the
-exact reviewed head. The current gate reports `independentReviewMode: ADVISORY`
-and `mergeAuthorizationSource: GITHUB_SERVER`; absent or invalid custom evidence
-remains visible without becoming a custom certification prerequisite. Required
-checks and their producers, live approvals and resolved threads, base freshness,
-and PR/head state still govern readiness. Merge only within the owner's task
-authorization and actual GitHub permissions, with an expected-head check.
+Neither exit code grants GitHub merge permission. Follow the current
+[delivery workflow](../../../docs/guides/AGENT_GIT_OPERATIONS.md) and bind
+integration to the eligible checked head. Preserve any required certification.
 
 ### D. Benchmark & Shadow Evaluation (BabelBench)
 Inspect benchmark fixtures and evaluate reviewer accuracy:

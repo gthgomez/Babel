@@ -88,6 +88,7 @@ if (stack.system_context !== policy) process.exit(3);`,
           cwd: fileURLToPath(new URL('../../babel-cli', import.meta.url)),
           encoding: 'utf8',
           windowsHide: true,
+          env: { ...process.env, BABEL_USER_CONTEXT: join(root, 'absent-user-context.md') },
         },
       )
       assert.equal(result.status, 0, result.stderr || result.stdout)
@@ -122,6 +123,7 @@ catch (e) { if (String(e).includes('required_instruction_exceeds_prompt_budget')
         cwd: fileURLToPath(new URL('../../babel-cli', import.meta.url)),
         encoding: 'utf8',
         windowsHide: true,
+        env: { ...process.env, BABEL_USER_CONTEXT: join(root, 'absent-user-context.md') },
       },
     )
     assert.equal(result.status, 0, result.stderr || result.stdout)
