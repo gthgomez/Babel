@@ -1,5 +1,8 @@
-import { uniqueVerifierCommands } from '../services/verifierIdentity.js'
-import { mandatoryVerifierProse } from '../config/verifierIntent.js';
+import { classifyVerifierScope, sameVerifierArgv, satisfiesVerifierRequirement, uniqueVerifierCommands } from '../services/verifierIdentity.js'
+import { mandatoryVerifierProse, requestsProjectTests } from '../config/verifierIntent.js';
+import { discoverProjectTestCommands } from '../agent/projectTestDiscovery.js';
+import { isLocalVerificationCommand } from '../agent/verificationTask.js';
+import { chatProcessRestrictions, foregroundRestrictionProse, prohibitsForegroundCommand } from '../agent/chatForegroundCommitment.js';
 import { stripVerifierWorkspaceQualifier, unwrapVerifierCommandAtom } from '../utils/processObservationRequest.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -185,6 +188,26 @@ function discoverDefaultVerifierCommands(projectRoot: string): string[] {
   }
 }
 
+export interface ProjectSuiteRequest {
+  /** Null when the operator requests a suite but the workspace has no recognized full runner. */
+  command: string | null;
+}
+
+export function resolveProjectSuiteRequest(task: string, projectRoot: string): ProjectSuiteRequest | null {
+  if (!requestsProjectTests(mandatoryVerifierProse(task, 'intent'))) return null;
+
+  const prose = foregroundRestrictionProse(task);
+  const restrictions = chatProcessRestrictions(prose);
+  const suite = discoverProjectTestCommands(projectRoot).find(({ command, source }) =>
+    (source === 'package.json scripts.test' || command === 'make test') &&
+    isLocalVerificationCommand(command) && classifyVerifierScope(command) === 'full' &&
+    !prohibitsForegroundCommand(prose, restrictions, command, projectRoot));
+  if (!suite) return { command: null };
+  const namedSuite = extractRequiredVerifierCommandsFromTask(task).find(command =>
+    satisfiesVerifierRequirement(suite.command, command) && !prohibitsForegroundCommand(prose, restrictions, command, projectRoot));
+  return { command: namedSuite ?? suite.command };
+}
+
 export function plannedVerificationCommandsFromPlan(plan: SwePlan | null | undefined): string[] {
   return (plan?.minimal_action_set ?? [])
     .filter((step) => {
@@ -206,6 +229,13 @@ export function plannedVerificationCommandsFromPlan(plan: SwePlan | null | undef
     .map((step) => String(step.target ?? ''));
 }
 
+export function hasPlannedProjectSuite(plan: SwePlan, command: string): boolean {
+  const steps = plan.minimal_action_set;
+  const lastWrite = steps.map(step => step.tool).lastIndexOf('file_write');
+  return steps.slice(lastWrite + 1).some(step =>
+    (step.tool === 'test_run' || step.tool === 'shell_exec') && sameVerifierArgv(step.target, command));
+}
+
 export function hasImplementationVerificationStrategy(plan: SwePlan | null | undefined): boolean {
   if (plannedVerificationCommandsFromPlan(plan).length > 0) {
     return true;
@@ -216,14 +246,15 @@ export function hasImplementationVerificationStrategy(plan: SwePlan | null | und
   });
 }
 
-function buildVerificationStep(command: string, stepNumber: number): ActionStep {
+function buildVerificationStep(command: string, stepNumber: number, requestedSuite: boolean): ActionStep {
   const tool = looksLikeTestCommand(command) ? 'test_run' : 'shell_exec';
   return {
     step: stepNumber,
     description: `Auto-injected verification: ${command}`,
     tool,
     target: command,
-    rationale: 'Verifier auto-injected from task text or package.json before file edits unlock.',
+    rationale: requestedSuite ? 'Run the requested project test suite on the completed changes.'
+      : 'Verifier auto-injected from task text or package.json before file edits unlock.',
     reversible: true,
     verification: `Exit code 0 for ${command}`,
   };
@@ -277,51 +308,48 @@ export function injectVerificationStepsIntoPlan(
   plan: SwePlan,
   task: string,
   projectRoot: string | null,
+  projectSuite = projectRoot ? resolveProjectSuiteRequest(task, projectRoot) : null,
 ): { plan: SwePlan; injected: boolean; commands: string[] } {
-  if (plan.plan_type !== 'IMPLEMENTATION_PLAN') {
+  const suiteCommand = projectSuite?.command;
+  if (plan.plan_type !== 'IMPLEMENTATION_PLAN' && !(suiteCommand && plan.plan_type === 'EVIDENCE_REQUEST')) {
     return { plan, injected: false, commands: [] };
   }
-  if (plannedVerificationCommandsFromPlan(plan).length > 0) {
-    return { plan, injected: false, commands: [] };
+  const actionSet = [...plan.minimal_action_set];
+  const lastWriteIndex = actionSet.map(step => step.tool).lastIndexOf('file_write');
+  const explicitCommands = extractRequiredVerifierCommandsFromTask(task);
+  let commands: string[];
+  if (suiteCommand) {
+    commands = uniqueVerifierCommands([...explicitCommands, suiteCommand])
+      .filter(command => !hasPlannedProjectSuite(plan, command));
+  } else {
+    if (plannedVerificationCommandsFromPlan(plan).length > 0) return { plan, injected: false, commands: [] };
+    commands = explicitCommands;
+    if (commands.length === 0 && projectRoot) commands = discoverDefaultVerifierCommands(projectRoot);
+    // Keep a structural check for small file-creation plans without a test runner.
+    if (commands.length === 0) commands = synthesizeVerifierCommandsFromWriteTargets(plan);
   }
-
-  let commands = extractRequiredVerifierCommandsFromTask(task);
-  if (commands.length === 0 && projectRoot) {
-    commands = discoverDefaultVerifierCommands(projectRoot);
-  }
-  // Fallback: synthesize content-read verification from the plan's own file_write targets.
-  // This catches trivial file-creation plans that cheap-tier models produce without
-  // explicit verification steps — the most common EXECUTOR_HALTED cause in reliability runs.
-  if (commands.length === 0) {
-    commands = synthesizeVerifierCommandsFromWriteTargets(plan);
+  if (projectRoot && commands.length) {
+    const prose = foregroundRestrictionProse(task);
+    const restrictions = chatProcessRestrictions(prose);
+    commands = commands.filter(command => !prohibitsForegroundCommand(prose, restrictions, command, projectRoot));
   }
   if (commands.length === 0) {
     return { plan, injected: false, commands: [] };
   }
 
   const isSynthesized = commands.every((cmd) => /^(?:type|cat) /.test(cmd));
-  const actionSet = [...plan.minimal_action_set];
   const firstWriteIndex = actionSet.findIndex((step) => step.tool === 'file_write');
 
-  // Test/typecheck verifiers (from task text or package.json) run BEFORE file_write
-  // to catch pre-existing issues. Synthesized content-read verifiers (type/cat) run
-  // AFTER file_write because the file doesn't exist yet.
-  const insertIndex = isSynthesized
-    ? (() => {
-        const lastWriteIndex = actionSet.reduce(
-          (last, step, i) => (step.tool === 'file_write' ? i : last),
-          -1,
-        );
-        return lastWriteIndex >= 0 ? lastWriteIndex + 1 : actionSet.length;
-      })()
-    : firstWriteIndex >= 0
-      ? firstWriteIndex
-      : actionSet.length;
+  // A requested suite must exercise the finished patch. Legacy default verifiers
+  // still establish the baseline, and content reads follow the written files.
+  const insertIndex = suiteCommand ? actionSet.length
+    : isSynthesized && lastWriteIndex >= 0 ? lastWriteIndex + 1
+      : !isSynthesized && firstWriteIndex >= 0 ? firstWriteIndex : actionSet.length;
 
   const verificationSteps = commands.map((command, index) =>
     isSynthesized
       ? buildSynthesizedVerificationStep(command, insertIndex + index + 1)
-      : buildVerificationStep(command, insertIndex + index + 1),
+      : buildVerificationStep(command, insertIndex + index + 1, Boolean(suiteCommand)),
   );
   actionSet.splice(insertIndex, 0, ...verificationSteps);
   const renumbered = actionSet.map((step, index) => ({

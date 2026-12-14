@@ -7,13 +7,14 @@ import { foregroundTaskClauses, formatArgvAsCommand } from '../utils/commandArgv
 import { isProcessNoEditConstraint, parseProcessObservationRequest, singleProcessObservationCommand } from '../utils/processObservationRequest.js'
 import { requestsImplementation, resolveTaskShape } from '../config/chatTaskClass.js'
 import { requestsProjectTests } from '../config/verifierIntent.js'
+import type { ProjectSuiteRequest } from './planVerifierInjection.js'
 import { extractInspectionFileTargets } from '../stages/taskShape.js'
 import { hasUnresolvedOperationEffect, isConfirmedMutation } from '../agent/mutationTools.js'
 import type { ToolCallLog } from '../schemas/agentContracts.js'
 import type { TerminalStatus } from '../services/terminalStatus.js'
 import {
   buildVerifierContractArtifacts, buildVerifierPlan, reconcileVerifierPlan, summarizeVerifierContract,
-  type VerifierContractArtifacts,
+  type VerifierContractArtifacts, type VerifierContractSummary,
 } from '../services/requiredVerifierContract.js'
 import {
   evaluateFinalRevisionWitness,
@@ -34,6 +35,8 @@ export interface PipelineFinalCompletionInput {
   toolCallLog: readonly ToolCallLog[]
   /** Host/plan-required verifier commands; extraction stays in the pipeline. */
   requiredVerifierCommands: readonly string[]
+  /** Captured before Deep execution changes the workspace metadata. */
+  projectSuite?: ProjectSuiteRequest | null
   /** The original objective is needed to distinguish command proof from feature proof. */
   task?: string
   /** Only the completed read-only evidence lane can supply this answer. */
@@ -123,9 +126,13 @@ export function decidePipelineFinalCompletion(
     requiredVerifierCommands: input.requiredVerifierCommands,
     deep: input.mode === 'deep',
   })
+  if (input.mode === 'deep' && SUCCESS_STATUSES.has(input.status) && input.projectSuite?.command === null) {
+    return { status: 'REQUIRED_VERIFIER_MISSING', decision: null, finalRevision,
+      condition: 'The requested project test suite has no recognized runner in the workspace. Changes are retained.' }
+  }
   const readOnlyStatus = input.status === 'READ_ONLY_NO_MODIFICATION' ||
     input.status === 'COMPLETE_NO_MODIFICATION'
-  if (SUCCESS_STATUSES.has(input.status) && readOnlyStatus && finalRevision.status !== 'verified') {
+  if (SUCCESS_STATUSES.has(input.status) && readOnlyStatus && finalRevision.status !== 'verified' && !input.projectSuite) {
     return {
       status: 'EXECUTOR_HALTED',
       decision: null,
@@ -230,14 +237,21 @@ export function assessPipelineVerification(
   const plan: VerifierContractArtifacts['plan'] = legacy?.plan ?? {
     schema_version: 1,
     artifact_type: 'babel_verifier_plan',
-    verifiers: buildVerifierPlan(input.task, explicitlyRequested),
+    verifiers: buildVerifierPlan(input.task, explicitlyRequested, input.projectSuite?.command),
   }
   const requiredVerifierCommands = plan.verifiers.filter(entry => entry.required).map(entry => entry.command)
   const finalCompletion = decidePipelineFinalCompletion({ ...input, requiredVerifierCommands })
-  const summary = legacy?.summary ?? summarizeVerifierContract(reconcileVerifierPlan(
+  const measured = legacy?.summary ?? summarizeVerifierContract(reconcileVerifierPlan(
     plan.verifiers, input.toolCallLog, {
       projectRoot: input.projectRoot, revision: finalCompletion.finalRevision.candidate?.composite_tree_hash ?? null,
     },
   ))
+  const summary: VerifierContractSummary = input.mode === 'deep' && input.projectSuite?.command === null
+    ? { ...measured, requiredVerifierCount: measured.requiredVerifierCount + 1,
+      requiredVerifierSkippedCount: measured.requiredVerifierSkippedCount + 1,
+      verifierCompletionSatisfied: false,
+      missingRequiredVerifiers: [...measured.missingRequiredVerifiers, 'project test suite'],
+      completionBlockingStatus: measured.completionBlockingStatus ?? 'REQUIRED_VERIFIER_MISSING' }
+    : measured
   return { finalCompletion, verifierContract: { plan, summary } }
 }

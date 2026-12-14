@@ -198,6 +198,14 @@ export function verifyInstalledExplanationScope(bin, root) {
   assert.equal(readFileSync(join(explicit.project, 'math.js'), 'utf8'), repaired)
   assert.equal(readFileSync(join(explicit.project, 'format.js'), 'utf8'), upperLabel)
 
+  const preservesInterface = fixture(bin, join(root, 'scoped repair and verification'))
+  preservesInterface.trustExecution()
+  preservesInterface.run('fresh', 'Fix the addition in math.js without changing its existing interface, and verify it with tests.')
+  assert.ok(preservesInterface.requests().some(row => row.stream && row.tools.includes('str_replace')))
+  assert.equal(readFileSync(join(preservesInterface.project, 'math.js'), 'utf8'), repaired)
+  assert.equal(readFileSync(join(preservesInterface.project, 'visible.test.mjs'), 'utf8'), originalTest)
+  assert.ok(preservesInterface.events().some(event => event.kind === 'tool_completed' && event.tool_name === 'test_run' && event.exit_code === 0))
+
   const ordinary = fixture(bin, join(root, 'ordinary request'), { useDefaults: true })
   ordinary.trustExecution()
   const notes = join(ordinary.project, 'notes.txt')
@@ -218,7 +226,7 @@ export function verifyInstalledExplanationScope(bin, root) {
   assert.ok(partial.events().some(event => event.kind === 'tool_completed' && event.tool_name === 'test_run' && event.exit_code === 0))
   assert.equal(result.terminal_outcome, 'UNVERIFIED_PATCH')
   return { explanationRequests, advertisedEditOrShell: false, dispatchedEditOrShell: false, explicitMultiFileEdit: true,
-    ordinaryMultiFileEdit: true, explicitDenialPreserved: true, partialProof: result.terminal_outcome }
+    ordinaryMultiFileEdit: true, explicitDenialPreserved: true, scopedInterfaceAndVerification: true, partialProof: result.terminal_outcome }
 }
 
 export function verifyInstalledResumeCustody(bin, root) {

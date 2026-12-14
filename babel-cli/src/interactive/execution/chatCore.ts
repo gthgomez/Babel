@@ -1951,7 +1951,7 @@ export async function runCliChatTask(input: {
       })
     : undefined;
 
-  const result = await runChatEngineOnce({
+  const runOneShot = () => runChatEngineOnce({
     task: input.task,
     ...(input.instructionRoot ? { instructionRoot: input.instructionRoot } : {}),
     target,
@@ -1973,12 +1973,27 @@ export async function runCliChatTask(input: {
     ...(input.executionProfile ? { executionProfile: input.executionProfile } : {}),
     ...(executionPolicy ? { executionPolicy } : {}),
     runtimeMode,
-  }).finally(()=>resumedEngine?.closeAdmissionStore());
+  });
 
-  // The engine owns durable transcript settlement before yielding terminal.
-
-  if (outputFormat === 'text') {
-    finishConversationalRenderer(convRenderer, result, preRunCost);
+  // Keep the Windows console raw while renderer and approval handlers trade ownership.
+  // The individual dialogs still acquire and release their own input handlers.
+  const idleWindowsInput = process.platform === 'win32' && convRenderer !== null &&
+    process.env['BABEL_ASK'] === 'true' && !desktopApprovalEnabled() && process.stdin.isTTY &&
+    !process.stdin.isRaw && process.stdin.readableFlowing !== true ? process.stdin : undefined;
+  let result: ChatRunResult;
+  try {
+    try {
+      idleWindowsInput?.setRawMode(true);
+      result = await runOneShot();
+    } finally {
+      resumedEngine?.closeAdmissionStore();
+    }
+    if (convRenderer) finishConversationalRenderer(convRenderer, result, preRunCost);
+  } finally {
+    if (idleWindowsInput) {
+      idleWindowsInput.pause();
+      if (idleWindowsInput.isRaw) idleWindowsInput.setRawMode(false);
+    }
   }
 
   const payload = buildChatRunPayload(result, {

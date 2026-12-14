@@ -134,10 +134,12 @@ export function buildVerifierContractArtifacts(input: {
 export function buildVerifierPlan(
   task: string,
   additionalRequiredVerifiers: readonly string[] = [],
+  projectSuiteCommand?: string | null,
 ): VerifierContractEntry[] {
   const required = uniqueVerifierCommands([
     ...extractRequiredVerifierCommandsFromTask(task),
     ...additionalRequiredVerifiers.filter(isDeclaredVerifierCommand),
+    ...(projectSuiteCommand ? [projectSuiteCommand] : []),
   ]);
   const optional = extractOptionalVerifierCommands(task).filter(
     (command) => !required.some((item) => sameVerifierArgv(item, command)),

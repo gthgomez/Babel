@@ -168,6 +168,7 @@ import {
   buildTruncationArtifactConditions,
   executeExecutorTool,
   scopeExecutorKernel,
+  scopeExecutorCommands,
   scopeVerificationExecutorKernel,
   getSuccessfulFileReadCacheEntry,
 } from './executorToolDispatch.js';
@@ -1352,7 +1353,7 @@ async function runAdmittedExecutorLoop(
     projectRoot: getExecutorProjectRoot(), task: rawTask, allowNewFiles: verification.allowNewFiles,
     ...(requestedTargetContract.verificationOnly ? { commands: requestedTargetContract.verificationOnly } : {}),
     isCurrent: () => localCodeTask?.isCurrent() === true,
-  }) : baseKernel;
+  }) : scopeExecutorCommands(baseKernel, rawTask, getExecutorProjectRoot());
   const kernel = planScope ? scopeExecutorKernel(taskKernel, planScope) : taskKernel;
   const compactFileOnlyExecutor =
     !isExternalBenchmarkTask(rawTask) &&

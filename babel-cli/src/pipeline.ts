@@ -167,6 +167,8 @@ import { splitChainedShellSteps } from './pipeline/executorPlanNormalize.js';
 import {
   hasImplementationVerificationStrategy,
   injectVerificationStepsIntoPlan,
+  resolveProjectSuiteRequest,
+  type ProjectSuiteRequest,
 } from './pipeline/planVerifierInjection.js';
 import { buildOrchestratorTask } from './pipeline/orchestratorTask.js';
 import { writeLatestRunPointers } from './pipeline/runPointers.js';
@@ -987,6 +989,7 @@ async function runBabelPipelineInternal(
   // can be inspected or exported, but cannot mint or replace a live result.
   let lastToolCallLog: ToolCallLog[] = []
   let directVerifier: string | null = null
+  let projectSuite: ProjectSuiteRequest | null = null
   const traceOptions = {
     runDir: evidence.runDir,
     orchestratorVersion,
@@ -1027,7 +1030,7 @@ async function runBabelPipelineInternal(
       const { verifierContract, finalCompletion } = assessPipelineVerification({
         task, runDir: evidence.runDir, mode: finalizedMode, status: result.status,
         projectRoot: inferProjectRoot(result.manifest) ?? runtimeProjectRoot,
-        toolCallLog: terminalContext.toolCallLog, directVerifier,
+        toolCallLog: terminalContext.toolCallLog, directVerifier, projectSuite,
         ...(inspectionAnswer ? { inspectionAnswer } : {}),
       })
       const terminalState = buildPipelineFinalTerminalState({
@@ -1801,6 +1804,9 @@ async function runBabelPipelineInternal(
     }
     let effectiveMode = resolvedMode.mode;
     finalizedMode = toBabelMode(effectiveMode);
+    if (finalizedMode === 'deep') {
+      projectSuite = resolveProjectSuiteRequest(task, inferProjectRoot(manifest) ?? runtimeProjectRoot);
+    }
     // Stage-specific model-policy routes refine the DeepSeek default.
     const effectiveModel = (options.modelOverride ??
       manifest.worker_configuration.assigned_model ??
@@ -2562,6 +2568,7 @@ async function runBabelPipelineInternal(
           approvedPlan,
           task,
           inferProjectRoot(manifest) ?? runtimeProjectRoot,
+          projectSuite,
         );
         if (preChecklistInjection.injected) {
           approvedPlan = preChecklistInjection.plan;
@@ -2722,6 +2729,8 @@ async function runBabelPipelineInternal(
         approvedPlan,
         projectRoot: inferProjectRoot(manifest) ?? runtimeProjectRoot,
         taskContext: task,
+        projectSuite,
+        checklistReviewed: true,
         intentContract: originalIntentContract,
         babelRoot: BABEL_ROOT,
       });

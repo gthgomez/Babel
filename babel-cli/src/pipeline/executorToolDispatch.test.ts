@@ -12,6 +12,7 @@ import {
   buildNonRecoverableToolFailureCondition,
   buildTruncationArtifactConditions,
   getSuccessfulFileReadCacheEntry,
+  scopeExecutorCommands,
   scopeExecutorKernel,
 } from './executorToolDispatch.js';
 
@@ -36,6 +37,36 @@ test('Plan dispatch allows in-scope writes and denies unscoped paths, hard links
     assert.equal(calls, 2);
     const empty = scopeExecutorKernel(base, { projectRoot: root, allowedPaths: [] });
     assert.equal((await empty.tools.execute({ tool: 'file_read', path: 'allowed.txt' }, context)).exit_code, 126);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('mutating Deep denies disallowed tests before dispatch and preserves authorized effects', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-deep-command-scope-'));
+  try {
+    const calls: string[] = [];
+    const base = { ...createExecutorKernel('deep'), tools: { async execute(req: ToolCallRequest) {
+      calls.push(req.tool); return { exit_code: 0, stdout: '', stderr: '' };
+    } } };
+    const ctx = { agentId: 'executor', runId: 'fixture', runDir: root, babelRoot: root };
+    for (const denial of ['Do not run npm test.', 'Skip running the test suite.', 'No automatic tests.',
+      'Ask me before running tests.', 'Only run `npm run lint`.',
+      'Do not run commands outside the repository.', 'Do not run commands outside the tests directory.',
+      'Do not run commands outside the approved list.']) {
+      calls.length = 0;
+      const kernel = scopeExecutorCommands(base, `Fix math.js and verify it with tests. ${denial}`, root);
+      const test = await kernel.tools.execute({ tool: 'test_run', command: 'npm test' }, ctx);
+      assert.equal(test.denial?.reason_code, 'task_command_scope', denial);
+      assert.equal((await kernel.tools.execute({ tool: 'file_write', path: 'math.js', content: 'fixed' }, ctx)).exit_code, 0);
+      assert.deepEqual(calls, ['file_write'], denial);
+    }
+    calls.length = 0;
+    const request = 'Fix math.js and verify it with tests.';
+    const local = scopeExecutorCommands(base, request, root);
+    assert.equal((await local.tools.execute({ tool: 'test_run', command: 'npm test' }, ctx)).exit_code, 0);
+    assert.deepEqual(calls, ['test_run']);
+    const unbound = scopeExecutorCommands(base, request, null);
+    assert.equal((await unbound.tools.execute({ tool: 'test_run', command: 'npm test' }, ctx)).denial?.reason_code, 'task_command_scope');
+    assert.deepEqual(calls, ['test_run']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

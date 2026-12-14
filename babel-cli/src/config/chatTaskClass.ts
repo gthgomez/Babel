@@ -21,7 +21,7 @@ import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClaus
 import { GENERAL_COMMANDS, TESTS, prohibitedArgv, prohibitedCommandTargets } from '../utils/commandDenialProse.js';
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js';
 import { isVerifierCommand } from '../services/terminalStatus.js';
-import { requestsBehaviorVerification } from './verifierIntent.js';
+import { requestsBehaviorVerification, VERIFY_USING_TESTS_SOURCE } from './verifierIntent.js';
 import { parseProcessObservationRequest } from '../utils/processObservationRequest.js';
 
 /** Supported chat task classes (product-facing). */
@@ -649,8 +649,12 @@ const TEST_COMMAND_SOURCE = String.raw`(?:tests?\b|npm\s+test\b|pytest\b|node\s+
 const VERIFICATION_REQUEST = new RegExp(
   String.raw`^(?:verify\b|(?:run|execute|rerun)\s+(?:the\s+)?\x60?${TEST_COMMAND_SOURCE})`, 'i',
 )
+// A trailing verification request cannot absorb a later restriction on the repair.
+const COMPLETE_TEST_VERIFICATION_CLAUSE =
+  String.raw`${VERIFY_USING_TESTS_SOURCE}\s+(?:the\s+)?(?:tests?|test\s+suite)[ \t]*(?:[.!?;])?\s*$`;
 const EDIT_DENIAL_CLAUSE_SEPARATOR = new RegExp(
-  String.raw`\.(?=\s|$)|[;!?\r\n]|(?:,\s+(?:and\s+)?|\s+and\s+)(?=(?:then\s+)?(?:run|rerun|execute)\s+(?:the\s+)?${TEST_COMMAND_SOURCE})`,
+  String.raw`\.(?=\s|$)|[;!?\r\n]|(?:,\s+(?:and\s+)?|\s+and\s+)(?=(?:then\s+)?` +
+  String.raw`(?:(?:run|rerun|execute)\s+(?:the\s+)?${TEST_COMMAND_SOURCE}|${COMPLETE_TEST_VERIFICATION_CLAUSE}))`,
   'i',
 );
 

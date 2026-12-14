@@ -11,6 +11,7 @@ import { redactSecrets } from '../utils/redaction.js'
 import { resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { foregroundDenialTargets, GENERAL_COMMANDS, splitProse, TESTS } from '../utils/commandDenialProse.js'
 import { requestsBehaviorVerification } from '../config/verifierIntent.js'
+import { decodeCommand } from '../authority/commandDecoder.js'
 
 export interface ForegroundCommitment extends RequestedForegroundEffect {
   readonly command: string
@@ -50,7 +51,7 @@ function declaredProcessBans(clause: string, approvalRequired: boolean): string[
   const target = (withheld ?? (pending ? conditional : undefined))?.replace(/^(?:running|executing)\s+/i, '')
   if (!target) return []
   if (pending && /^`?(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|node\s+--test|pytest)\b/i.test(target)) return ['Do not run tests.']
-  if (/^(?:(?:any|the|all|project|local|unit|automated|full|these|existing)\s+)*(?:tests?|checks?|suites?|testing|verification)\b/i.test(target)) return ['Do not run tests.']
+  if (/^(?:(?:any|the|all|project|local|unit|automatic|automated|full|these|existing)\s+)*(?:tests?|checks?|suites?|testing|verification)\b/i.test(target)) return ['Do not run tests.']
   if (/^(?:(?:any|the|all|project|local|shell|child)\s+)*(?:scripts?|commands?|anything|(?:sub)?process(?:es)?)\b/i.test(target)) return ['Do not run commands.']
   if (/^(?:(?:the|any|all)\s+)?`?npm(?:`?$|\s+(?:scripts?|(?:run\s+)?test)\b)/i.test(target)) return ['Do not run npm test.', 'Do not run npm run test.']
   return []
@@ -121,6 +122,14 @@ export function matchesForegroundCommandLimit(
 ): boolean {
   return onlyCommand === undefined || (onlyCommand !== null && canonicalScopedCommand(command) === onlyCommand &&
     resolveSandboxProjectPath(projectRoot, cwd, true) === resolve(projectRoot))
+}
+
+export function prohibitsForegroundCommand(
+  prose: readonly string[], restrictions: ChatProcessRestrictions, command: string, projectRoot: string, cwd?: string,
+): boolean {
+  return restrictions.commands || (restrictions.tests && decodeCommand(command).capability === 'run_tests') ||
+    !matchesForegroundCommandLimit(restrictions.onlyCommand, command, projectRoot, cwd) ||
+    taskProhibitsRequestedCommand(prose, command, projectRoot, cwd)
 }
 
 /** Project accepted foreground effects once. Permission at actual dispatch stays independent. */

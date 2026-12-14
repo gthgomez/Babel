@@ -3,6 +3,8 @@ import { Marked, type Token, type Tokens } from 'marked'
 const markdown = new Marked()
 const instruction = /\b(?:run|execute|verify|verifier\s+(?:commands?|is))\b/i
 const commandStart = /^(?:npm|npx|pnpm|yarn|node|pytest|python\d*|go|cargo|make|bash|sh|pwsh)\b/i
+export const VERIFY_USING_TESTS_SOURCE =
+  String.raw`verify(?:\s+(?:it|this|the\s+(?:change|fix|repair|result)))?\s+(?:with|via|using|by\s+running)`
 
 /**
  * Project task prose used to infer mandatory verification. Quoted instructions,
@@ -107,12 +109,11 @@ function activeVerifierLines(text: string): string {
 const suiteRequest = new RegExp(
   String.raw`(?:^|[,:—–]\s+|\b(?:and|then|also|but)\s+|^(?:task|goal|objective|instructions?|requirements?|acceptance criteria|verification):\s*)` +
   String.raw`(?:(?:(?:make|be)\s+sure|remember)\s+to\s+)?` +
-  String.raw`(?:(?:(?:can|could|would)\s+you|you\s+(?:must|should))\s+)?(?:please\s+)?(?:run|execute|verify\s+(?:with|via))\s+` +
+  String.raw`(?:(?:(?:can|could|would)\s+you|you\s+(?:must|should))\s+)?(?:please\s+)?(?:run|execute|${VERIFY_USING_TESTS_SOURCE})\s+` +
   String.raw`(?:(?:all|the|our|full|existing|project(?:['’]s)?|repository|repo)\s+)*` +
   String.raw`(?:tests\b|test\s+suite\b|test(?=$|[,;.!?]|\s+(?:before|after|when|to verify)\b))` +
-  String.raw`(?!-|,?\s+(?:only\s+)?(?:if\b|when\s+(?:available|possible|feasible)\b|\(\s*(?:example only|not required)\b))`, 'i',
+  String.raw`(?![-/\\]|\.(?!\s|$)|,?\s+(?:only\s+)?(?:if\b|when\s+(?:available|possible|feasible)\b|\(\s*(?:example only|not required)\b))`, 'i',
 )
-
 /** Recognize requests for existing project tests in filtered operator prose. */
 export function requestsProjectTests(prose: string): boolean {
   return prose.split(/\n|[.;!?](?=\s|$)|\s+but\s+/i).some(sentence => {
@@ -137,6 +138,7 @@ export function requestsBehaviorVerification(task: string): boolean {
     const text = sentence.trim().replace(/^(?:task|goal|objective|instructions?|verification):\s*/i, '')
       .replace(/^(?:(?:can|could|would)\s+you\s+|you\s+(?:must|should)\s+|please\s+)/i, '')
     if (/^(?:how|why|what|should\s+we|explain|describe|plan|research|review|assess|evaluate|if|unless|optionally|do\s+not|don['’]t|never)\b/i.test(text)) return false
+    if (requestsProjectTests(text)) return true
     if (/^(?:test|exercise)\s+\S/i.test(text)) return true
     const subject = /^(?:verify|validate|check|confirm|prove|demonstrate)\s+(.+)$/i.exec(text)?.[1]
     if (subject && /\b(?:behaviou?r|correct(?:ness|ly)?|implementation|works?|handles?|returns?|produces?|conforms?|matches?|satisf(?:y|ies)|contract|specification|requirements?|rules|edge\s+cases?|boundary\s+(?:cases?|inputs?)|failure\s+modes?|semantics)\b/i.test(subject)) return true

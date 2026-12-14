@@ -16,9 +16,8 @@ import { assertPlannerPathsAllowed, scopedHandoffPath } from '../agent/planHando
 import { isLocalVerificationCommand } from '../agent/verificationTask.js';
 import { VerificationAssetScope } from '../agent/verificationAssetScope.js';
 import { taskEditDenial } from '../agent/task-edit-constraints.js';
-import { taskProhibitsDirectTestEdit, taskProhibitsRequestedCommand } from '../agent/requestedLocalExecution.js';
-import { chatProcessRestrictions, foregroundRestrictionProse, matchesForegroundCommandLimit } from '../agent/chatForegroundCommitment.js';
-import { decodeCommand } from '../authority/commandDecoder.js';
+import { taskProhibitsDirectTestEdit } from '../agent/requestedLocalExecution.js';
+import { chatProcessRestrictions, foregroundRestrictionProse, matchesForegroundCommandLimit, prohibitsForegroundCommand } from '../agent/chatForegroundCommitment.js';
 import type { ChatToolAction } from '../agent/chatToolDefinitions.js';
 
 /** Reuse the accepted verification facet at every staged execution boundary. */
@@ -54,10 +53,7 @@ export function scopeVerificationExecutorKernel(kernel: ExecutorKernel, scope: {
         if (!isLocalVerificationCommand(req.command)) return denied('This task permits local verifier commands, not arbitrary code or external effects.');
         if (scope.commands && !scope.commands.some(command => matchesForegroundCommandLimit(command, req.command, root, req.working_directory)))
           return denied('Only the exact requested foreground checks may execute. No process started.');
-        if (restrictions.commands || restrictions.onlyCommand === null ||
-            (restrictions.tests && decodeCommand(req.command).capability === 'run_tests') ||
-            (restrictions.onlyCommand !== undefined && !matchesForegroundCommandLimit(restrictions.onlyCommand, req.command, root, req.working_directory)) ||
-            taskProhibitsRequestedCommand(prose, req.command, root, req.working_directory))
+        if (prohibitsForegroundCommand(prose, restrictions, req.command, root, req.working_directory))
           return denied('The task prohibits this command. No process started.');
       }
       const constraint = taskEditDenial(prose, action, root, () => false);
@@ -78,6 +74,25 @@ export function scopeVerificationExecutorKernel(kernel: ExecutorKernel, scope: {
     }
     if (!['file_read', 'directory_list', 'grep', 'glob', 'workspace_map', 'git_context'].includes(req.tool))
       return denied('This task permits inspection, local checks and authorized new verification assets.');
+    return kernel.tools.execute(req, context);
+  } } };
+}
+
+/** A mutating Deep task keeps the operator's separate command restrictions. */
+export function scopeExecutorCommands(kernel: ExecutorKernel, task: string, projectRoot: string | null): ExecutorKernel {
+  const prose = foregroundRestrictionProse(task);
+  const restrictions = chatProcessRestrictions(prose);
+  return { ...kernel, tools: { async execute(req, context) {
+    const root = projectRoot ?? context.projectRoot;
+    if ((req.tool === 'shell_exec' || req.tool === 'test_run') &&
+        (!root || prohibitsForegroundCommand(prose, restrictions, req.command, root, req.working_directory))) {
+      const reason = root ? 'The task prohibits this command. No process started.'
+        : 'The project root is unavailable. No process started.';
+      return { exit_code: 126, stdout: '', stderr: reason, denial: {
+        category: 'executor_policy', reason_code: 'task_command_scope', message: reason,
+        tool: req.tool, active_mode: kernel.policy.mode, required_mode: null, evidence: [],
+      } };
+    }
     return kernel.tools.execute(req, context);
   } } };
 }

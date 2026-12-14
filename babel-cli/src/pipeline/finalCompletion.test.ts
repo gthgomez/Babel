@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { runDeepCheck } from '../testinfra/deep-verifier.js'
-import { decidePipelineFinalCompletion } from './finalCompletion.js'
+import { assessPipelineVerification, decidePipelineFinalCompletion } from './finalCompletion.js'
+import { resolveProjectSuiteRequest } from './planVerifierInjection.js'
 import type { ToolCallLog } from '../schemas/agentContracts.js'
 
 const hash = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
@@ -61,6 +62,48 @@ test('matching no-late-write Deep control preserves verified completion', async 
     assert.equal(result.decision?.finalOutcome, 'VERIFIED_COMPLETE')
     assert.equal(result.finalRevision.status, 'verified')
     assert.equal(result.condition, null)
+  } finally {
+    cleanup()
+  }
+})
+
+test('Deep requires a current test for a project suite request without explicit argv', async () => {
+  const { root, cleanup } = fixture()
+  const task = 'Fix app.ts without changing its existing interface, and verify it with tests.'
+  try {
+    const projectSuite = resolveProjectSuiteRequest(task, root)
+    assert.deepEqual(projectSuite, { command: 'npm test' })
+    const run = { task, runDir: root, mode: 'deep' as const, status: 'COMPLETE' as const, projectRoot: root, projectSuite }
+    const write: ToolCallLog = { step: 2, tool: 'file_write', target: 'app.ts', exit_code: 0, stdout: '', stderr: '', verified: true }
+    const early = await runDeepCheck(root, 'npm test', 1)
+    const missing = assessPipelineVerification({ ...run, toolCallLog: [early, write] })
+    assert.equal(missing.finalCompletion.status, 'REQUIRED_VERIFIER_MISSING')
+    assert.equal(missing.verifierContract.summary.verifierCompletionSatisfied, false)
+    assert.deepEqual(missing.verifierContract.summary.missingRequiredVerifiers, ['npm test'])
+    const current = assessPipelineVerification({ ...run, toolCallLog: [early, write, await runDeepCheck(root, 'npm test', 3)] })
+    assert.equal(current.finalCompletion.status, 'COMPLETE')
+    assert.equal(current.verifierContract.summary.verifierCompletionSatisfied, true)
+    assert.equal(current.finalCompletion.decision?.finalOutcome, 'UNVERIFIED_PATCH')
+  } finally {
+    cleanup()
+  }
+})
+
+test('Deep reports a requested suite as missing when discovery finds no project suite', () => {
+  const { root, cleanup } = fixture()
+  const task = 'Fix app.ts. Verify it with tests.'
+  try {
+    writeFileSync(join(root, 'package.json'), '{"scripts":{"test:unit":"node --test check.test.cjs"}}')
+    const projectSuite = resolveProjectSuiteRequest(task, root)
+    assert.deepEqual(projectSuite, { command: null })
+    const result = assessPipelineVerification({ task, runDir: root, mode: 'deep', status: 'COMPLETE',
+      projectRoot: root, projectSuite, toolCallLog: [] })
+    assert.equal(result.finalCompletion.status, 'REQUIRED_VERIFIER_MISSING')
+    assert.match(result.finalCompletion.condition ?? '', /project test suite/i)
+    assert.equal(result.verifierContract.summary.verifierCompletionSatisfied, false)
+    assert.equal(result.verifierContract.plan.verifiers.length, 0)
+    assert.equal(resolveProjectSuiteRequest('Fix app.ts. Verify it with tests if available.', root), null)
+    assert.equal(resolveProjectSuiteRequest('Fix app.ts. Run npm test.', root), null)
   } finally {
     cleanup()
   }
