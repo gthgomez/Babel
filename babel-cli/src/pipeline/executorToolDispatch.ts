@@ -1,8 +1,12 @@
 import { deepVerifierResultDigest, type DeepVerifierRevision } from '../authority/deepVerifier.js'
+import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { capturePhysicalWorkspace } from '../evidence/revisionBoundReceipt.js'
 import { getTrustedHostShellInvocation } from '../sandbox.js'
+import { hasHostCheckToolchain, withHostCheck, type HostCheck } from '../sandboxHostCheck.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
-import { parseCommandArgv } from '../utils/commandArgv.js'
+import { foregroundTaskClauses, formatArgvAsCommand, parseCommandArgv } from '../utils/commandArgv.js'
+import { parseProcessObservationRequest } from '../utils/processObservationRequest.js'
 import type { EvidenceBundle } from '../evidence.js';
 import type { ToolCallRequest, ToolResult, ToolContext } from '../localTools.js';
 import type { ToolCallLog } from '../schemas/agentContracts.js';
@@ -15,6 +19,9 @@ import { resolve } from 'node:path';
 import { assertPlannerPathsAllowed, scopedHandoffPath } from '../agent/planHandoff.js';
 import { isLocalVerificationCommand } from '../agent/verificationTask.js';
 import { VerificationAssetScope } from '../agent/verificationAssetScope.js';
+import { readLocalNodeCheck } from '../agent/safe-node-check.js';
+import { matchesNativeNodeTapCases } from '../agent/nativeTestResultCounts.js';
+import { inferFreshTaskAcceptance } from '../agent/taskAcceptanceMeaning.js';
 import { taskEditDenial } from '../agent/task-edit-constraints.js';
 import { taskProhibitsDirectTestEdit } from '../agent/requestedLocalExecution.js';
 import { chatProcessRestrictions, foregroundRestrictionProse, matchesForegroundCommandLimit, prohibitsForegroundCommand } from '../agent/chatForegroundCommitment.js';
@@ -27,12 +34,22 @@ export function scopeVerificationExecutorKernel(kernel: ExecutorKernel, scope: {
   allowNewFiles: boolean;
   commands?: readonly string[];
   isCurrent: () => boolean;
-}): ExecutorKernel {
+}): ExecutorKernel & { hasCompletedNewAsset(requireCheck: boolean): boolean } {
   const prose = foregroundRestrictionProse(scope.task);
   const restrictions = chatProcessRestrictions(prose);
+  const ownerProse = inferFreshTaskAcceptance(scope.task).activeProse;
+  const requestedChecks = new Set(foregroundTaskClauses(ownerProse, true, 'keep-prefix').flatMap(clause => {
+    const argv = parseProcessObservationRequest(clause);
+    return argv ? [formatArgvAsCommand(argv)] : [];
+  }));
   const assets = scope.projectRoot && scope.allowNewFiles
     ? new VerificationAssetScope(scope.projectRoot, scope.isCurrent) : undefined;
-  return { ...kernel, tools: { async execute(req, context) {
+  const checkedAssets = new Map<string, string>();
+  return { ...kernel, hasCompletedNewAsset(requireCheck) {
+    return !!assets && (requireCheck
+      ? [...checkedAssets].some(([path, content]) => assets.matchesCreation(path, content))
+      : assets.hasCurrentCreation());
+  }, tools: { async execute(req, context) {
     const denied = (reason: string): ToolResult => ({ exit_code: 126, stdout: '',
       stderr: '[VERIFICATION_TASK_SCOPE] ' + reason,
       denial: { category: 'executor_policy', reason_code: 'verification_task_scope', message: reason,
@@ -57,12 +74,48 @@ export function scopeVerificationExecutorKernel(kernel: ExecutorKernel, scope: {
           return denied('The task prohibits this command. No process started.');
       }
       const constraint = taskEditDenial(prose, action, root, () => false);
-      if (constraint) return denied(constraint.observation);
+      let hostCheck: HostCheck | undefined;
+      let checkedInputs: string[] = [];
+      let expectedTestNames: string[] = [];
+      if (constraint?.detail === 'task-path-limit' && req.tool === 'test_run' &&
+          requestedChecks.has(req.command) && matchesForegroundCommandLimit(req.command, req.command, root, req.working_directory)) {
+        try {
+          const physicalRoot = realpathSync.native(root);
+          const capture = () => readLocalNodeCheck(physicalRoot, req.command, { pathLimited: true });
+          const input = capture();
+          if (input && hasHostCheckToolchain(physicalRoot, req.command)) {
+            checkedInputs = input.tests.filter(path => assets?.matchesCreation(path, input.files.get(path)));
+            expectedTestNames = input.testCaseNames;
+            hostCheck = { root: physicalRoot, command: req.command, id: context.toolCallId ?? randomUUID(), files: input.files, tap: true,
+              current: () => {
+                try { return scope.isCurrent() && realpathSync.native(root) === physicalRoot && isDeepStrictEqual(capture(), input); }
+                catch { return false; }
+              } };
+          }
+        } catch { return denied(constraint.observation); }
+      }
+      if (constraint && (!hostCheck || withHostCheck(hostCheck,
+        () => taskEditDenial(prose, action, hostCheck!.root, () => false)))) {
+        return denied(constraint.observation);
+      }
       const ownedContext: ToolContext = { ...context, projectRoot: root, onBeforeDispatch() {
         context.onBeforeDispatch?.();
         if (!scope.isCurrent()) throw new Error('VERIFICATION_TASK_RETIRED: No operation may start for an expired verification task.');
       } };
-      if (req.tool !== 'file_write') return kernel.tools.execute(req, ownedContext);
+      if (req.tool !== 'file_write') {
+        const check = hostCheck;
+        if (!check) return kernel.tools.execute(req, ownedContext);
+        const result = await withHostCheck(check, () => kernel.tools.execute(req, { ...ownedContext, toolCallId: check.id }));
+        if (getTrustedHostShellInvocation(result)) {
+          result.stderr = ['[verification] Executed in a private snapshot of the admitted Node inputs.', result.stderr].filter(Boolean).join('\n');
+          if (matchesNativeNodeTapCases(result.stdout, expectedTestNames) &&
+              !result.denial && !result.launch_failure && result.process_termination === 'exited' && check.current()) {
+            for (const path of checkedInputs) checkedAssets.set(path, check.files.get(path)!);
+            if (checkedInputs.length) result.stderr += '\n[verification] Included new test files: ' + checkedInputs.join(', ');
+          }
+        }
+        return result;
+      }
       const runDir = context.runDir;
       if (!runDir) return denied('The evidence run directory is unavailable. No verification file was written.');
       try {

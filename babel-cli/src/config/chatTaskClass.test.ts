@@ -9,6 +9,7 @@ import {
   isMutationExecutionTask,
   listCodingProfileSummaries,
   normalizeChatTaskClass,
+  protectedEditTargets,
   resolveChatTaskClass,
   resolveChatTaskTune,
   resolveTaskShape,
@@ -17,6 +18,17 @@ import {
 import { resolveChatEngineLimits, isSweChatProfileEnabled } from './chatEngineLimits.js';
 
 describe('chatTaskClass', () => {
+  test('coordinated named preservation admits new test assets without erasing other requested work', () => {
+    const preserve = 'Leave `src/cart.js`, the existing `cart.test.js`, and "a.b.js" untouched.';
+    assert.deepEqual([...protectedEditTargets(preserve)], ['src/cart.js', 'cart.test.js', 'a.b.js'].map(target => ({ target, creationOnly: false })));
+    assert.deepEqual(resolveTaskShape('Add a new test. ' + preserve).verification,
+      { allowNewFiles: true, requiredAsset: 'created' });
+    assert.deepEqual(resolveTaskShape('Add a new test. ' + preserve + ' Run npm run test.').verification,
+      { allowNewFiles: true, requiredAsset: 'checked' });
+    assert.equal(resolveTaskShape('Add a new test and fix src/other.js. ' + preserve).operation, 'MUTATING');
+    assert.equal(resolveTaskShape('Add a new test. ' + preserve + ' Do not create files.').verification?.allowNewFiles ?? false, false);
+    assert.deepEqual([...protectedEditTargets('Do not keep cart.js unchanged.')], []);
+  });
   test('a request for a risk assessment does not authorize the action under discussion', () => {
     for (const question of [
       'Is it safe to remove old.ts?', 'Would it be safe to rename these entry points?',

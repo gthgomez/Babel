@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
-import { hostWindowsSystem32Directory, isResolvedCommandCurrent, resolveCommandExecutable, type ResolvedCommandExecutable } from './authority/commandResolver.js'
+import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { hostWindowsSystem32Directory, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, type ResolvedCommandExecutable } from './authority/commandResolver.js'
 import type { PreparedShellInvocation } from './sandboxContainerLifecycle.js'
 
 /** Restricts an ordinary test_run after admission. No request argument can enable or remove it. */
@@ -11,6 +11,7 @@ export interface HostCheck {
   command: string
   id: string
   files: ReadonlyMap<string, string>
+  tap?: true
   current: () => boolean
 }
 
@@ -35,6 +36,12 @@ function isCurrentNode(node: ResolvedCommandExecutable | null): node is Resolved
     isResolvedCommandCurrent({ ...node, path: process.execPath })
 }
 
+function isInstalledNpm(executable: string, node: ResolvedCommandExecutable): boolean {
+  return process.platform === 'win32'
+    ? basename(executable).toLowerCase() === 'npm.cmd' && relative(dirname(node.path), dirname(executable)) === ''
+    : executable.endsWith('/npm/bin/npm-cli.js')
+}
+
 /** Explain an unavailable toolchain before attempting dispatch. Launch still
  * resolves the actual child environment and rechecks the pinned identities. */
 export function hasHostCheckToolchain(root: string, command: string): boolean {
@@ -43,12 +50,12 @@ export function hasHostCheckToolchain(root: string, command: string): boolean {
   if (!isCurrentNode(node)) return false
   if (!command.startsWith('npm ')) return true
   const npm = resolveCommandExecutable('npm', options)
-  return !!npm?.trusted && npm.path.endsWith('/npm/bin/npm-cli.js')
+  return !!npm?.trusted && isInstalledNpm(npm.path, node)
 }
 
 /**
  * Never re-open mutable project scripts after the last authorization check.
- * Only previously validated ESM files with static relative imports can run in
+ * Only previously validated local Node modules can run in
  * this projection. No package installation, credentials, user npm config, or
  * executable lookup in repository-controlled directories.
  */
@@ -61,15 +68,16 @@ export function stageHostCheck(
   const node = resolveCommandExecutable('node', { cwd: check.root, env: prepared.env, controlledRoots: [check.root] })
   if (!isCurrentNode(node)) return
   const npm = check.command.startsWith('npm ')
+  const system32 = hostWindowsSystem32Directory()
   if (npm) {
-    if (process.platform === 'win32' || !prepared.nativeHostExecutable.endsWith('/npm/bin/npm-cli.js')) return
+    if (!isInstalledNpm(prepared.nativeHostExecutable, node)) return
+    if (process.platform === 'win32' && (!system32 || !isCanonicalWindowsSystemShell(prepared.executable, system32))) return
   } else if (!check.command.startsWith('node --test ') ||
       (prepared.nativeHostExecutable !== node.path && prepared.nativeHostExecutable !== process.execPath) ||
       prepared.commandArgv.some(arg => !arg || /\s/.test(arg))) return
   const parent = realpathSync.native(tmpdir())
   // The owned Windows supervisor passes an exact environment block, unlike
   // libuv which fills in SystemRoot. Node needs the system directory at startup.
-  const system32 = hostWindowsSystem32Directory()
   if (process.platform === 'win32' && (!system32 || !isAbsolute(system32))) return
   const fromRoot = relative(check.root, parent)
   if (parent.includes(delimiter) || dirname(node.path).includes(delimiter) ||
@@ -87,7 +95,8 @@ export function stageHostCheck(
     // npm prepends ancestor node_modules/.bin paths even to an empty PATH.
     if (npm) {
       mkdirSync(join(cwd, 'node_modules/.bin'), { recursive: true })
-      symlinkSync(node.path, join(cwd, 'node_modules/.bin/node'))
+      if (process.platform === 'win32') copyFileSync(node.path, join(cwd, 'node_modules/.bin/node.exe'))
+      else symlinkSync(node.path, join(cwd, 'node_modules/.bin/node'))
     }
     const invocation = {
       ...prepared, cwd, canonicalHostCwd: cwd,
@@ -96,10 +105,14 @@ export function stageHostCheck(
       env: {
         PATH: dirname(node.path), HOME: stage, TMPDIR: stage,
         ...(process.platform === 'win32' && system32
-          ? { SystemRoot: dirname(system32), TMP: stage, TEMP: stage, USERPROFILE: stage } : {}),
+          ? { SystemRoot: dirname(system32), TMP: stage, TEMP: stage, USERPROFILE: stage,
+            ComSpec: join(system32, 'cmd.exe'), PATHEXT: '.EXE', NoDefaultCurrentDirectoryInExePath: '1' } : {}),
         npm_config_userconfig: join(stage, 'user.npmrc'), npm_config_globalconfig: join(stage, 'global.npmrc'),
-        npm_config_ignore_scripts: 'true', npm_config_workspaces: 'false', NODE_OPTIONS: '--max-old-space-size=192',
-        npm_config_offline: 'true', npm_config_update_notifier: 'false', npm_config_script_shell: '/bin/sh',
+        npm_config_ignore_scripts: 'true', npm_config_workspaces: 'false',
+        NODE_OPTIONS: check.tap ? '--max-old-space-size=192 --test-reporter=tap' : '--max-old-space-size=192',
+        npm_config_cache: join(stage, 'npm-cache'), npm_config_prefix: stage,
+        npm_config_offline: 'true', npm_config_update_notifier: 'false',
+        npm_config_script_shell: process.platform === 'win32' ? join(system32!, 'cmd.exe') : '/bin/sh',
       },
       validateExecutable: () => prepared.validateExecutable!() && isResolvedCommandCurrent(node) && check.current(),
     }

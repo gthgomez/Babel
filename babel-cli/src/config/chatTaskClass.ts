@@ -355,7 +355,7 @@ export interface TaskShape {
   /** An exact foreground check requests execution, never a workspace repair. */
   verificationOnly?: readonly string[]
   /** Behavioral checking permits local verifiers, independently of implementation edits. */
-  verification?: { readonly allowNewFiles: boolean }
+  verification?: VerificationTaskScope
 }
 
 /**
@@ -664,6 +664,28 @@ function editDenialObjectClause(text: string, start: number): string {
   return text.slice(start).split(EDIT_DENIAL_CLAUSE_SEPARATOR, 1)[0]!;
 }
 
+const NAMED_PATH = String.raw`[\w./\\-]+\.[A-Za-z0-9_-]{1,12}`
+const NAMED_PATH_OPERAND = String.raw`(?:(?:the|our|your|this|that)\s+)?(?:(?:existing|current)\s+)?` +
+  String.raw`(${NAMED_PATH}|\x60${NAMED_PATH}\x60|"${NAMED_PATH}"|'${NAMED_PATH}')`
+const NAMED_PATH_SEPARATOR = String.raw`(?:,\s*(?:and\s+)?|\s+and\s+)`
+const NAMED_PATH_LIST = new RegExp(String.raw`^${NAMED_PATH_OPERAND}(?:${NAMED_PATH_SEPARATOR}${NAMED_PATH_OPERAND})*$`, 'i')
+const NAMED_PRESERVATION_START = /(?:^|[;!?\r\n]\s*|\.\s+|,\s*(?:(?:and|but)\s+)?|\s+(?:and|but)\s+)((?:please\s+)?(?:keep|leave|preserve)\s+)/gi
+
+function namedPathList(object: string): string[] | undefined {
+  if (!NAMED_PATH_LIST.test(object)) return
+  return [...object.matchAll(new RegExp(NAMED_PATH_OPERAND, 'gi'))].map(match => match[1]!.replace(/^[`"']|[`"']$/g, ''))
+}
+
+function* namedPreservations(text: string): Generator<{ start: number, end: number, directive: string, object: string }> {
+  for (const match of text.matchAll(NAMED_PRESERVATION_START)) {
+    const directive = match[1]!;
+    const afterVerb = match.index + match[0].length;
+    const clause = editDenialObjectClause(text, afterVerb);
+    const object = /^(.+?)\s+(?:unchanged|untouched|unmodified|as-is|alone|intact)$/i.exec(clause.trim())?.[1];
+    if (object && namedPathList(object)) yield { start: afterVerb - directive.length, end: afterVerb + clause.length, directive, object };
+  }
+}
+
 /** One object recognizer shared by Chat and Deep prohibition parsing. */
 export function isScopedEditObject(object: string): boolean {
   return PROTECTED_EDIT_OBJECT_LIST.test(object) ||
@@ -677,6 +699,7 @@ export function* scopedEditProhibitions(text: string): Generator<{ start: number
     const object = clause.trim()
     if (isScopedEditObject(object)) yield { start: directive.index, end: afterVerb + clause.length, directive: directive[0], object }
   }
+  yield* namedPreservations(text);
 }
 
 /** Preserve the governing verb across a coordinated list, including a
@@ -687,6 +710,11 @@ export function* protectedEditTargets(text: string): Generator<{ target: string,
   const creation = new RegExp(String.raw`^(?:do\s*not|don['’]t|never|without(?:\s+any)?)\s+(?:add|create|adding|creating)(?:${COORD_SEPARATOR}(?:add|create|adding|creating))*$`, 'i')
   for (const { directive, object } of scopedEditProhibitions(text)) {
     let creationOnly = creation.test(directive)
+    const paths = namedPathList(object)
+    if (paths) {
+      for (const target of paths) yield { target, creationOnly }
+      continue
+    }
     next.lastIndex = 0
     while (next.lastIndex < object.length) {
       const part = next.exec(object)
@@ -1116,23 +1144,36 @@ const PROCESS_ONLY_DENIAL = /^(?:do\s*not|don['’]t|never)\s+(?:run|execute)\s+
 
 /** Recognize a source prohibition even if the positive request is ambiguous.
  * Its only positive exception is an explicitly requested new test asset. */
-export function protectedTestRequest(text: string): { allowNewFiles: boolean } | undefined {
+export type VerificationTaskScope = { readonly allowNewFiles: boolean; readonly requiredAsset?: 'created' | 'checked' }
+
+export function protectedTestRequest(text: string): VerificationTaskScope | undefined {
   if (!PROTECTED_SCOPE_TERM.test(text)) return
   const active = inferFreshTaskAcceptance(stripFencedCodeBodies(text)).activeProse
   const clauses = foregroundTaskClauses(active, true, 'keep-prefix')
-    .flatMap(clause => clause.split(/(?:,\s*(?:(?:but|and)\s+)?|\s+(?:but|and)\s+|\s+(?=without\b))(?=(?:please\s+)?(?:without|keep|leave|do\s*not|don['’]t|never|no)\b)/i))
+    .flatMap(clause => clause.split(/(?:,\s*(?:(?:but|and)\s+)?|\s+(?:but|and)\s+|\s+(?=without\b))(?=(?:please\s+)?(?:without|keep|leave|preserve|do\s*not|don['’]t|never|no)\b)/i))
     .map(stripTaskRequestPrefix)
   const requested = clauses.find(clause => TEST_ADDITION.test(clause))
   const protectedSource = clauses.some(clause => SOURCE_PROTECTION.test(clause))
   if (!requested) return protectedSource ? { allowNewFiles: false } : undefined
-  if (!protectedSource && !clauses.some(isExclusiveTestCreation)) return
+  const exclusive = clauses.some(isExclusiveTestCreation)
+  const protectsNamedPaths = (clause: string) => [...namedPreservations(clause)].some(({ start, end }) => start === 0 && end === clause.length)
+  const namedScope = /\b(?:new|separate)\b/i.test(requested) && clauses.some(protectsNamedPaths)
+  if (!protectedSource && !exclusive && !namedScope) return
   // Exclude complete preservation clauses only. Mixed prohibitions and
   // blanket bans on tests or file creation must still veto the new asset.
   const remaining = clauses.filter(clause => !SOURCE_PROTECTION.test(clause) &&
-    !EXISTING_TESTS_PROTECTION.test(clause) && !PROCESS_ONLY_DENIAL.test(clause))
+    !EXISTING_TESTS_PROTECTION.test(clause) && !PROCESS_ONLY_DENIAL.test(clause) && !protectsNamedPaths(clause))
     .map(clause => clause.replace(TEST_ADDITION, '').trim()).filter(Boolean).join('\n')
-  return { allowNewFiles: !hasExplicitEditDenial(remaining) && !requestsImplementation(remaining) &&
-    !/(?:^|\n)no\b|\b(?:never|not|don['’]t|without|unchanged|untouched|except)\b/i.test(remaining) }
+  const implementation = requestsImplementation(remaining)
+  if (!protectedSource && !exclusive && implementation) return
+  const allowNewFiles = !hasExplicitEditDenial(remaining) && !implementation &&
+    !/(?:^|\n)no\b|\b(?:never|not|don['’]t|without|unchanged|untouched|except)\b/i.test(remaining)
+  if (!allowNewFiles || !namedScope) return { allowNewFiles }
+  const requiresCheck = clauses.some(clause => {
+    const argv = parseProcessObservationRequest(clause)
+    return (argv && isVerifierCommand(formatArgvAsCommand(argv))) || requestsBehaviorVerification(clause)
+  })
+  return { allowNewFiles, requiredAsset: requiresCheck ? 'checked' : 'created' }
 }
 
 /** Reassess only a previously granted verification scope when the user narrows it. */
@@ -1160,7 +1201,7 @@ export function resolveTaskShape(
       (acceptedOperation === undefined || (acceptedOperation === 'READ_ONLY' && acceptedVerificationFiles === true))
     const { verification: _inferredVerification, ...restricted } = shape
     return { ...restricted, operation: 'READ_ONLY',
-      ...(canGrant ? { verification: { allowNewFiles: requested !== 'READ_ONLY' } } : {}) }
+      ...(canGrant ? { verification: requested === 'READ_ONLY' ? { allowNewFiles: false } : scopedTest } : {}) }
   }
   if (hasExplicitEditDenial(taskText) || (readOnlyFrame && shape.operation === 'READ_ONLY')) {
     return { ...shape, operation: 'READ_ONLY',

@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { relative, resolve } from 'node:path'
 import { creationOwnershipFromTrustedEvidence, getTrustedFileCreationEvidence } from '../sandbox.js'
 import { withOwnedFileReplacement } from '../ownedFileReplacement.js'
 import { physicalWorkspacePath, resolveSandboxProjectPath } from '../utils/projectPath.js'
@@ -67,6 +67,15 @@ export class VerificationAssetScope {
         opened.mtimeNs === after.mtimeNs && opened.ctimeNs === after.ctimeNs && after.nlink === 1n
     } catch { return false }
     finally { if (fd !== undefined) closeSync(fd) }
+  }
+
+  matchesCreation(path: string, content: string | undefined): boolean {
+    const target = this.target(path)
+    return content !== undefined && !!target && this.creations.get(target)?.expectedContent === content && this.canWrite(path)
+  }
+
+  hasCurrentCreation(): boolean {
+    return [...this.creations].some(([path, { expectedContent }]) => this.matchesCreation(relative(this.root, path), expectedContent))
   }
 
   async execute<T>(path: string, content: string, runDir: string, write: () => Promise<T>): Promise<T> {

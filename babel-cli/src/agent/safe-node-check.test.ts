@@ -138,6 +138,39 @@ test('a confined default suite must enumerate and check every test before schedu
   assert.equal(capture(), undefined)
 })
 
+test('CommonJS checks admit only the closed local graph and known test modules', t => {
+  const { root, put } = project(t)
+  rmSync(join(root, 'examples.test.mjs'))
+  put('package.json', JSON.stringify({ private: true, scripts: { test: 'node --test' } }))
+  const source = 'module.exports.total = items => items.reduce((sum, item) => sum + item.price, 0)'
+  const good = `const test = require('node:test')
+const assert = require('node:assert/strict')
+const { total } = require('./subtotal')
+test('sum', () => assert.equal(total([{ price: 3 }]), 3))`
+  put('subtotal.js', source)
+  put('subtotal.test.js', good)
+  const capture = () => readLocalNodeCheck(root, 'npm test', { pathLimited: true })
+  assert.deepEqual([...capture()!.files.keys()].sort(), ['package.json', 'subtotal.js', 'subtotal.test.js'])
+  assert.equal(readLocalNodeCheck(root, 'npm test'), undefined)
+  for (const bad of [
+    good.replace("require('node:assert/strict')", "require('node:fs')"),
+    good.replace("require('./subtotal')", "require('./subtotal.json')"),
+    good.replace("require('./subtotal')", 'require(name)'),
+    good.replace("require('./subtotal')", "require('./subtotal%2ejs')"),
+    good.replace('{ total }', '{ constructor: total }'),
+    good + '\nprocess.exit(0)',
+  ]) {
+    put('subtotal.test.js', bad)
+    assert.equal(capture(), undefined, bad)
+  }
+  put('subtotal.test.js', good)
+  put('subtotal.js', source + "\nmodule.exports.other = require('node:fs')")
+  assert.equal(capture(), undefined)
+  put('subtotal.js', source)
+  put('subtotal', "module.exports.total = () => require('node:fs')")
+  assert.equal(capture(), undefined, 'an extensionless file cannot shadow the projected module')
+})
+
 test('reject secondary runners, arbitrary scripts, hooks, shell syntax, hidden configuration and flags', t => {
   const { manifest, put, read } = project(t)
   const entry = 'node --test examples.test.mjs'

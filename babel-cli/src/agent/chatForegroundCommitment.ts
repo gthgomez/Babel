@@ -6,12 +6,13 @@ import type { ParityRuntime } from './chatEngineParityBridge.js'
 import type { ContextCheckpointOwnerV1 } from '../runtime/contextCheckpoints.js'
 import { frozenExactForegroundCommands, REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand, type RequestedForegroundEffect } from './requestedLocalExecution.js'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
-import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause, parseSingleProcessArgv } from '../utils/commandArgv.js'
+import { foregroundTaskClauses, formatArgvAsCommand, parseSingleProcessArgv } from '../utils/commandArgv.js'
 import { redactSecrets } from '../utils/redaction.js'
 import { resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { foregroundDenialTargets, GENERAL_COMMANDS, splitProse, TESTS } from '../utils/commandDenialProse.js'
 import { requestsBehaviorVerification } from '../config/verifierIntent.js'
 import { decodeCommand } from '../authority/commandDecoder.js'
+import { parseProcessObservationRequest } from '../utils/processObservationRequest.js'
 
 export interface ForegroundCommitment extends RequestedForegroundEffect {
   readonly command: string
@@ -103,7 +104,7 @@ export function chatProcessRestrictions(prose: readonly string[]): ChatProcessRe
   // project tests. A separately named command can still be offered exactly.
   if (clauses.some(clause => otherCommandBan.test(clause) || isExclusiveTestCreation(clause))) {
     const literals = new Set(clauses.flatMap(clause => {
-      const argv = parseForegroundCommandClause(clause)
+      const argv = parseProcessObservationRequest(clause)
       return argv ? [canonicalScopedCommand(formatArgvAsCommand(argv))] : []
     }))
     if (literals.size || !limits.size) limits.add(literals.size === 1 ? [...literals][0]! : null)

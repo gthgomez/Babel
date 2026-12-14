@@ -7,7 +7,7 @@ const edit = String.raw`(?:modify|edit|change|create|delete|write(?:\s+to)?)`
 const noEdit = new RegExp(String.raw`^(?:(?:do not|don['’]t|never|must not)\s+${edit}(?:(?:,\s*(?:(?:or|and)\s+)?|\s+(?:or|and)\s+)${edit})*\s+${fileObject}|no file changes)$`, 'i')
 const preserve = new RegExp(String.raw`^(?:keep|leave)\s+${fileObject}\s+(?:unchanged|untouched|intact)$`, 'i')
 const withoutEdit = new RegExp(String.raw`^(.+?)\s+without\s+(?:modifying|editing|changing|writing(?:\s+to)?)\s+${fileObject}$`, 'i')
-const observation = /^(?:report|show|summari[sz]e)\s+(?:(?:the|its|actual|observed)\s+)*(?:(?:exit\s+)?(?:status|code)|output|results?|outcome|whether\s+(?:it|the\s+(?:command|process|check))\s+(?:passes|passed|succeeds|succeeded))$/i
+const observation = /^(?:report|show|summari[sz]e)\s+(?:(?:the|its|actual|observed)\s+)*(?:(?:exit\s+)?(?:status|code)|output|results?|outcome|failure\s+if\s+one\s+appears|whether\s+(?:it|the\s+(?:command|process|check))\s+(?:passes|passed|succeeds|succeeded))$/i
 
 /** The selected cwd is context. Quoted commands and operands after `--` are data. */
 export function stripVerifierWorkspaceQualifier(operand: string, allowNamedDirectory = false): string {

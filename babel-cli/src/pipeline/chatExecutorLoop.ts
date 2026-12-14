@@ -78,12 +78,13 @@ export async function runChatExecutorLoop(
   const runControl = createRunControl({ runId: evidence.runId, turnId: 'chat-plan', generation: 1 });
   // Model-generated plans cannot grant effects denied by the owner's request.
   const baseKernel = createExecutorKernel(readOnlyTask && !verification ? 'plan' : 'deep');
-  const kernel = verification ? scopeVerificationExecutorKernel(baseKernel, {
+  const verificationKernel = verification ? scopeVerificationExecutorKernel(baseKernel, {
     projectRoot: toolContext.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? null,
     task: rawTask, allowNewFiles: verification.allowNewFiles,
     ...(taskContract.verificationOnly ? { commands: taskContract.verificationOnly } : {}),
     isCurrent: () => !runControl.stop() && !runControl.signal.aborted && !toolContext.signal?.aborted,
-  }) : baseKernel;
+  }) : undefined;
+  const kernel = verificationKernel ?? baseKernel;
   const toolCallLog: ToolCallLog[] = [];
   const changedFiles: string[] = [];
   const steps = approvedPlan.minimal_action_set;
@@ -94,11 +95,15 @@ export async function runChatExecutorLoop(
   if (toolContext.signal?.aborted) cancel();
 
   const finish = (failureReason?: string, haltedAtStep = 1): ChatExecutorResult => {
-    const missingVerification = verification && !toolCallLog.some(entry =>
+    const requiredAsset = taskContract.verification?.requiredAsset;
+    const missingAsset = requiredAsset && !verificationKernel?.hasCompletedNewAsset(requiredAsset === 'checked')
+      ? requiredAsset === 'checked' ? 'No completed requested check exercised a current task-created verification file.'
+        : 'The requested new verification file was not created.' : undefined;
+    const missingVerification = verification && requiredAsset !== 'created' && !toolCallLog.some(entry =>
       entry.processExecuted === true && entry.processCompleted === true && entry.simulated !== true &&
       !entry.denial && isLocalVerificationCommand(entry.target))
       ? 'Requested behavioral verification has no completed relevant local check.' : undefined;
-    const haltReason = failureReason ?? missingVerification ?? verifyChatCreatedOutputs(rawTask, toolContext.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? BABEL_ROOT) ?? undefined;
+    const haltReason = failureReason ?? missingAsset ?? missingVerification ?? verifyChatCreatedOutputs(rawTask, toolContext.projectRoot ?? process.env['BABEL_PROJECT_ROOT'] ?? BABEL_ROOT) ?? undefined;
     const halted = haltReason !== undefined;
     runControl.requestStop({ owner: runControl.owner, kind: halted ? 'failed' : 'completed', reasonCode: halted ? 'chat_halted' : 'tools_complete', source: 'executor' });
     toolContext.signal?.removeEventListener('abort', cancel);

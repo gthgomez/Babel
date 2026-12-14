@@ -24,7 +24,6 @@ import {
   hasBlankDefaultLiteral,
   isWriteReportTarget,
   normalizePathForComparison,
-  normalizeRequestedFileTargetsForBoundedContract,
   uniqueStrings,
   type SemanticExpectation,
 } from './taskShape.js';
@@ -133,7 +132,7 @@ function extractNamedOutputArtifacts(rawTask: string): string[] {
 
 export function extractRequestedOutputArtifacts(rawTask: string): string[] {
   const merged = uniqueStrings([
-    ...normalizeRequestedFileTargetsForBoundedContract(rawTask),
+    ...getRequestedTargetContract(rawTask).requestedTargets,
     ...extractNamedOutputArtifacts(rawTask),
   ]).filter((target) => {
     const normalized = normalizePathForComparison(target).toLowerCase();
@@ -457,7 +456,7 @@ export function normalizePlanTargetsAgainstRequestedOutputs(
     return { plan: swePlan, warnings: [] };
   }
 
-  const requestedTargets = normalizeRequestedFileTargetsForBoundedContract(rawTask);
+  const { requestedTargets } = getRequestedTargetContract(rawTask);
   if (requestedTargets.length === 0 || requestedTargets.length > 6) {
     return { plan: swePlan, warnings: [] };
   }

@@ -143,6 +143,7 @@ export function collectBoundedContractViolations(
   // as all other tasks — the external validation assumption was too permissive.
   const contract = getRequestedTargetContract(rawTask);
   if (contract.verification || contract.verificationOnly) {
+    const firstWrite = swePlan.minimal_action_set.findIndex(step => step.tool === 'file_write');
     const failures = swePlan.minimal_action_set.flatMap(step => {
       const allowed = step.tool === 'file_write'
         ? contract.verification?.allowNewFiles === true && isVerificationAssetPath(String(step.target ?? ''))
@@ -154,6 +155,13 @@ export function collectBoundedContractViolations(
         condition: `[VERIFICATION_TASK_SCOPE] Step ${step.step} exceeds behavioral checking: ${step.tool} ${step.target}.`,
         confidence: 5, fix_hint: 'Keep the implementation and existing tests unchanged; use permitted local checks and only authorized new verification assets.' }];
     });
+    const requiredAsset = contract.verification?.requiredAsset;
+    if (requiredAsset && (firstWrite < 0 || (requiredAsset === 'checked' &&
+        !swePlan.minimal_action_set.slice(firstWrite + 1).some(step => step.tool === 'test_run')))) {
+      failures.push({ tag: 'SFDIPOT-P', condition: '[VERIFICATION_TASK_SCOPE] The plan must include the requested new test file.',
+        confidence: 5, fix_hint: requiredAsset === 'checked'
+          ? 'Plan a new test file followed by test_run with the requested command.' : 'Plan the separate new test file.' });
+    }
     return failures.length ? { verdict: 'REJECT', failure_count: failures.length, failures, overall_confidence: 5,
       proposed_fix_strategy: 'Limit the plan to the requested behavioral verification. Preserve existing files and all task constraints.' } : null;
   }

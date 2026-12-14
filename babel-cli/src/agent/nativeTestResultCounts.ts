@@ -15,12 +15,31 @@ function isPassingCaseName(name: string): boolean {
   return !/\.[cm]?[jt]sx?$| # (?:SKIP|TODO)\b/i.test(name)
 }
 
+const tapTestCases = /^([ \t]*)(ok|not ok) \d+ - ([^\n]+)\n\1[ \t]+---\n([\s\S]*?)^\1[ \t]+\.\.\.[ \t]*$/gm
+const tapEscapes = { '\\': '\\\\', '#': '\\#', '\r': '\\r', '\n': '\\n' }
+
 function hasPassingTapCase(output: string): boolean {
-  const rows = /^([ \t]*)ok \d+ - ([^\n]+)\n\1[ \t]+---\n([\s\S]*?)^\1[ \t]+\.\.\.[ \t]*$/gm
-  for (const match of output.matchAll(rows)) {
-    if (isPassingCaseName(match[2]!.trim()) && /^[ \t]+type: ['"]test['"][ \t]*$/m.test(match[3]!)) return true
+  for (const match of output.matchAll(tapTestCases)) {
+    if (match[2] === 'ok' && isPassingCaseName(match[3]!.trim()) && /^[ \t]+type: ['"]test['"][ \t]*$/m.test(match[4]!)) return true
   }
   return false
+}
+
+/** Match actual completed cases in a closed Node test run. The runner can
+ * count a file that failed to load as one synthetic failing test. */
+export function matchesNativeNodeTapCases(output: string, names: readonly string[]): boolean {
+  if (!names.length) return false
+  const counts = parseNativeNodeFooter(output)
+  if (counts?.tests_total !== names.length || counts.tests_passed + counts.tests_failed !== names.length) return false
+  const outputNames = [...output.replace(/\r/g, '').matchAll(tapTestCases)].flatMap(([, indent, , name, details]) => {
+    const lines = details!.split('\n')
+    const prefix = indent + '  '
+    const testCase = lines.includes(prefix + "type: 'test'")
+    const fileFailure = lines.some(line => line.startsWith(prefix + 'exitCode:') || line.startsWith(prefix + 'signal:'))
+    return testCase && !fileFailure ? [name!] : []
+  }).sort()
+  const expected = names.map(name => name.replace(/[\\#\r\n]/g, char => tapEscapes[char as keyof typeof tapEscapes])).sort()
+  return outputNames.length === expected.length && outputNames.every((name, index) => name === expected[index])
 }
 
 /**

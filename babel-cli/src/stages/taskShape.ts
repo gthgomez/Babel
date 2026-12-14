@@ -7,7 +7,7 @@
 
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { hasExplicitEditDenial, isReadOnlyTaskFrame, resolveTaskShape, stripScopedEditProhibitions, stripTaskRequestPrefix } from '../config/chatTaskClass.js';
+import { hasExplicitEditDenial, isReadOnlyTaskFrame, resolveTaskShape, stripScopedEditProhibitions, stripTaskRequestPrefix, type VerificationTaskScope } from '../config/chatTaskClass.js';
 
 import type { OrchestratorManifest } from '../schemas/agentContracts.js';
 import {
@@ -34,7 +34,7 @@ export type SemanticExpectation =
 
 export interface BoundedTaskContract {
   readOnly: boolean;
-  verification?: { readonly allowNewFiles: boolean };
+  verification?: VerificationTaskScope;
   verificationOnly?: readonly string[];
   bounded: boolean;
   requestedTargets: string[];
@@ -525,14 +525,17 @@ export function getRequestedTargetContract(rawTask: string): BoundedTaskContract
 
 // ─── Prompt line builders ─────────────────────────────────────────────────────
 
-function verificationTaskLines(scope: { readonly allowNewFiles: boolean }): string[] {
+function verificationTaskLines(scope: VerificationTaskScope): string[] {
   return [
     '--- BEHAVIORAL VERIFICATION TASK ---',
     'Named implementation paths are inspection inputs, not required write outputs. Keep the implementation and all existing tests unchanged.',
-    'Use relevant single-process local verifier commands and report the results and their coverage. Inspection alone does not fulfill requested behavioral verification.',
+    ...(scope.requiredAsset === 'created' ? [] : ['Use test_run for relevant single-process local verifier commands and report the results and their coverage. Inspection alone does not fulfill requested behavioral verification.']),
     scope.allowNewFiles
       ? 'New verification assets may be created in test/spec/verification paths or conventional check/test files. You may correct only files this task created whose identity and bytes remain unchanged since its last write; pre-existing files cannot be overwritten.'
       : 'Do not create or modify files. Use permitted existing checks.',
+    ...(scope.requiredAsset ? [scope.requiredAsset === 'checked'
+      ? 'Create a new verification file and then exercise it with the requested check. Report which check included the new file and its actual result.'
+      : 'Create the requested separate verification file. Respect any restrictions on running checks.'] : []),
     'A failed check does not authorize an implementation repair. Task command/path restrictions, Plan mode, physical trust and executor authority still apply.',
     'Host-native execution is not a filesystem immutability sandbox. An observed green command alone does not prove the entire requested behavioral contract.',
   ];

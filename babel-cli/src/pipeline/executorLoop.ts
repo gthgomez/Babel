@@ -1351,11 +1351,12 @@ async function runAdmittedExecutorLoop(
   const taskShape = resolveTaskShape(rawTask);
   const baseKernel = createExecutorKernel(requestedTargetContract.readOnly && !verification ? 'plan' : 'deep', services,
     verification || taskShape.operation === 'READ_ONLY' || taskShape.verificationOnly ? undefined : localCodeTask);
-  const taskKernel = verification ? scopeVerificationExecutorKernel(baseKernel, {
+  const verificationKernel = verification ? scopeVerificationExecutorKernel(baseKernel, {
     projectRoot: getExecutorProjectRoot(), task: rawTask, allowNewFiles: verification.allowNewFiles,
     ...(requestedTargetContract.verificationOnly ? { commands: requestedTargetContract.verificationOnly } : {}),
     isCurrent: () => localCodeTask?.isCurrent() === true,
-  }) : scopeExecutorCommands(baseKernel, rawTask, getExecutorProjectRoot());
+  }) : undefined;
+  const taskKernel = verificationKernel ?? scopeExecutorCommands(baseKernel, rawTask, getExecutorProjectRoot());
   const kernel = planScope ? scopeExecutorKernel(taskKernel, planScope) : taskKernel;
   const compactFileOnlyExecutor =
     !isExternalBenchmarkTask(rawTask) &&
@@ -1834,7 +1835,10 @@ async function runAdmittedExecutorLoop(
     !entry.denial && isLocalVerificationCommand(entry.target));
   // A red process has performed a checking step; it has not passed the check.
   // Keep the original row red and leave all criterion/proof decisions downstream.
-  const verificationPlanSatisfied = (): boolean => verificationAttempted() && arePlannedActionsSatisfied(approvedPlan,
+  const requiredAsset = requestedTargetContract.verification?.requiredAsset;
+  const missingNewAsset = (): boolean => !!requiredAsset && verificationKernel?.hasCompletedNewAsset(requiredAsset === 'checked') !== true;
+  const verificationPlanSatisfied = (): boolean => !missingNewAsset() &&
+    (requiredAsset === 'created' || verificationAttempted()) && arePlannedActionsSatisfied(approvedPlan,
     toolCallLog.map(entry => entry.processExecuted === true && entry.processCompleted === true &&
       entry.simulated !== true && !entry.denial && isLocalVerificationCommand(entry.target)
       ? { ...entry, verified: true } : entry));
@@ -2250,6 +2254,9 @@ async function runAdmittedExecutorLoop(
     if (requestedTargetContract.readOnly && executorTurn.type === 'completion' && executorTurn.status === 'EXECUTION_COMPLETE') {
       if (verification) {
         if (verificationPlanSatisfied()) return completeRecordedPlan(turnPrompt);
+        if (missingNewAsset()) return haltForIncompletePlan(turnPrompt, requiredAsset === 'checked'
+          ? 'No completed requested check exercised a current task-created verification file.'
+          : 'The requested new verification file was not created.');
         return haltForIncompletePlan(turnPrompt, 'Requested behavioral verification has no completed relevant local check, or planned inspection/setup remains incomplete. No implementation repair is authorized.');
       }
       if (arePlannedActionsSatisfied(approvedPlan, toolCallLog)) return completeRecordedPlan(turnPrompt);

@@ -43,6 +43,7 @@ if (!isSyntheticProviderFixtureReady()) {
   const { assessPipelineVerification, decidePipelineFinalCompletion } = await import('./finalCompletion.js')
   const { getRequestedTargetContract, getBoundedTaskPlanningLines, getBoundedTaskQaLines, getBoundedExecutorContractLines } = await import('../stages/taskShape.js')
   const { collectBoundedContractViolations, assertBoundedPlanActivationContract } = await import('./contractEnforcement.js')
+  const { normalizePlanTargetsAgainstRequestedOutputs, extractRequestedOutputArtifacts } = await import('../stages/verification.js')
 
   const root = process.cwd()
   const implementation = 'export function normalizeLabel(value) { return String(value).trim().toLowerCase() }\n'
@@ -235,6 +236,88 @@ test('blank input remains blank', () => assert.equal(normalizeLabel('  '), ''))
     assert.equal(blocked.denial?.reason_code, 'verification_task_scope')
     assert.equal(readFileSync(join(root, 'label.test.mjs'), 'utf8'), checks)
     assert.equal(readFileSync(join(root, 'label.mjs'), 'utf8'), implementation)
+  })
+
+  test('Deep adds a separate cart test and reports its failure without modifying protected files', async t => {
+    setup(t)
+    const request = 'Add a new test in a separate test file for multiple item quantities. Keep cart.js and the existing cart.test.js unchanged. Run npm test and report the failure if one appears.'
+    const path = 'cart.quantity.test.js'
+    const excluded = 'cart.excluded.test.js'
+    const loadFailure = 'cart.import.test.mjs'
+    const common = `const test = require('node:test')
+const assert = require('node:assert/strict')
+const { total } = require('./cart')
+`
+    const original = {
+      'package.json': JSON.stringify({ private: true, scripts: { test: 'node --test' } }),
+      'cart.js': 'module.exports.total = items => items.reduce((sum, item) => sum + item.price, 0)\n',
+      'cart.test.js': common + "test('single item', () => assert.equal(total([{ price: 4, quantity: 1 }]), 4))\n",
+    }
+    for (const [name, text] of Object.entries(original)) writeFileSync(join(root, name), text)
+    t.after(() => {
+      for (const name of [...Object.keys(original), path, excluded, loadFailure]) rmSync(join(root, name), { force: true })
+    })
+    const content = common + "test('multiple quantities', () => assert.equal(total([{ price: 4, quantity: 3 }]), 12))\n"
+    const actions = [{ tool: 'file_write', target: path }, { tool: 'test_run', target: 'npm test' }]
+    const plan = planFor(request, actions)
+    assert.deepEqual(getRequestedTargetContract(request).verification, { allowNewFiles: true, requiredAsset: 'checked' })
+    assert.deepEqual(extractRequestedOutputArtifacts(request), [])
+    assert.deepEqual(normalizePlanTargetsAgainstRequestedOutputs(request, plan), { plan, warnings: [] })
+    assert.equal(collectBoundedContractViolations(plan, request), null)
+    for (const missing of [actions.slice(1), [...actions].reverse()]) {
+      assert.match(collectBoundedContractViolations(planFor(request, missing), request)?.failures[0]?.condition ?? '', /requested new test/)
+    }
+    const guarded = scoped(request)
+    for (const call of [
+      { tool: 'file_write', path: 'cart.js', content: 'wrong' },
+      { tool: 'file_write', path: 'cart.test.js', content: 'wrong' },
+      { tool: 'file_write', path: join(root, path), content },
+      { tool: 'test_run', command: 'npm run test' },
+      { tool: 'shell_exec', command: 'npm test' },
+    ] satisfies ToolCallRequest[]) {
+      const denied = await guarded.tools.execute(call, context())
+      assert.equal(denied.denial?.reason_code, 'verification_task_scope')
+      assert.equal(denied.process_started, undefined)
+    }
+    const { result, requests } = await run(t, request, actions,
+      [{ ...create, path, content }, { ...check, command: 'npm test' }, complete])
+    assert.equal(result.terminalStatus, 'EXECUTION_COMPLETE', JSON.stringify(result))
+    const executed = result.toolCallLog.find(entry => entry.tool === 'test_run')
+    assert.equal(executed?.processExecuted, true, JSON.stringify(executed))
+    assert.equal(executed?.processCompleted, true)
+    assert.equal(executed?.exit_code, 1)
+    assert.match(executed?.stdout ?? '', /(?:not ok \d+ -|✖) multiple quantities/)
+    assert.match(executed?.stdout ?? '', /(?:ok \d+ -|✔) single item/)
+    assert.match(executed?.stderr ?? '', /private snapshot/)
+    assert.match(executed?.stderr ?? '', /Included new test files: cart\.quantity\.test\.js/)
+    assert.equal(executed?.verifier_revision, undefined, 'a private snapshot is not an exact project cwd witness')
+    assert.match(requests.at(-1) ?? '', /Do not repair implementation code/)
+    for (const [name, text] of Object.entries(original)) assert.equal(readFileSync(join(root, name), 'utf8'), text)
+    assert.equal(readFileSync(join(root, path), 'utf8'), content)
+
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ private: true, scripts: { test: 'node --test cart.test.js' } }))
+    const staleSuite = scoped(request)
+    const created = await staleSuite.tools.execute({ tool: 'file_write', path: excluded, content }, context())
+    assert.equal(created.exit_code, 0)
+    assert.equal(staleSuite.hasCompletedNewAsset(false), true)
+    assert.equal(staleSuite.hasCompletedNewAsset(true), false)
+    const passed = await staleSuite.tools.execute({ tool: 'test_run', command: 'npm test' }, context())
+    assert.equal(passed.process_started, true, passed.stderr)
+    assert.equal(passed.exit_code, 0, passed.stderr)
+    assert.equal(staleSuite.hasCompletedNewAsset(true), false, 'a green old suite cannot prove the new test was exercised')
+
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ private: true, scripts: { test: 'node --test cart.test.js ' + loadFailure } }))
+    const brokenImport = scoped(request)
+    const brokenTest = `import test from 'node:test'
+import { missing } from './label.mjs'
+test('${loadFailure}', () => missing())`
+    const wroteBroken = await brokenImport.tools.execute({ tool: 'file_write', path: loadFailure, content: brokenTest }, context())
+    assert.equal(wroteBroken.exit_code, 0)
+    const failed = await brokenImport.tools.execute({ tool: 'test_run', command: 'npm test' }, context())
+    assert.equal(failed.process_started, true, failed.stderr)
+    assert.equal(failed.exit_code, 1)
+    assert.match(failed.stdout, /does not provide an export named 'missing'/)
+    assert.equal(brokenImport.hasCompletedNewAsset(true), false, 'a file-load failure with the same reported name is not an executed test case')
   })
 
   test('Deep inspection alone cannot complete a behavioral verification request', async t => {
