@@ -47,6 +47,7 @@ import {
   untestedPathsAfterLastGreenVerifier,
 } from '../authority/finalRevision.js'
 import {
+  UNBOUND_VERIFICATION_ACTION,
   terminalReasonFromClassification,
   terminalReasonFromFailureText,
   terminalReasonFromOutcome,
@@ -219,7 +220,7 @@ function appendCriterionEvidenceSummary(
       const missingBindingAfterCheck = focusedVerificationNeeded && needsBehavioralCheck(item)
       const label = `- ${singleLineEvidence(item.description, missingBindingAfterCheck ? 320 : 180)} [${singleLineEvidence(item.requirement_id, 80)}]`
       if (missingBindingAfterCheck) {
-        return `${label}: No accepted check is bound to this requirement. Review the executed cases and confirm an exact check as acceptance evidence. Add a case only if this behavior is uncovered.`
+        return `${label}: No accepted check is bound to this requirement. ${UNBOUND_VERIFICATION_ACTION}`
       }
       const requirement = contract?.acceptance.find(candidate => candidate.id === item.requirement_id)
       if (requirement?.verification.target?.startsWith('foreground-line:v1:') && item.status === 'missing') {

@@ -741,7 +741,7 @@ test('headless next actions distinguish uncovered behavior from a missing or fai
     verifierReceipt: receipt,
   }
   const payload = buildChatRunPayload(result, context)
-  assert.deepEqual(payload['next'], ['Review the executed cases and confirm a check for the missing requirement'])
+  assert.deepEqual(payload['next'], ['Review the executed cases against the missing requirement.'])
   assert.equal(payload['terminal_outcome'], 'UNVERIFIED_PATCH')
   assert.equal((payload['completion_verification'] as { status: string }).status, 'not_run')
   const { focusedVerificationNeeded, ...noGuidance } = result

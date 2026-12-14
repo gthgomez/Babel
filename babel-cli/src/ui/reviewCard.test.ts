@@ -137,7 +137,7 @@ describe('review card — truthful terminal states', () => {
       focusedVerificationNeeded: true,
     });
     assert.equal(result.kind, 'COMPLETE_UNVERIFIED');
-    assert.match(result.body, /Review the executed cases and confirm a check for the missing requirement/);
+    assert.match(result.body, /Review the executed cases against the missing requirement/);
     assert.doesNotMatch(result.body, /Add a focused check|Run verification/);
   });
 

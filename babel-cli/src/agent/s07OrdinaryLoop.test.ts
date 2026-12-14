@@ -995,7 +995,7 @@ describe('S07 ordinary-loop qualification', { concurrency: false }, () => {
         'the exact npm test criterion can be reported as partial evidence');
       const behavior = "parseExpression('2+3') returns 5";
       const behaviorLine = o.answer.split('\n').find(line => line.startsWith('- ') && line.includes(behavior));
-      assert.match(behaviorLine ?? '', /No accepted check is bound to this requirement.*Review the executed cases/,
+      assert.match(behaviorLine ?? '', /No accepted check is bound to this requirement.*Start a new task/,
         'the terminal names the behavior whose evidence is still unbound');
       const completionDecision = [...o.sessionEvents].reverse().find(
         (event): event is Extract<SessionEvent, { kind: 'completion_decision' }> => event.kind === 'completion_decision',

@@ -29,7 +29,8 @@ import {
 export type { TerminalReasonCode };
 
 /** Shared next step when current checks have left a behavior unproven. */
-export const FOCUSED_VERIFICATION_ACTION = 'Review the executed cases and confirm a check for the missing requirement'
+export const FOCUSED_VERIFICATION_ACTION = 'Review the executed cases against the missing requirement.'
+export const UNBOUND_VERIFICATION_ACTION = 'Start a new task that names the expected result and an existing test that checks it.'
 
 /**
  * A structured terminal reason. `cause_class` is intentionally a separate axis

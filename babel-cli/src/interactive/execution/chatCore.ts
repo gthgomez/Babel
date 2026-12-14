@@ -1357,12 +1357,13 @@ export function buildChatRunPayload(
     payload['reason_detail'] = result.reason_detail;
   }
   const review = checkFollowUp(turnEvents)
+  const unboundCheckAction = result.focusedVerificationNeeded ? focusedCheckAction(turnEvents) : undefined;
   const cutoffActions = chatLengthStopActions(result, journal?.kind === 'valid' ? journal.log : undefined);
   if (cutoffActions) payload['next'] = cutoffActions;
   else if (isExecute && result.outcome === 'UNVERIFIED_PATCH' && result.focusedVerificationNeeded &&
       !result.reason_code && !result.verifierTampered && displayedCheck?.exit_code === 0 &&
       !displayedCheck.historical && Array.isArray(payload['next']) && payload['next'].length === 0) {
-    payload['next'] = [focusedCheckAction(turnEvents) ?? FOCUSED_VERIFICATION_ACTION]
+    payload['next'] = [unboundCheckAction ?? FOCUSED_VERIFICATION_ACTION]
   } else if (isExecute && !result.verifierTampered && review.failure && displayedCheck &&
       !displayedCheck.historical && displayedCheck.exit_code !== 0 && result.reason_code === 'verification_failed' &&
       Array.isArray(payload['next']) && payload['next'].length === 0) {
@@ -1499,7 +1500,9 @@ export function buildChatRunPayload(
       result.outcome !== 'VERIFIED_COMPLETE' && result.outcome !== 'NO_CHANGE_REQUIRED') {
       status = 'not_run';
       required = gatePolicy === 'required' || gatePolicy === 'strict';
-      reason = `Check "${verifier.command}" passed; the recorded outcome does not establish completion verification.`;
+      reason = unboundCheckAction
+        ? `Check "${verifier.command}" passed. A required behavior still has no bound check.`
+        : `Check "${verifier.command}" passed. The run did not establish completion verification.`;
       verification = verifier;
     } else {
       status = verifier.exit_code === 0 ? 'pass' : 'fail';

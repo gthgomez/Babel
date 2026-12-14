@@ -48,6 +48,7 @@ test('only trusted automatic check reasons and the final uncovered behavior are 
     proof_plan: 'propose_focused_check', evidence_refs: [],
   }] })
   assert.match(focusedCheckAction(log.events) ?? '', /Calculate shipping/)
+  assert.match(focusedCheckAction(log.events) ?? '', /Start a new task that names the expected result and an existing test/)
   recordCompletionDecision(log, 'turn', { ...missing, finalOutcome: 'AGENT_FAILURE' })
   assert.equal(focusedCheckAction(log.events), undefined)
 })

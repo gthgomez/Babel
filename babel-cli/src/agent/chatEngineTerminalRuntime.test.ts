@@ -850,8 +850,7 @@ test('terminal guidance distinguishes selected passing tests from unproven behav
         }
         assert.match(event.answer, /Babel could not establish that the checks prove the requested behavior/)
         assert.match(event.answer, /The formatter preserves meaningful whitespace.*No accepted check is bound to this requirement/)
-        assert.match(event.answer, /Review the executed cases and confirm an exact check as acceptance evidence/)
-        assert.match(event.answer, /Add a case only if this behavior is uncovered/)
+        assert.match(event.answer, /Start a new task that names the expected result and an existing test/)
         assert.doesNotMatch(event.answer, /restate this behavior|run the frozen verifier/)
       } else {
         assert.equal('focusedVerificationNeeded' in event, false)
