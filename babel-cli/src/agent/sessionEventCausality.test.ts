@@ -2,8 +2,13 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { operationFingerprint, operationFingerprintCandidates } from './sessionEventCausality.js'
+import { buildChatCausalEvidence } from './chatCausalEvidence.js'
+import { projectLiveSession } from './liveSession.js'
+import { mapSessionEventsToCanonicalTurnEvents } from '../interactive/projection/canonicalEvents.js'
+import { projectRecordedVerifierChecks } from '../interactive/projection/verifierCheckProjection.js'
 import {
   appendSessionEvent, createSessionEventLog, recordModelInputReceipt, recordToolProposed, recordToolStarted, recordToolTerminal,
+  recordVerifierAttempt,
   recordRecoveredOutcomeReconciled, requiresRecoveredOutcomeReconciliation,
   recoveredOutcomeReconciliationFingerprint,
   interruptedToolIdempotencyKeys, interruptedToolRecoveries, hasUnsettledCommand, markInterruptedToolsOnResume,
@@ -11,6 +16,39 @@ import {
 } from './sessionEvents.js'
 
 const command = { type: 'run_command', command: 'npm test' }
+
+test('cold projections grant authority only to a later verifier-capable result', () => {
+  for (const scenario of ['legacy-launch', 'wrong-tool', 'wrong-command', 'acknowledged-launch', 'foreground', 'await'] as const) {
+    const log = createSessionEventLog(scenario)
+    const toolName = scenario === 'wrong-tool' ? 'read_file' : scenario === 'await' ? 'await_command' : 'run_command'
+    const call = { turn_id: 'turn', tool_name: toolName, tool_call_id: 'call', idempotency_key: 'call' }
+    recordToolProposed(log, call)
+    recordToolStarted(log, call)
+    const exactCommand = scenario === 'wrong-command' ? 'npm run other' : 'npm test'
+    const terminal = () => recordToolTerminal(log, {
+      ...call, exit_code: 0, content: scenario === 'legacy-launch' ? 'Started background job bg-1' : 'tests passed',
+      ...(scenario === 'await' || scenario === 'wrong-command' ? {
+        verifier_command_digest: createHash('sha256').update(exactCommand).digest('hex'),
+        verifier_stdout_digest: 'b'.repeat(64),
+      } : {}),
+    })
+    if (scenario === 'legacy-launch') terminal()
+    if (scenario === 'acknowledged-launch') appendSessionEvent(log, { ...call, kind: 'background_acknowledged' })
+    recordVerifierAttempt(log, { ...call, command_preview: 'npm test', authoritative: true, exit_code: 0,
+      receipt: { command: 'npm test', summary: 'passed', exit_code: 0, authority: true },
+    })
+    if (scenario !== 'legacy-launch') terminal()
+
+    const reopened = parseSessionEventLog(serializeSessionEventLog(log), log.session_id)
+    const authoritative = scenario === 'foreground' || scenario === 'await'
+    assert.equal(projectLiveSession({ sessionLog: reopened }).verifier.authoritative, authoritative, scenario)
+    const node = buildChatCausalEvidence(reopened.events).nodes.find(event => event.kind === 'verifier_attempt')
+    assert.equal(node?.status, authoritative ? 'authoritative' : 'non_authoritative', scenario)
+    assert.equal(projectRecordedVerifierChecks(reopened.events).length, authoritative ? 1 : 0, scenario)
+    assert.equal(mapSessionEventsToCanonicalTurnEvents(reopened.events).filter(event =>
+      event.type === 'verification_evaluated').length, authoritative ? 1 : 0, scenario)
+  }
+})
 
 test('only the exact open command may acknowledge a job without claiming an exit', () => {
   const log = createSessionEventLog('jobs')

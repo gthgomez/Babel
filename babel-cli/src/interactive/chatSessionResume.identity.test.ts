@@ -228,11 +228,11 @@ test('resume compares saved verifier receipts to the current files without rewri
         const tool = { turn_id: turnId, tool_call_id: id, tool_name: 'test_run', target_summary: 'npm test' };
         recordToolProposed(log, tool);
         recordToolStarted(log, tool);
-        recordToolTerminal(log, { ...tool, exit_code: 0 });
         recordVerifierAttempt(log, {
           turn_id: turnId, command_preview: 'npm test', exit_code: 0,
           authoritative: true, tool_call_id: id, receipt,
         });
+        recordToolTerminal(log, { ...tool, exit_code: 0 });
       };
       await recordCheck('test-1', scenario !== 'unbound');
       if (scenario === 'journaled-edit' || scenario === 'fresh-recheck') {

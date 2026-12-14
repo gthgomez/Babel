@@ -1,4 +1,5 @@
 import type { SessionEvent } from '../../agent/sessionEvents.js'
+import { hasSettledVerifierResult } from '../../agent/sessionEventCausality.js'
 import type { BoundChatVerifierReceipt } from '../../evidence/chatRevisionBinding.js'
 
 /** Display facts for a settled command. These facts do not confer completion authority. */
@@ -33,7 +34,8 @@ export function projectRecordedVerifierChecks(
   for (const event of events) {
     if (isRecordedWorkspaceChange(event)) latestMutationSeq = event.seq
     if (event.kind !== 'verifier_attempt' || !event.tool_call_id ||
-        event.exit_code === undefined || (!event.receipt && !event.failed_execution)) continue
+        event.exit_code === undefined || (!event.receipt && !event.failed_execution) ||
+        !hasSettledVerifierResult(events, event)) continue
     const matchesLiveReceipt = liveReceipt?.receiptId !== undefined &&
       event.receipt?.receiptId === liveReceipt.receiptId
     checks.set(event.tool_call_id, {

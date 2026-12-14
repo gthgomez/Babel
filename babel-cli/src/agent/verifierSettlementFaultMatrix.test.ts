@@ -30,9 +30,12 @@ import {
   inspectSessionEventLogFromDir,
   interruptedToolRecoveries,
   markInterruptedToolsOnResume,
+  parseSessionEventLog,
   recordToolProposed,
   recordToolStarted,
+  recordToolTerminal,
   recordVerifierAttempt,
+  serializeSessionEventLog,
   type SessionEvent,
 } from './sessionEvents.js';
 import {
@@ -424,21 +427,25 @@ describe('verifier settlement fault matrix', { concurrency: false }, () => {
 
       // Durable evidence written while green.
       const log = createSessionEventLog('matrix-cold-resume');
+      const call = { turn_id: 't1', tool_call_id: 'call-verify', tool_name: 'test_run' };
+      recordToolProposed(log, call);
+      recordToolStarted(log, call);
       recordVerifierAttempt(log, {
-        turn_id: 't1',
+        ...call,
         command_preview: 'npm test',
         authoritative: true,
         exit_code: 0,
-        tool_call_id: 'call-verify',
         receipt,
       });
+      recordToolTerminal(log, { ...call, exit_code: 0, content: 'tests passed' });
 
       // Workspace moves after the receipt was persisted.
       writeFileSync(join(root, 'parser.ts'), 'export const x = 99;\n', 'utf8');
 
       // Cold resume: fresh in-memory ledger rehydrated purely from disk events.
       const resumedLedger: BoundChatVerifierReceipt[] = [];
-      const resumed = restorePersistedVerifierEvidence(log, resumedLedger);
+      const reopened = parseSessionEventLog(serializeSessionEventLog(log), log.session_id);
+      const resumed = restorePersistedVerifierEvidence(reopened, resumedLedger);
       assert.ok(resumed, 'durable verifier_attempt is rehydrated');
       assert.equal(resumedLedger.length, 1);
 

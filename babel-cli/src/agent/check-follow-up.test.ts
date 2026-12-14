@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   createSessionEventLog, recordCompletionDecision, recordMutationBatch, recordPolicyIntervened,
-  recordVerifierAttempt, recordWorkingStateSnapshot,
+  recordToolProposed, recordToolStarted, recordToolTerminal, recordVerifierAttempt, recordWorkingStateSnapshot,
 } from './sessionEvents.js'
 import { createWorkingState } from './codingLoop/workingState.js'
 import { checkFollowUp, focusedCheckAction } from './check-follow-up.js'
@@ -17,10 +17,15 @@ test('show the failing test only for its settled command, call and current works
     kind: 'TEST_FAILURE', causality: 'unknown', changedSincePrevious: false, verifierId: 'npm test', exitCode: 1, errorSignature: 'failure',
     failingTests: ['free shipping at 50'], failingFiles: ['checkout.test.js'], evidenceRefs: [],
   }
+  const tool = { turn_id: 'turn', tool_call_id: 'check', tool_name: 'test_run' }
+  recordToolProposed(log, tool)
+  recordToolStarted(log, tool)
   recordPolicyIntervened(log, 'turn', { source: 'completion_gate', action: 'host_check_snapshot', detail: 'check' })
-  const red = { turn_id: 'turn', tool_call_id: 'check', authoritative: true, command_preview: 'npm test', receipt, exit_code: 1 }
+  const red = { ...tool, authoritative: true, command_preview: 'npm test', receipt, exit_code: 1 }
   recordVerifierAttempt(log, red)
   recordWorkingStateSnapshot(log, state, 'turn')
+  assert.deepEqual(checkFollowUp(log.events), {})
+  recordToolTerminal(log, { ...tool, exit_code: 1 })
   assert.equal(checkFollowUp(log.events).snapshot, true)
   assert.match(checkFollowUp(log.events).failure ?? '', /free shipping at 50/)
   recordMutationBatch(log, 'turn', { paths: ['checkout.js'], changed_bytes: 1, status: 'committed' })

@@ -1,4 +1,5 @@
 import type { SessionEvent } from './sessionEvents.js'
+import { hasSettledVerifierResult } from './sessionEventCausality.js'
 import { redactSecrets } from '../utils/redaction.js'
 import { HOST_CHECK_UNAVAILABLE } from './host-check-reasons.js'
 import { UNBOUND_VERIFICATION_ACTION } from './chatTerminalReason.js'
@@ -35,7 +36,7 @@ export function checkFollowUp(events: readonly SessionEvent[]): {
     const reason = HOST_CHECK_UNAVAILABLE.find(item => item === last.detail)
     return reason ? { unavailable: reason } : {}
   }
-  if (last.kind !== 'verifier_attempt' || !last.tool_call_id ||
+  if (last.kind !== 'verifier_attempt' || !last.tool_call_id || !hasSettledVerifierResult(events, last) ||
       events.some(event => event.seq > last.seq && (event.kind === 'mutation_batch' ||
         ((event.kind === 'tool_cancelled' || event.kind === 'tool_started') && (event.tool_name === 'test_run' || event.tool_name === 'run_command'))))) return {}
   const snapshot = last.receipt?.host_check?.kind === 'private-node-snapshot' &&

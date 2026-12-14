@@ -46,7 +46,7 @@ test('verifier declarations and imperative fallback agree on workspace prose and
     ['Run npm test -- from this folder.', 'npm test -- from this folder'],
     ['Run `npm test -- from this folder` exactly once.', 'npm test -- from this folder'],
     ['Requirements:\n- `npm test -- from this folder` must pass.', 'npm test -- from this folder'],
-  ]) {
+  ] as const) {
     assert.equal(extractVerifierCommand(task), command, task)
     assert.deepEqual(resolveHonestyRequiredVerifiers({ task }), [command], task)
   }

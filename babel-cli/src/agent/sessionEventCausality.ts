@@ -34,10 +34,19 @@ export function hasSettledVerifierResult(
   verifier: Extract<SessionEvent, { kind: 'verifier_attempt' }>,
 ): boolean {
   if (verifier.tool_call_id === undefined) return true;
-  return events.some(event => (event.kind === 'tool_completed' || event.kind === 'tool_failed') &&
+  if (verifier.exit_code === undefined) return false;
+  const sameCall = (event: SessionEvent & { tool_call_id: string }) =>
     event.session_id === verifier.session_id && event.turn_id === verifier.turn_id &&
-    event.tool_call_id === verifier.tool_call_id && !event.preDispatchNoEffect &&
-    event.exit_code === verifier.exit_code);
+    event.tool_call_id === verifier.tool_call_id;
+  if (events.some(event => event.kind === 'background_acknowledged' && sameCall(event))) return false;
+  // Older background launches logged a successful terminal before the await
+  // recorded its verifier attempt. A foreground verifier settles in the opposite order.
+  return events.some(event => (event.kind === 'tool_completed' || event.kind === 'tool_failed') &&
+    sameCall(event) && event.seq > verifier.seq && !event.preDispatchNoEffect &&
+    ['run_command', 'test_run', 'await_command'].includes(recoveryToolName(event.tool_name)) &&
+    event.exit_code === verifier.exit_code &&
+    (event.kind === 'tool_failed' || event.verifier_command_digest === undefined || event.verifier_command_digest ===
+      createHash('sha256').update(verifier.receipt?.command ?? verifier.command_preview).digest('hex')));
 }
 
 function rawOperationFingerprint(toolName: string, args: unknown): string {

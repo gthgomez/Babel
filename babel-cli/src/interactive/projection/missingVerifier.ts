@@ -1,5 +1,6 @@
 import { observedVerifierProcess } from '../../agent/chatEngineObservability.js'
 import type { SessionEvent } from '../../agent/sessionEvents.js'
+import { hasSettledVerifierResult } from '../../agent/sessionEventCausality.js'
 import type { ChatResult } from '../../agent/chatEngineContracts.js'
 import { chatProcessRestrictions, foregroundRestrictionProse } from '../../agent/chatForegroundCommitment.js'
 import { isAuthoritativeVerifierCommand } from '../../agent/completionGatePolicy.js'
@@ -39,7 +40,8 @@ export function missingVerifierDiagnostic(
     : ''
   // A current-turn journal can disambiguate repeated commands and exclude earlier or unrelated calls.
   const lastCheck = events.filter(event => event.kind === 'verifier_attempt' && event.tool_call_id &&
-    event.exit_code !== undefined && (event.receipt || event.failed_execution)).at(-1)
+    event.exit_code !== undefined && (event.receipt || event.failed_execution) &&
+    hasSettledVerifierResult(events, event)).at(-1)
   // A budget stop already describes the prior result. Report an additional
   // attempt without duplicating that result or inferring order from a tool list.
   const additional = scope === 'additional_attempt'
@@ -51,7 +53,8 @@ export function missingVerifierDiagnostic(
     (event.kind === 'tool_failed' || event.kind === 'tool_completed' || event.kind === 'tool_cancelled') &&
     (event.tool_name === 'test_run' || (event.tool_call_id === call?.toolCallId && event.tool_name === call?.tool))
   ).at(-1)
-  const afterCheck = !lastCheck || (terminal && terminal.seq > lastCheck.seq)
+  const afterCheck = !lastCheck || (terminal && 'tool_call_id' in terminal && lastCheck.kind === 'verifier_attempt' &&
+    terminal.seq > lastCheck.seq && terminal.tool_call_id !== lastCheck.tool_call_id)
   if (afterCheck && terminal?.kind === 'tool_cancelled' && terminal.recovery_state === 'TOOL_NOT_STARTED' &&
       terminal.reason === 'pre_dispatch_denied_or_invalid') {
     const proposal = prior ? `${prefix}${separate} check` : 'The proposed check'

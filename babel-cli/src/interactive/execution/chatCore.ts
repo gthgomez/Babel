@@ -5,6 +5,7 @@ import { constrainNewSessionPolicy, recordNewSessionPolicy } from '../../config/
 import { resolveEffectiveExecutionBoundary } from '../../config/effectiveExecutionBoundary.js';
 import { acquireSessionPolicyLease, type SessionPolicyLease } from '../../config/sessionPolicyLease.js';
 import { checkFollowUp, focusedCheckAction } from '../../agent/check-follow-up.js'
+import { hasSettledVerifierResult } from '../../agent/sessionEventCausality.js';
 import { missingVerifierDiagnostic } from '../projection/missingVerifier.js'
 import { isHistoricalVerifierCheck, isRecordedWorkspaceChange, projectRecordedVerifierChecks } from '../projection/verifierCheckProjection.js';
 import { chatInspectionCoverage } from '../../agent/chatInspectionCoverage.js';
@@ -1247,7 +1248,8 @@ export function buildChatRunPayload(
   const interrupted = budgetStop || result.reason_detail === 'output_truncated';
   const checkReceiptId = displayedCheck?.receiptId;
   const interruptedAttempt = interrupted && displayedCheck && checkReceiptId !== undefined ? turnEvents.find(event =>
-    event.kind === 'verifier_attempt' && event.authoritative &&
+    event.kind === 'verifier_attempt' && event.authoritative && event.tool_call_id !== undefined &&
+    hasSettledVerifierResult(turnEvents, event) &&
     event.receipt?.receiptId === checkReceiptId && event.receipt.authority === true &&
     event.receipt.command === displayedCheck.command && event.receipt.exit_code === displayedCheck.exit_code
   ) : undefined;
@@ -1435,12 +1437,8 @@ export function buildChatRunPayload(
       if (budgetStop) reason += ' The task budget ran out.'
     } else if (displayedCheck) {
       const owner = interruptedReceipt?.executionContext;
-      const settledTool = interruptedAttempt?.kind === 'verifier_attempt' && interruptedAttempt.tool_call_id &&
-        turnEvents.some(event => (event.kind === 'tool_completed' || event.kind === 'tool_failed') &&
-          event.tool_call_id === interruptedAttempt.tool_call_id && !event.preDispatchNoEffect &&
-          event.exit_code === displayedCheck.exit_code);
       const boundToTask = contract && owner?.taskId === contract.task_id && owner.contractHash === contract.contract_hash &&
-        settledTool && interruptedCurrency?.stale === false && (
+        interruptedCurrency?.stale === false && (
           (owner.workingDirectory === owner.workspaceRoot &&
             requiredCommands.some(command => commandsMatchForExecutableBinding(command, displayedCheck.command))) ||
           requiredCriteria.some(({ verification: criterion }) =>
