@@ -819,19 +819,24 @@ function cloneInvocationMetadata(
     return null;
   }
 
+  const tokens = metadata.token_usage_observation?.usage_state === 'invalid' ? null : metadata;
+  const reportedCharge = metadata.provider_reported_total_charge_usd;
+  const exactCharge = typeof reportedCharge === 'number' && Number.isFinite(reportedCharge) && reportedCharge >= 0
+    ? reportedCharge : null;
   return {
     provider: metadata.provider,
     provider_model_id: metadata.provider_model_id,
     latency_ms: metadata.latency_ms,
-    prompt_tokens: metadata.prompt_tokens,
-    completion_tokens: metadata.completion_tokens,
-    total_tokens: metadata.total_tokens,
-    prompt_cache_hit_tokens: metadata.prompt_cache_hit_tokens ?? null,
-    prompt_cache_miss_tokens: metadata.prompt_cache_miss_tokens ?? null,
-    estimated_cost_usd: metadata.estimated_cost_usd,
+    prompt_tokens: tokens?.prompt_tokens ?? null,
+    completion_tokens: tokens?.completion_tokens ?? null,
+    total_tokens: tokens?.total_tokens ?? null,
+    prompt_cache_hit_tokens: tokens?.prompt_cache_hit_tokens ?? null,
+    prompt_cache_miss_tokens: tokens?.prompt_cache_miss_tokens ?? null,
+    ...(metadata.token_usage_observation ? { token_usage_observation: { ...metadata.token_usage_observation } } : {}),
+    estimated_cost_usd: tokens ? metadata.estimated_cost_usd : exactCharge,
     ...(metadata.provider_reported_total_charge_usd !== undefined
       ? { provider_reported_total_charge_usd: metadata.provider_reported_total_charge_usd } : {}),
-    cost_precision: metadata.cost_precision ?? null,
+    cost_precision: tokens ? metadata.cost_precision ?? null : exactCharge === null ? 'unknown' : 'exact',
     pricing_source_url: metadata.pricing_source_url ?? null,
     pricing_verified_at: metadata.pricing_verified_at ?? null,
     input_cost_per_1m: metadata.input_cost_per_1m ?? null,

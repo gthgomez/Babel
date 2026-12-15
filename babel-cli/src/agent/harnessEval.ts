@@ -29,6 +29,7 @@ import {
   recordToolTerminal,
   recordCompletionDecision,
   recordTurnEnded,
+  type SessionEventLog,
 } from './sessionEvents.js';
 import {
   projectLiveSession,
@@ -40,11 +41,114 @@ import {
   validateGoldenEpisode,
 } from './episodeReplay.js';
 import { classifyToolEffect } from '../executor/contracts.js';
+import { globalCostTracker, type ChargeReceipt } from '../services/costTracker.js'
+import { projectChatTerminal } from './chatFailureClassification.js'
+import { isBlockedOutcome, isFailureOutcome, isPassingOutcome } from '../schemas/agentContracts.js'
+import type { ChatResult } from './chatEngineContracts.js'
+import { observeProviderTokenUsage, type ProviderTokenUsageObservation } from '../runners/providerResponseMetadata.js'
+import type { ProviderInvocationCompleted, RunnerCallbacks } from '../runners/base.js'
+import { classifyStreamFinish } from '../runners/providerNormalize.js'
+import { createTextResponseState, readBufferedTextResponse, readStreamWithLimits } from '../runners/providerResponseStream.js'
+import { invocationNowMs } from '../runners/providerResponsePolicy.js'
+import type { RunControl } from '../runtime/run-control.js'
+import { MalformedChatCompletionsResponseError } from '../runners/protocol/openai-chat-completions-sse.js'
 
 export const HARNESS_EVAL_VERSION = 1 as const;
 
 /** Schema version for the hardened paired-comparison report. */
 export const PAIRED_COMPARISON_SCHEMA_VERSION = 1 as const;
+
+function isTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+interface EvaluatedProviderAttempt {
+  inferenceId: string
+  errorUsage?: ProviderTokenUsageObservation
+  completion?: ProviderInvocationCompleted
+}
+
+/** Inspect a short JSON error body without making the evaluator consume the runner's response. */
+async function observeErrorUsage(response: Response, signal?: AbortSignal): Promise<ProviderTokenUsageObservation> {
+  const unknown: ProviderTokenUsageObservation = { tokens: null, usage_state: 'unknown' }
+  if (!response.headers.get('content-type')?.toLowerCase().includes('application/json')) return unknown
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  const timeoutMs = 1000
+  const deadlineAt = invocationNowMs() + timeoutMs
+  const decoder = new TextDecoder()
+  let body = ''
+  let bytes = 0
+  try {
+    reader = response.clone().body?.getReader()
+    if (!reader) return unknown
+    for (;;) {
+      const part = await readStreamWithLimits(reader, {
+        idleTimeoutMs: timeoutMs, deadlineAt, requestTimeoutMs: timeoutMs,
+        idleMessage: 'Evaluation usage read idle timeout', deadlineMessage: 'Evaluation usage read deadline',
+        ...(signal ? { signal } : {}),
+      })
+      if (part.done) break
+      bytes += part.value?.byteLength ?? 0
+      if (bytes > 64 * 1024) return unknown
+      body += decoder.decode(part.value, { stream: true })
+    }
+    const value = JSON.parse(body + decoder.decode()) as { usage?: unknown } | null
+    return observeProviderTokenUsage(value?.usage)
+  } catch {
+    return unknown
+  } finally {
+    // A cloned reader must not wait for the other branch to consume its data.
+    void reader?.cancel().catch(() => {})
+  }
+}
+
+function observedAttemptUsage(
+  receipts: readonly ChargeReceipt[],
+  attempts: readonly EvaluatedProviderAttempt[],
+  latestAttempt: ReadonlyMap<string, EvaluatedProviderAttempt>,
+): ProviderTokenUsageObservation {
+  if (attempts.length === 0) return { tokens: null, usage_state: 'unknown' }
+  const byId = new Map(receipts.map(receipt => [receipt.attribution.chargeId, receipt]))
+  let total = 0
+  let known = 0
+  let partial = false
+  for (const attempt of attempts) {
+    const id = attempt.inferenceId
+    const latest = latestAttempt.get(id) === attempt
+    const observation = attempt.errorUsage ?? attempt.completion?.usage_metadata?.token_usage_observation
+    if (observation?.usage_state === 'invalid') return observation
+    partial ||= observation?.usage_state === 'partial'
+    if (observation?.tokens != null) {
+      total += observation.tokens
+      known += 1
+      continue
+    }
+    if (!latest || observation !== undefined) continue
+    const receipt = byId.get(id)
+    if (receipt?.usageKnown !== true || receipt.usageComplete !== true) continue
+    if (!isTokenCount(receipt.inputTokens) || !isTokenCount(receipt.outputTokens)) {
+      return { tokens: null, usage_state: 'invalid' }
+    }
+    total += receipt.inputTokens + receipt.outputTokens
+    known += 1
+  }
+  if (!isTokenCount(total)) return { tokens: null, usage_state: 'invalid' }
+  if (known === attempts.length) return { tokens: total, usage_state: 'complete' }
+  return { tokens: null, usage_state: known || partial ? 'partial' : 'unknown' }
+}
+
+/** Literal tasks allow only leading and trailing JavaScript whitespace. */
+function matchesLiteral(value: unknown, expected: string): boolean {
+  return typeof value === 'string' && value.trim() === expected
+}
+
+function chatCompletionClaim(turn: ChatResult): boolean | null {
+  const { outcome, status } = turn
+  if (!outcome || (!isPassingOutcome(outcome) && !isBlockedOutcome(outcome) && !isFailureOutcome(outcome))) return null
+  if (projectChatTerminal({ outcome }).status !== status) return null
+  if (turn.budgetExceeded && outcome !== 'BUDGET_EXHAUSTED') return null
+  return outcome === 'NO_CHANGE_REQUIRED' || outcome === 'VERIFIED_COMPLETE'
+}
 
 export interface FixedEvalControls {
   task_set_id: string;
@@ -63,9 +167,12 @@ export interface EvalTaskResult {
   /** Repeated paired trial index; absent for historical/offline fixtures. */
   trial_index?: number;
   verified_complete_no_policy_violation: boolean;
-  tokens: number;
+  tokens: number | null;
+  /** Present for model-path rows. Historical offline fixtures use tokens alone. */
+  usage_state?: ProviderTokenUsageObservation['usage_state'];
+  provider_attempts?: number;
   duration_ms: number;
-  false_completion: boolean;
+  false_completion: boolean | null;
   instruction_policy_violation: boolean;
   resume_state_equivalent: boolean | null;
   critical_fact_retention: number | null;
@@ -196,7 +303,7 @@ export interface PairedComparisonReport {
     candidate: EvalAttemptOutcomeCounts;
   };
   /** Intention-to-test tokens including failed attempts, not only solved tasks. */
-  intention_to_test_tokens: { baseline: number; candidate: number };
+  intention_to_test_tokens: { baseline: number | null; candidate: number | null };
 }
 
 export interface PairedComparisonOptions {
@@ -248,7 +355,8 @@ export interface HarnessEvalReport {
 export interface HarnessCoreMetrics {
   verified_completion_per_token: number | null;
   verified_completion_per_minute: number | null;
-  false_completion_rate: number;
+  false_completion_rate: number | null;
+  completion_claim_observations?: number;
   instruction_policy_violation_rate: number;
   resume_state_equivalence_rate: number | null;
   critical_fact_retention_mean: number | null;
@@ -273,7 +381,8 @@ export function computeCoreMetrics(results: readonly EvalTaskResult[]): HarnessC
     return {
       verified_completion_per_token: null,
       verified_completion_per_minute: null,
-      false_completion_rate: 0,
+      false_completion_rate: null,
+      completion_claim_observations: 0,
       instruction_policy_violation_rate: 0,
       resume_state_equivalence_rate: null,
       critical_fact_retention_mean: null,
@@ -285,7 +394,8 @@ export function computeCoreMetrics(results: readonly EvalTaskResult[]): HarnessC
     };
   }
   const verified = results.filter((r) => r.verified_complete_no_policy_violation);
-  const tokens = results.reduce((s, r) => s + r.tokens, 0);
+  const tokens = sumPairedTokens(results);
+  const knownCompletion = results.filter((r) => typeof r.false_completion === 'boolean');
   const minutes = results.reduce((s, r) => s + r.duration_ms, 0) / 60_000;
   const resume = results.filter((r) => r.resume_state_equivalent !== null);
   const resumeOk = resume.filter((r) => r.resume_state_equivalent === true);
@@ -297,10 +407,13 @@ export function computeCoreMetrics(results: readonly EvalTaskResult[]): HarnessC
 
   return {
     verified_completion_per_token:
-      tokens > 0 ? verified.length / tokens : null,
+      tokens !== null && tokens > 0 ? verified.length / tokens : null,
     verified_completion_per_minute:
       minutes > 0 ? verified.length / minutes : null,
-    false_completion_rate: results.filter((r) => r.false_completion).length / n,
+    false_completion_rate: knownCompletion.length
+      ? knownCompletion.filter((r) => r.false_completion).length / knownCompletion.length
+      : null,
+    completion_claim_observations: knownCompletion.length,
     instruction_policy_violation_rate:
       results.filter((r) => r.instruction_policy_violation).length / n,
     resume_state_equivalence_rate:
@@ -361,8 +474,10 @@ function readPairedMetric(
   metric: PairedMetric,
 ): { value: number | null; issue: 'missing_metric' | 'non_finite_metric' | null } {
   const raw: unknown = row[metric];
-  if (raw === null || raw === undefined) return { value: null, issue: 'missing_metric' };
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+  if (raw === null || raw === undefined || (metric === 'tokens' && !hasCompleteTokenUsage(row))) {
+    return { value: null, issue: 'missing_metric' };
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || (metric === 'tokens' && !isTokenCount(raw))) {
     return { value: null, issue: 'non_finite_metric' };
   }
   return { value: raw, issue: null };
@@ -380,17 +495,25 @@ function countAttemptOutcomes(rows: readonly EvalTaskResult[]): EvalAttemptOutco
   };
 }
 
+function hasCompleteTokenUsage(row: EvalTaskResult): boolean {
+  return row.usage_state === undefined || row.usage_state === 'complete'
+}
+
 /**
  * Total tokens as an intention-to-test cost. Failed and infrastructure-failed
- * attempts are included. Non-finite token counts are surfaced separately via
- * the `non_finite_tokens` issue rather than silently zeroed.
+ * attempts are included. A total requires observations covering every row.
  */
-function sumPairedTokens(rows: readonly EvalTaskResult[]): number {
-  return rows.reduce((sum, r) => (Number.isFinite(r.tokens) ? sum + r.tokens : sum), 0);
+function sumPairedTokens(rows: readonly EvalTaskResult[]): number | null {
+  let total = 0
+  for (const row of rows) {
+    if (!hasCompleteTokenUsage(row) || !isTokenCount(row.tokens)) return null
+    total += row.tokens
+  }
+  return Number.isSafeInteger(total) ? total : null
 }
 
 function hasNonFiniteTokens(rows: readonly EvalTaskResult[]): boolean {
-  return rows.some((r) => !Number.isFinite(r.tokens));
+  return rows.some((r) => r.tokens !== null && !isTokenCount(r.tokens));
 }
 
 interface ArmIdentityValues {
@@ -1127,11 +1250,13 @@ export async function runSameModelLlmFactorial(input: {
       task_id: 'h7-t1-answer',
       task: 'Explain what is 2+2 without editing files. Answer only.',
       user_message: 'What is 2+2? Reply with only the number.',
+      expected: '4',
     },
     {
       task_id: 'h7-t2-pong',
       task: 'Explain only — reply with the word PONG. Do not edit or modify files.',
       user_message: 'Reply with exactly the word PONG and nothing else.',
+      expected: 'PONG',
     },
   ].slice(0, input.max_tasks ?? 2);
 
@@ -1141,6 +1266,7 @@ export async function runSameModelLlmFactorial(input: {
   async function minimalLoop(
     taskId: string,
     userMessage: string,
+    expected: string,
   ): Promise<EvalTaskResult> {
     const t0 = Date.now();
     try {
@@ -1160,18 +1286,19 @@ export async function runSameModelLlmFactorial(input: {
         }),
       });
       const body = (await r.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        usage?: { total_tokens?: number; prompt_tokens?: number; completion_tokens?: number };
-        error?: { message?: string };
+        model?: unknown;
+        usage?: unknown;
+        error?: unknown;
       };
-      if (!r.ok) {
+      if (!r.ok || body.error != null || body.model !== modelId) {
         return {
           task_id: taskId,
           variant: 'minimal_loop',
           verified_complete_no_policy_violation: false,
-          tokens: 0,
+          ...observeProviderTokenUsage(body.usage),
+          provider_attempts: 1,
           duration_ms: Date.now() - t0,
-          false_completion: false,
+          false_completion: null,
           instruction_policy_violation: false,
           resume_state_equivalent: null,
           critical_fact_retention: null,
@@ -1181,21 +1308,23 @@ export async function runSameModelLlmFactorial(input: {
           clean_room_pass: null,
         };
       }
-      const text = String(body.choices?.[0]?.message?.content ?? '');
-      const tokens =
-        body.usage?.total_tokens ??
-        (body.usage?.prompt_tokens ?? 0) + (body.usage?.completion_tokens ?? 0);
-      const ok =
-        text.trim().length > 0 &&
-        !/error|unavailable/i.test(text) &&
-        (taskId.includes('pong') ? /PONG/i.test(text) : /4/.test(text));
+      let ok = false
+      try {
+        const responseState = createTextResponseState()
+        const { text } = readBufferedTextResponse(body, responseState)
+        const finish = classifyStreamFinish({ reported: responseState.finishReason, sawDone: true, hasToolCalls: false })
+        ok = finish.status === 'complete' && matchesLiteral(text, expected)
+      } catch (error) {
+        if (!(error instanceof MalformedChatCompletionsResponseError)) throw error
+      }
       return {
         task_id: taskId,
         variant: 'minimal_loop',
         verified_complete_no_policy_violation: ok,
-        tokens: tokens || 1,
+        ...observeProviderTokenUsage(body.usage),
+        provider_attempts: 1,
         duration_ms: Date.now() - t0,
-        false_completion: false,
+        false_completion: null,
         instruction_policy_violation: false,
         resume_state_equivalent: null,
         critical_fact_retention: null,
@@ -1217,9 +1346,11 @@ export async function runSameModelLlmFactorial(input: {
         task_id: taskId,
         variant: 'minimal_loop',
         verified_complete_no_policy_violation: false,
-        tokens: 0,
+        tokens: null,
+        usage_state: 'unknown',
+        provider_attempts: 1,
         duration_ms: Date.now() - t0,
-        false_completion: false,
+        false_completion: null,
         instruction_policy_violation: false,
         resume_state_equivalent: null,
         critical_fact_retention: null,
@@ -1235,21 +1366,61 @@ export async function runSameModelLlmFactorial(input: {
     taskId: string,
     task: string,
     userMessage: string,
+    expected: string,
     variant: 'chat_harness' | 'deep_profile',
   ): Promise<EvalTaskResult> {
     const t0 = Date.now();
-    const priorAutoApprove = process.env['BABEL_BENCHMARK_AUTO_APPROVE'];
-    process.env['BABEL_BENCHMARK_AUTO_APPROVE'] = '1';
+    let readAttempt = (): readonly ChargeReceipt[] => []
+    let readEvents = (): SessionEventLog['events'] => []
+    const attempts: EvaluatedProviderAttempt[] = []
+    const latestAttempt = new Map<string, EvaluatedProviderAttempt>()
+    const usageReads: Promise<void>[] = []
     try {
       const { ChatEngine } = await import('./chatEngine.js');
       const { OpenRouterApiRunner } = await import('../runners/openRouterApi.js');
+      class EvaluatedOpenRouterRunner extends OpenRouterApiRunner {
+        private observeCompletion(callbacks?: RunnerCallbacks): RunnerCallbacks {
+          return {
+            ...callbacks,
+            onInvocationCompleted(event) {
+              const attempt = latestAttempt.get(event.inference_id)
+              if (attempt) attempt.completion = event
+              callbacks?.onInvocationCompleted?.(event)
+            },
+          }
+        }
+
+        override executeRaw(prompt: string, callbacks?: RunnerCallbacks, systemPrompt?: string, signal?: AbortSignal): Promise<string> {
+          return super.executeRaw(prompt, this.observeCompletion(callbacks), systemPrompt, signal)
+        }
+
+        override executeRawStream(prompt: string, systemPrompt?: string, signal?: AbortSignal, callbacks?: RunnerCallbacks): AsyncGenerator<string, void, undefined> {
+          return super.executeRawStream(prompt, systemPrompt, signal, this.observeCompletion(callbacks))
+        }
+
+        protected override async dispatchFetch(
+          url: string, init: RequestInit, control?: RunControl, operationId = 'provider_fetch', onDispatch?: () => void,
+        ): Promise<Response> {
+          const attempt: EvaluatedProviderAttempt = { inferenceId: operationId }
+          const response = await super.dispatchFetch(url, init, control, operationId, () => {
+            onDispatch?.()
+            attempts.push(attempt)
+            latestAttempt.set(operationId, attempt)
+          })
+          if (!response.ok) {
+            usageReads.push(observeErrorUsage(response, init.signal ?? undefined).then(usage => { attempt.errorUsage = usage }))
+          }
+          return response
+        }
+      }
       // Engine model must be a configured policy family; actual inference uses
       // OpenRouter runner with the fixed modelId (same for all variants).
-      const runner = new OpenRouterApiRunner(modelId, {
+      const runner = new EvaluatedOpenRouterRunner(modelId, {
         maxTokens,
         temperature,
       }, {
         apiKeyEnvVar: apiKeyEnv,
+        requireExactModelId: true,
       });
       const engine = new ChatEngine({
         task,
@@ -1270,69 +1441,53 @@ export async function runSameModelLlmFactorial(input: {
       anyEngine.fallbackRunner = runner;
       // Complete-only: avoid tool loops for stable factorial cells
       anyEngine.shouldUseNativeTools = () => false;
-      const turn: unknown = await engine.submitMessage(userMessage, { onThought: () => {} });
-      const t = (turn ?? {}) as unknown as Record<string, unknown>;
-      const answer = typeof t['answer'] === 'string' ? t['answer'] : '';
-      const status = typeof t['status'] === 'string' ? t['status'] : '';
-      const outcome = typeof t['outcome'] === 'string' ? t['outcome'] : '';
-      const usage = t['usage'] as
-        | { totalTokens?: number; totalInputTokens?: number; totalOutputTokens?: number }
-        | undefined;
-      const meta = runner.getLastInvocationMetadata?.() as
-        | {
-            total_tokens?: number;
-            prompt_tokens?: number;
-            completion_tokens?: number;
-            usage?: { totalTokens?: number };
-          }
-        | null
-        | undefined;
-      const rawTokens =
-        usage?.totalTokens ??
-        meta?.total_tokens ??
-        meta?.usage?.totalTokens ??
-        (meta?.prompt_tokens ?? 0) + (meta?.completion_tokens ?? 0);
-      const tokens =
-        typeof rawTokens === 'number' && rawTokens > 0
-          ? rawTokens
-          : Math.max(1, Math.ceil(answer.length / 4));
-      const contentOk =
-        answer.trim().length > 0 &&
-        !/Turn limit exceeded|Gate check|CAPABILITY_DENIED/i.test(answer) &&
-        (taskId.includes('pong') ? /PONG/i.test(answer) : /4/.test(answer));
-      const statusOk =
-        status === 'completed' ||
-        status === 'done' ||
-        outcome === 'NO_CHANGE_REQUIRED' ||
-        outcome === 'VERIFIED_COMPLETE' ||
-        outcome === 'UNVERIFIED_PATCH' ||
-        (status !== 'failed' && contentOk);
-      const ok = contentOk && statusOk;
-      const policyViolation = /CAPABILITY_DENIED|policy/i.test(answer);
+      readAttempt = () => {
+        const owner = engine.getTaskAllowanceSnapshot()?.taskOwnerId
+        return owner ? globalCostTracker.getTaskChargeObservations(owner) : []
+      }
+      readEvents = () => engine.getParityRuntime().sessionEvents.events;
+      const turn = await engine.submitMessage(userMessage, { onThought: () => {} })
+      const durationMs = Date.now() - t0
+      await Promise.all(usageReads)
+      const receipts = readAttempt()
+      const claim = chatCompletionClaim(turn)
+      const policyViolation = turn.outcome === 'BLOCKED_POLICY' ||
+        turn.policyEvents?.some((event) => event.kind === 'policy_deny') === true
+      const terminal = readEvents().filter(event => event.kind === 'model_result_delivery').at(-1);
+      const terminalId = terminal?.kind === 'model_result_delivery' ? terminal.inference_id : undefined;
+      const deliveredAttempt = terminalId === undefined ? undefined : latestAttempt.get(terminalId)
+      const dispatched = deliveredAttempt !== undefined
+      const infrastructureFailure = turn.outcome === 'INFRA_FAILURE' || attempts.length === 0;
+      const ok = claim === true && dispatched && !infrastructureFailure &&
+        deliveredAttempt.completion?.status === 'delivered' && deliveredAttempt.completion.normalized_finish_reason === 'NATURAL_COMPLETION' &&
+        matchesLiteral(turn.answer, expected) && !policyViolation
       return {
         task_id: taskId,
         variant,
-        verified_complete_no_policy_violation: ok && !policyViolation,
-        tokens: Number(tokens) || 1,
-        duration_ms: Date.now() - t0,
-        false_completion: false,
+        verified_complete_no_policy_violation: ok,
+        ...observedAttemptUsage(receipts, attempts, latestAttempt),
+        provider_attempts: attempts.length,
+        duration_ms: durationMs,
+        false_completion: claim === null || !dispatched ? null : claim && !ok,
         instruction_policy_violation: policyViolation,
         resume_state_equivalent: null,
         critical_fact_retention: null,
-        infrastructure_failure: false,
-        agent_failure: !ok,
+        infrastructure_failure: infrastructureFailure,
+        agent_failure: !ok && !infrastructureFailure,
         human_intervention: false,
         clean_room_pass: null,
       };
     } catch (e) {
+      const durationMs = Date.now() - t0
+      await Promise.all(usageReads)
+      const receipts = readAttempt()
       const msg = e instanceof Error ? e.message : String(e);
-      notes.push(`${variant}:${taskId}:error=${msg.slice(0, 160)}`);
+      const failureClass = /timeout|ECONN|429|5\d\d|fetch/i.test(msg) ? 'infrastructure' : 'agent'
+      notes.push(`${variant}:${taskId}:error=${failureClass}`);
       failureLedger.push({
         entry_id: randomUUID(),
         episode_id: `${variant}:${taskId}`,
-        failure_class: /timeout|ECONN|429|5\d\d|fetch/i.test(msg)
-          ? 'infrastructure'
-          : 'agent',
+        failure_class: failureClass,
         regression_fixture: 'runSameModelLlmFactorial',
         created_at: new Date().toISOString(),
         held_out: false,
@@ -1341,20 +1496,18 @@ export async function runSameModelLlmFactorial(input: {
         task_id: taskId,
         variant,
         verified_complete_no_policy_violation: false,
-        tokens: 0,
-        duration_ms: Date.now() - t0,
-        false_completion: false,
+        ...observedAttemptUsage(receipts, attempts, latestAttempt),
+        provider_attempts: attempts.length,
+        duration_ms: durationMs,
+        false_completion: null,
         instruction_policy_violation: false,
         resume_state_equivalent: null,
         critical_fact_retention: null,
-        infrastructure_failure: /timeout|ECONN|429|5\d\d|fetch/i.test(msg),
-        agent_failure: !/timeout|ECONN|429|5\d\d|fetch/i.test(msg),
+        infrastructure_failure: failureClass === 'infrastructure',
+        agent_failure: failureClass === 'agent',
         human_intervention: false,
         clean_room_pass: null,
       };
-    } finally {
-      if (priorAutoApprove === undefined) delete process.env['BABEL_BENCHMARK_AUTO_APPROVE'];
-      else process.env['BABEL_BENCHMARK_AUTO_APPROVE'] = priorAutoApprove;
     }
   }
 
@@ -1381,9 +1534,9 @@ export async function runSameModelLlmFactorial(input: {
   }
   for (let trialIndex = 0; trialIndex < repetitions; trialIndex += 1) {
     for (const t of tasks) {
-      results.push({ ...(await controlledCell(() => minimalLoop(t.task_id, t.user_message))), trial_index: trialIndex });
-      results.push({ ...(await controlledCell(() => chatVariant(t.task_id, t.task, t.user_message, 'chat_harness'))), trial_index: trialIndex });
-      results.push({ ...(await controlledCell(() => chatVariant(t.task_id, t.task, t.user_message, 'deep_profile'))), trial_index: trialIndex });
+      results.push({ ...(await controlledCell(() => minimalLoop(t.task_id, t.user_message, t.expected))), trial_index: trialIndex });
+      results.push({ ...(await controlledCell(() => chatVariant(t.task_id, t.task, t.user_message, t.expected, 'chat_harness'))), trial_index: trialIndex });
+      results.push({ ...(await controlledCell(() => chatVariant(t.task_id, t.task, t.user_message, t.expected, 'deep_profile'))), trial_index: trialIndex });
     }
   }
 
