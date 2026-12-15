@@ -149,6 +149,19 @@ describe('TF-08 terminal truth', () => {
 });
 
 describe('TF-11 grounded informational result', () => {
+  test('a request to preserve a human edit can end with an inspected no-change result', () => {
+    const task = 'I updated addition.test.mjs. Preserve that edit. Inspect the current addition function and tell me how it works. Do not change any files or run tests.';
+    const projectRoot = '/tmp/project';
+    const report = normalizeInspectedNoChange(snapshotFor({
+      task,
+      projectRoot,
+      toolCallLog: [{ tool: 'read_file', target: 'addition.js', exit_code: 0, detail: 'export const add = (a, b) => a + b' }],
+    }), 'NO_CHANGE_REQUIRED');
+    assert.equal(report, 'NO_CHANGE_REQUIRED');
+    assert.equal(normalizeInspectedNoChange(snapshotFor({ task, projectRoot, toolCallLog: [] }), 'NO_CHANGE_REQUIRED'),
+      'UNVERIFIED_PATCH');
+  });
+
   test('repository explanation with zero successful reads is UNVERIFIED_PATCH, not success', () => {
     const outcome = normalizeInspectedNoChange(
       snapshotFor({ task: 'Explain this repository', projectRoot: '/tmp/project', toolCallLog: [] }),
