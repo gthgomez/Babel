@@ -48,6 +48,11 @@ export interface TerminalWriteEvent {
 
 type ObservationCallback<TArgs extends unknown[]> = (...args: TArgs) => void | PromiseLike<void>
 
+export interface VisibleTerminalOutput {
+  write: (text: string) => void
+  afterWrite?: (text: string) => void
+}
+
 const DEFAULT_PROFILE: TerminalCapabilityProfile = {
   geometry: { cols: 120, rows: 40 },
   terminal: 'minimal',
@@ -204,10 +209,12 @@ export class TerminalTransport {
     return flushed
   }
 
-  /** Owned UI output bypasses log buffering but retains actual visible-byte observation. */
-  writeVisible(bytes: string): void {
-    this.originalStdout(bytes)
-    this.observeVisibleSafely(bytes, 'stdout', 'idle_flush')
+  /** Supply the output owner's unbuffered stream and its post-write observation. */
+  getVisibleOutput(): VisibleTerminalOutput {
+    return {
+      write: this.originalStdout,
+      afterWrite: bytes => this.observeVisibleSafely(bytes, 'stdout', 'idle_flush'),
+    }
   }
 
   install(): void {

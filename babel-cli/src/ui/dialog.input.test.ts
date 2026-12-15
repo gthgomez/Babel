@@ -64,17 +64,31 @@ test('approval targets stay visible while ordinary asynchronous logs are buffere
   }
 })
 
-test('observed terminal records visible modal bytes while buffering other output', () => {
+test('observed terminal records only the bytes actually written while approval is open', t => {
+  const sink: string[] = []
+  t.mock.method(process.stdout, 'write', ((chunk: unknown) => {
+    if (chunk === 'failed-approval') throw Object.assign(new Error('broken pipe'), { code: 'EPIPE' })
+    sink.push(String(chunk))
+    return true
+  }) as typeof process.stdout.write)
   const transport = installTerminalTransport()
   const coordinator = InputCoordinator.getInstance()
   try {
+    transport.onChunk(event => {
+      if (event.bytes === 'visible-approval') process.stdout.write('callback-log')
+    })
     coordinator.startBuffering()
     process.stdout.write('delayed-observed-log')
+    process.stderr.write('delayed-error-log')
     OutputBuffer.getInstance().write('visible-approval')
-    const visible = transport.drainVisibleLog().map(event => event.bytes).join('')
-    assert.match(visible, /visible-approval/)
-    assert.doesNotMatch(visible, /delayed-observed-log/)
-    assert.equal(coordinator.stopBuffering(), 'delayed-observed-log')
+    OutputBuffer.getInstance().write('failed-approval')
+    assert.deepEqual(sink, ['visible-approval'])
+    assert.deepEqual(transport.drainVisibleLog().map(event => event.bytes), ['visible-approval'])
+    const delayed = coordinator.stopBuffering()
+    assert.equal(delayed, 'delayed-observed-logdelayed-error-logcallback-log')
+    process.stdout.write(delayed)
+    assert.deepEqual(sink, ['visible-approval', delayed])
+    assert.deepEqual(transport.drainVisibleLog().map(event => event.bytes), [delayed])
   } finally {
     coordinator.stopBuffering(); uninstallTerminalTransport(); OutputBuffer.resetInstance()
   }
