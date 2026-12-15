@@ -345,6 +345,17 @@ export async function* settleStreamingCompletion(input: {
     return 'done';
   }
 
+  // A critic can yield control while the workspace changes. Publish observed
+  // delivery and its answer together after checking the same receipt again.
+  const observedForeground = gateResult === 'allow_observed_foreground';
+  if (observedForeground && host.evaluateCompletionGate(turnResult, effectiveIntent) === 'reject') {
+    const reason = 'The requested foreground output no longer matches the settled process receipt. Inspect the current output before continuing.';
+    endSpan(turnSpan, SpanStatusCode.OK);
+    host.conversation.push({ role: 'assistant', content: reason });
+    yield host.streamDone(reason, { blockedReport: host.buildVerifierBlockedReport(reason) });
+    return 'done';
+  }
+
   // Emit only the not-yet-streamed remainder of the final answer —
   // re-emitting identical or prefix-overlapping text duplicates it in
   // the TUI (see reconcileStreamedAnswer).
@@ -352,7 +363,7 @@ export async function* settleStreamingCompletion(input: {
     streamedAnswerForTurn,
     answer,
   );
-  if (answerDelta !== null) {
+  if (!observedForeground && answerDelta !== null) {
     yield { type: "answer_chunk", text: answerDelta };
     if (!host.isSubmissionCurrent(submissionGeneration)) return "done";
   }
