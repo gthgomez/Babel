@@ -317,6 +317,26 @@ describe('warehouse task-authored foreground execution', () => {
       'the requested effect must be credited by the host criterion report');
   });
 
+  test('delivers the observed exporter output while withholding behavioral verification', async () => {
+    const root = fixture();
+    const { engine, terminal, eventsLog } = await drive(root, WAREHOUSE_PROMPT, [
+      [{ type: 'tool_use', id: 'write-exporter', name: 'write_file', input: { path: 'export_warehouse.py', content: EXPORTER } },
+        { type: 'done', finishReason: 'tool_calls' }],
+      [{ type: 'tool_use', id: 'run-exporter', name: 'run_command', input: { command: EXPORTER_COMMAND } },
+        { type: 'done', finishReason: 'tool_calls' }],
+      [{ type: 'text_delta', text: 'The exporter ran and produced warehouse.csv. I did not run an independent behavior test.' },
+        { type: 'done', finishReason: 'stop' }],
+    ]);
+
+    assert.equal(readFileSync(join(root, 'warehouse.csv'), 'utf8'), EXPECTED_CSV);
+    assert.equal(readFileSync(join(root, 'warehouse.json'), 'utf8'), INPUT);
+    assert.equal(eventsLog.filter(event => event.kind === 'tool_completed' && event.foreground_effect).length, 1);
+    assert.equal(toolLog(engine).some(row => row.tool === 'test_run'), false);
+    assert.ok(terminal?.type === 'done', JSON.stringify(terminal));
+    assert.equal(terminal.outcome, 'UNVERIFIED_PATCH', terminal.answer);
+    assert.match(terminal.answer, /current host-accepted evidence matches the frozen verifier/);
+  });
+
   test('a different script is still denied before dispatch', async () => {
     const root = fixture();
     const { engine } = await drive(root, WAREHOUSE_PROMPT, [

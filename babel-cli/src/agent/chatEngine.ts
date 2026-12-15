@@ -1172,7 +1172,7 @@ export class ChatEngine {
         .map((entry) => entry.command)
         .filter((command) => command.trim().length > 0);
       const verifierInput = this.buildVerifierInput();
-      if (turnResult.type === 'completion' && this.foregroundDelivery(verifierInput)) return 'allow'
+      if (turnResult.type === 'completion' && this.foregroundDelivery(verifierInput, true)) return 'allow'
       // An untriggered conditional repair calls for the named check, not a source read.
       // Recheck the same owner-bound evidence at publication.
       if (turnResult.type === 'completion' && soleConditionalRepairCommand(this.getForegroundRestrictionProse()) &&
@@ -2941,21 +2941,33 @@ export class ChatEngine {
     );
   }
 
-  private foregroundDelivery(verifier: ReturnType<ChatEngine['buildVerifierInput']>): 'verified' | 'observed' | undefined {
+  private foregroundDelivery(
+    verifier: ReturnType<ChatEngine['buildVerifierInput']>,
+    allowObserved = false,
+  ): 'verified' | 'observed' | undefined {
     const service = this.criterionCompletion
     const request = service?.currentRequest()
-    if (!service || !request || this.executionProfile === 'plan' || !isForegroundOnlyAcceptance(request.contract) ||
+    if (!service || !request || this.executionProfile === 'plan' ||
         !request.contract.allowed_effects.includes('non_idempotent_local_effect') || this.verifierTampered ||
         this.verifierInputsUnfrozen || verifier.requiredVerifierCommands.length || verifier.requiredVerifiers.length ||
         verifier.verifierEvidenceErrors?.length || verifier.proofSelection.integrityFindings.length ||
         contractPreservationErrors(request.contract, this.options.projectRoot).length) return
-    service.refreshPrivateEvidence({
-      proof: { compliant: false }, allowPartialEvidence: true, receipts: verifier.criterionChatReceipts,
-      candidate_sha: this.criterionCandidateRevisionSha(), has_mutation: this.hasAnyWrites(),
-    });
-    if (evaluateCriterionCompletionV1(request).verified) return 'verified'
-    // A new in-place file can be delivered as unverified. The receipt must
-    // still match the active workspace and the one authorized process.
+    const foregroundOnly = isForegroundOnlyAcceptance(request.contract)
+    if (foregroundOnly) {
+      service.refreshPrivateEvidence({
+        proof: { compliant: false }, allowPartialEvidence: true, receipts: verifier.criterionChatReceipts,
+        candidate_sha: this.criterionCandidateRevisionSha(), has_mutation: this.hasAnyWrites(),
+      });
+      if (evaluateCriterionCompletionV1(request).verified) return 'verified'
+    }
+    if (!allowObserved) return
+    const required = request.contract.acceptance.filter(item => item.required)
+    const effectsRequired = required.filter(item => item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND)
+    if (effectsRequired.length !== 1 || required.some(item => item !== effectsRequired[0] &&
+      (item.verification.kind !== 'custom' || !item.verification.verifier_id.startsWith('meaning:') ||
+        item.verification.executable_id !== undefined))) return
+    // Keep a reviewable output when its process settled and semantic behavior
+    // still lacks a witness. This does not change any verification criterion.
     const root = this.options.projectRoot
     if (!root || !this.hasAnyWrites() || this.gatePolicy === 'strict' ||
         this.parity.sessionEvents.session_id !== this.engineRunId) return
@@ -2965,7 +2977,8 @@ export class ChatEngine {
       const effects = currentForegroundOutputs(root, request.contract, this.parity.sessionEvents, ledger.records)
       const effect = effects[0]
       if (effects.length === 1 && effect?.output && effect.output.before === null &&
-          effect.output.identity) return 'observed'
+          effect.criterion_id === effectsRequired[0]?.id && effect.output.identity &&
+          (foregroundOnly || effect.output.source === 'child_file')) return 'observed'
     } catch {
       // A missing or unsafe ledger cannot establish an observed delivery.
       return
