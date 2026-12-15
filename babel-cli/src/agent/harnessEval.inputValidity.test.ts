@@ -11,12 +11,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { captureWorkspaceRevisionIdentity } from './capabilityBroker.js';
 import {
   computeCoreMetrics,
   computePairedDeltas,
   evaluatePairedComparison,
   environmentDigest,
   readEvalReport,
+  runSameModelLlmFactorial,
   HARNESS_EVAL_VERSION,
   type EvalTaskResult,
   type FixedEvalControls,
@@ -70,6 +72,49 @@ it('missing token evidence does not poison measured duration', () => {
   const zero = [attempt({ task_id: 'cell', variant: 'chat', tokens: 0 })]
   assert.equal(evaluatePairedComparison(zero, zero).intention_to_test_tokens.candidate, 0)
 })
+
+it('the H7 arms apply the same usage validation to a correct response with a malformed ID', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-h7-usage-identity-'));
+  const envKey = 'BABEL_H7_IDENTITY_FIXTURE_KEY';
+  const priorKey = process.env[envKey];
+  const originalFetch = globalThis.fetch;
+  process.env[envKey] = 'synthetic-placeholder';
+  try {
+    globalThis.fetch = async (url, init) => {
+      assert.equal(String(url), 'https://openrouter.ai/api/v1/chat/completions');
+      const { model, stream } = JSON.parse(String(init?.body)) as { model: string; stream?: boolean };
+      const message = { role: 'assistant', content: '4' };
+      const response = {
+        id: false, model, usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
+        choices: [{ index: 0, [stream ? 'delta' : 'message']: message, finish_reason: 'stop' }],
+      };
+      return stream ? new Response(`data: ${JSON.stringify(response)}\n\ndata: [DONE]\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      }) : Response.json(response);
+    };
+    const report = await runSameModelLlmFactorial({
+      workspace_path: root, max_tasks: 1, repetitions: 2, api_key_env: envKey,
+      controls: {
+        ...controls,
+        repository_revision: captureWorkspaceRevisionIdentity(root).compositeTreeHash,
+        permissions_profile: process.env.BABEL_EXECUTION_PROFILE ?? controls.permissions_profile,
+        verifier_profile: process.env.BABEL_VERIFIER_PROFILE ?? controls.verifier_profile,
+        resource_profile: process.env.BABEL_RESOURCE_PROFILE ?? controls.resource_profile,
+      },
+    });
+    assert.equal(report.results.length, 6);
+    for (const result of report.results) {
+      assert.equal(result.verified_complete_no_policy_violation, true, result.variant);
+      assert.equal(result.usage_state, 'invalid', result.variant);
+      assert.equal(result.tokens, null, result.variant);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (priorKey === undefined) delete process.env[envKey];
+    else process.env[envKey] = priorKey;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 interface LegacyDelta {
   task_id: string;

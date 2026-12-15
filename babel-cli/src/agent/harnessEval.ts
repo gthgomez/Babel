@@ -1308,9 +1308,9 @@ export async function runSameModelLlmFactorial(input: {
           clean_room_pass: null,
         };
       }
+      const responseState = createTextResponseState()
       let ok = false
       try {
-        const responseState = createTextResponseState()
         const { text } = readBufferedTextResponse(body, responseState)
         const finish = classifyStreamFinish({ reported: responseState.finishReason, sawDone: true, hasToolCalls: false })
         ok = finish.status === 'complete' && matchesLiteral(text, expected)
@@ -1321,7 +1321,7 @@ export async function runSameModelLlmFactorial(input: {
         task_id: taskId,
         variant: 'minimal_loop',
         verified_complete_no_policy_violation: ok,
-        ...observeProviderTokenUsage(body.usage),
+        ...observeProviderTokenUsage(responseState.usage),
         provider_attempts: 1,
         duration_ms: Date.now() - t0,
         false_completion: null,
