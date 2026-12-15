@@ -947,21 +947,20 @@ export function delegatedInspectionReads(entry: FinalRevisionToolEntry): Readonl
     !entry.preDispatchNoEffect && !isFinalRevisionMutation(entry) ? entry.delegatedSourceReads ?? [] : []
 }
 
-function inspectionReads(toolCallLog: readonly FinalRevisionToolEntry[]): { path: string; sha256: string }[] {
+function inspectionReads(toolCallLog: readonly FinalRevisionToolEntry[]): { path: string; sha256: string }[] | null {
   const reads = new Map<string, string>()
   for (const entry of toolCallLog) {
     for (const read of delegatedInspectionReads(entry)) {
-      reads.delete(read.path)
       reads.set(read.path, read.digest)
     }
-    if (!READ_TOOLS.has(entry.tool) || entry.preDispatchNoEffect === true ||
-        entry.error || !entry.read_revision_hash) continue
-    if (entry.exit_code !== undefined && entry.exit_code !== 0) continue
-    reads.delete(entry.target)
-    reads.set(entry.target, entry.read_revision_hash)
+    if (READ_TOOLS.has(entry.tool) && !entry.preDispatchNoEffect && !entry.error && entry.read_revision_hash &&
+        (entry.exit_code === undefined || entry.exit_code === 0)) {
+      reads.set(entry.target, entry.read_revision_hash)
+    }
+    // Every observed path can inform the answer. Dropping older paths could hide stale evidence.
+    if (reads.size > MAX_INSPECTION_WITNESSES) return null
   }
-  // Completion re-hashing is bounded: only the most recent inspection witnesses.
-  return [...reads.entries()].slice(-MAX_INSPECTION_WITNESSES)
+  return [...reads.entries()]
     .map(([path, sha256]) => ({ path, sha256 }))
     .sort((a, b) => a.path.localeCompare(b.path))
 }
@@ -1052,7 +1051,8 @@ export function evaluateFinalRevisionWitness(input: {
   const log = input.toolCallLog
   const mutations = log.filter(entry => isFinalRevisionMutation(entry, required))
   const mutatedPaths = [...new Set(mutations.flatMap(mutationPaths))]
-  const changedForWitness = mutatedPaths.length > 0 ? mutatedPaths : inspectionReads(log).map(read => read.path)
+  const reads = mutatedPaths.length > 0 ? [] : inspectionReads(log)
+  const changedForWitness = mutatedPaths.length > 0 ? mutatedPaths : (reads?.map(read => read.path) ?? [])
 
   const deep = input.deep === true && required.length > 0
   const candidate = deep || mutations.length > 0 || changedForWitness.length > 0
@@ -1079,7 +1079,7 @@ export function evaluateFinalRevisionWitness(input: {
 
   if (required.length === 0) {
     if (mutations.length === 0) {
-      const reads = inspectionReads(log)
+      if (reads === null) return base('unavailable', 'final_revision_proof_budget_exceeded', null)
       if (reads.length === 0) return base('unverified', 'no_inspection_witness', null)
       const stale: string[] = []
       let remainingBytes = MAX_INSPECTION_PROOF_BYTES
