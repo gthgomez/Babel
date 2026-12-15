@@ -55,6 +55,7 @@ if (!isSyntheticProviderFixtureReady()) {
       'invalidated rendered prompt omits obsolete map', 'superseded submission cannot dispatch',
       'superseded preparation cannot begin execution',
       'pending refreshed map prevents the next provider request',
+      'submission ended before refreshed map', 'native runner handled both provider requests',
     ].filter(label => output.includes(label))
     if (knownFailures.length) t.diagnostic(JSON.stringify({ assertionFailures: knownFailures }))
     assert.equal(code, 0, 'isolated ChatEngine regression must pass')
@@ -102,7 +103,7 @@ if (!isSyntheticProviderFixtureReady()) {
     writeFileSync(target, 'export const value = 0\n')
     process.env['BABEL_RUNS_DIR'] = runsRoot
     process.env['BABEL_CHAT_MAX_COST'] = 'unlimited'
-    process.env['BABEL_TOOL_PROFILE'] = mode === 'text' ? 'text' : 'legacy'
+    process.env['BABEL_TOOL_PROFILE'] = mode
     const dispatches: Dispatch[] = []
     const rawRunner = {
       executeRawStream: async function* (prompt: string, system: string) {
@@ -340,6 +341,7 @@ if (!isSyntheticProviderFixtureReady()) {
     refreshed.resolve('FIXTURE_MAP_AFTER_EDIT')
     await run
     assert.equal(dispatches.length, 2)
+    assert.equal(providers, 2, 'native runner handled both provider requests')
     assertMap(dispatches[1], 'FIXTURE_MAP_AFTER_EDIT', ['FIXTURE_MAP_INITIAL'])
   })
 

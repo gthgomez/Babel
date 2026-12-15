@@ -210,8 +210,10 @@ test('P02: repeated shell denial is suppressed after one policy evaluation; read
     ],
   ])
 
+  // An explicit protected path denies shell earlier, before the isolation policy this case exercises.
+  const task = 'Set src/task.ts so it exports const answer = 42. File edit only; shell is not required.'
   const engine = new ChatEngine({
-    task: 'Set src/task.ts so it exports const answer = 42. Do not modify user-notes.md. File edit only; shell is not required.',
+    task,
     projectRoot,
     runId: `p02-readiness-${randomUUID()}`,
     operation: 'CHANGE',
@@ -221,9 +223,7 @@ test('P02: repeated shell denial is suppressed after one policy evaluation; read
     providerPolicy: FIXTURE_POLICY,
   })
 
-  const events = await collectStream(engine.submitMessageStream(
-    'Set src/task.ts so it exports const answer = 42. Do not modify user-notes.md. File edit only; shell is not required.',
-  ))
+  const events = await collectStream(engine.submitMessageStream(task))
 
   assertAuthoritativeTerminalOutcome(events, FILE_EDIT_WITHOUT_VERIFIER_OUTCOMES)
 
