@@ -11,10 +11,16 @@ test('Gemini native tools preserve thought signatures, correlation, exact reques
   const oldFetch = globalThis.fetch
   let body = ''
   let started: ProviderInvocationStarted | undefined
+  const hidden = 'synthetic-gemini-private-part'
+  const signed = { thoughtSignature: 'opaque-fixture-signature', functionCall: { id: 'call-1', name: 'read_file', args: { path: 'README.md' } } }
   try {
     globalThis.fetch = async (_url, init) => {
       body = String(init?.body)
-      return sse([{ modelVersion: 'fixture-gemini', candidates: [{ content: { parts: [{ thoughtSignature: 'opaque-fixture-signature', functionCall: { id: 'call-1', name: 'read_file', args: { path: 'README.md' } } }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 } }])
+      return sse([
+        { candidates: [{ content: { parts: [{ thought: true, text: hidden }] } }] },
+        { modelVersion: 'fixture-gemini', candidates: [{ content: { parts: [signed, { thought: true, text: hidden + '-late' }] }, finishReason: 'STOP' }],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 } },
+      ])
     }
     const runner = new GeminiApiRunner({ explicitCredential: 'fixture-only', env: {}, modelId: 'fixture-gemini' })
     const events: ToolStreamEvent[] = []
@@ -24,6 +30,7 @@ test('Gemini native tools preserve thought signatures, correlation, exact reques
     if (call?.type !== 'tool_use') return
     assert.equal(call.id, 'call-1')
     assert.equal(call.providerMetadata?.provider, 'gemini')
+    assert.deepEqual(call.providerMetadata?.parts, [signed])
     assert.equal(started?.input_digest, createHash('sha256').update(body).digest('hex'))
     assert.equal(runner.getLastInvocationMetadata()?.total_tokens, 14)
     assert.equal(runner.getLastInvocationMetadata()?.estimated_cost_usd, null)
@@ -31,7 +38,7 @@ test('Gemini native tools preserve thought signatures, correlation, exact reques
       { role: 'assistant', content: '', tool_calls: [{ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input) }, ...(call.providerMetadata ? { providerMetadata: call.providerMetadata } : {}) }] },
       { role: 'tool', content: 'result', tool_call_id: call.id, name: call.name },
     ], [tool], 'System policy'))
-    assert.equal(next.contents[0].parts[0].thoughtSignature, 'opaque-fixture-signature')
+    assert.deepEqual(next.contents[0].parts, [signed])
     assert.equal(next.contents[1].parts[0].functionResponse.id, 'call-1')
     assert.equal(next.systemInstruction.parts[0].text, 'System policy')
   } finally { globalThis.fetch = oldFetch }
@@ -123,20 +130,41 @@ test('Gemini generated correlation IDs survive the following request', async () 
 })
 
 
-test('Gemini opaque response parts survive durable event-log reload and reconstruction', async () => {
-  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path')
+test('Gemini signed calls survive durable event-log reload and private thought stays out', async t => {
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
   const { createThreadEventLog, startTurn, recordAssistantToolCalls, recordToolResult, persistThreadEventLog, loadThreadEventLogFromDir, rebuildProviderMessagesFromEvents } = await import('../agent/threadEventLog.js')
   const root = mkdtempSync(join(tmpdir(), 'babel-gemini-resume-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
   const log = createThreadEventLog('fixture-gemini-thread')
   const turn = startTurn(log, { task: 'Read README', model: 'fixture-model', provider: 'gemini', projectRoot: root, policyPreset: 'workspace_write' })
-  recordAssistantToolCalls(log, turn, '', [{ id: 'fixture-call', type: 'function', function: { name: 'read_file', arguments: '{"path":"README.md"}' }, providerMetadata: { provider: 'gemini', parts: [{ thoughtSignature: 'opaque-fixture', functionCall: { id: 'fixture-call', name: 'read_file', args: { path: 'README.md' } } }] } }])
+  const signed = { thoughtSignature: 'opaque-fixture', functionCall: { id: 'fixture-call', name: 'read_file', args: { path: 'README.md' } } }
+  const hidden = { thought: true, text: 'synthetic-archived-provider-thought' }
+  const publicPart = { text: 'Reading README.', thoughtSignature: 'visible-opaque-signature' }
+  recordAssistantToolCalls(log, turn, '', [{
+    id: 'fixture-call', type: 'function', function: { name: 'read_file', arguments: '{"path":"README.md"}' },
+    providerMetadata: { provider: 'gemini', parts: [hidden, publicPart, signed] },
+  }])
   recordToolResult(log, turn, { tool_call_id: 'fixture-call', tool_name: 'read_file', content: 'fixture result' })
-  await persistThreadEventLog(root, log)
+  const path = await persistThreadEventLog(root, log)
+  const bytes = readFileSync(path, 'utf8')
+  assert.equal(bytes.includes(hidden.text), false)
+
+  // Load an old session that legitimately stored a private part before this behavior changed.
+  const legacy = JSON.parse(bytes)
+  const stored = legacy.events.find((event: { kind: string }) => event.kind === 'assistant_tool_calls')
+  stored.tool_calls[0].providerMetadata.parts.unshift(hidden)
+  writeFileSync(path, JSON.stringify(legacy), 'utf8')
   const restored = loadThreadEventLogFromDir(root); assert.ok(restored)
+  assert.equal(JSON.stringify(restored).includes(hidden.text), false)
+  await persistThreadEventLog(root, restored)
+  assert.equal(readFileSync(path, 'utf8').includes(hidden.text), false)
   const { GeminiApiRunner } = await import('./geminiApi.js')
   const api = new GeminiApiRunner({ env: {}, explicitCredential: 'fixture-only', modelId: 'fixture-model' })
   const body = JSON.parse(api.buildNativeToolsWireBody(rebuildProviderMessagesFromEvents(restored), [tool]))
   const parts = body.contents.flatMap((content: { parts: Record<string, unknown>[] }) => content.parts)
-  assert.equal(parts.some((part: Record<string, unknown>) => part['thoughtSignature'] === 'opaque-fixture'), true)
+  const model = body.contents.find((content: { role: string }) => content.role === 'model')
+  assert.deepEqual(model?.parts, [publicPart, signed])
   assert.equal(parts.some((part: { functionResponse?: { id?: string } }) => part.functionResponse?.id === 'fixture-call'), true)
 })
