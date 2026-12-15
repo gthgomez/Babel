@@ -1015,7 +1015,8 @@ export async function executeSubAgentAction(
           detail: details,
           index: meta.index,
           exit_code: clean ? 0 : 1,
-          ...(clean ? {} : { error: subResult.blockedReason || attribution }),
+          // The host restricted this child to reads. Its failure is a result, with no workspace write.
+          ...(clean ? {} : { error: subResult.blockedReason || attribution, effect_status: 'confirmed_no_change' as const }),
           // S02: the text-tools path surfaces the bounded handoff via stdout;
           // `detail` stays untouched for gate/critic consumers. Note: this
           // also makes recordTurnToolObservability capture the child section
@@ -1081,6 +1082,7 @@ export async function executeSubAgentAction(
           target,
           detail: `failed, attribution=${attribution}`,
           error: "error",
+          effect_status: 'confirmed_no_change',
           index: meta.index,
           exit_code: 1,
         });

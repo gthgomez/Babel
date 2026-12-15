@@ -157,7 +157,7 @@ describe('S02/#212 production dispatch — child conclusion reaches the parent t
         assert.ok(observation.includes(`completion: ${scenario.completion}`));
         assert.ok(formatTextToolResults([entry]).includes(`completion: ${scenario.completion}`));
         assert.equal(entry.exit_code, scenario.exitCode);
-        assert.equal(entry.effect_status, undefined, 'a read-only conclusion grants no mutation authority');
+        assert.equal(entry.effect_status, scenario.exitCode === 0 ? undefined : 'confirmed_no_change');
       }
     } finally {
       if (offline === undefined) delete process.env['BABEL_LITE_OFFLINE'];
@@ -255,7 +255,7 @@ describe('S02/#212 production dispatch — child conclusion reaches the parent t
     const offline = process.env['BABEL_LITE_OFFLINE'];
     delete process.env['BABEL_LITE_OFFLINE'];
     try {
-      const { observation, entry } = await dispatchSubAgent('Inspect provider failure', {}, undefined, {
+      const { observation, entry, root } = await dispatchSubAgent('Inspect provider failure', {}, undefined, {
         useDeterministicMock: false,
         actionResolver: async () => { throw new Error('Provider connection aborted unexpectedly'); },
       });
@@ -265,6 +265,11 @@ describe('S02/#212 production dispatch — child conclusion reaches the parent t
       assert.match(observation, /attribution: child_provider_failure/);
       assert.match(formatTextToolResults([entry]), /completion: provider_error/);
       assert.equal(entry.exit_code, 1);
+      assert.equal(isFinalRevisionMutation(entry), false);
+      const witness = evaluateFinalRevisionWitness({ projectRoot: root, toolCallLog: [entry] });
+      assert.equal(witness.candidate, null);
+      assert.equal(witness.reason, 'no_inspection_witness');
+      assert.equal(isFinalRevisionMutation({ ...entry, effect_status: 'indeterminate' }), true);
     } finally {
       if (offline === undefined) delete process.env['BABEL_LITE_OFFLINE'];
       else process.env['BABEL_LITE_OFFLINE'] = offline;
