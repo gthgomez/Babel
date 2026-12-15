@@ -3,7 +3,7 @@ import { deliveryForOutcome } from '../executor/deliveryStatus.js'
 import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
-import { formatArgvAsCommand } from '../utils/commandArgv.js'
+import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js'
 import { classifyVerifierScope, verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import {
   TerminalReasonCodeSchema,
@@ -656,8 +656,15 @@ function hasSuccessfulSourceRead(
   return targets.every(target => reads.some(entry => physicalName(entry.target) === physicalName(target)))
 }
 
+const REPOSITORY_EXPLANATION = /\b(explain|describe|summari[sz]e|review|audit|analy[sz]e|overview|what|how|why|tell\s+me\s+about)\b/i
+
 function namedInspectionPaths(task: string): string[] {
-  const prose = inferFreshTaskAcceptance(task).activeProse.join('\n').replace(/https?:\/\/\S+/gi, '')
+  const { activeProse } = inferFreshTaskAcceptance(task)
+  const prose = foregroundTaskClauses(activeProse, false, 'keep-prefix').filter(clause => {
+    if (!REPOSITORY_EXPLANATION.test(clause) && !/\b(inspect|read|show|where)\b/i.test(clause)) return false
+    const argv = parseForegroundCommandClause(clause)
+    return argv === null || !isAuthoritativeVerifierCommand(formatArgvAsCommand(argv))
+  }).join('\n').replace(/https?:\/\/\S+/gi, '')
   return [...new Set([...prose.matchAll(/(?:^|[\s`"'(])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,11})(?=[\s`"'),:;!?]|\.$|$)/g)]
     .map(match => match[1]!.replace(/\.$/, '')))]
 }
@@ -685,13 +692,7 @@ function taskRequiresRepositoryInspection(task: string): boolean {
   // Only explanatory/informational requests claim repository understanding.
   // A raw read attempt that failed is handled by the completion gate, not
   // turned into a second, text-only success claim.
-  if (
-    !/\b(explain|describe|summari[sz]e|review|audit|analy[sz]e|overview|what|how|why|tell\s+me\s+about)\b/i.test(
-      task,
-    )
-  ) {
-    return false
-  }
+  if (!REPOSITORY_EXPLANATION.test(task)) return false
   return /\b(repo(?:sitory)?|codebase|project|source|files?|modules?|packages?|readme|architecture|implementation|functions?|classes?|tests?|workspace)\b/i.test(task)
 }
 

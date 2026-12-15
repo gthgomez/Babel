@@ -418,6 +418,7 @@ describe('verification-only terminal evidence', () => {
       ['Run npm test and pytest.', 'npm test', 'UNVERIFIED_PATCH'],
       ['Run npm test and then run pytest.', 'pytest', 'UNVERIFIED_PATCH'],
       ['Run node --test one.test.js.', 'node --test one.test.js', 'NO_CHANGE_REQUIRED'],
+      ['Run node --test one.test.js. Explain one.test.js.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
     ] as const) {
       const snapshot = snapshotFor({ task, projectRoot: root, toolCallLog: [] });
       snapshot.outcome.lastVerifierReceipt = await captureChatVerifierReceipt({
