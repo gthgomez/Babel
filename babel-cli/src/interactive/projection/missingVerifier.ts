@@ -78,7 +78,7 @@ export function missingVerifierDiagnostic(
     ? `${prefix}${checkName(call.target, separate + ' check')}`
     : name
   const evidence = prior ? 'This attempt has no settled receipt.' : missing
-  switch (process) {
+  switch (process?.status) {
     case 'blocked': return {
       reason: `${attempt} was blocked before dispatch. ${evidence}`,
       next: 'Review the task restrictions and workspace permissions. Keep prohibited commands blocked.',
@@ -88,8 +88,8 @@ export function missingVerifierDiagnostic(
       next: 'Review the timeout budget and any partial effects before considering further execution.',
     }
     case 'exited':
-      if (call && Number.isInteger(call.exit_code)) return {
-        reason: `${attempt} exited with code ${call.exit_code}. ${evidence}`,
+      if (Number.isInteger(process.exitCode)) return {
+        reason: `${attempt} exited with code ${process.exitCode}. ${evidence}`,
         next: 'Review the recorded output and which requirements the check covered.',
       }
       break
