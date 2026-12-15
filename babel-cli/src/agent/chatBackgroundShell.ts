@@ -66,8 +66,8 @@ export interface BackgroundShellActionCtx {
   toolCallId?: string | undefined;
   pushLog: (entry: BackgroundShellLogEntry) => void;
   onToolComplete?: ((id: number, detail?: string | undefined, error?: string | undefined, exitCode?: number | undefined) => void) | undefined;
-  /** Invoked after local validation and immediately before background process spawn. */
-  onBeforeSpawn?: (() => void) | undefined;
+  /** Invoked after local validation and immediately before transferring the job. */
+  onBeforeQueue?: (() => void) | undefined;
   /** Revalidate a dispatch whose host supervisor has delayed the physical start. */
   authorizeLaunch?: (() => boolean) | undefined;
   /** Invoked immediately before awaiting a validated known background job. */
@@ -78,7 +78,7 @@ export interface BackgroundShellActionCtx {
   settleStale?: (() => BackgroundShellActionResult) | undefined;
   artifactAccess?: RunArtifactAccess | undefined;
   artifactCallId?: string | undefined;
-  onStarted?: ((job: BackgroundShellJob) => void) | undefined;
+  onQueued?: ((job: BackgroundShellJob) => void) | undefined;
   onResult?: ((result: AwaitBackgroundShellResult) => Promise<{
     notes: string[];
     policyRejected?: boolean;
@@ -226,9 +226,9 @@ export function executeChatAwaitCommandAction(
 export function createChatBackgroundExecutor(
   action: Extract<ChatToolAction, { type: 'run_command' }>,
   ctx: Parameters<typeof executeChatAwaitCommandAction>[1],
-): { executor: ToolExecutor; waitForStart: (completion: Promise<PolicyGatedExecutionResult>) => Promise<BackgroundShellActionResult | null> } {
+): { executor: ToolExecutor; waitForQueue: (completion: Promise<PolicyGatedExecutionResult>) => Promise<BackgroundShellActionResult | null> } {
   const { host, ownerGeneration } = ctx;
-  let startedJob: BackgroundShellJob | undefined;
+  let queuedJob: BackgroundShellJob | undefined;
   const notStarted = (reasonCode: string, message: string): ToolResult => ({
     exit_code: 1, stdout: '', stderr: message,
     denial: {
@@ -236,8 +236,8 @@ export function createChatBackgroundExecutor(
       tool: 'shell_exec', active_mode: null, required_mode: null, evidence: null,
     },
   });
-  let announceStart!: (result: BackgroundShellActionResult) => void;
-  const started = new Promise<BackgroundShellActionResult>(resolve => { announceStart = resolve; });
+  let announceQueue!: (result: BackgroundShellActionResult) => void;
+  const queued = new Promise<BackgroundShellActionResult>(resolve => { announceQueue = resolve; });
   const executor: ToolExecutor = {
     mapAction: defaultToolExecutor.mapAction,
     async execute(agentAction, context, budget) {
@@ -254,16 +254,16 @@ export function createChatBackgroundExecutor(
       } catch (error) {
         return { action: agentAction, terminal: false, results: [notStarted('WORKSPACE_TRUST_REQUIRED', String(error instanceof Error ? error.message : error))] };
       }
-      const startResult = startChatBackgroundCommand(action, ctx, job => { startedJob = job; },
+      const queueResult = startChatBackgroundCommand(action, ctx, job => { queuedJob = job; },
         context.signal, context.authorizeCommandRelease);
-      const job = startedJob;
+      const job = queuedJob;
       // No child ran: preserve denial metadata so the governed caller cannot
       // promote this dispatch failure into an executed red verifier receipt.
-      if (!job) return { action: agentAction, terminal: false, results: [notStarted('BACKGROUND_DISPATCH_NOT_STARTED', startResult.observation)] };
+      if (!job) return { action: agentAction, terminal: false, results: [notStarted('BACKGROUND_DISPATCH_NOT_STARTED', queueResult.observation)] };
       const onAbort = () => { if (!action.detached) killBackgroundShell(job.id); };
       context.signal?.addEventListener('abort', onAbort, { once: true });
       if (context.signal?.aborted) onAbort();
-      announceStart(startResult);
+      announceQueue(queueResult);
       try {
         await job.done;
         const completed = await awaitBackgroundShell(job.id, 1);
@@ -275,11 +275,11 @@ export function createChatBackgroundExecutor(
   };
   return {
     executor,
-    async waitForStart(completion) {
+    async waitForQueue(completion) {
       // Attach rejection handling immediately: a caller may await the job much later.
       const settled = completion.then(() => null, () => null);
-      const result = await Promise.race([started, settled]);
-      if (startedJob) bindChatBackgroundPolicy(startedJob, completion);
+      const result = await Promise.race([queued, settled]);
+      if (queuedJob) bindChatBackgroundPolicy(queuedJob, completion);
       return result;
     },
   };
@@ -288,7 +288,7 @@ export function createChatBackgroundExecutor(
 function startChatBackgroundCommand(
   action: Extract<ChatToolAction, { type: 'run_command' }>,
   ctx: Parameters<typeof executeChatAwaitCommandAction>[1],
-  onStarted: (job: BackgroundShellJob) => void,
+  onQueued: (job: BackgroundShellJob) => void,
   signal?: AbortSignal,
   authorizeCommandRelease?: () => boolean,
 ): BackgroundShellActionResult {
@@ -296,19 +296,18 @@ function startChatBackgroundCommand(
   let register: ((job: BackgroundShellJob) => void) | undefined;
   let queuedJob: BackgroundShellJob | undefined;
   const authorityHash = host.parity.liveAuthority?.taskContract.contract_hash;
-  let didStart = false;
   return executeBackgroundRunCommandAction(action, {
     projectRoot: ctx.projectRoot, tool: ctx.tool, target: ctx.target,
     toolId: ctx.toolId, index: ctx.index,
     ownerId: host.engineRunId,
     toolCallId: ctx.meta.idempotencyKey,
     pushLog: entry => {
-      if (didStart && host.isSubmissionCurrent(ownerGeneration)) host.toolCallLog.push(entry);
+      if (queuedJob && host.isSubmissionCurrent(ownerGeneration)) host.toolCallLog.push(entry);
     },
     onToolComplete: (id, detail, error, exitCode) => {
-      if (didStart && host.isSubmissionCurrent(ownerGeneration)) ctx.callbacks.onToolComplete?.(id, detail, error, exitCode);
+      if (queuedJob && host.isSubmissionCurrent(ownerGeneration)) ctx.callbacks.onToolComplete?.(id, detail, error, exitCode);
     },
-    onBeforeSpawn: () => {
+    onBeforeQueue: () => {
       register = prepareChatBackgroundDispatch(host, action.command, action.cwd,
         ownerGeneration, ctx.meta.idempotencyKey ?? String(ctx.toolId), signal);
     },
@@ -316,7 +315,7 @@ function startChatBackgroundCommand(
       isChatBackgroundOwnerCurrent(host, queuedJob, ownerGeneration) &&
       authorityHash === host.parity.liveAuthority?.taskContract.contract_hash && isInvocationLive() &&
       authorizeCommandRelease?.() === true,
-    onStarted: job => { queuedJob = job; register?.(job); onStarted(job); didStart = true; },
+    onQueued: job => { queuedJob = job; register?.(job); onQueued(job); },
   });
 }
 /** run_command(background=true) — non-blocking shell with sandbox parity gates. */
@@ -424,7 +423,7 @@ export function executeBackgroundRunCommandAction(
   }
 
   try {
-    ctx.onBeforeSpawn?.();
+    ctx.onBeforeQueue?.();
     const job = startBackgroundShell({
       command: action.command,
       cwd: safeCwd,
@@ -436,7 +435,7 @@ export function executeBackgroundRunCommandAction(
       ...(ctx.ownerId !== undefined ? { ownerId: ctx.ownerId } : {}),
       ...(ctx.toolCallId !== undefined ? { toolCallId: ctx.toolCallId } : {}),
     });
-    ctx.onStarted?.(job);
+    ctx.onQueued?.(job);
     ctx.pushLog({
       tool: ctx.tool,
       target: ctx.target,
