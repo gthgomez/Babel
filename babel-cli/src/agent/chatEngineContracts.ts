@@ -680,7 +680,7 @@ export interface ChatEngineStreamingLoopHost {
   readonly evaluateCompletionGate: (
     turnResult: ChatTurn,
     taskIntent: TaskIntent,
-  ) => 'allow' | 'reject'
+  ) => 'allow' | 'allow_observed_foreground' | 'reject'
   readonly executeActions: (
     actions: ChatToolAction[],
     callbacks: ChatCallbacks,
