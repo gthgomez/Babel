@@ -1165,14 +1165,18 @@ export class ChatEngine {
   private evaluateCompletionGate(
     turnResult: ChatTurn,
     taskIntent: TaskIntent,
-  ): "allow" | "reject" {
+  ): "allow" | "allow_observed_foreground" | "reject" {
     const verifStart = performance.now();
     try {
       const projectTestCommands = this.discoveredTestCommands
         .map((entry) => entry.command)
         .filter((command) => command.trim().length > 0);
       const verifierInput = this.buildVerifierInput();
-      if (turnResult.type === 'completion' && this.foregroundDelivery(verifierInput, true)) return 'allow'
+      if (turnResult.type === 'completion') {
+        const foreground = this.foregroundDelivery(verifierInput, true)
+        if (foreground === 'verified') return 'allow'
+        if (foreground === 'observed') return 'allow_observed_foreground'
+      }
       // An untriggered conditional repair calls for the named check, not a source read.
       // Recheck the same owner-bound evidence at publication.
       if (turnResult.type === 'completion' && soleConditionalRepairCommand(this.getForegroundRestrictionProse()) &&
@@ -2974,7 +2978,10 @@ export class ChatEngine {
     try {
       const ledger = loadEffectLedgerWithDiagnostics(this.engineRunDir)
       if (ledger.malformedLines) return
-      const effects = currentForegroundOutputs(root, request.contract, this.parity.sessionEvents, ledger.records)
+      const effects = currentForegroundOutputs(
+        root, request.contract, this.parity.sessionEvents, ledger.records,
+        undefined, this.getFrozenForegroundAmendments(),
+      )
       const effect = effects[0]
       if (effects.length === 1 && effect?.output && effect.output.before === null &&
           effect.criterion_id === effectsRequired[0]?.id && effect.output.identity &&

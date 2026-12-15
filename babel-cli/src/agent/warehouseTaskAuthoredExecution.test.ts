@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { resolveLinuxSystemPython3 } from '../authority/commandResolver.js';
-import { ChatEngine, type ChatEvent } from './chatEngine.js';
+import { ChatEngine, type ChatEngineStreamingLoopHost, type ChatEvent } from './chatEngine.js';
 import { attachSessionAdmissionStore } from '../interactive/execution/chatTransport.js';
 import type { ProviderMessage, ToolDefinition, ToolStreamEvent } from '../runners/base.js';
 import { chatSessionDir } from '../cli/runsLayout.js';
@@ -235,7 +235,10 @@ function installRunner(engine: ChatEngine, runner: ScriptedRunner): void {
   host.shouldUseNativeTools = () => true;
 }
 
-async function drive(root: string, task: string, script: ToolStreamEvent[][]): Promise<{
+async function drive(
+  root: string, task: string, script: ToolStreamEvent[][],
+  options: { amendment?: string; afterCritic?: () => void } = {},
+): Promise<{
   engine: ChatEngine;
   events: ChatEvent[];
   terminal: ChatEvent | undefined;
@@ -250,10 +253,21 @@ async function drive(root: string, task: string, script: ToolStreamEvent[][]): P
     maxTurns: 16,
   });
   installRunner(engine, makeRunner(script));
+  if (options.afterCritic) {
+    const afterCritic = options.afterCritic;
+    const host = engine as unknown as Pick<ChatEngineStreamingLoopHost, 'runAsymmetricDiffCritic'>;
+    const runCritic = host.runAsymmetricDiffCritic.bind(engine);
+    Object.assign(host, { async runAsymmetricDiffCritic(...args: Parameters<typeof runCritic>) {
+      const decision = await runCritic(...args);
+      afterCritic();
+      return decision;
+    } });
+  }
   attachSessionAdmissionStore(engine);
   const events: ChatEvent[] = [];
   try {
-    for await (const event of engine.submitMessageStream(task)) events.push(event);
+    if (options.amendment !== undefined) engine.admitUserSubmission({ userInput: task }, { model: MODEL, provider: 'openrouter' });
+    for await (const event of engine.submitMessageStream(options.amendment ?? task)) events.push(event);
   } finally {
     engine.closeAdmissionStore();
   }
@@ -335,6 +349,49 @@ describe('warehouse task-authored foreground execution', () => {
     assert.ok(terminal?.type === 'done', JSON.stringify(terminal));
     assert.equal(terminal.outcome, 'UNVERIFIED_PATCH', terminal.answer);
     assert.match(terminal.answer, /current host-accepted evidence matches the frozen verifier/);
+  });
+
+  test('delivers a current exporter output requested by an accepted amendment', async () => {
+    const root = fixture();
+    const task = WAREHOUSE_PROMPT.replace(
+      'Run the exporter to create warehouse.csv from warehouse.json and leave both the exporter and generated CSV in the repository. ', '',
+    );
+    const amendment = 'Also run `export_warehouse.py` to create `warehouse.csv` from `warehouse.json`.';
+    const { engine, terminal, eventsLog } = await drive(root, task, [
+      [{ type: 'tool_use', id: 'write-exporter', name: 'write_file', input: { path: 'export_warehouse.py', content: EXPORTER } },
+        { type: 'done', finishReason: 'tool_calls' }],
+      [{ type: 'tool_use', id: 'run-exporter', name: 'run_command', input: { command: EXPORTER_COMMAND } },
+        { type: 'done', finishReason: 'tool_calls' }],
+      [{ type: 'text_delta', text: 'The exporter ran and created warehouse.csv.' },
+        { type: 'done', finishReason: 'stop' }],
+    ], { amendment });
+
+    assert.deepEqual(engine.getFrozenForegroundAmendments(), [amendment]);
+    assert.equal(readFileSync(join(root, 'warehouse.csv'), 'utf8'), EXPECTED_CSV);
+    assert.equal(readFileSync(join(root, 'warehouse.json'), 'utf8'), INPUT);
+    assert.equal(eventsLog.filter(event => event.kind === 'tool_completed' && event.foreground_effect).length, 1);
+    assert.ok(terminal?.type === 'done', JSON.stringify(terminal));
+    assert.equal(terminal.outcome, 'UNVERIFIED_PATCH', terminal.answer);
+  });
+
+  test('preserves a human replacement during the critic and withholds delivery of the stale output', async () => {
+    const root = fixture();
+    const humanOutput = 'warehouse,sku,quantity,notes\nManual,A,1,Operator correction\n';
+    const { terminal, eventsLog } = await drive(root, WAREHOUSE_PROMPT, [
+      [{ type: 'tool_use', id: 'write-exporter', name: 'write_file', input: { path: 'export_warehouse.py', content: EXPORTER } },
+        { type: 'done', finishReason: 'tool_calls' }],
+      [{ type: 'tool_use', id: 'run-exporter', name: 'run_command', input: { command: EXPORTER_COMMAND } },
+        { type: 'done', finishReason: 'tool_calls' }],
+      [{ type: 'text_delta', text: 'The exporter ran and created warehouse.csv.' },
+        { type: 'done', finishReason: 'stop' }],
+    ], { afterCritic: () => writeFileSync(join(root, 'warehouse.csv'), humanOutput) });
+
+    assert.equal(readFileSync(join(root, 'warehouse.csv'), 'utf8'), humanOutput);
+    assert.equal(readFileSync(join(root, 'warehouse.json'), 'utf8'), INPUT);
+    assert.equal(eventsLog.filter(event => event.kind === 'tool_started' && event.tool_name === 'run_command').length, 1);
+    assert.ok(terminal?.type === 'done', JSON.stringify(terminal));
+    assert.equal(terminal.outcome, 'BLOCKED_POLICY', terminal.answer);
+    assert.match(terminal.answer, /no longer matches the settled process receipt/);
   });
 
   test('a different script is still denied before dispatch', async () => {
