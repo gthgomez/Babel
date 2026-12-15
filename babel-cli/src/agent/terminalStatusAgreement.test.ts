@@ -443,6 +443,8 @@ describe('verification-only terminal evidence', () => {
       ['Run npm test. Summarize the test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
       ['Run npm test. Tell me how many tests passed.', 'npm test', 'NO_CHANGE_REQUIRED'],
       ['Run the test suite. Summarize the test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run the test suite and summarize the test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run the test suite before you explain one.test.js.', 'npm test', 'UNVERIFIED_PATCH'],
       ['Run npm test. Summarize the project test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
       ['Run npm test before you explain one.test.js.', 'npm test', 'UNVERIFIED_PATCH'],
       ['- Run node --test one.test.js', 'node --test one.test.js', 'NO_CHANGE_REQUIRED'],

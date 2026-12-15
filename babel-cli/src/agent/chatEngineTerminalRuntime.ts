@@ -689,13 +689,15 @@ function verificationRequestParts(clause: string): string[] | undefined {
   return list ? splitProse(list, /,\s+|\s+(?:and(?:\s+then)?|then|&&)\s+/i) : undefined
 }
 
-function verifierCommandInPart(part: string): { command: string; followUp?: string } | undefined {
+function verifierCommandInPart(part: string): { command?: string; followUp?: string } | undefined {
   const text = part.replace(/^(?:run|execute)\s+/i, '')
-  const suffix = /\s+(before|after|to verify|pass(?:es)?)\b/i.exec(text)
-  const command = text.slice(0, suffix?.index ?? text.length).trim().replace(/^`([^`]+)`$/, '$1')
-  if (!isAuthoritativeVerifierCommand(command)) return undefined
-  const followUp = suffix && /^(before|after)$/i.test(suffix[1]!) ? text.slice(suffix.index + suffix[0].length).trim() : ''
-  return { command, ...(followUp ? { followUp } : {}) }
+  const [head, ...tail] = splitProse(text, /\s+(?=(?:before|after|to verify|pass(?:es)?)\b)/i)
+  if (!head) return undefined
+  const command = head.replace(/^`([^`]+)`$/, '$1')
+  const exact = isAuthoritativeVerifierCommand(command)
+  if (!exact && !requestsProjectTests(`Run ${command}`)) return undefined
+  const followUp = /^(?:before|after)\s+(.+)$/i.exec(tail.join(' '))?.[1]
+  return { ...(exact ? { command } : {}), ...(followUp ? { followUp } : {}) }
 }
 
 /**
@@ -708,7 +710,7 @@ function requestedReadOnlyCheck(task: string): { commands: string[], fullSuite: 
   for (const clause of splitProse(prose, /\n|[;.!?](?=\s|$)|,\s+then\s+/i)) {
     for (const part of verificationRequestParts(clause) ?? []) {
       const verifier = verifierCommandInPart(part)
-      if (verifier) commands.push(verifier.command)
+      if (verifier?.command) commands.push(verifier.command)
     }
   }
   const fullSuite = requestsProjectTests(prose)
