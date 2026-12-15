@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -18,6 +18,9 @@ import {
   exitCodeForChatResult,
 } from '../interactive/execution/chatCore.js';
 import { exitCodeFromOutcome, userFacingStatusFromOutcome } from '../cli/userFacingStatus.js';
+import { toGateToolLog } from '../evidence/chatRevisionBinding.js';
+import { createExecutorKernel } from '../executor/kernel.js';
+import { SafeExecutor } from '../sandbox.js';
 import {
   normalizeInspectedNoChange,
   type ChatTerminalSnapshot,
@@ -149,6 +152,55 @@ describe('TF-08 terminal truth', () => {
 });
 
 describe('TF-11 grounded informational result', () => {
+  test('only a current host-recorded delegated read can ground its named source', async t => {
+    const base = mkdtempSync(join(tmpdir(), 'babel-child-inspection-'));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    const root = join(base, 'workspace');
+    mkdirSync(root);
+    const { chatFinalRevisionRequiredForChat, chatFinalRevisionWitness, hashFinalRevisionFile } = await import('../authority/finalRevision.js');
+    writeFileSync(join(root, 'README.md'), '# Current source\n');
+    const digest = hashFinalRevisionFile(root, 'README.md');
+    assert.ok(digest);
+    const finish = (...toolCallLog: Array<Record<string, unknown>>) => normalizeInspectedNoChange(snapshotFor({
+      task: 'Explain README.md.', projectRoot: root, toolCallLog,
+    }), 'NO_CHANGE_REQUIRED');
+    const child = { tool: 'sub_agent', target: 'Inspect README.md.', exit_code: 0, detail: 'README.md was read' };
+    assert.equal(finish(child), 'UNVERIFIED_PATCH');
+    const executor = new SafeExecutor(root);
+    const read = executor.fileRead('/project/README.md').workspace_read;
+    assert.ok(read);
+    assert.deepEqual(read, { path: 'README.md', digest });
+    writeFileSync(join(base, 'outside.md'), 'Separate fixture workspace.\n');
+    assert.equal(executor.fileRead(join(base, 'outside.md')).workspace_read, undefined);
+    const observed = { ...child, delegatedSourceReads: [read] };
+    const mandatory = (entry: typeof child) => chatFinalRevisionRequiredForChat({
+      projectRoot: root, ambientReadOnly: false, toolCallLog: toGateToolLog([entry]),
+    });
+    assert.equal(mandatory(child), false);
+    assert.equal(mandatory(observed), true, 'a delegated read needs the same final revision witness as a direct read');
+    assert.equal(finish(observed), 'NO_CHANGE_REQUIRED');
+    assert.equal(finish({ ...observed, error: 'cancelled' }), 'UNVERIFIED_PATCH');
+
+    const otherFile = join(root, 'notes.md');
+    writeFileSync(otherFile, 'Related file.\n');
+    const otherRead = executor.fileRead('notes.md').workspace_read;
+    assert.ok(otherRead);
+    rmSync(otherFile);
+    const incompleteLog = toGateToolLog([{ ...observed, delegatedSourceReads: [read, otherRead] }]);
+    const witness = chatFinalRevisionWitness(root, incompleteLog);
+    assert.ok(witness);
+    assert.equal(witness.status, 'unavailable');
+    const terminal = createExecutorKernel('chat').completion.decide({
+      mode: 'chat', requestedOutcome: 'NO_CHANGE_REQUIRED', hasWrite: false, verificationPolicy: 'required',
+      toolCallLog: incompleteLog, finalRevision: witness,
+      finalRevisionRequired: chatFinalRevisionRequiredForChat({ projectRoot: root, ambientReadOnly: false, toolCallLog: incompleteLog }),
+    });
+    assert.equal(terminal.finalOutcome, 'UNVERIFIED_PATCH');
+
+    writeFileSync(join(root, 'README.md'), '# Changed since inspection\n');
+    assert.equal(finish(observed), 'UNVERIFIED_PATCH');
+  });
+
   test('a request to preserve a human edit can end with an inspected no-change result', () => {
     const task = 'I updated addition.test.mjs. Preserve that edit. Inspect the current addition function and tell me how it works. Do not change any files or run tests.';
     const projectRoot = '/tmp/project';

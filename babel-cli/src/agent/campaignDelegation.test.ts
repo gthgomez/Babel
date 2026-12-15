@@ -155,6 +155,7 @@ if (!isSyntheticProviderFixtureReady()) {
       assert.equal(childCalls, mode === 'retry' || mutation ? 2 : 1)
       assert.equal(parentCalls, 2)
       if (!mutation) assert.equal((result.payload['answer'] as { answer: string }).answer, answer)
+      if (!mutation) assert.ok((result.payload['inspection_coverage'] as { source_reads: number }).source_reads > 0)
       assert.equal(readFileSync(join(root, 'README.md'), 'utf8'), '# cobalt-lantern fixture\n')
       const budget = JSON.parse(readFileSync(join(chatSessionDir(engine!.getEngineRunId()), 'task-budget.json'), 'utf8'))
       assert.deepEqual(budget.grant.costCap, { kind: 'unlimited' })
