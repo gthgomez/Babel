@@ -228,7 +228,7 @@ test('P02: repeated shell denial is suppressed after one policy evaluation; read
   assertAuthoritativeTerminalOutcome(events, FILE_EDIT_WITHOUT_VERIFIER_OUTCOMES)
 
   const log = (engine as unknown as {
-    toolCallLog: Array<{ tool: string; exit_code?: number; error?: string; detail?: string }>
+    toolCallLog: Array<{ tool: string; exit_code?: number; error?: string; detail?: string; stderr?: string }>
   }).toolCallLog
   const shellAttempts = log.filter(entry => entry.tool === 'run_command')
   assert.equal(shellAttempts.length, 2, 'model requested shell twice')
@@ -236,10 +236,7 @@ test('P02: repeated shell denial is suppressed after one policy evaluation; read
   const suppressed = shellAttempts.filter(entry => entry.detail === 'prerequisite_suppressed')
   assert.equal(evaluated.length, 1, 'only one shell attempt may reach policy evaluation')
   assert.equal(suppressed.length, 1, 'repeat unchanged denial must be execution-boundary suppressed')
-  assert.match(
-    `${evaluated[0]?.error ?? ''} ${evaluated[0]?.detail ?? ''}`,
-    /isolation_unavailable|CAPABILITY_DENIED|blocked/i,
-  )
+  assert.match(evaluated[0]?.stderr ?? '', /\[CAPABILITY_DENIED:isolation_unavailable\]/)
   assert.equal(evaluated[0]?.exit_code !== 0, true)
   assert.equal(suppressed[0]?.error, 'prerequisite_suppressed')
 
