@@ -62,6 +62,31 @@ test('external editor save after inspection invalidates no-change without deleti
   }
 })
 
+test('delegated reads cannot evict a stale direct read from the publication proof', () => {
+  const { root, cleanup } = fixture()
+  try {
+    const direct = { tool: 'read_file', target: 'app.ts', exit_code: 0, read_revision_hash: hash('export const value = 1\n') }
+    const delegated = Array.from({ length: 64 }, (_, index) => {
+      const path = `note-${index}.md`
+      writeFileSync(join(root, path), 'Inspected note\n')
+      return { path, digest: hash('Inspected note\n') }
+    })
+    const witness = (count: number) => evaluateFinalRevisionWitness({
+      projectRoot: root,
+      toolCallLog: [direct, { tool: 'sub_agent', target: 'Read notes', exit_code: 0, delegatedSourceReads: delegated.slice(0, count) }],
+    })
+
+    assert.equal(witness(63).status, 'verified')
+    writeFileSync(join(root, 'app.ts'), 'export const value = 2\n')
+    assert.deepEqual(witness(63).stale_paths, ['app.ts'])
+    const overflow = witness(64)
+    assert.equal(overflow.status, 'unavailable')
+    assert.equal(overflow.reason, 'final_revision_proof_budget_exceeded')
+  } finally {
+    cleanup()
+  }
+})
+
 test('a write after the required green verifier is stale (Deep late-write)', () => {
   const { root, cleanup } = fixture()
   try {
