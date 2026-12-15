@@ -658,7 +658,8 @@ function hasSuccessfulSourceRead(
 }
 
 const REPOSITORY_EXPLANATION = /\b(explain|describe|summari[sz]e|review|audit|analy[sz]e|overview|what|how|why|tell\s+me\s+about)\b/i
-const REPOSITORY_SUBJECT = /\b(repo(?:sitory)?|codebase|project|source|files?|modules?|packages?|readme|architecture|implementation|functions?|classes?|tests?|workspace)\b/i
+const REPOSITORY_SUBJECT = /\b(repo(?:sitory)?|codebase|project|source|files?|modules?|packages?|readme|architecture|implementation|functions?|classes?|workspace)\b/i
+const CHECK_REPORT = /\b(?:tests?\s+(?:results?|outputs?|outcomes?|passed|failed)|(?:results?|outputs?|outcomes?)\s+of\s+(?:the\s+)?tests?)\b/i
 const NAMED_INSPECTION_PATH = /(?:^|[\s`"'(])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,11})(?=[\s`"'),:;!?]|$)/g
 const PRIOR_DEVELOPER_EDIT = /^(?:i|we)\s+(?:(?:just|already|have)\s+){0,2}(?:edited|changed|updated|added|removed|fixed|modified|wrote)\s+([`"']?)[\w./-]+\1$/i
 
@@ -667,13 +668,19 @@ const PRIOR_DEVELOPER_EDIT = /^(?:i|we)\s+(?:(?:just|already|have)\s+){0,2}(?:ed
 function repositoryInspectionTargets(task: string): string[] | undefined {
   if (isConversationalTurnText(task)) return undefined
   const { activeProse } = inferFreshTaskAcceptance(task)
+  let hasVerifierRequest = false
   const clauses = activeProse.flatMap(line => splitProse(line, /[.!;](?=\s|$)/)).flatMap(clause => {
     if (PRIOR_DEVELOPER_EDIT.test(clause)) return []
     const parts = verificationRequestParts(clause)
-    return parts?.some(verifierCommandInPart) ? parts.filter(part => !verifierCommandInPart(part)) : [clause]
+    if (!parts) return [clause]
+    const inspected = parts.map(part => ({ part, verifier: verifierCommandInPart(part) }))
+    if (!inspected.some(item => item.verifier)) return [clause]
+    hasVerifierRequest = true
+    return inspected.flatMap(({ part, verifier }) => verifier ? (verifier.followUp ? [verifier.followUp] : []) : [part])
   }).map(clause => stripScopedEditProhibitions(clause).replace(/https?:\/\/\S+/gi, ''))
   const paths = [...new Set(clauses.flatMap(clause => [...clause.matchAll(NAMED_INSPECTION_PATH)].map(match => match[1]!)))]
-  return paths.length || clauses.some(clause => REPOSITORY_EXPLANATION.test(clause) && REPOSITORY_SUBJECT.test(clause))
+  return paths.length || clauses.some(clause => REPOSITORY_EXPLANATION.test(clause) &&
+    (REPOSITORY_SUBJECT.test(clause) || (/\btests?\b/i.test(clause) && !(hasVerifierRequest && CHECK_REPORT.test(clause)))))
     ? paths : undefined
 }
 
@@ -684,10 +691,13 @@ function verificationRequestParts(clause: string): string[] | undefined {
   return list ? splitProse(list, /,\s+|\s+(?:and(?:\s+then)?|then|&&)\s+/i) : undefined
 }
 
-function verifierCommandInPart(part: string): string | undefined {
-  const command = part.replace(/^(?:run|execute)\s+/i, '').split(/\s+(?:before|after|to verify|pass(?:es)?)\b/i)[0]?.trim()
-    .replace(/^`([^`]+)`$/, '$1')
-  return command && isAuthoritativeVerifierCommand(command) ? command : undefined
+function verifierCommandInPart(part: string): { command: string; followUp?: string } | undefined {
+  const text = part.replace(/^(?:run|execute)\s+/i, '')
+  const suffix = /\s+(before|after|to verify|pass(?:es)?)\b/i.exec(text)
+  const command = text.slice(0, suffix?.index ?? text.length).trim().replace(/^`([^`]+)`$/, '$1')
+  if (!isAuthoritativeVerifierCommand(command)) return undefined
+  const followUp = suffix && /^(before|after)$/i.test(suffix[1]!) ? text.slice(suffix.index + suffix[0].length).trim() : ''
+  return { command, ...(followUp ? { followUp } : {}) }
 }
 
 /**
@@ -699,8 +709,8 @@ function requestedReadOnlyCheck(task: string): { commands: string[], fullSuite: 
   const commands: string[] = []
   for (const clause of splitProse(prose, /\n|[;.!?](?=\s|$)|,\s+then\s+/i)) {
     for (const part of verificationRequestParts(clause) ?? []) {
-      const command = verifierCommandInPart(part)
-      if (command) commands.push(command)
+      const verifier = verifierCommandInPart(part)
+      if (verifier) commands.push(verifier.command)
     }
   }
   const fullSuite = requestsProjectTests(prose)
