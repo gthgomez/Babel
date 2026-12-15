@@ -196,6 +196,9 @@ export function buildToolCallLogFromSteps(steps: SmallFixLoopStep[], startStep =
       stdout: result.stdout,
       stderr: result.stderr,
       verified: result.exit_code === 0 && !loopStep.policyBlocked,
+      ...(loopStep.action.type === 'read_file' && result.exit_code === 0 && !loopStep.policyBlocked &&
+        !result.denial && !result.simulated && result.read_revision_hash
+        ? { read_revision_hash: result.read_revision_hash } : {}),
     });
     stepNumber += 1;
   }

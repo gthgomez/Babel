@@ -149,6 +149,25 @@ describe('TF-08 terminal truth', () => {
 });
 
 describe('TF-11 grounded informational result', () => {
+  test('only a current host-recorded delegated read can ground its named source', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'babel-child-inspection-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const { hashFinalRevisionFile } = await import('../authority/finalRevision.js');
+    writeFileSync(join(root, 'README.md'), '# Current source\n');
+    const digest = hashFinalRevisionFile(root, 'README.md');
+    assert.ok(digest);
+    const finish = (...toolCallLog: Array<Record<string, unknown>>) => normalizeInspectedNoChange(snapshotFor({
+      task: 'Explain README.md.', projectRoot: root, toolCallLog,
+    }), 'NO_CHANGE_REQUIRED');
+    const child = { tool: 'sub_agent', target: 'Inspect README.md.', exit_code: 0, detail: 'README.md was read' };
+    assert.equal(finish(child), 'UNVERIFIED_PATCH');
+    const observed = { ...child, delegatedSourceReads: [{ path: 'README.md', digest }] };
+    assert.equal(finish(observed), 'NO_CHANGE_REQUIRED');
+    assert.equal(finish({ ...observed, error: 'cancelled' }), 'UNVERIFIED_PATCH');
+    writeFileSync(join(root, 'README.md'), '# Changed since inspection\n');
+    assert.equal(finish(observed), 'UNVERIFIED_PATCH');
+  });
+
   test('a request to preserve a human edit can end with an inspected no-change result', () => {
     const task = 'I updated addition.test.mjs. Preserve that edit. Inspect the current addition function and tell me how it works. Do not change any files or run tests.';
     const projectRoot = '/tmp/project';

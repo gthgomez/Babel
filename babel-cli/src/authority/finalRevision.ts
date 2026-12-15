@@ -83,6 +83,7 @@ export interface FinalRevisionToolEntry {
   mutation_paths?: string[] | undefined
   effect_status?: string | undefined
   read_revision_hash?: string | undefined
+  delegatedSourceReads?: ReadonlyArray<{ path: string; digest: string }> | undefined
   verifierExecuted?: boolean | undefined
   processExecuted?: boolean | undefined
   processCompleted?: boolean | undefined
@@ -941,9 +942,18 @@ export function untestedPathsAfterLastGreenVerifier(
   return [...paths].sort()
 }
 
+export function delegatedInspectionReads(entry: FinalRevisionToolEntry): ReadonlyArray<{ path: string; digest: string }> {
+  return entry.tool === 'sub_agent' && entry.exit_code === 0 && !entry.error && !entry.simulated &&
+    !entry.preDispatchNoEffect && !isFinalRevisionMutation(entry) ? entry.delegatedSourceReads ?? [] : []
+}
+
 function inspectionReads(toolCallLog: readonly FinalRevisionToolEntry[]): { path: string; sha256: string }[] {
   const reads = new Map<string, string>()
   for (const entry of toolCallLog) {
+    for (const read of delegatedInspectionReads(entry)) {
+      reads.delete(read.path)
+      reads.set(read.path, read.digest)
+    }
     if (!READ_TOOLS.has(entry.tool) || entry.preDispatchNoEffect === true ||
         entry.error || !entry.read_revision_hash) continue
     if (entry.exit_code !== undefined && entry.exit_code !== 0) continue
@@ -1091,7 +1101,7 @@ export function evaluateFinalRevisionWitness(input: {
       }
       let lastRead = -1
       for (const [index, entry] of log.entries()) {
-        if (READ_TOOLS.has(entry.tool) && entry.read_revision_hash) lastRead = index
+        if ((READ_TOOLS.has(entry.tool) && entry.read_revision_hash) || delegatedInspectionReads(entry).length > 0) lastRead = index
       }
       if (hasEffectUnprovenGit(log.slice(lastRead + 1))) {
         return base('unverified', 'effect_unproven:config_capable_git', null)

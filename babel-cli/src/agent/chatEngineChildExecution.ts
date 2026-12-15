@@ -75,6 +75,7 @@ export interface ChatSubAgentToolLogEntry {
   mutation_paths?: string[];
   effect_status?: MutationEffectStatus;
   effect_scope?: import('./mutationTools.js').MutationEffectScope;
+  delegatedSourceReads?: ReadonlyArray<{ path: string; digest: string }>;
 }
 
 export interface ChatEngineChildExecutionHost {
@@ -1020,6 +1021,9 @@ export async function executeSubAgentAction(
           // in observationTails (previously no tail existed for this row); it
           // is diagnostic only and is not re-injected as authority.
           stdout: childSection,
+          ...(clean ? { delegatedSourceReads: subResult.toolCallLog.flatMap(row =>
+            row.tool === 'file_read' && row.verified && row.read_revision_hash
+              ? [{ path: row.target, digest: row.read_revision_hash }] : []) } : {}),
         });
         callbacks?.onToolComplete?.(
           toolId,
