@@ -3,7 +3,8 @@ import { deliveryForOutcome } from '../executor/deliveryStatus.js'
 import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
-import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js'
+import { formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js'
+import { splitProse } from '../utils/commandDenialProse.js'
 import { classifyVerifierScope, verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import {
   TerminalReasonCodeSchema,
@@ -660,11 +661,11 @@ const REPOSITORY_EXPLANATION = /\b(explain|describe|summari[sz]e|review|audit|an
 
 function namedInspectionPaths(task: string): string[] {
   const { activeProse } = inferFreshTaskAcceptance(task)
-  const prose = foregroundTaskClauses(activeProse, false, 'keep-prefix').filter(clause => {
-    if (!REPOSITORY_EXPLANATION.test(clause) && !/\b(inspect|read|show|where)\b/i.test(clause)) return false
-    const argv = parseForegroundCommandClause(clause)
-    return argv === null || !isAuthoritativeVerifierCommand(formatArgvAsCommand(argv))
-  }).join('\n').replace(/https?:\/\/\S+/gi, '')
+  const prose = activeProse.map(line => splitProse(line, /(?<=[.!?;])(?=\s|$)/).map(clause => {
+    const argv = parseForegroundCommandClause(clause.replace(/[.!;]$/, ''))
+    // Preserve punctuation and the surrounding clauses when masking operands.
+    return argv !== null && isAuthoritativeVerifierCommand(formatArgvAsCommand(argv)) ? ' ' : clause
+  }).join(' ')).join('\n').replace(/https?:\/\/\S+/gi, '')
   return [...new Set([...prose.matchAll(/(?:^|[\s`"'(])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,11})(?=[\s`"'),:;!?]|\.$|$)/g)]
     .map(match => match[1]!.replace(/\.$/, '')))]
 }
@@ -778,8 +779,8 @@ export function normalizeInspectedNoChange(
     if (!snapshot.context.taskContract?.frozen || snapshot.outcome.verifierTampered) return 'UNVERIFIED_PATCH'
     return outcome
   }
-  if (projectRoot && taskRequiresRepositoryInspection(task) && !hasSuccessfulSourceRead(log, task, projectRoot) &&
-      !(greenCurrentVerifier && namedInspectionPaths(task).length === 0)) return 'UNVERIFIED_PATCH'
+  if (projectRoot && taskRequiresRepositoryInspection(task) && !hasSuccessfulSourceRead(log, task, projectRoot))
+    return 'UNVERIFIED_PATCH'
   return outcome
 }
 
