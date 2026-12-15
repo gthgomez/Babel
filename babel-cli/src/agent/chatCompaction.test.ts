@@ -1267,7 +1267,7 @@ it('OpenRouter compaction carries reported cost including a valid zero to the se
         usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: contradictory ? 111 : 110,
           ...(reported !== undefined ? { cost: reported } : {}) },
       }))
-      await new LLMSummarizeCompaction().compact(makeLongConversation(10), {
+      const messages = await new LLMSummarizeCompaction().compact(makeLongConversation(10), {
         model: 'deepseek/deepseek-v4-flash-0731', maxTokens: 1000, targetTokens: 100,
         allowAmbientProvider: false,
         summarizationProvider: { apiKey: 'fixture-only', baseUrl: 'https://openrouter.ai/api/v1/chat/completions', defaultModel: 'deepseek/deepseek-v4-flash-0731' },
@@ -1277,6 +1277,10 @@ it('OpenRouter compaction carries reported cost including a valid zero to the se
       assert.equal(observed?.provider, 'openrouter')
       assert.equal(observed?.inputTokens, contradictory ? null : 100)
       assert.equal(observed?.outputTokens, contradictory ? null : 10)
+      const summary = messages.find(message => message.name === 'compaction_summary')?.content
+      assert.ok(summary)
+      if (contradictory) assert.doesNotMatch(summary, /input.*output tokens/)
+      else assert.match(summary, /100 input → 10 output tokens/)
     }
   } finally { globalThis.fetch = originalFetch }
 })

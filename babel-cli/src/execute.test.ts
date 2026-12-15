@@ -159,6 +159,38 @@ test('a reported charge remains known when delegated token usage is contradictor
     }
   } finally { globalCostTracker.resetSession(); rmSync(root, { recursive: true, force: true }); }
 });
+
+test('contradictory delegated usage does not admit a stale estimate into the ledger', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-delegated-invalid-estimate-'));
+  globalCostTracker.resetSession();
+  try {
+    const evidence = new EvidenceBundle('invalid delegated usage', root);
+    const metadata = {
+      ...buildInvocationMetadata('openrouter', 'fixture/model', 1, { prompt_tokens: 0, completion_tokens: 0, total_tokens: 43 }),
+      prompt_tokens: 0, completion_tokens: 0, total_tokens: 43, estimated_cost_usd: 0.125,
+      cost_precision: 'conservative' as const,
+    };
+    const runner = makeRunner({
+      async execute<T>(_prompt: string, _schema: unknown, callbacks?: RunnerCallbacks): Promise<T> {
+        callbacks?.onInvocationPhase?.({ inference_id: 'invalid-estimate', provider: 'openrouter', model: 'fixture/model', phase: 'request_dispatched' });
+        return { ok: true } as T;
+      },
+      getLastInvocationMetadata: () => metadata,
+    });
+    await runWaterfallForSchemaFailureTest({
+      prompt: 'usage fixture', schema: z.object({ ok: z.literal(true) }), stage: 'child', schemaName: 'UsageFixture',
+      evidence, maxAttempts: 1, tiers: [{ name: 'fixture', runner }],
+      usageAttribution: { taskOwnerId: 'child-stale-estimate', parentTaskOwnerId: 'parent-stale-estimate' },
+    });
+    const ledger = buildCostLedger({ runId: evidence.runId, task: 'usage fixture', lane: 'plan',
+      waterfallEntries: evidence.getWaterfallLogSnapshot() });
+    for (const summary of [globalCostTracker.getTaskSummary('parent-stale-estimate'), usageSummaryFromCostLedger(ledger)]) {
+      assert.notEqual(summary.estimatedCostUSD, 0.125);
+      assert.equal(summary.unknownChargeCount, 1);
+      assert.equal(summary.usageComplete, false);
+    }
+  } finally { globalCostTracker.resetSession(); rmSync(root, { recursive: true, force: true }); }
+});
 for (const cost of [undefined, null, 0, 0.125, 0.0000000000001] as const) {
   test(`waterfall settlement and ledger preserve reported charge ${String(cost)}`, async () => {
     const root = mkdtempSync(join(tmpdir(), 'babel-waterfall-charge-'));

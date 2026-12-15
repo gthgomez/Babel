@@ -375,8 +375,8 @@ export type LlmCompactionProvider = HttpCompactionProvider | { runner: ChatLlmRu
  */
 interface CompactionApiResult {
   summary: string;
-  inputTokens: number;
-  outputTokens: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
   observedModelId?: string | null;
 }
 
@@ -543,10 +543,14 @@ export class LLMSummarizeCompaction implements CompactionStrategy {
             estimateTokens(toCompact) - pressure.requiredReductionTokens))
         : options.targetTokens ?? this.maxSummaryTokens;
       const summaryResult = await this.callCompactionApi(toCompact, targetTokens, options);
+      const { inputTokens, outputTokens } = summaryResult;
+      const usageNote = inputTokens !== null && outputTokens !== null
+        ? ` — ${inputTokens} input → ${outputTokens} output tokens`
+        : '';
 
       const summaryMessage: ChatMessage = {
         role: 'assistant',
-        content: `[Compacted conversation summary — ${summaryResult.inputTokens} input → ${summaryResult.outputTokens} output tokens]\n\n${summaryResult.summary}`,
+        content: `[Compacted conversation summary${usageNote}]\n\n${summaryResult.summary}`,
         name: 'compaction_summary',
         provenance: 'model',
         authoritative: false,
@@ -629,7 +633,7 @@ export class LLMSummarizeCompaction implements CompactionStrategy {
         ...(metadata?.provider_reported_total_charge_usd != null ? { reportedCostUsd: metadata.provider_reported_total_charge_usd } : {}),
       });
       if (!summary.trim()) throw new Error('Compaction API returned empty summary');
-      return { summary, inputTokens: tokenUsage?.prompt_tokens ?? 0, outputTokens: tokenUsage?.completion_tokens ?? 0, observedModelId: metadata?.observed_model_id ?? null };
+      return { summary, inputTokens: tokenUsage?.prompt_tokens ?? null, outputTokens: tokenUsage?.completion_tokens ?? null, observedModelId: metadata?.observed_model_id ?? null };
     }
     const target = injected
       ? {
@@ -825,8 +829,8 @@ export class LLMSummarizeCompaction implements CompactionStrategy {
 
       return {
         summary: summary.trim(),
-        inputTokens: usageMetadata.prompt_tokens ?? 0,
-        outputTokens: usageMetadata.completion_tokens ?? 0,
+        inputTokens: usageMetadata.prompt_tokens,
+        outputTokens: usageMetadata.completion_tokens,
         observedModelId,
       };
     } catch (error) {
@@ -982,8 +986,8 @@ export class LLMSummarizeCompaction implements CompactionStrategy {
 
       return {
         summary: summary.trim(),
-        inputTokens: data?.usage?.input_tokens ?? 0,
-        outputTokens: data?.usage?.output_tokens ?? 0,
+        inputTokens: data?.usage?.input_tokens ?? null,
+        outputTokens: data?.usage?.output_tokens ?? null,
         observedModelId: typeof data.model === 'string' ? data.model : null,
       };
     } catch (error) {
