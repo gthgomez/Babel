@@ -4,6 +4,7 @@ import { join, relative, sep } from 'node:path';
 import test from 'node:test';
 import { executeAwaitCommandAction, executeBackgroundRunCommandAction, type BackgroundShellActionCtx } from './chatBackgroundShell.js';
 import { classifyBlockingOrigin } from './chatEngineSupport.js';
+import { exportToolCallsWithTurns, observedVerifierProcess } from './chatEngineObservability.js';
 
 function assertWindowsBackgroundDenied(observation: string, detail?: string): void {
   assert.match(observation, /Background shell cannot confirm process-tree settlement on Windows\. Use foreground run_command\./);
@@ -108,7 +109,7 @@ test('background command logs bind cwd and only mark a completed process after a
   const previousFallback = process.env['BABEL_ALLOW_HOST_FALLBACK'];
   process.env['BABEL_EXECUTION_PROFILE'] = 'dev_local';
   process.env['BABEL_ALLOW_HOST_FALLBACK'] = '1';
-  const logs: Array<{ tool: string; target: string; working_directory?: string; processExecuted?: boolean; processCompleted?: boolean; processExecutionId?: string; detail?: string; exit_code?: number }> = [];
+  const logs: Parameters<BackgroundShellActionCtx['pushLog']>[0][] = [];
   const projectRoot = process.cwd();
   const context: BackgroundShellActionCtx = {
     projectRoot,
@@ -148,6 +149,15 @@ test('background command logs bind cwd and only mark a completed process after a
     assert.ok(completionLog?.processExecutionId, 'completion receipt retains the original host dispatch identity');
     assert.equal(completionLog?.processExecutionId, startLog?.processExecutionId);
     assert.equal(completionLog?.exit_code, 0);
+
+    await executeAwaitCommandAction({ task_id: taskId!, timeout_seconds: 5 }, {
+      ...context, tool: 'await_command', target: taskId!, toolId: 3, index: 2,
+      onResult: async () => ({ notes: [], policyRejected: true }),
+    });
+    const deniedLog = logs.at(-1)!;
+    assert.equal(deniedLog.exit_code, 1, 'late policy denial is still a tool failure');
+    assert.deepEqual(observedVerifierProcess(exportToolCallsWithTurns([deniedLog])[0]!),
+      { status: 'exited', exitCode: 0 });
   } finally {
     if (previousProfile === undefined) delete process.env['BABEL_EXECUTION_PROFILE'];
     else process.env['BABEL_EXECUTION_PROFILE'] = previousProfile;

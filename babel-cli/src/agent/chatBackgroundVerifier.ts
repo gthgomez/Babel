@@ -91,8 +91,12 @@ export async function settleChatBackgroundVerifier(input: {
   const dispatch = job && dispatches.get(job.done)
   const ownsDispatch = () => dispatch !== undefined && job !== undefined &&
     isChatBackgroundOwnerCurrent(host, job, generation)
+  // A signal or unresolved process tree can produce a failed tool result
+  // without ever producing the verifier's own exit code.
   if (!dispatch || !job || result.id !== job.id || !ownsDispatch() || result.timed_out ||
-    result.exit_code === null || !['completed', 'failed'].includes(result.status) || job.error) return { notes: [] }
+    job.processStarted !== true || job.processCompleted !== true || job.processTermination ||
+    result.exit_code === null || job.processExitCode !== result.exit_code ||
+    !['completed', 'failed'].includes(result.status) || job.error) return { notes: [] }
   const completion = policyCompletions.get(job.done)
   if (!completion) return { notes: ['### verifier_receipt_unavailable\nBackground execution has no governed completion.'], policyRejected: true }
   let governed: PolicyGatedExecutionResult

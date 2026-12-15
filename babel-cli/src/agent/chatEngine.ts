@@ -1916,7 +1916,7 @@ export class ChatEngine {
     if (callbacks.onThought) {
       cb.onThought = (thought: string) => {
         if (this.generationCounter !== generation) return;
-        captureThought(this.engineRunDir, this._turnIndex, thought);
+        captureThought(this.engineRunDir, this._turnIndex);
         callbacks.onThought!(thought);
       };
     }

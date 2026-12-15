@@ -119,6 +119,11 @@ import {PROJECT_REQUIRED_MESSAGE,conversationProjectRequiredReport} from './chat
 import type { ChatEngineStreamingLoopHost } from "./chatEngineContracts.js";
 export type { ChatEngineStreamingLoopHost } from "./chatEngineContracts.js";
 
+/** Default Chat publishes progress without forwarding provider thinking to transcript consumers. */
+function displayProviderThought(profile: ChatEngineStreamingLoopHost['executionProfile'], text: string): string {
+  return profile === 'chat' ? `Thinking… (${text.length} chars)` : text;
+}
+
 /** One same-route retry is allowed only for an empty transport reset. */
 function isEmptyStreamTransportReset(message: string): boolean {
   return /connection reset|econnreset|socket hang up|network error/i.test(message);
@@ -718,7 +723,7 @@ export class ChatEngineStreamingLoop {
                 break;
               case "thought_delta":
                 this.host.currentTurnTelemetry?.markFirstToken();
-                yield { type: "thought", text: event.text };
+                yield { type: "thought", text: displayProviderThought(this.host.executionProfile, event.text) };
                 break;
               case "tool_use": {
                 if (event.idWasNormalized) nativeIdentityNormalized = true;
@@ -961,7 +966,7 @@ export class ChatEngineStreamingLoop {
                   break;
                 case "thought_delta":
                   this.host.currentTurnTelemetry?.markFirstToken();
-                  yield { type: "thought", text: event.text };
+                  yield { type: "thought", text: displayProviderThought(this.host.executionProfile, event.text) };
                   break;
                 case "tool_use": {
                     if (event.idWasNormalized) nativeIdentityNormalized = true;

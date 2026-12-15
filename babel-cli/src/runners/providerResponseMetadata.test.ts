@@ -57,6 +57,20 @@ test('invalid token counters remain unknown instead of producing fabricated tota
   });
   assert.equal(metadata.prompt_tokens, null);
   assert.equal(metadata.completion_tokens, null);
-  assert.equal(metadata.total_tokens, 20);
+  assert.equal(metadata.total_tokens, null);
   assert.equal(metadata.estimated_cost_usd, null);
 });
+
+test('token observations distinguish conflicting usage, partial usage and zero from price', () => {
+  const make = (usage?: Parameters<typeof buildInvocationMetadata>[3]) =>
+    buildInvocationMetadata('openrouter', 'unpriced-fixture-model', 1, usage)
+  const conflict = make({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 43, cost: 0 })
+  assert.deepEqual(conflict.token_usage_observation, { tokens: null, usage_state: 'invalid' })
+  assert.deepEqual([conflict.prompt_tokens, conflict.completion_tokens, conflict.total_tokens], [null, null, null])
+  assert.equal(conflict.provider_reported_total_charge_usd, 0)
+  assert.deepEqual(make({ prompt_tokens: 2 }).token_usage_observation, { tokens: null, usage_state: 'partial' })
+  assert.deepEqual(make().token_usage_observation, { tokens: null, usage_state: 'unknown' })
+  const zero = make({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 })
+  assert.deepEqual(zero.token_usage_observation, { tokens: 0, usage_state: 'complete' })
+  assert.equal(zero.estimated_cost_usd, null)
+})

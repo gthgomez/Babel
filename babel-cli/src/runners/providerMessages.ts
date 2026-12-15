@@ -9,6 +9,23 @@
 import { createHash } from 'node:crypto';
 import type { ProviderMessage, ProviderToolCall } from './base.js';
 
+/** Keep signed function calls and visible parts without retaining a private thought summary. */
+export function geminiContinuationPart(part: Record<string, unknown>): Record<string, unknown> | null {
+  if (part?.['thought'] !== true || typeof part['text'] !== 'string' || part['text'] === '') return part;
+  if (!part['functionCall']) return null;
+  const safePart = { ...part };
+  delete safePart['text'];
+  return safePart;
+}
+
+/** Project tool metadata from a prior Gemini session before restoring or recording it. */
+export function withoutPrivateProviderThought(call: ProviderToolCall): ProviderToolCall {
+  const metadata = call.providerMetadata;
+  if (metadata?.provider !== 'gemini' || !Array.isArray(metadata.parts)) return call;
+  const parts = metadata.parts.map(geminiContinuationPart).filter(part => part !== null);
+  return { ...call, providerMetadata: { ...metadata, parts } };
+}
+
 export interface ProviderRequestAccounting {
   /** Digest of the exact serialized body sent to the provider. */
   request_digest: string;

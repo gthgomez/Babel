@@ -30,7 +30,7 @@ export function missingVerifierDiagnostic(
   if (result.outcome === 'CANCELLED') return live ? undefined : { reason: `The run was cancelled. ${missing}`, next: reviewEffects }
 
   const call = result.toolCalls?.slice().reverse().find(entry => entry.tool === 'test_run' ||
-    (entry.tool === 'run_command' && isAuthoritativeVerifierCommand(entry.target)))
+    ((entry.tool === 'run_command' || entry.tool === 'await_command') && isAuthoritativeVerifierCommand(entry.target)))
   const process = call && observedVerifierProcess(call)
   const name = call ? checkName(call.target) : 'The check'
   const previous = check ?? live
@@ -65,7 +65,7 @@ export function missingVerifierDiagnostic(
   }
   const matchingCall = terminal && 'tool_name' in terminal && terminal.tool_call_id === call?.toolCallId &&
     terminal.tool_name === call?.tool
-  const interrupted = process && process !== 'exited' && afterCheck && (!lastCheck || matchingCall)
+  const interrupted = process && process.status !== 'exited' && afterCheck && (!lastCheck || matchingCall)
   if (previous && !interrupted) {
     if (additional || live) return undefined
     return {
@@ -78,7 +78,7 @@ export function missingVerifierDiagnostic(
     ? `${prefix}${checkName(call.target, separate + ' check')}`
     : name
   const evidence = prior ? 'This attempt has no settled receipt.' : missing
-  switch (process) {
+  switch (process?.status) {
     case 'blocked': return {
       reason: `${attempt} was blocked before dispatch. ${evidence}`,
       next: 'Review the task restrictions and workspace permissions. Keep prohibited commands blocked.',
@@ -88,8 +88,8 @@ export function missingVerifierDiagnostic(
       next: 'Review the timeout budget and any partial effects before considering further execution.',
     }
     case 'exited':
-      if (call && Number.isInteger(call.exit_code)) return {
-        reason: `${attempt} exited with code ${call.exit_code}. ${evidence}`,
+      if (Number.isInteger(process.exitCode)) return {
+        reason: `${attempt} exited with code ${process.exitCode}. ${evidence}`,
         next: 'Review the recorded output and which requirements the check covered.',
       }
       break
