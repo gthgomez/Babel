@@ -686,9 +686,12 @@ function* namedPreservations(text: string): Generator<{ start: number, end: numb
   }
 }
 
+// A selection in the requested product is behavior to preserve, not a ban on editing source files.
+const APP_SELECTION_OBJECT = /^which\s+(?:assets|items|results|rows)\s+(?:(?:i|we|they)(?:['’]ve|\s+have)?\s+(?:already\s+)?selected|are\s+(?:currently\s+)?selected)$/i
+
 /** One object recognizer shared by Chat and Deep prohibition parsing. */
 export function isScopedEditObject(object: string): boolean {
-  return PROTECTED_EDIT_OBJECT_LIST.test(object) ||
+  return PROTECTED_EDIT_OBJECT_LIST.test(object) || APP_SELECTION_OBJECT.test(object) ||
     /^(?:the|this|that|its)\s+(?!.*\b(?:filesystem|file[\s_-]+system|entire|whole)\b)(?:[A-Za-z0-9_.-]+\s+){0,3}(?:file|test|spec|fixture|module|script|manifest)(?:\s+in\s+[`"']?[\w./\\-]+\.[A-Za-z0-9_-]{1,12}[`"']?)?$/i.test(object);
 }
 
