@@ -6,11 +6,20 @@ import { getSafeEnv } from './safeEnv.js';
 test('getSafeEnv preserves Windows spellings of existing system keys without forwarding credentials or preload hooks', () => {
   const safe = getSafeEnv({
     Path: 'C:\\Windows\\System32', SystemRoot: 'C:\\Windows',
+    ProgramFiles: 'C:\\Program Files', 'PROGRAMFILES(X86)': 'C:\\Program Files (x86)',
+    LOCALAPPDATA: 'C:\\fixture-account', HOMEDRIVE: 'H:',
     OPENROUTER_API_KEY: 'fixture-secret', NODE_OPTIONS: '--require untrusted.cjs',
     PSModulePath: 'untrusted-modules', BABEL_UNKNOWN_SECRET: 'fixture-secret',
   });
   assert.equal(safe.Path, 'C:\\Windows\\System32');
   assert.equal(safe.SystemRoot, 'C:\\Windows');
+  assert.equal(safe.ProgramFiles, 'C:\\Program Files');
+  assert.equal(safe['PROGRAMFILES(X86)'], 'C:\\Program Files (x86)');
+  const alternateSpellings = getSafeEnv({ PROGRAMFILES: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)' });
+  assert.equal(alternateSpellings.PROGRAMFILES, 'C:\\Program Files');
+  assert.equal(alternateSpellings['ProgramFiles(x86)'], 'C:\\Program Files (x86)');
+  assert.equal(safe.LOCALAPPDATA, undefined);
+  assert.equal(safe.HOMEDRIVE, undefined);
   assert.equal(safe.OPENROUTER_API_KEY, undefined);
   assert.equal(safe.NODE_OPTIONS, undefined);
   assert.equal(safe.PSModulePath, undefined);
