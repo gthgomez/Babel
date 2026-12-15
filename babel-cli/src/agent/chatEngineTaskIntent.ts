@@ -28,7 +28,7 @@ export function isConversationalTurnText(task: string): boolean {
  */
 export function classifyChatTaskIntent(task: string): TaskIntent {
   if (isConversationalTurnText(task)) return 'explain'
-  const shape = resolveTaskShape(task)
+  const shape = resolveTaskShape(task, 'AUTO', true, undefined, undefined, true)
   if (shape.operation !== 'READ_ONLY') return 'execute'
   if (shape.advisory || hasExplicitEditDenial(task) || isReadOnlyTaskFrame(task)) return 'explain'
 

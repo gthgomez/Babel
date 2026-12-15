@@ -100,6 +100,8 @@ export interface BeginUserSubmissionInput {
   replayOperation?: TaskOperation | 'legacy';
   /** A replay must not infer permission to create files from a read-only event. */
   replayVerificationFiles?: boolean
+  /** Scope a product selection as behavior only for Default Chat admission. */
+  scopeAppSelection?: boolean
   /**
    * Explicit continuation linkage: preserve counters/verifier-facing state
    * from the previous submission. Default false = isolate.
@@ -181,7 +183,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const linked = continueTask || continuationGesture || statusQuestion || amendment
   const durableObjective = linked && prev ? prev.durableObjective ?? prev.taskText : input.userInput
   const amendments = linked && prev ? [...(prev.amendments ?? [])] : []
-  const newDenial = continueTask && (hasExplicitEditDenial(input.userInput) ||
+  const newDenial = continueTask && (hasExplicitEditDenial(input.userInput, input.scopeAppSelection) ||
     (prev?.taskShape?.operation !== 'READ_ONLY' && protectedTestRequest(input.userInput) !== undefined))
   // Do not guess which limits the dispatcher understands. Keep each
   // substantive linked submission in order, without promoting it to a new
@@ -203,7 +205,8 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const replayOperation = input.replayOperation === 'legacy' ? undefined : input.replayOperation
   const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
-    : resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy', replayOperation, input.replayVerificationFiles)
+    : resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy', replayOperation,
+        input.replayVerificationFiles, input.scopeAppSelection)
   let classifiedShape = amendment && prev?.taskShape?.verificationOnly
     ? { ...proposedShape, verificationOnly: prev.taskShape.verificationOnly }
     : proposedShape

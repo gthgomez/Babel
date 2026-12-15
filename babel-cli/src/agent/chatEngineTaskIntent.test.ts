@@ -303,16 +303,21 @@ test('feature topics, evidence, and conversational let phrases stay read-only', 
 
 test('preserving an application selection does not turn a feature request into inspection', () => {
   const request = 'Let me download the visible assets without changing which assets I’ve already selected.'
-  const state = admit(request)
+  const defaultChat = (userInput: string, operation?: 'READ_ONLY' | 'CHANGE') =>
+    beginUserSubmission({ userInput, projectRoot: '/repo', operation, scopeAppSelection: true })
+  const state = defaultChat(request)
   assert.equal(state.taskIntent, 'execute')
   assert.equal(state.effectiveOperation, 'HYBRID')
   assert.equal(state.taskText, request)
-  assert.equal(admit(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY')
-  assert.equal(admit(`${request} Do not edit files.`, 'CHANGE').effectiveOperation, 'READ_ONLY')
-  assert.equal(admit('Let me download the visible assets without changing which files I’ve already selected.').effectiveOperation, 'READ_ONLY')
-  assert.equal(admit('Let me download the visible assets without changing which assets I selected or any files.').effectiveOperation, 'READ_ONLY')
-  assert.equal(admit('Explain how to download the visible assets without changing which assets I’ve already selected.').effectiveOperation, 'READ_ONLY')
-  assert.equal(admit('Download the visible assets without changing which assets I’ve already selected.').effectiveOperation, 'READ_ONLY')
+  assert.equal(classifyChatTaskIntent(request), 'execute')
+  assert.equal(resolveTaskShape(request).operation, 'READ_ONLY')
+  assert.equal(admit(request).effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat(`${request} Do not edit files.`, 'CHANGE').effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat('Let me download the visible assets without changing which files I’ve already selected.').effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat('Let me download the visible assets without changing which assets I selected or any files.').effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat('Explain how to download the visible assets without changing which assets I’ve already selected.').effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat('Download the visible assets without changing which assets I’ve already selected.').effectiveOperation, 'READ_ONLY')
 })
 
 test('global edit denials narrow even explicit change requests, scoped exclusions keep their target', () => {

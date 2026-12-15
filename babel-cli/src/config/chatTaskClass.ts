@@ -691,7 +691,7 @@ const APP_SELECTION_OBJECT = /^which\s+(?:assets|items|results|rows)\s+(?:(?:i|w
 
 /** One object recognizer shared by Chat and Deep prohibition parsing. */
 export function isScopedEditObject(object: string): boolean {
-  return PROTECTED_EDIT_OBJECT_LIST.test(object) || APP_SELECTION_OBJECT.test(object) ||
+  return PROTECTED_EDIT_OBJECT_LIST.test(object) ||
     /^(?:the|this|that|its)\s+(?!.*\b(?:filesystem|file[\s_-]+system|entire|whole)\b)(?:[A-Za-z0-9_.-]+\s+){0,3}(?:file|test|spec|fixture|module|script|manifest)(?:\s+in\s+[`"']?[\w./\\-]+\.[A-Za-z0-9_-]{1,12}[`"']?)?$/i.test(object);
 }
 
@@ -820,7 +820,7 @@ function directiveEvidence(taskText: string): string {
 }
 
 /** Explicit no-edit language, independent of topic nouns such as "patch" or "fix". */
-export function hasExplicitEditDenial(taskText: string): boolean {
+export function hasExplicitEditDenial(taskText: string, scopeAppSelection = false): boolean {
   if (hasExplicitNoChangeClause(taskText)) return true;
   const evidence = directiveEvidence(taskText);
   for (const directive of evidence.matchAll(new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'))) {
@@ -830,7 +830,8 @@ export function hasExplicitEditDenial(taskText: string): boolean {
     // restriction. A later denial or a quoted "then fix" remains independent.
     if (/^without\b/i.test(directive[0]) &&
         new RegExp(`(?:,\\s*|\\band\\s+)${SEQUENCED_MUTATION_SOURCE}`, 'i').test(stripQuotedTaskEvidence(objectClause))) continue
-    if (!isScopedEditObject(objectClause) && !hasResolvedRelativeEditLimit(
+    if (!(scopeAppSelection && APP_SELECTION_OBJECT.test(objectClause)) &&
+      !isScopedEditObject(objectClause) && !hasResolvedRelativeEditLimit(
       inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse,
       directive[0] + ' ' + objectClause,
     )) return true;
@@ -945,7 +946,7 @@ const PRESERVATION_ONLY = new RegExp(
  * Lightweight multi-dimensional task-shape analysis.
  * Analyzes operation kind (READ_ONLY vs MUTATING vs HYBRID) and complexity (TRIVIAL vs BOUNDED vs OPEN_ENDED).
  */
-function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
+function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean, scopeAppSelection = false): {
   shape: TaskShape
   implementation: boolean
   readOnlyFrame: boolean
@@ -994,7 +995,7 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
     ' ',
   );
   const firstProseLine = taskText.split(/\r?\n/).find(line => line.trim());
-  const declarativePoint = allowDeclarativePoint && !hasExplicitEditDenial(taskText) && (
+  const declarativePoint = allowDeclarativePoint && !hasExplicitEditDenial(taskText, scopeAppSelection) && (
     goal?.operative
       ? isDeclarativeBehaviorPoint(goal.text)
       : firstProseLine !== undefined && /^ {0,3}\S/.test(firstProseLine) && isDeclarativeBehaviorPoint(firstProseLine)
@@ -1196,8 +1197,9 @@ export function resolveTaskShape(
   allowDeclarativePoint = true,
   acceptedOperation?: TaskOperation,
   acceptedVerificationFiles?: boolean,
+  scopeAppSelection = false,
 ): TaskShape {
-  const { shape, readOnlyFrame } = analyzeTaskRequest(taskText, allowDeclarativePoint)
+  const { shape, readOnlyFrame } = analyzeTaskRequest(taskText, allowDeclarativePoint, scopeAppSelection)
   const scopedTest = protectedTestRequest(taskText)
   if (scopedTest) {
     const canGrant = scopedTest.allowNewFiles && allowDeclarativePoint && !readOnlyFrame &&
@@ -1206,7 +1208,7 @@ export function resolveTaskShape(
     return { ...restricted, operation: 'READ_ONLY',
       ...(canGrant ? { verification: requested === 'READ_ONLY' ? { allowNewFiles: false } : scopedTest } : {}) }
   }
-  if (hasExplicitEditDenial(taskText) || (readOnlyFrame && shape.operation === 'READ_ONLY')) {
+  if (hasExplicitEditDenial(taskText, scopeAppSelection) || (readOnlyFrame && shape.operation === 'READ_ONLY')) {
     return { ...shape, operation: 'READ_ONLY',
       ...(requested === 'READ_ONLY' && shape.verification ? { verification: { allowNewFiles: false } } : {}) }
   }

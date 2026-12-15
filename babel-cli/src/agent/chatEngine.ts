@@ -3328,6 +3328,7 @@ export class ChatEngine {
       ...(this.options.executionScope?{executionScope:this.options.executionScope}:{}),
       requiredVerifierCommands: this.options.requiredVerifierCommands ?? null,
       operation: input.operation ?? this.options.operation,
+      scopeAppSelection: this.options.executionProfile === undefined || this.options.executionProfile === 'chat',
       ...(this.options.model !== undefined
         ? { model: this.options.model }
         : {}),
