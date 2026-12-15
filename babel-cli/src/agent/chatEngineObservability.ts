@@ -299,10 +299,11 @@ export function exportToolCallsWithTurns(
       index: entry.index,
     };
     if (entry.toolCallId !== undefined) out.toolCallId = entry.toolCallId;
-    if (entry.tool === 'test_run' || entry.tool === 'run_command') {
+    const awaitedBackgroundCommand = entry.tool === 'await_command'
+    if (entry.tool === 'test_run' || entry.tool === 'run_command' || awaitedBackgroundCommand) {
       if (entry.preDispatchNoEffect) out[verifierProcess] = 'blocked'
       else if (entry.processUnsettled && !entry.simulated) out[verifierProcess] = 'unsettled'
-      else if (entry.verifierExecuted && entry.processExecuted && !entry.simulated) {
+      else if ((entry.verifierExecuted || awaitedBackgroundCommand) && entry.processExecuted && !entry.simulated) {
         out[verifierProcess] = entry.processCompleted ? 'exited'
           : entry.processTermination && entry.processTermination !== 'exited' ? entry.processTermination : 'started'
       }

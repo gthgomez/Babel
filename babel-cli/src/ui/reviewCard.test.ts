@@ -47,6 +47,16 @@ describe('review card — truthful terminal states', () => {
     assert.doesNotMatch(text, /REVIEW_KIND:/);
   });
 
+  it('reports a settled check without a verifier receipt as unverified', () => {
+    const card = presentChatReview({
+      outcome: 'UNVERIFIED_PATCH',
+      changedFiles: ['src/foo.ts'],
+      verificationReason: 'Check "npm test" exited with code 0. No completion verifier receipt was recorded.',
+    });
+    assert.equal(card.looksLikeVerifiedSuccess, false);
+    assert.match(stripAnsi(card.body), /exited with code 0.*No completion verifier receipt/);
+  });
+
   it('does not treat verification nonzero as verified success', () => {
     const card = presentChatReview({
       outcome: 'UNVERIFIED_PATCH',

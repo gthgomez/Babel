@@ -38,6 +38,7 @@ export interface ReviewCardInput {
   status?: string | null | undefined;
   changedFiles?: string[] | undefined;
   verification?: ReviewVerification | null | undefined;
+  verificationReason?: string | undefined;
   foregroundExecutionObserved?: boolean | undefined;
   focusedVerificationNeeded?: true | undefined;
   delivery?: DeliveryStatus | undefined;
@@ -341,9 +342,7 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
     } else if (v?.status === 'blocked') {
       lines.push(`  ${warning('⊘')} Verification blocked`);
     } else {
-      lines.push(input.foregroundExecutionObserved
-        ? `  ${warning('○')} No verifier result recorded`
-        : `  ${warning('○')} Not run — not verified`);
+      lines.push(`  ${warning('○')} ${input.verificationReason ?? 'No verifier result recorded'}`);
     }
   }
 

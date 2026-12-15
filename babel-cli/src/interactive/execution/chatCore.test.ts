@@ -918,6 +918,8 @@ describe('completion_verification in buildChatRunPayload', () => {
       [{ processTermination: 'timed_out' }, /"npm test" timed out/, /timeout/],
       [{ processCompleted: true }, /"npm test" exited with code 1/, /output/],
       [{ processCompleted: true, exit_code: 0 }, /"npm test" exited with code 0/, /output/],
+      [{ tool: 'await_command', verifierExecuted: false, processCompleted: true, exit_code: 0 }, /"npm test" exited with code 0/, /output/],
+      [{ tool: 'await_command', verifierExecuted: false, processCompleted: false, exit_code: 1 }, /started.*exit.*unknown/, /effects/],
       [{}, /started.*exit.*unknown/, /effects/],
       [{ processTermination: 'cancelled' }, /was cancelled/, /effects/],
       [{ processTermination: 'terminated' }, /was terminated/, /effects/],

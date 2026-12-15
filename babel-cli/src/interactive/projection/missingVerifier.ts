@@ -30,7 +30,7 @@ export function missingVerifierDiagnostic(
   if (result.outcome === 'CANCELLED') return live ? undefined : { reason: `The run was cancelled. ${missing}`, next: reviewEffects }
 
   const call = result.toolCalls?.slice().reverse().find(entry => entry.tool === 'test_run' ||
-    (entry.tool === 'run_command' && isAuthoritativeVerifierCommand(entry.target)))
+    ((entry.tool === 'run_command' || entry.tool === 'await_command') && isAuthoritativeVerifierCommand(entry.target)))
   const process = call && observedVerifierProcess(call)
   const name = call ? checkName(call.target) : 'The check'
   const previous = check ?? live
