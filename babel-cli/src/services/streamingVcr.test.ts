@@ -96,7 +96,7 @@ test('contradictory streamed counters remain invalid after later frames', () => 
   assert.equal(state.usage?.cost, 0)
 })
 
-for (const prefix of ['gen-', 'chatcmpl-', '']) {
+for (const prefix of ['gen-', 'chatcmpl-', 'provider+', '']) {
   test(`a different response ID cannot supply text usage (${prefix || 'opaque'})`, () => {
     const state = createTextResponseState()
     const read = (frame: unknown) => readTextSseFrame(JSON.stringify(frame), state)
@@ -112,3 +112,11 @@ for (const prefix of ['gen-', 'chatcmpl-', '']) {
     assert.equal(state.usage?.cost, undefined)
   })
 }
+
+test('a malformed response ID prevents a usable usage receipt', () => {
+  const state = createTextResponseState()
+  readTextSseFrame(JSON.stringify({ id: 'complete', usage: { prompt_tokens: 7 } }), state)
+  readTextSseFrame(JSON.stringify({ id: 42, usage: { completion_tokens: 2, cost: 0.01 } }), state)
+  assert.deepEqual(observeProviderTokenUsage(state.usage), { tokens: null, usage_state: 'invalid' })
+  assert.equal(state.usage?.cost, undefined)
+})

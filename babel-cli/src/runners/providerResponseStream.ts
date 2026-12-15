@@ -3,7 +3,6 @@ import { mapProviderMessagesToWire } from './providerMessages.js';
 import { type VcrRecorder } from '../services/streamingVcr.js';
 import { createInvocationDeadline, invocationNowMs, readPositiveIntEnv } from './providerResponsePolicy.js';
 import { safeProviderErrorCode } from './providerHttpError.js';
-import { safeProviderDiagnosticId } from './providerFailureReceipt.js';
 import { accumulateStreamFinish, classifyStreamFinish, type StreamFinishDisposition } from './providerNormalize.js';
 import type { ProviderId } from './providerRegistry.js';
 import {
@@ -165,11 +164,14 @@ export function mapProviderMessages(
   return mapProviderMessagesToWire(messages, defaultSystemPrompt, systemPromptOverride);
 }
 
+// An opaque wire identity stays in memory and is omitted from serialized diagnostics.
+const usageResponseId = Symbol('usageResponseId');
+
 export interface StreamingState {
   ttftMs: number | null;
   generationMs: number | null;
   usage: ChatResponse['usage'] | null;
-  usageResponseId?: string;
+  [usageResponseId]?: string;
   conflictingUsageResponse?: boolean;
   observedModelId: string | null;
   upstreamProvider: string | null;
@@ -277,12 +279,15 @@ function recordTextEnvelope(
   });
   if (upstream) state.upstreamProvider = upstream;
   if (router) state.routerMetadata = router;
-  const responseId = safeProviderDiagnosticId(frame['id']);
-  if (responseId) {
-    if (state.usageResponseId === undefined) state.usageResponseId = responseId;
-    else if (state.usageResponseId !== responseId) {
+  const responseId = frame['id'];
+  if (responseId != null) {
+    const priorId = state[usageResponseId];
+    if (typeof responseId !== 'string' || responseId.length === 0 ||
+        (priorId !== undefined && priorId !== responseId)) {
       state.conflictingUsageResponse = true;
       state.usage = { total_tokens: NaN };
+    } else {
+      state[usageResponseId] = responseId;
     }
   }
   if (frame.usage && !state.conflictingUsageResponse) {
