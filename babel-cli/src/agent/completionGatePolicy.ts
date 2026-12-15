@@ -554,6 +554,7 @@ export type GateToolLogEntry = {
   effect_scope?: import('./mutationTools.js').MutationEffectScope;
   /** `final-revision-v1`: raw-byte hash of the content this read delivered. */
   read_revision_hash?: string;
+  delegatedSourceReads?: import('../authority/finalRevision.js').FinalRevisionToolEntry['delegatedSourceReads'];
   processExecuted?: boolean;
   processCompleted?: boolean;
   simulated?: boolean;

@@ -383,6 +383,7 @@ export type ChatEngineToolCallLogEntry = BlockedToolLogEntry & {
   verifierExecuted?: boolean;
   verifierReceiptReused?: true
   verifierSemanticSignature?: string;
+  delegatedSourceReads?: ReadonlyArray<{ path: string; digest: string }>;
   preDispatchNoEffect?: true;
   mutation_paths?: string[];
   effect_status?: MutationEffectStatus;

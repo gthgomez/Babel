@@ -43,7 +43,9 @@ import {
 } from './taskContract.js'
 import type { FinalRevisionWitnessV1 } from '../authority/finalRevision.js'
 import {
+  delegatedInspectionReads,
   evaluateFinalRevisionWitness,
+  hashFinalRevisionFile,
   unavailableFinalRevisionWitness,
   untestedPathsAfterLastGreenVerifier,
 } from '../authority/finalRevision.js'
@@ -648,13 +650,16 @@ function hasSuccessfulSourceRead(
       (entry.tool === 'read_file' || entry.tool === 'read_range') &&
       !entry.error &&
       (entry.exit_code === undefined || entry.exit_code === 0),
-  )
+  ).map(entry => entry.target)
+  for (const read of log.flatMap(delegatedInspectionReads)) {
+    if (hashFinalRevisionFile(projectRoot, read.path) === read.digest) reads.push(read.path)
+  }
   if (!targets.length) return reads.length > 0
   const physicalName = (target: string) => {
     const normalized = resolve(projectRoot, target.replace(/\\/g, '/'))
     return process.platform === 'win32' ? normalized.toLowerCase() : normalized
   }
-  return targets.every(target => reads.some(entry => physicalName(entry.target) === physicalName(target)))
+  return targets.every(target => reads.some(path => physicalName(path) === physicalName(target)))
 }
 
 const REPOSITORY_EXPLANATION = /\b(explain|describe|summari[sz]e|review|audit|analy[sz]e|overview|what|how|why|tell\s+me\s+about)\b/i
