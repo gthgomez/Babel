@@ -444,7 +444,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { f.close(); }
   });
 
-  test('background verifier completion supplies the canonical ledger exactly once', { skip: windowsBackgroundSkip }, async () => {
+  test('background verifier completion supplies the canonical ledger exactly once', async () => {
     const f = verifierFixture();
     try {
       const taskId = await f.start();
@@ -481,7 +481,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
       for (const background of [false, true]) {
         const denied = await f.run({ type: 'run_command', command: 'npm test', background });
         assert.match(denied.observation, /DENY_|denied/i);
-        assert.doesNotMatch(denied.observation, /Started background job/);
+        assert.doesNotMatch(denied.observation, /Queued background job/);
       }
       assert.equal(f.host.executedVerifierLedger.length, 0);
     } finally { process.env['BABEL_AUTONOMY_LEASE'] = prior; f.close(); }
@@ -493,7 +493,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     try {
       const denied = await f.run({ type: 'run_command', command: 'npm test', background: true });
       assert.match(denied.observation, /DENY_|isolation/i);
-      assert.doesNotMatch(denied.observation, /Started background job/);
+      assert.doesNotMatch(denied.observation, /Queued background job/);
       assert.equal(f.host.executedVerifierLedger.length, 0);
     } finally { f.close(); }
   });
@@ -504,12 +504,12 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     try {
       process.env['BABEL_DRY_RUN'] = '1';
       const simulated = await f.run({ type: 'run_command', command: 'npm test', background: true });
-      assert.doesNotMatch(simulated.observation, /Started background job/);
+      assert.doesNotMatch(simulated.observation, /Queued background job/);
       assert.match(simulated.observation, /DRY.?RUN|simulat/i);
       process.env['BABEL_DRY_RUN'] = '0';
       f.host.persistToolStartedAtExecutorDispatch = () => { f.controls.ownerGeneration += 1; };
       const stale = await f.run({ type: 'run_command', command: 'npm test', background: true });
-      assert.doesNotMatch(stale.observation, /Started background job/);
+      assert.doesNotMatch(stale.observation, /Queued background job/);
       assert.match(stale.observation, /stale|cancelled/i);
       assert.equal(f.host.executedVerifierLedger.length, 0);
     } finally { process.env['BABEL_DRY_RUN'] = prior; f.close(); }
@@ -521,7 +521,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     f.host.persistToolStartedAtExecutorDispatch = () => controller.abort();
     try {
       const cancelled = await f.run({ type: 'run_command', command: 'npm test', background: true }, controller.signal);
-      assert.doesNotMatch(cancelled.observation, /Started background job/);
+      assert.doesNotMatch(cancelled.observation, /Queued background job/);
       assert.match(cancelled.observation, /cancelled/i);
       assert.equal(f.host.executedVerifierLedger.length, 0, cancelled.observation);
       assert.equal(f.host.lastVerifierReceipt, null);
@@ -542,7 +542,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
       setDockerAvailableForTest(true);
       const denied = await f.run({ type: 'run_command', command: 'npm test', background: true });
       assert.match(denied.observation, /Background shell is not available under Docker sandbox profiles/);
-      assert.doesNotMatch(denied.observation, /Started background job/);
+      assert.doesNotMatch(denied.observation, /Queued background job/);
       assert.equal(f.host.executedVerifierLedger.length, 0, denied.observation);
       assert.equal(f.host.lastVerifierReceipt, null);
       assert.notEqual(f.host.lastVerifierFailed, true);

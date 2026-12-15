@@ -68,6 +68,8 @@ export interface BackgroundShellActionCtx {
   onToolComplete?: ((id: number, detail?: string | undefined, error?: string | undefined, exitCode?: number | undefined) => void) | undefined;
   /** Invoked after local validation and immediately before background process spawn. */
   onBeforeSpawn?: (() => void) | undefined;
+  /** Revalidate a dispatch whose host supervisor has delayed the physical start. */
+  authorizeLaunch?: (() => boolean) | undefined;
   /** Invoked immediately before awaiting a validated known background job. */
   onBeforeAwait?: (() => void) | undefined;
   /** Checks whether the submission still owns this suspended action. */
@@ -116,8 +118,7 @@ export async function executeAwaitCommandAction(
     ...(job?.processStarted === true ? { processExecuted: true } : {}),
     // Lifecycle completion is independent of the child exit status: nonzero
     // exits and host-recorded kills can still carry authoritative stderr.
-    // A direct-child close is insufficient on Windows, where this runner
-    // cannot currently observe descendant settlement after the parent exits.
+    // A direct-child close never substitutes for owned process-tree settlement.
     processCompleted: job?.processCompleted === true && job.processStarted === true,
     ...(settlement.verifierExecuted ? { verifierExecuted: true as const } : {}),
     ...(job ? { processExecutionId: job.id } : {}),
@@ -291,6 +292,8 @@ function startChatBackgroundCommand(
 ): BackgroundShellActionResult {
   const { host, ownerGeneration } = ctx;
   let register: ((job: BackgroundShellJob) => void) | undefined;
+  let queuedJob: BackgroundShellJob | undefined;
+  const authorityHash = host.parity.liveAuthority?.taskContract.contract_hash;
   let didStart = false;
   return executeBackgroundRunCommandAction(action, {
     projectRoot: ctx.projectRoot, tool: ctx.tool, target: ctx.target,
@@ -307,7 +310,10 @@ function startChatBackgroundCommand(
       register = prepareChatBackgroundDispatch(host, action.command, action.cwd,
         ownerGeneration, ctx.meta.idempotencyKey ?? String(ctx.toolId), signal);
     },
-    onStarted: job => { register?.(job); onStarted(job); didStart = true; },
+    authorizeLaunch: () => queuedJob !== undefined &&
+      isChatBackgroundOwnerCurrent(host, queuedJob, ownerGeneration) &&
+      authorityHash === host.parity.liveAuthority?.taskContract.contract_hash && isInvocationLive(),
+    onStarted: job => { queuedJob = job; register?.(job); onStarted(job); didStart = true; },
   });
 }
 /** run_command(background=true) — non-blocking shell with sandbox parity gates. */
@@ -351,16 +357,6 @@ export function executeBackgroundRunCommandAction(
     return denyBg(
       'Background shell is not available under Docker sandbox profiles. Use foreground run_command.',
       'docker_sandbox_denied',
-    );
-  }
-
-  // The Windows background runner currently lacks a post-close process-tree
-  // observer. Keep commands on the foreground supervisor rather than releasing
-  // the chat execution fence while an unref'ed descendant might still run.
-  if (process.platform === 'win32') {
-    return denyBg(
-      'Background shell cannot confirm process-tree settlement on Windows. Use foreground run_command.',
-      'process_tree_unobservable',
     );
   }
 
@@ -432,6 +428,7 @@ export function executeBackgroundRunCommandAction(
       projectRoot: ctx.projectRoot,
       resolvedExecutable: commandPolicy.executable,
       timeoutMs: DEFAULT_BACKGROUND_JOB_TIMEOUT_MS,
+      ...(ctx.authorizeLaunch ? { authorizeLaunch: ctx.authorizeLaunch } : {}),
       detached: action.detached === true,
       ...(ctx.ownerId !== undefined ? { ownerId: ctx.ownerId } : {}),
       ...(ctx.toolCallId !== undefined ? { toolCallId: ctx.toolCallId } : {}),
@@ -444,16 +441,16 @@ export function executeBackgroundRunCommandAction(
       processExecuted: job.processStarted === true,
       processCompleted: false,
       processExecutionId: job.id,
-      detail: `background started ${job.id}`,
+      detail: `background queued ${job.id}`,
       index: ctx.index,
       exit_code: 0,
     });
-    ctx.onToolComplete?.(ctx.toolId, `bg ${job.id}`, undefined, 0);
+    ctx.onToolComplete?.(ctx.toolId, `queued ${job.id}`, undefined, 0);
     return {
       index: ctx.index,
       observation:
         `### run_command (background) ${ctx.target}\nexit_code: 0\n\`\`\`\n` +
-        `Started background job ${job.id} (hard timeout ${DEFAULT_BACKGROUND_JOB_TIMEOUT_MS / 1000}s).\n` +
+        `Queued background job ${job.id} (hard timeout ${DEFAULT_BACKGROUND_JOB_TIMEOUT_MS / 1000}s).\n` +
         `Use await_command with task_id="${job.id}" to collect exit code and output.\n` +
         `The agent loop is free to continue while this command runs.\n` +
         `Arguments use the shared quote-aware parser; quote paths containing spaces. Shell operators and expansion are unsupported.\n\`\`\``,

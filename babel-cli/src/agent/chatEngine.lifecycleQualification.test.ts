@@ -445,7 +445,7 @@ describe('ChatEngine lifecycle and crash qualification', { concurrency: false },
           };
         } else if (turn === 2) {
           const started = (engine as any).toolCallLog.find(
-            (entry: { detail?: string }) => entry.detail?.startsWith('background started '),
+            (entry: { detail?: string }) => entry.detail?.startsWith('background queued '),
           );
           const taskId = started?.detail?.match(/bg-\d+/)?.[0];
           assert.ok(taskId, 'background job started before await');
@@ -751,7 +751,7 @@ describe('ChatEngine lifecycle and crash qualification', { concurrency: false },
       assert.equal(sawRealProof, true, `the cancellation scenario must first execute a current passing parent test: ${JSON.stringify(observedProof)}`);
       assert.equal(events.filter(event => ['done', 'failed', 'cancelled'].includes(event.type)).length, 1);
       assert.ok(events.every(event => !('outcome' in event) || event.outcome !== 'VERIFIED_COMPLETE'));
-      const call = (engine as any).toolCallLog.find((entry: { detail?: string }) => entry.detail?.startsWith('background started '));
+      const call = (engine as any).toolCallLog.find((entry: { detail?: string }) => entry.detail?.startsWith('background queued '));
       assert.ok(call, 'the actual owned writer was launched');
       job = getBackgroundShellJob(call.detail.match(/bg-\d+/)[0]);
       assert.equal(job?.status, 'running', 'cancellation alone does not settle an explicitly detached process');
