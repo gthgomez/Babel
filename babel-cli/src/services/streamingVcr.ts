@@ -8,7 +8,8 @@
  *   BABEL_VCR_FILE  - Path to the fixture file (e.g. "fixtures/my-stream.jsonl")
  *
  * In RECORD mode: captures SSE `data:` lines and writes them (one per line) to
- *   a fixture file. Each line is a complete SSE data payload, stored verbatim
+ *   a fixture file. Each line is a complete SSE data payload with
+ *   provider-private reasoning represented by a fixed placeholder
  *   (e.g. `data: {"choices":[{"delta":{"content":"Hello"}}]}`).
  *
  * In PLAYBACK mode: reads the fixture file and yields the stored SSE lines
@@ -39,6 +40,53 @@ export interface VcrConfig {
 // ─── Configuration ─────────────────────────────────────────────────────────
 
 const VALID_MODES = new Set<string>(['record', 'playback', 'off']);
+const PRIVATE_PROVIDER_FIELDS = new Set([
+  'reasoning', 'reasoning_content', 'reasoning_details',
+  'thinking', 'thinking_signature', 'encrypted_reasoning', 'signature',
+])
+const PRIVATE_PROVIDER_PART_TYPES = new Set([
+  'thinking', 'redacted_thinking', 'thinking_delta', 'signature_delta', 'reasoning', 'reasoning_delta',
+  'reasoning.text', 'reasoning.encrypted', 'reasoning.summary',
+])
+
+function maskPrivateProviderState(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  if (Array.isArray(value)) {
+    let masked = false
+    for (const element of value) {
+      if (maskPrivateProviderState(element)) masked = true
+    }
+    return masked
+  }
+  const record = value as Record<string, unknown>
+  const privatePart = typeof record['type'] === 'string' && PRIVATE_PROVIDER_PART_TYPES.has(record['type'])
+  let masked = false
+  for (const [field, observed] of Object.entries(record)) {
+    if ((privatePart && field !== 'type') || PRIVATE_PROVIDER_FIELDS.has(field)) {
+      if (observed == null || observed === '') continue
+      // Preserve presence and the distinction between strings and malformed fields.
+      record[field] = typeof observed === 'string' ? '[provider reasoning omitted]' : false
+      masked = true
+    } else if (maskPrivateProviderState(observed)) {
+      masked = true
+    }
+  }
+  return masked
+}
+
+function safeSseFixtureLine(line: string): string {
+  if (!line.startsWith('data:')) return ''
+  const payload = line.slice(5).trim()
+  if (payload === '[DONE]') return line
+  try {
+    const frame: unknown = JSON.parse(payload)
+    if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return 'data: {'
+    return maskPrivateProviderState(frame) ? `data: ${JSON.stringify(frame)}` : line
+  } catch {
+    // Preserve malformed-frame behavior without retaining an unstructured payload.
+    return 'data: {'
+  }
+}
 
 /**
  * Read VCR configuration from environment variables.
@@ -78,7 +126,8 @@ export class VcrRecorder {
    */
   record(line: string): void {
     if (this.closed) return;
-    this.stream.write(line + '\n');
+    const safeLine = safeSseFixtureLine(line)
+    if (safeLine) this.stream.write(safeLine + '\n');
   }
 
   /**
@@ -97,7 +146,7 @@ export class VcrRecorder {
 /**
  * Reads a fixture file previously recorded by {@link VcrRecorder}.
  *
- * Returns the SSE data lines in order. Each line is a verbatim SSE payload
+ * Returns the recorded SSE data lines in order. Each line is an SSE payload
  * (e.g. `data: {"choices":[{"delta":{"content":"Hello"}}]}` or
  * `data: [DONE]`).
  */

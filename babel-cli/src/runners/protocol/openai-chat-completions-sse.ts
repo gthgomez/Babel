@@ -40,12 +40,28 @@ const singleChoice = z.array(z.object({
     reasoning: z.unknown().optional(),
     reasoning_details: z.unknown().optional(),
     tool_calls: z.array(toolDelta).nullish(),
+    function_call: z.unknown().optional(),
   }).nullish(),
-  message: z.object({ content: optionalString, refusal: z.unknown().optional() }).nullish(),
+  message: z.object({
+    content: optionalString,
+    refusal: z.unknown().optional(),
+    tool_calls: z.array(z.unknown()).nullish(),
+    function_call: z.unknown().optional(),
+  }).nullish(),
   finish_reason: optionalString,
 })).max(1).nullish();
 
 export class MalformedChatCompletionsResponseError extends Error {}
+
+/** A text-only invocation cannot consume tool requests, even alongside text and stop. */
+export function assertTextOnlyChatCompletionsChoice(
+  choice: NonNullable<z.infer<typeof singleChoice>>[number] | undefined,
+): void {
+  if (choice?.delta?.tool_calls?.length || choice?.delta?.function_call != null ||
+      choice?.message?.tool_calls?.length || choice?.message?.function_call != null) {
+    throw new MalformedChatCompletionsResponseError('Unexpected tool request in a text-only response');
+  }
+}
 
 /** Capture envelope evidence separately from the choice that could produce output. */
 export function readChatCompletionsEnvelope(value: unknown, source: string): z.infer<typeof responseEnvelope> {

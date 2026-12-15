@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  computeCoreMetrics,
   computePairedDeltas,
   evaluatePairedComparison,
   environmentDigest,
@@ -51,6 +52,24 @@ const controls: FixedEvalControls = {
   resource_profile: 'default',
   environment_digest: environmentDigest({ os: 'linux' }),
 };
+
+it('missing token evidence does not poison measured duration', () => {
+  const baseline = [attempt({ task_id: 'cell', variant: 'minimal', tokens: 10, false_completion: null })]
+  const candidate = [attempt({ task_id: 'cell', variant: 'chat', tokens: null, duration_ms: 1200 })]
+  const tokenReport = evaluatePairedComparison(baseline, candidate, 'tokens')
+  assert.deepEqual(tokenReport.intention_to_test_tokens, { baseline: 10, candidate: null })
+  assert.equal(tokenReport.valid, false)
+  assert.ok(tokenReport.deltas[0]?.issues.includes('missing_metric'))
+  const durationReport = evaluatePairedComparison(baseline, candidate, 'duration_ms')
+  assert.equal(durationReport.valid, true)
+  assert.equal(durationReport.deltas[0]?.delta, 200)
+  const metrics = computeCoreMetrics([...baseline, ...candidate])
+  assert.equal(metrics.verified_completion_per_token, null)
+  assert.equal(metrics.completion_claim_observations, 1)
+  assert.equal(computeCoreMetrics(baseline).false_completion_rate, null)
+  const zero = [attempt({ task_id: 'cell', variant: 'chat', tokens: 0 })]
+  assert.equal(evaluatePairedComparison(zero, zero).intention_to_test_tokens.candidate, 0)
+})
 
 interface LegacyDelta {
   task_id: string;

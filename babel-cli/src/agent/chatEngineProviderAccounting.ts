@@ -439,7 +439,8 @@ export function buildProviderRetryCallbacks(host: ChatProviderRetryHost, context
           if (!isOwnerCurrent() && context.usageScope.taskOwnerId) {
             const scope = context.usageScope;
             const metadata = scope.usageMetadata;
-            const known = metadata?.prompt_tokens != null &&
+            const known = metadata?.token_usage_observation?.usage_state !== 'invalid' &&
+              metadata?.prompt_tokens != null &&
               metadata.completion_tokens != null;
             const attribution = captureUsageAttribution(
               scope, event.inference_id, scope.requestId, scope.attemptId,
@@ -488,7 +489,8 @@ export function buildProviderRetryCallbacks(host: ChatProviderRetryHost, context
           const scope = context.usageScope;
           const attribution = captureUsageAttribution(scope, event.inference_id, scope.requestId, scope.attemptId);
           const metadata = scope.usageMetadata;
-          const known = metadata?.prompt_tokens != null && metadata.completion_tokens != null;
+          const known = metadata?.token_usage_observation?.usage_state !== 'invalid' &&
+            metadata?.prompt_tokens != null && metadata.completion_tokens != null;
           const update = globalCostTracker.settleUsage(
             metadata?.provider_model_id ?? event.model,
             known ? metadata.prompt_tokens! : 0,
@@ -812,6 +814,7 @@ export function trackRunnerUsage(
         (usageScope.isOwnerCurrent?.() ?? true));
     if (
       metadata?.provider_model_id &&
+      metadata.token_usage_observation?.usage_state !== 'invalid' &&
       metadata.prompt_tokens !== null &&
       metadata.completion_tokens !== null
     ) {

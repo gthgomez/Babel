@@ -365,6 +365,13 @@ function sameChargeReceipt(a: ChargeReceipt, b: ChargeReceipt): boolean {
     a.costEstimate?.pricingVerifiedAt === b.costEstimate?.pricingVerifiedAt;
 }
 
+/** Usage confirmation may arrive independently of the identical charge amount. */
+function confirmsReceiptUsage(prior: ChargeReceipt, current: ChargeReceipt): boolean {
+  return prior.usageComplete !== true && prior.usageKnown !== true &&
+    current.usageComplete === true && current.usageKnown === true &&
+    sameChargeReceipt({ ...prior, usageComplete: true, usageKnown: true }, current);
+}
+
 interface ChargeObservation extends ChargeReceipt {
   projectedInSession: boolean;
   restoredInSession?: boolean;
@@ -505,6 +512,7 @@ export class CostTracker {
       // A zero-token dispatch placeholder may adopt the billed provider.
       // A confirmed receipt that changes provider stays a conflict.
       const unresolvedPlaceholder = receiptAllowanceCost(previous) === null &&
+        previous.usageKnown !== true && previous.usageComplete !== true &&
         previous.inputTokens === 0 && previous.outputTokens === 0 &&
         previous.cacheHitTokens === 0 && previous.cacheMissTokens === 0;
       const adoptsObservedRoute = !sameIdentity && unresolvedPlaceholder && sameAttribution &&
@@ -514,16 +522,23 @@ export class CostTracker {
       }
       if (receiptAllowanceCost(previous) !== null) {
         if (cost === null) return { kind: 'duplicate' }; // Stale unknown cannot downgrade priced telemetry.
-        return receiptAllowanceCost(previous) === cost && previous.inputTokens === settledInputTokens &&
-          previous.outputTokens === settledOutputTokens && previous.cacheHitTokens === settledCacheHitTokens &&
-          previous.cacheMissTokens === settledCacheMissTokens
-          ? { kind: 'duplicate' }
-          : { kind: 'conflict', reason: 'Confirmed charge telemetry changed' };
+        if (receiptAllowanceCost(previous) !== cost || previous.inputTokens !== settledInputTokens ||
+          previous.outputTokens !== settledOutputTokens || previous.cacheHitTokens !== settledCacheHitTokens ||
+          previous.cacheMissTokens !== settledCacheMissTokens) {
+          return { kind: 'conflict', reason: 'Confirmed charge telemetry changed' };
+        }
+        if (usageComplete && previous.usageComplete !== true) {
+          previous.usageComplete = true;
+          previous.usageKnown = true;
+          return { kind: 'refined', knownCostDelta: 0, unknownDelta: 0 };
+        }
+        return { kind: 'duplicate' };
       }
       if (cost === null) {
+        const confirmsUsage = usageComplete && previous.usageComplete !== true;
         if (settledInputTokens === previous.inputTokens && settledOutputTokens === previous.outputTokens &&
             settledCacheHitTokens === previous.cacheHitTokens &&
-            settledCacheMissTokens === previous.cacheMissTokens) return { kind: 'duplicate' };
+            settledCacheMissTokens === previous.cacheMissTokens && !confirmsUsage) return { kind: 'duplicate' };
         if (settledInputTokens < previous.inputTokens || settledOutputTokens < previous.outputTokens ||
             settledCacheHitTokens < previous.cacheHitTokens ||
             settledCacheMissTokens < previous.cacheMissTokens) {
@@ -624,7 +639,8 @@ export class CostTracker {
   /** Retract only a zero-token pending attempt proven to have stopped before inference. */
   public clearUnstartedCharge(attribution: UsageAttribution): boolean {
     const prior = this.chargeObservations.get(attribution.chargeId);
-    if (!prior || receiptAllowanceCost(prior) !== null || prior.inputTokens !== 0 ||
+    if (!prior || prior.usageKnown === true || prior.usageComplete === true ||
+        receiptAllowanceCost(prior) !== null || prior.inputTokens !== 0 ||
         prior.outputTokens !== 0 || prior.cacheHitTokens !== 0 || prior.cacheMissTokens !== 0 ||
         !sameUsageAttribution(prior.attribution, attribution)) return false;
     if (prior.projectedInSession) {
@@ -942,7 +958,7 @@ export class CostTracker {
 
   /** Reconcile a newer owner receipt against the exact older REPL snapshot. */
   private reconcileRestoredSessionReceipt(saved: ChargeReceipt, current: ChargeReceipt): boolean {
-    if (sameChargeReceipt(saved, current)) return false;
+    if (sameChargeReceipt(saved, current) || confirmsReceiptUsage(saved, current)) return false;
     const monotone = saved.modelId === current.modelId && saved.provider === current.provider && receiptAllowanceCost(saved) === null &&
       sameUsageAttribution(saved.attribution, current.attribution) &&
       current.inputTokens >= saved.inputTokens && current.outputTokens >= saved.outputTokens &&
@@ -1063,7 +1079,8 @@ export class CostTracker {
       // any owner or session state.
       const effectiveReceipts = receipts.map((receipt) => {
         const saved = this.restoredSessionObservations?.get(receipt.attribution.chargeId);
-        if (!saved || sameChargeReceipt(saved, receipt)) return receipt;
+        if (!saved || sameChargeReceipt(saved, receipt) || confirmsReceiptUsage(saved, receipt)) return receipt;
+        if (confirmsReceiptUsage(receipt, saved)) return saved;
         const sameIdentity = saved.modelId === receipt.modelId && saved.provider === receipt.provider &&
           sameUsageAttribution(saved.attribution, receipt.attribution);
         if (sameIdentity && receiptAllowanceCost(saved) !== null && receiptAllowanceCost(receipt) === null &&
@@ -1245,7 +1262,8 @@ export class CostTracker {
       const latest = byId.get(saved.attribution.chargeId);
       if (!latest || latest.modelId !== saved.modelId || latest.provider !== saved.provider ||
           !sameUsageAttribution(latest.attribution, saved.attribution)) return false;
-      if (receiptAllowanceCost(saved) !== null) return sameChargeReceipt(saved, latest);
+      if (sameChargeReceipt(saved, latest) || confirmsReceiptUsage(saved, latest)) return true;
+      if (receiptAllowanceCost(saved) !== null || (saved.usageComplete === true && latest.usageComplete !== true)) return false;
       return latest.inputTokens >= saved.inputTokens && latest.outputTokens >= saved.outputTokens &&
         latest.cacheHitTokens >= saved.cacheHitTokens && latest.cacheMissTokens >= saved.cacheMissTokens;
     });
