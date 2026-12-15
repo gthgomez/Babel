@@ -1141,10 +1141,12 @@ export async function executeActionWithPolicy(
 
   let policyDecision = decide(action, preset);
   const policyDecisionId = randomUUID();
+  let operatorApproved = false;
 
   if (policyDecision === 'ask' && deps.onAskApproval) {
     const approved = await deps.onAskApproval(action);
     if (approved) {
+      operatorApproved = true;
       policyDecision = 'allow';
     } else {
       policyDecision = 'deny';
@@ -1448,16 +1450,22 @@ export async function executeActionWithPolicy(
         isCertificationCommand(action)
       )
     );
+    const commandReleaseDecision = (): PermissionDecision =>
+      signal?.aborted || context.runControl?.stop() ? 'deny' : decideWithLease(action, preset, leaseCtx).decision;
     const executionContext: ToolContext = {
       ...context,
       dispatchObservation: physicalDispatch,
       sessionId: context.sessionId ?? context.runId,
       ...(idempotencyKey ? { toolCallId: context.toolCallId ?? idempotencyKey } : {}),
       ...(deps.readonlyRuntimeQuery ? { readonlyRuntimeQuery: true as const } : {}),
+      ...(action.type === 'run_command' || action.type === 'test_run' ? { authorizeCommandRelease: () => {
+        const decision = commandReleaseDecision();
+        return decision === 'allow' || (decision === 'ask' && operatorApproved);
+      } } : {}),
       ...(foregroundOutput ? { foregroundOutput: {
         ...foregroundOutput,
         release: launch => foregroundOutput.release(() =>
-          decideWithLease(action, preset, leaseCtx).decision === 'allow' ? launch() : undefined),
+          commandReleaseDecision() === 'allow' ? launch() : undefined),
         publish: write => foregroundOutput.publish(() =>
           decideWithLease({ type: 'write_file', path: foregroundOutput.path, content: '', createOnly: true },
             preset, leaseCtx).decision === 'allow' ? write() : undefined),

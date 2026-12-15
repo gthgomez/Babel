@@ -47,6 +47,8 @@ export type BackgroundShellStatus = 'running' | 'completed' | 'failed' | 'killed
 export interface BackgroundShellJob {
   /** Set only by the owned child spawn event. */
   processStarted?: boolean;
+  /** The supervisor settled without being released to run the command. */
+  preDispatchNoEffect?: true;
   /** Set only when host evidence proves no owned process-tree work can continue. */
   processCompleted?: boolean;
   id: string;
@@ -416,6 +418,7 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
       } else if (windowsCommand) {
         // The supervisor only publishes a settled receipt after its job empties.
         job.treeTerminationUnknown = !descendantsSettled;
+        if (windowsCommand.confirmedNotStarted()) job.preDispatchNoEffect = true;
         if (!processStarted) job.error ??= windowsCommand.launchError()?.message ?? 'Background process did not start';
       }
       job.physicalClosed = descendantsSettled;

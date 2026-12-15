@@ -254,7 +254,8 @@ export function createChatBackgroundExecutor(
       } catch (error) {
         return { action: agentAction, terminal: false, results: [notStarted('WORKSPACE_TRUST_REQUIRED', String(error instanceof Error ? error.message : error))] };
       }
-      const startResult = startChatBackgroundCommand(action, ctx, job => { startedJob = job; }, context.signal);
+      const startResult = startChatBackgroundCommand(action, ctx, job => { startedJob = job; },
+        context.signal, context.authorizeCommandRelease);
       const job = startedJob;
       // No child ran: preserve denial metadata so the governed caller cannot
       // promote this dispatch failure into an executed red verifier receipt.
@@ -289,6 +290,7 @@ function startChatBackgroundCommand(
   ctx: Parameters<typeof executeChatAwaitCommandAction>[1],
   onStarted: (job: BackgroundShellJob) => void,
   signal?: AbortSignal,
+  authorizeCommandRelease?: () => boolean,
 ): BackgroundShellActionResult {
   const { host, ownerGeneration } = ctx;
   let register: ((job: BackgroundShellJob) => void) | undefined;
@@ -312,7 +314,8 @@ function startChatBackgroundCommand(
     },
     authorizeLaunch: () => queuedJob !== undefined &&
       isChatBackgroundOwnerCurrent(host, queuedJob, ownerGeneration) &&
-      authorityHash === host.parity.liveAuthority?.taskContract.contract_hash && isInvocationLive(),
+      authorityHash === host.parity.liveAuthority?.taskContract.contract_hash && isInvocationLive() &&
+      authorizeCommandRelease?.() === true,
     onStarted: job => { queuedJob = job; register?.(job); onStarted(job); didStart = true; },
   });
 }
@@ -450,7 +453,7 @@ export function executeBackgroundRunCommandAction(
       index: ctx.index,
       observation:
         `### run_command (background) ${ctx.target}\nexit_code: 0\n\`\`\`\n` +
-        `Queued background job ${job.id} (hard timeout ${DEFAULT_BACKGROUND_JOB_TIMEOUT_MS / 1000}s).\n` +
+        `Queued background job ${job.id} (runtime limit ${DEFAULT_BACKGROUND_JOB_TIMEOUT_MS / 1000}s after start).\n` +
         `Use await_command with task_id="${job.id}" to collect exit code and output.\n` +
         `The agent loop is free to continue while this command runs.\n` +
         `Arguments use the shared quote-aware parser; quote paths containing spaces. Shell operators and expansion are unsupported.\n\`\`\``,

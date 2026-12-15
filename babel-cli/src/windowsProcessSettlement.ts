@@ -263,6 +263,7 @@ export interface OwnedWindowsCommand {
   requestStop(): void
   launchError(): Error | undefined
   readExit(wrapperCode: number | null): number | null
+  confirmedNotStarted(): boolean
 }
 
 /** Windows launch line with the established verbatim cmd.exe convention. */
@@ -329,6 +330,7 @@ export function spawnOwnedWindowsCommand(
   let pid = 0
   let stopped = false
   let launchReleased = false
+  let releaseSent = false
   let launchError: Error | undefined
   let exitCode: number | null = null
   let startedCallback: ((pid: number) => void) | undefined
@@ -347,11 +349,15 @@ export function spawnOwnedWindowsCommand(
           if (!isResolvedCommandCurrent(resolved) || options.validateExecutable?.() === false) {
             throw new Error('Windows command executable identity changed before launch')
           }
+          releaseSent = true
           child.stdin.write('A')
           return true
         }
         if (options.release) {
-          if (options.release(release) !== true) throw new Error('Foreground launch authorization was revoked')
+          if (options.release(release) !== true) {
+            launchError = new Error('Windows command launch authorization was revoked')
+            requestStop()
+          }
         } else release()
       } catch {
         launchError = new Error('Windows command executable identity could not be confirmed before launch')
@@ -385,5 +391,6 @@ export function spawnOwnedWindowsCommand(
     requestStop,
     launchError() { return launchError },
     readExit(wrapperCode) { return wrapperCode === 0 ? exitCode : null },
+    confirmedNotStarted() { return !releaseSent && exitCode !== null },
   }
 }

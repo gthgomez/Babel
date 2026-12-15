@@ -29,7 +29,7 @@ import type {
 } from './chatEngineContracts.js';
 import type { ChatToolAction } from './chatToolDefinitions.js';
 import { createWorkingState } from './codingLoop/workingState.js';
-import { recordMutationBatch } from './sessionEvents.js';
+import { interruptedToolRecoveries, loadSessionEventLogFromDir, recordMutationBatch, recordToolProposed, recordToolStarted } from './sessionEvents.js';
 import { evaluateExecuteCompletionHonesty } from './completionGatePolicy.js';
 import {
   killAllBackgroundShells,
@@ -41,7 +41,9 @@ import type { ToolContext } from '../localTools.js';
 import { registerRunOutput, readRunOutput } from './codingLoop/runOutputArtifacts.js';
 import { establishAuthoritySession, AUTHORITY_SESSION_FILENAME } from '../authority/sessionContext.js';
 import { loadLeaseFromEnv } from '../authority/lease.js';
-import { createParityRuntime, parityOnUserTurn, parityRecordToolBatch, parityArbitrateCycle } from './chatEngineParityBridge.js';
+import { invalidateLease } from '../authority/wire.js';
+import { acknowledgeBackgroundStart } from './chatBackgroundSettlement.js';
+import { checkpointParityEventLog, createParityRuntime, parityOnUserTurn, parityRecordToolBatch, parityArbitrateCycle } from './chatEngineParityBridge.js';
 import { projectDurableToolBatch } from './toolExecutionIdentity.js';
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js';
 import { openAdmissionStore, type AdmissionStore } from '../runtime/admission.js';
@@ -484,6 +486,48 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
         assert.doesNotMatch(denied.observation, /Queued background job/);
       }
       assert.equal(f.host.executedVerifierLedger.length, 0);
+    } finally { process.env['BABEL_AUTONOMY_LEASE'] = prior; f.close(); }
+  });
+
+  test('Windows rechecks an acknowledged background job before launch and persists its confirmed refusal', {
+    skip: process.platform !== 'win32',
+  }, async () => {
+    const prior = process.env['BABEL_AUTONOMY_LEASE'];
+    const lease = { ...JSON.parse(prior!), leaseId: randomUUID() };
+    process.env['BABEL_AUTONOMY_LEASE'] = JSON.stringify(lease);
+    const f = verifierFixture();
+    try {
+      const { parity, engineRunDir } = f.host;
+      parityOnUserTurn(parity, { task: f.host.options.task, model: 'fixture', provider: 'fixture', projectRoot: f.projectRoot });
+      const turn = parity.turnId!;
+      const call = 'queued-before-lease-revoked';
+      const operation = { turn_id: turn, tool_call_id: call, tool_name: 'run_command' };
+      recordToolProposed(parity.sessionEvents, operation);
+      f.host.persistToolStartedAtExecutorDispatch = () => {
+        recordToolStarted(parity.sessionEvents, operation);
+      };
+      const marker = join(f.projectRoot, 'started');
+      writeFileSync(join(f.projectRoot, 'verify.test.mjs'),
+        "import { writeFileSync } from 'node:fs'; writeFileSync('started', 'started');\n");
+      const queued = await f.run({ type: 'run_command', command: 'npm test', background: true }, undefined, call);
+      const id = queued.observation.match(/task_id="(bg-\d+)"/)?.[1];
+      assert.ok(id, queued.observation);
+      assert.equal(acknowledgeBackgroundStart(parity.sessionEvents, turn, call), true);
+      assert.equal(getBackgroundShellJob(id)?.processStarted, undefined);
+      invalidateLease(lease.leaseId);
+      await getBackgroundShellJob(id)!.done;
+      const job = getBackgroundShellJob(id);
+      assert.equal(job?.processStarted, undefined);
+      assert.equal(job?.processCompleted, false);
+      assert.equal(job?.preDispatchNoEffect, true);
+      assert.equal(existsSync(marker), false);
+      assert.equal(f.host.executedVerifierLedger.length, 0);
+      checkpointParityEventLog(parity, engineRunDir);
+      const restored = loadSessionEventLogFromDir(engineRunDir);
+      assert.ok(restored);
+      const terminal = restored.events.find(event => event.kind === 'tool_failed' && event.tool_call_id === call);
+      assert.ok(terminal && 'preDispatchNoEffect' in terminal && terminal.preDispatchNoEffect === true);
+      assert.deepEqual(interruptedToolRecoveries(restored), []);
     } finally { process.env['BABEL_AUTONOMY_LEASE'] = prior; f.close(); }
   });
 
