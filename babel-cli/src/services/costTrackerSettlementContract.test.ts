@@ -225,3 +225,15 @@ test('session and owner checkpoints preserve zero usage confirmation in either d
     assert.equal(covers(confirmed.session.chargeObservations, pending.session.chargeObservations), false)
   }
 })
+
+test('an observation can confirm zero tokens without repeating the price', () => {
+  const tracker = new CostTracker()
+  const attribution = { taskOwnerId: 'eval', chargeId: 'priced-zero' }
+  const model = 'synthetic-unpriced-model'
+  tracker.settleUsage(model, 0, 0, null, null, attribution, false, 'openrouter', 0)
+  assert.equal(tracker.settleUsage(model, 0, 0, null, null, attribution, true, 'openrouter', null).kind, 'refined')
+  assert.equal(tracker.getTaskSummary('eval').totalCostUSD, 0)
+  assert.equal(tracker.getTaskSummary('eval').usageComplete, true)
+  assert.equal(tracker.getSessionChargeObservations()[0]?.usageKnown, true)
+  assert.equal(tracker.getSessionSummary().unknownChargeCount, 0)
+})

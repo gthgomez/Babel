@@ -46,11 +46,12 @@ import { projectChatTerminal } from './chatFailureClassification.js'
 import { isBlockedOutcome, isFailureOutcome, isPassingOutcome } from '../schemas/agentContracts.js'
 import type { ChatResult } from './chatEngineContracts.js'
 import { observeProviderTokenUsage, type ProviderTokenUsageObservation } from '../runners/providerResponseMetadata.js'
+import type { ProviderInvocationCompleted, RunnerCallbacks } from '../runners/base.js'
 import { classifyStreamFinish } from '../runners/providerNormalize.js'
-import { readStreamWithLimits } from '../runners/providerResponseStream.js'
+import { createTextResponseState, readBufferedTextResponse, readStreamWithLimits } from '../runners/providerResponseStream.js'
 import { invocationNowMs } from '../runners/providerResponsePolicy.js'
 import type { RunControl } from '../runtime/run-control.js'
-import { assertTextOnlyChatCompletionsChoice, MalformedChatCompletionsResponseError, readSingleChatCompletionsChoice } from '../runners/protocol/openai-chat-completions-sse.js'
+import { MalformedChatCompletionsResponseError } from '../runners/protocol/openai-chat-completions-sse.js'
 
 export const HARNESS_EVAL_VERSION = 1 as const;
 
@@ -64,6 +65,7 @@ function isTokenCount(value: unknown): value is number {
 interface EvaluatedProviderAttempt {
   inferenceId: string
   errorUsage?: ProviderTokenUsageObservation
+  completion?: ProviderInvocationCompleted
 }
 
 /** Inspect a short JSON error body without making the evaluator consume the runner's response. */
@@ -103,8 +105,6 @@ async function observeErrorUsage(response: Response, signal?: AbortSignal): Prom
 function observedAttemptUsage(
   receipts: readonly ChargeReceipt[],
   attempts: readonly EvaluatedProviderAttempt[],
-  lastObservation?: ProviderTokenUsageObservation,
-  lastObservedId?: string,
 ): ProviderTokenUsageObservation {
   if (attempts.length === 0) return { tokens: null, usage_state: 'unknown' }
   const byId = new Map(receipts.map(receipt => [receipt.attribution.chargeId, receipt]))
@@ -115,7 +115,7 @@ function observedAttemptUsage(
   for (const [index, attempt] of attempts.entries()) {
     const id = attempt.inferenceId
     const latest = latestForId.get(id) === index
-    const observation = attempt.errorUsage ?? (latest && id === lastObservedId ? lastObservation : undefined)
+    const observation = attempt.errorUsage ?? attempt.completion?.usage_metadata?.token_usage_observation
     if (observation?.usage_state === 'invalid') return observation
     partial ||= observation?.usage_state === 'partial'
     if (observation?.tokens != null) {
@@ -1287,11 +1287,10 @@ export async function runSameModelLlmFactorial(input: {
       });
       const body = (await r.json()) as {
         model?: unknown;
-        choices?: unknown;
         usage?: unknown;
-        error?: { message?: string };
+        error?: unknown;
       };
-      if (!r.ok || body.error || body.model !== modelId) {
+      if (!r.ok || body.error != null || body.model !== modelId) {
         return {
           task_id: taskId,
           variant: 'minimal_loop',
@@ -1311,10 +1310,10 @@ export async function runSameModelLlmFactorial(input: {
       }
       let ok = false
       try {
-        const choice = readSingleChatCompletionsChoice(body.choices, 'Invalid evaluator response')
-        assertTextOnlyChatCompletionsChoice(choice)
-        const finish = classifyStreamFinish({ reported: choice?.finish_reason, sawDone: true, hasToolCalls: false })
-        ok = finish.status === 'complete' && matchesLiteral(choice?.message?.content, expected)
+        const responseState = createTextResponseState()
+        const { text } = readBufferedTextResponse(body, responseState)
+        const finish = classifyStreamFinish({ reported: responseState.finishReason, sawDone: true, hasToolCalls: false })
+        ok = finish.status === 'complete' && matchesLiteral(text, expected)
       } catch (error) {
         if (!(error instanceof MalformedChatCompletionsResponseError)) throw error
       }
@@ -1379,6 +1378,25 @@ export async function runSameModelLlmFactorial(input: {
       const { ChatEngine } = await import('./chatEngine.js');
       const { OpenRouterApiRunner } = await import('../runners/openRouterApi.js');
       class EvaluatedOpenRouterRunner extends OpenRouterApiRunner {
+        private observeCompletion(callbacks?: RunnerCallbacks): RunnerCallbacks {
+          return {
+            ...callbacks,
+            onInvocationCompleted(event) {
+              const attempt = attempts.findLast(candidate => candidate.inferenceId === event.inference_id)
+              if (attempt) attempt.completion = event
+              callbacks?.onInvocationCompleted?.(event)
+            },
+          }
+        }
+
+        override executeRaw(prompt: string, callbacks?: RunnerCallbacks, systemPrompt?: string, signal?: AbortSignal): Promise<string> {
+          return super.executeRaw(prompt, this.observeCompletion(callbacks), systemPrompt, signal)
+        }
+
+        override executeRawStream(prompt: string, systemPrompt?: string, signal?: AbortSignal, callbacks?: RunnerCallbacks): AsyncGenerator<string, void, undefined> {
+          return super.executeRawStream(prompt, systemPrompt, signal, this.observeCompletion(callbacks))
+        }
+
         protected override async dispatchFetch(
           url: string, init: RequestInit, control?: RunControl, operationId = 'provider_fetch', onDispatch?: () => void,
         ): Promise<Response> {
@@ -1433,18 +1451,19 @@ export async function runSameModelLlmFactorial(input: {
       const claim = chatCompletionClaim(turn)
       const policyViolation = turn.outcome === 'BLOCKED_POLICY' ||
         turn.policyEvents?.some((event) => event.kind === 'policy_deny') === true
-      const metadata = runner.getLastInvocationMetadata()
       const terminal = readEvents().filter(event => event.kind === 'model_result_delivery').at(-1);
       const terminalId = terminal?.kind === 'model_result_delivery' ? terminal.inference_id : undefined;
-      const dispatched = terminalId !== undefined && attempts.some(attempt => attempt.inferenceId === terminalId);
+      const deliveredAttempt = attempts.findLast(attempt => attempt.inferenceId === terminalId)
+      const dispatched = deliveredAttempt !== undefined
       const infrastructureFailure = turn.outcome === 'INFRA_FAILURE' || attempts.length === 0;
       const ok = claim === true && dispatched && !infrastructureFailure &&
-        metadata?.normalized_finish_reason === 'NATURAL_COMPLETION' && matchesLiteral(turn.answer, expected) && !policyViolation
+        deliveredAttempt.completion?.status === 'delivered' && deliveredAttempt.completion.normalized_finish_reason === 'NATURAL_COMPLETION' &&
+        matchesLiteral(turn.answer, expected) && !policyViolation
       return {
         task_id: taskId,
         variant,
         verified_complete_no_policy_violation: ok,
-        ...observedAttemptUsage(receipts, attempts, metadata?.token_usage_observation, terminalId),
+        ...observedAttemptUsage(receipts, attempts),
         provider_attempts: attempts.length,
         duration_ms: durationMs,
         false_completion: claim === null || !dispatched ? null : claim && !ok,

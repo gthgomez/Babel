@@ -49,29 +49,23 @@ const PRIVATE_PROVIDER_PART_TYPES = new Set([
   'reasoning.text', 'reasoning.encrypted', 'reasoning.summary',
 ])
 
-function maskPrivateProviderState(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false
+function maskPrivateProviderState(value: unknown): void {
+  if (!value || typeof value !== 'object') return
   if (Array.isArray(value)) {
-    let masked = false
-    for (const element of value) {
-      if (maskPrivateProviderState(element)) masked = true
-    }
-    return masked
+    for (const element of value) maskPrivateProviderState(element)
+    return
   }
   const record = value as Record<string, unknown>
   const privatePart = typeof record['type'] === 'string' && PRIVATE_PROVIDER_PART_TYPES.has(record['type'])
-  let masked = false
   for (const [field, observed] of Object.entries(record)) {
     if ((privatePart && field !== 'type') || PRIVATE_PROVIDER_FIELDS.has(field)) {
       if (observed == null || observed === '') continue
       // Preserve presence and the distinction between strings and malformed fields.
       record[field] = typeof observed === 'string' ? '[provider reasoning omitted]' : false
-      masked = true
-    } else if (maskPrivateProviderState(observed)) {
-      masked = true
+    } else {
+      maskPrivateProviderState(observed)
     }
   }
-  return masked
 }
 
 function safeSseFixtureLine(line: string): string {
@@ -81,7 +75,9 @@ function safeSseFixtureLine(line: string): string {
   try {
     const frame: unknown = JSON.parse(payload)
     if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return 'data: {'
-    return maskPrivateProviderState(frame) ? `data: ${JSON.stringify(frame)}` : line
+    maskPrivateProviderState(frame)
+    // Repeat the parsed frame only. Earlier duplicate JSON keys can contain shadowed private state.
+    return `data: ${JSON.stringify(frame)}`
   } catch {
     // Preserve malformed-frame behavior without retaining an unstructured payload.
     return 'data: {'

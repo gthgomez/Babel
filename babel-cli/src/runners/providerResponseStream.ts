@@ -3,6 +3,7 @@ import { mapProviderMessagesToWire } from './providerMessages.js';
 import { type VcrRecorder } from '../services/streamingVcr.js';
 import { createInvocationDeadline, invocationNowMs, readPositiveIntEnv } from './providerResponsePolicy.js';
 import { safeProviderErrorCode } from './providerHttpError.js';
+import { safeProviderDiagnosticId } from './providerFailureReceipt.js';
 import { accumulateStreamFinish, classifyStreamFinish, type StreamFinishDisposition } from './providerNormalize.js';
 import type { ProviderId } from './providerRegistry.js';
 import {
@@ -168,6 +169,8 @@ export interface StreamingState {
   ttftMs: number | null;
   generationMs: number | null;
   usage: ChatResponse['usage'] | null;
+  usageGenerationId?: string;
+  conflictingUsageGeneration?: boolean;
   observedModelId: string | null;
   upstreamProvider: string | null;
   routerMetadata: OpenRouterResponseMetadata | null;
@@ -274,7 +277,15 @@ function recordTextEnvelope(
   });
   if (upstream) state.upstreamProvider = upstream;
   if (router) state.routerMetadata = router;
-  if (frame.usage) {
+  const generationId = safeProviderDiagnosticId(frame['id']);
+  if (generationId && /^gen-[A-Za-z0-9._-]+$/.test(generationId)) {
+    if (state.usageGenerationId === undefined) state.usageGenerationId = generationId;
+    else if (state.usageGenerationId !== generationId) {
+      state.conflictingUsageGeneration = true;
+      state.usage = { total_tokens: NaN };
+    }
+  }
+  if (frame.usage && !state.conflictingUsageGeneration) {
     const prior = state.usage;
     const usage: Record<string, unknown> = { ...prior, ...frame.usage };
     for (const field of ['prompt_tokens', 'completion_tokens', 'total_tokens'] as const) {

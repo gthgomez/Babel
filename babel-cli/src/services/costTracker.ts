@@ -520,14 +520,14 @@ export class CostTracker {
       if (!sameIdentity && !adoptsObservedRoute) {
         return { kind: 'conflict', reason: 'Charge identity differs from the recorded attempt' };
       }
-      if (receiptAllowanceCost(previous) !== null) {
-        if (cost === null) return { kind: 'duplicate' }; // Stale unknown cannot downgrade priced telemetry.
-        if (receiptAllowanceCost(previous) !== cost || previous.inputTokens !== settledInputTokens ||
-          previous.outputTokens !== settledOutputTokens || previous.cacheHitTokens !== settledCacheHitTokens ||
-          previous.cacheMissTokens !== settledCacheMissTokens) {
+      const previousCost = receiptAllowanceCost(previous);
+      if (previousCost !== null) {
+        const sameTokens = previous.inputTokens === settledInputTokens && previous.outputTokens === settledOutputTokens &&
+          previous.cacheHitTokens === settledCacheHitTokens && previous.cacheMissTokens === settledCacheMissTokens;
+        if (cost !== null && (previousCost !== cost || !sameTokens)) {
           return { kind: 'conflict', reason: 'Confirmed charge telemetry changed' };
         }
-        if (usageComplete && previous.usageComplete !== true) {
+        if (sameTokens && usageComplete && previous.usageComplete !== true) {
           previous.usageComplete = true;
           previous.usageKnown = true;
           return { kind: 'refined', knownCostDelta: 0, unknownDelta: 0 };
