@@ -10,6 +10,7 @@ import { buildChatToolDefinitions, buildChatSystemPrompt } from './chatToolDefin
 import { evaluateCompletionGateForEngine, hasInspectedNoChangeEvidence, type GateToolLogEntry } from './completionGatePolicy.js'
 import { createExecutorKernel } from '../executor/kernel.js'
 import { availableChatToolNames, availableChatTools } from './chatToolAvailability.js'
+import { createThreadEventLog, parseThreadEventLog, serializeThreadEventLog, startTurn } from './threadEventLog.js'
 
 const dirs: string[] = []
 const originalRuns = process.env['BABEL_RUNS_DIR']
@@ -84,6 +85,49 @@ test('fresh and reused engines consume explicit operation and clear omitted over
   assert.equal(engine.applyUserSubmission({ userInput: 'Fix the parser.' }).effectiveOperation, 'READ_ONLY')
   engine.applyTurnPreparation({ task: 'Fix the parser.', projectRoot: root })
   assert.equal(engine.applyUserSubmission({ userInput: 'Fix the parser.' }).effectiveOperation, 'MUTATING')
+})
+
+test('cold Default Chat keeps its accepted product selection scope', () => {
+  const task = 'Let me download the library assets I’m looking at without changing which assets I’ve already selected.'
+  const options = { model: 'deepseek-v4-flash-openrouter', task, projectRoot: fixture() }
+  const active = new ChatEngine(options)
+  let journal: string
+  try {
+    assert.equal(active.admitUserSubmission({ userInput: task }, { model: options.model, provider: 'openrouter' }).status, 'committed')
+    assert.equal(active.getTurnRuntimeSnapshot()?.effectiveOperation, 'HYBRID')
+    journal = serializeThreadEventLog(active.getParityRuntime().eventLog)
+  } finally {
+    active.closeAdmissionStore()
+  }
+  const restored = new ChatEngine(options)
+  try {
+    restored.restoreEventLog(parseThreadEventLog(journal))
+    assert.equal(restored.getTurnRuntimeSnapshot()?.effectiveOperation, 'HYBRID')
+    assert.equal(restored.applyUserSubmission({ userInput: 'continue' }).effectiveOperation, 'HYBRID')
+    assert.equal(restored.applyUserSubmission({
+      userInput: 'Continue, but do not change any files.', continueTask: true,
+    }).effectiveOperation, 'READ_ONLY')
+
+    const history = createThreadEventLog('selection-legacy')
+    startTurn(history, { task, model: options.model, provider: 'fixture', projectRoot: options.projectRoot,
+      policyPreset: 'workspace_write', requestedOperation: 'AUTO' })
+    restored.restoreEventLog(history)
+    assert.equal(restored.applyUserSubmission({ userInput: 'continue' }).effectiveOperation, 'READ_ONLY')
+  } finally {
+    restored.closeAdmissionStore()
+  }
+})
+
+test('preparing a Deep engine again retains Deep selection scope', () => {
+  const task = 'Let me download the library assets I’m looking at without changing which assets I’ve already selected.'
+  const options = { model: 'deepseek-v4-flash-openrouter', task, projectRoot: fixture() }
+  const engine = new ChatEngine({ ...options, executionProfile: 'deep' })
+  try {
+    engine.applyTurnPreparation({ task, projectRoot: options.projectRoot })
+    assert.equal(engine.applyUserSubmission({ userInput: task }).effectiveOperation, 'READ_ONLY')
+  } finally {
+    engine.closeAdmissionStore()
+  }
 })
 
 test('all protocols retain caller policy and task verifier context once', () => {
@@ -344,7 +388,7 @@ test('live command and edit restrictions survive status and cold replay, includi
   check()
 })
 
-test('explicit verification permits the named test without granting unrelated edits', async t => {
+test('explicit verification permits the named test without granting unrelated edits', async () => {
   process.env['BABEL_OFFLINE'] = '0'
   delete process.env['BABEL_READ_ONLY']
   Object.assign(process.env, {
@@ -365,8 +409,6 @@ test('explicit verification permits the named test without granting unrelated ed
     executionPolicy: { profile: 'host_native', source: 'persisted', expectedBoundary: 'host' },
   })
   const { attachSessionAdmissionStore } = await import('../interactive/execution/chatTransport.js')
-  attachSessionAdmissionStore(engine)
-  t.after(() => engine.closeAdmissionStore())
   const host = engine as unknown as { shouldUseNativeTools: () => boolean, deliberationRunner: unknown }
   const proposals = [
     { name: 'read_file', input: { path: 'parser.js' } },
@@ -391,8 +433,13 @@ test('explicit verification permits the named test without granting unrelated ed
     getLastInvocationMetadata: () => null,
   }
   const errors: (string | undefined)[] = []
-  for await (const event of engine.submitMessageStream(task)) {
-    if (event.type === 'tool_complete' || event.type === 'tool_failed') errors.push(event.error)
+  try {
+    attachSessionAdmissionStore(engine)
+    for await (const event of engine.submitMessageStream(task)) {
+      if (event.type === 'tool_complete' || event.type === 'tool_failed') errors.push(event.error)
+    }
+  } finally {
+    engine.closeAdmissionStore()
   }
   const tools = offered as ReturnType<typeof buildChatToolDefinitions> | undefined
   assert.ok(tools)

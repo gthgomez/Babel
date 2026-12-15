@@ -26,11 +26,11 @@ export function isConversationalTurnText(task: string): boolean {
  * and tools come from admission. Preserve legacy command/defect hints for
  * callers that use this API to present a request before admission.
  */
-export function classifyChatTaskIntent(task: string): TaskIntent {
+export function classifyChatTaskIntent(task: string, scopeAppSelection = false): TaskIntent {
   if (isConversationalTurnText(task)) return 'explain'
-  const shape = resolveTaskShape(task, 'AUTO', true, undefined, undefined, true)
+  const shape = resolveTaskShape(task, 'AUTO', true, undefined, undefined, scopeAppSelection)
   if (shape.operation !== 'READ_ONLY') return 'execute'
-  if (shape.advisory || hasExplicitEditDenial(task) || isReadOnlyTaskFrame(task)) return 'explain'
+  if (shape.advisory || hasExplicitEditDenial(task, scopeAppSelection) || isReadOnlyTaskFrame(task)) return 'explain'
 
   // Legacy callers distinguish ambiguous issue descriptions from inspection
   // requests. This fallback is never called to set an accepted operation.
