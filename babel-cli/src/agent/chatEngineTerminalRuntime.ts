@@ -658,29 +658,27 @@ function hasSuccessfulSourceRead(
 }
 
 const REPOSITORY_EXPLANATION = /\b(explain|describe|summari[sz]e|review|audit|analy[sz]e|overview|what|how|why|tell\s+me\s+about)\b/i
-const REPOSITORY_SUBJECT = /\b(repo(?:sitory)?|codebase|project|source|files?|modules?|packages?|readme|architecture|implementation|functions?|classes?|workspace)\b/i
-const CHECK_REPORT = /\b(?:tests?\s+(?:results?|outputs?|outcomes?|passed|failed)|(?:results?|outputs?|outcomes?)\s+of\s+(?:the\s+)?tests?)\b/i
+const REPOSITORY_SUBJECT = /\b(repo(?:sitory)?|codebase|project|source|files?|modules?|packages?|readme|architecture|implementation|functions?|classes?|tests?|workspace)\b/i
+const CHECK_REPORT = /\b(?:(?:(?:project|current|latest|full)\s+)*tests?(?:\s+suite)?\s+(?:results?|outputs?|outcomes?|passed|failed)|(?:results?|outputs?|outcomes?)\s+of\s+(?:the\s+)?tests?)\b/gi
 const NAMED_INSPECTION_PATH = /(?:^|[\s`"'(])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,11})(?=[\s`"'),:;!?]|$)/g
 const PRIOR_DEVELOPER_EDIT = /^(?:i|we)\s+(?:(?:just|already|have)\s+){0,2}(?:edited|changed|updated|added|removed|fixed|modified|wrote)\s+([`"']?)[\w./-]+\1$/i
 
 /** Named targets require their own reads. A general explanation needs an
  * explanatory verb and a repository subject in the same clause. */
-function repositoryInspectionTargets(task: string): string[] | undefined {
+function repositoryInspectionTargets(task: string, hasCheckedResults: boolean): string[] | undefined {
   if (isConversationalTurnText(task)) return undefined
   const { activeProse } = inferFreshTaskAcceptance(task)
-  let hasVerifierRequest = false
   const clauses = activeProse.flatMap(line => splitProse(line, /[.!;](?=\s|$)/)).flatMap(clause => {
     if (PRIOR_DEVELOPER_EDIT.test(clause)) return []
     const parts = verificationRequestParts(clause)
     if (!parts) return [clause]
     const inspected = parts.map(part => ({ part, verifier: verifierCommandInPart(part) }))
     if (!inspected.some(item => item.verifier)) return [clause]
-    hasVerifierRequest = true
     return inspected.flatMap(({ part, verifier }) => verifier ? (verifier.followUp ? [verifier.followUp] : []) : [part])
   }).map(clause => stripScopedEditProhibitions(clause).replace(/https?:\/\/\S+/gi, ''))
   const paths = [...new Set(clauses.flatMap(clause => [...clause.matchAll(NAMED_INSPECTION_PATH)].map(match => match[1]!)))]
   return paths.length || clauses.some(clause => REPOSITORY_EXPLANATION.test(clause) &&
-    (REPOSITORY_SUBJECT.test(clause) || (/\btests?\b/i.test(clause) && !(hasVerifierRequest && CHECK_REPORT.test(clause)))))
+    REPOSITORY_SUBJECT.test(hasCheckedResults ? clause.replace(CHECK_REPORT, '') : clause))
     ? paths : undefined
 }
 
@@ -779,7 +777,7 @@ export function normalizeInspectedNoChange(
     if (!snapshot.context.taskContract?.frozen || snapshot.outcome.verifierTampered) return 'UNVERIFIED_PATCH'
     return outcome
   }
-  const inspection = projectRoot && repositoryInspectionTargets(task)
+  const inspection = projectRoot && repositoryInspectionTargets(task, requestedCheck !== undefined)
   if (projectRoot && inspection && !hasSuccessfulSourceRead(log, inspection, projectRoot))
     return 'UNVERIFIED_PATCH'
   return outcome
