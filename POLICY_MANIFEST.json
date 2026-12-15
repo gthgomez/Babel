@@ -3,7 +3,7 @@
   "algorithm": "sha256",
   "purpose": "drift_detection_not_authorization",
   "normalization": "utf8_crlf_to_lf",
-  "policy_bundle_id": "76d31bba95500b4e787174ae9c054d5a19a57a8486eb76e7cde58823e1cd52c9",
+  "policy_bundle_id": "b401baab5d3bef02f43e1ed8e0765a4736e8f1b4401a530aa8d22e81a0f3fb11",
   "files": {
     ".github/workflows/desktop-install.yml": "c7b96c72020acdca3d798bae8d6bec67f47a43539781c7519a8931489ccc79f8",
     ".github/workflows/publish-npm.yml": "0281b19a549d2e88b174435cb965e18164850154546bd62e2fed9c351b3ee410",
@@ -34,7 +34,7 @@
     "babel-cli/src/authority/filesystemPathListVerifier.ts": "8234d06821e9642fcc84c099dbe4942c822ca5a2c468d8a9bdb258e41d9de3c0",
     "babel-cli/src/authority/finalRevision.gitExecution.test.ts": "cf8a5b23f5661d0d7dc52cf49ec8a6c156390f05f0e24476e3de0371d2cc98b1",
     "babel-cli/src/authority/finalRevision.test.ts": "f421abc963c1ba107780c3212b1f8cec8f66954b2c4042545bd157f693c7fe97",
-    "babel-cli/src/authority/finalRevision.ts": "97dd4e1aea94afa9b2defc90bdc0a4ee70149a8c803781f3d64b1d1236df18b0",
+    "babel-cli/src/authority/finalRevision.ts": "c1656e10f5047df7ef374e327904603ec524b55df807f9a5a26b27a02db645c2",
     "babel-cli/src/authority/gitCommand.ts": "36ca808e4b8c4b3f7e7dc0caf422ffef8c6c4263a045eaf3eb954929cfd1aa81",
     "babel-cli/src/authority/gitGovernance.ts": "901abeee81d382c10f0d43dda7da68588f0c6815d26529334ffda93ab6ed5081",
     "babel-cli/src/authority/gitGovernanceBinding.test.ts": "4665e2d6a2bcd582d0c3560b0ead66981d5bc6d198a6def14525f68a07d83667",

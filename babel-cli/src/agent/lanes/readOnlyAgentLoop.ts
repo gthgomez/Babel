@@ -97,10 +97,12 @@ export interface ReadOnlyAgentLoopInput {
   onUsageRecorded?: () => void;
 }
 
+type ReadOnlyToolCall = ToolCallLog & Pick<ToolResult, 'workspace_read'>;
+
 export interface ReadOnlyAgentLoopResult {
   steps: SmallFixLoopStep[];
   sessionLoopSteps: SessionLoopStepPayload[];
-  toolCallLog: ToolCallLog[];
+  toolCallLog: ReadOnlyToolCall[];
   observations: string;
   stepsExecuted: number;
   degraded: boolean;
@@ -177,8 +179,8 @@ function formatToolResultObservation(
   );
 }
 
-export function buildToolCallLogFromSteps(steps: SmallFixLoopStep[], startStep = 1): ToolCallLog[] {
-  const entries: ToolCallLog[] = [];
+export function buildToolCallLogFromSteps(steps: SmallFixLoopStep[], startStep = 1): ReadOnlyToolCall[] {
+  const entries: ReadOnlyToolCall[] = [];
   let stepNumber = startStep;
   for (const loopStep of steps) {
     if (loopStep.phase === 'finish' || loopStep.phase === 'blocked') {
@@ -197,8 +199,8 @@ export function buildToolCallLogFromSteps(steps: SmallFixLoopStep[], startStep =
       stderr: result.stderr,
       verified: result.exit_code === 0 && !loopStep.policyBlocked,
       ...(loopStep.action.type === 'read_file' && result.exit_code === 0 && !loopStep.policyBlocked &&
-        !result.denial && !result.simulated && result.read_revision_hash
-        ? { read_revision_hash: result.read_revision_hash } : {}),
+        !result.denial && !result.simulated && result.workspace_read
+        ? { workspace_read: result.workspace_read } : {}),
     });
     stepNumber += 1;
   }

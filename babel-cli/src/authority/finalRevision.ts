@@ -1001,8 +1001,9 @@ export function chatFinalRevisionRequiredForChat(input: {
   toolCallLog: readonly FinalRevisionToolEntry[]
 }): boolean {
   const inspected = input.toolCallLog.some(entry =>
-    ['read_file', 'read_range', 'file_read'].includes(entry.tool) &&
-    !entry.error && (entry.exit_code === undefined || entry.exit_code === 0))
+    (['read_file', 'read_range', 'file_read'].includes(entry.tool) &&
+      !entry.error && (entry.exit_code === undefined || entry.exit_code === 0)) ||
+    delegatedInspectionReads(entry).length > 0)
   return chatFinalRevisionRequired({
     ambientReadOnly: input.ambientReadOnly,
     hasProjectRoot: Boolean(input.projectRoot),

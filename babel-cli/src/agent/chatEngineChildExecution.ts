@@ -1022,8 +1022,8 @@ export async function executeSubAgentAction(
           // is diagnostic only and is not re-injected as authority.
           stdout: childSection,
           ...(clean ? { delegatedSourceReads: subResult.toolCallLog.flatMap(row =>
-            row.tool === 'file_read' && row.verified && row.read_revision_hash
-              ? [{ path: row.target, digest: row.read_revision_hash }] : []) } : {}),
+            row.tool === 'file_read' && row.verified && row.workspace_read
+              ? [row.workspace_read] : []) } : {}),
         });
         callbacks?.onToolComplete?.(
           toolId,
