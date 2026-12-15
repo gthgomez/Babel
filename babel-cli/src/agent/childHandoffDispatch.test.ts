@@ -17,13 +17,14 @@ import { join } from 'node:path';
 import { ChatEngine, formatTextToolResults } from './chatEngine.js';
 import type { ChatToolAction } from './chatToolDefinitions.js';
 import { buildDelegatedChildEnvelope } from './chatEngineChildExecution.js';
+import type { ToolCallLogEntry } from './chatEngineObservability.js';
 import { buildMutationAgentTurnPrompt } from './lanes/runMutationAgentLoop.js';
 import { buildReadOnlyAgentTurnPrompt } from './lanes/readOnlyAgentLoop.js';
 import type { ChatEngineOptions } from './chatEngineContracts.js';
 import { mapAgentActionToToolCalls } from './toolExecutor.js';
 import type { AgentAction } from './actions.js';
 import { recordToolProposed, recordToolStarted, recordToolTerminal } from './sessionEvents.js';
-import { evaluateFinalRevisionWitness, isFinalRevisionMutation, type FinalRevisionToolEntry } from '../authority/finalRevision.js';
+import { evaluateFinalRevisionWitness, isFinalRevisionMutation } from '../authority/finalRevision.js';
 
 const roots: string[] = [];
 const previousOffline = process.env['BABEL_LITE_OFFLINE'];
@@ -38,8 +39,6 @@ after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-type SubAgentToolLogEntry = FinalRevisionToolEntry & { detail?: string };
-
 async function dispatchSubAgent(
   task: string,
   action: Partial<ChatToolAction> | ((engine: ChatEngine) => Partial<ChatToolAction>) = {},
@@ -49,7 +48,7 @@ async function dispatchSubAgent(
   engine: ChatEngine;
   root: string;
   observation: string;
-  entry: SubAgentToolLogEntry;
+  entry: ToolCallLogEntry;
   runParentAction: (action: ChatToolAction) => Promise<{ index: number; observation: string; stop?: boolean }>;
   runSameChildAction: () => Promise<{ index: number; observation: string; stop?: boolean }>;
   runChildActionWithKey: (key: string) => Promise<{ index: number; observation: string; stop?: boolean }>;
@@ -76,7 +75,7 @@ async function dispatchSubAgent(
       meta: unknown,
     ) => Promise<{ index: number; observation: string; stop?: boolean }>;
     abortController: AbortController;
-    toolCallLog: SubAgentToolLogEntry[];
+    toolCallLog: ToolCallLogEntry[];
   };
   const toolContext = {
     agentId: 'test-parent',

@@ -169,8 +169,8 @@ export interface StreamingState {
   ttftMs: number | null;
   generationMs: number | null;
   usage: ChatResponse['usage'] | null;
-  usageGenerationId?: string;
-  conflictingUsageGeneration?: boolean;
+  usageResponseId?: string;
+  conflictingUsageResponse?: boolean;
   observedModelId: string | null;
   upstreamProvider: string | null;
   routerMetadata: OpenRouterResponseMetadata | null;
@@ -277,15 +277,15 @@ function recordTextEnvelope(
   });
   if (upstream) state.upstreamProvider = upstream;
   if (router) state.routerMetadata = router;
-  const generationId = safeProviderDiagnosticId(frame['id']);
-  if (generationId && /^gen-[A-Za-z0-9._-]+$/.test(generationId)) {
-    if (state.usageGenerationId === undefined) state.usageGenerationId = generationId;
-    else if (state.usageGenerationId !== generationId) {
-      state.conflictingUsageGeneration = true;
+  const responseId = safeProviderDiagnosticId(frame['id']);
+  if (responseId) {
+    if (state.usageResponseId === undefined) state.usageResponseId = responseId;
+    else if (state.usageResponseId !== responseId) {
+      state.conflictingUsageResponse = true;
       state.usage = { total_tokens: NaN };
     }
   }
-  if (frame.usage && !state.conflictingUsageGeneration) {
+  if (frame.usage && !state.conflictingUsageResponse) {
     const prior = state.usage;
     const usage: Record<string, unknown> = { ...prior, ...frame.usage };
     for (const field of ['prompt_tokens', 'completion_tokens', 'total_tokens'] as const) {

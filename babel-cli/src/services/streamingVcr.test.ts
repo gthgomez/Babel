@@ -96,14 +96,19 @@ test('contradictory streamed counters remain invalid after later frames', () => 
   assert.equal(state.usage?.cost, 0)
 })
 
-test('a different generation cannot supply any part of a text response usage receipt', () => {
-  const state = createTextResponseState()
-  const read = (frame: unknown) => readTextSseFrame(JSON.stringify(frame), state)
-  read({ id: 'gen-fixture-a', usage: { prompt_tokens: 7 } })
-  read({ usage: { completion_tokens: 2 } })
-  assert.deepEqual(observeProviderTokenUsage(state.usage), { tokens: 9, usage_state: 'complete' })
-  read({ id: 'gen-fixture-b', usage: { completion_tokens: 2, cost: 0.03 } })
-  read({ id: 'gen-fixture-a', usage: { total_tokens: 9, cost: 0.01 } })
-  assert.deepEqual(observeProviderTokenUsage(state.usage), { tokens: null, usage_state: 'invalid' })
-  assert.equal(state.usage?.cost, undefined)
-})
+for (const prefix of ['gen-', 'chatcmpl-', '']) {
+  test(`a different response ID cannot supply text usage (${prefix || 'opaque'})`, () => {
+    const state = createTextResponseState()
+    const read = (frame: unknown) => readTextSseFrame(JSON.stringify(frame), state)
+    const id = `${prefix}fixture-a`
+    read({ id, usage: { prompt_tokens: 7 } })
+    read({ id, usage: { completion_tokens: 2 } })
+    read({ usage: { cost: 0.01 } })
+    assert.deepEqual(observeProviderTokenUsage(state.usage), { tokens: 9, usage_state: 'complete' })
+    assert.equal(state.usage?.cost, 0.01)
+    read({ id: `${prefix}fixture-b`, usage: { completion_tokens: 2, cost: 0.03 } })
+    read({ id, usage: { total_tokens: 9, cost: 0.01 } })
+    assert.deepEqual(observeProviderTokenUsage(state.usage), { tokens: null, usage_state: 'invalid' })
+    assert.equal(state.usage?.cost, undefined)
+  })
+}
