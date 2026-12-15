@@ -185,6 +185,8 @@ export interface ToolResult {
   output_completeness?: ReadByteCompleteness;
   /** Exact host-delivered coverage, independent of byte completeness. */
   read_window?: ReadDeliveryWindow;
+  /** Current workspace path and digest from the same checked read. */
+  workspace_read?: Readonly<{ path: string; digest: string }>;
   /**
    * Present only when the sandbox itself failed to launch the process. Absent
    * for every child-produced result, including a child that prints a
@@ -1053,7 +1055,13 @@ export class SafeExecutor {
         } finally { if (probe !== undefined) closeSync(probe) }
         throw new Error('File changed or escaped its approved read boundary.');
       }
-      return this.formatFileContent(content, workbookFormat, options);
+      const result = this.formatFileContent(content, workbookFormat, options);
+      return result.exit_code === 0 && this.isWithinProjectRoot(safePath)
+        ? { ...result, workspace_read: {
+          path: relative(this.projectRoot, safePath).split(sep).join('/'),
+          digest: createHash('sha256').update(content).digest('hex'),
+        } }
+        : result;
     } catch (err) {
       const denied = maybePolicyDeniedResult(err, 'file_read', [inputPath]);
       if (denied) return denied;

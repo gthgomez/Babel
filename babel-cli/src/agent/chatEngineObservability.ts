@@ -147,6 +147,7 @@ export type ToolCallLogEntry = {
   mutation_paths?: string[];
   /** `final-revision-v1`: raw-byte hash of the content this read delivered. */
   read_revision_hash?: string;
+  delegatedSourceReads?: ReadonlyArray<{ path: string; digest: string }>;
   simulated?: boolean;
 };
 
@@ -164,6 +165,7 @@ export function observedVerifierProcess(call: ExportedToolCall): VerifierProcess
 export type ExportedToolCall = {
   [verifierProcess]?: VerifierProcess
   toolCallId?: string;
+  delegated_source_reads?: number;
   tool: string;
   target: string;
   detail?: string;
@@ -299,6 +301,7 @@ export function exportToolCallsWithTurns(
       index: entry.index,
     };
     if (entry.toolCallId !== undefined) out.toolCallId = entry.toolCallId;
+    if (entry.delegatedSourceReads?.length) out.delegated_source_reads = entry.delegatedSourceReads.length;
     if (entry.tool === 'test_run' || entry.tool === 'run_command') {
       if (entry.preDispatchNoEffect) out[verifierProcess] = 'blocked'
       else if (entry.processUnsettled && !entry.simulated) out[verifierProcess] = 'unsettled'
