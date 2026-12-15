@@ -786,7 +786,7 @@ export class InputCoordinator {
     if (transport?.isInstalled()) {
       this.isBuffering = true;
       transport.startBuffering();
-      OutputBuffer.getInstance().setVisibleWriter(text => transport.writeVisible(text));
+      OutputBuffer.getInstance().setVisibleOutput(transport.getVisibleOutput());
       return;
     }
     this.isBuffering = true;
@@ -795,7 +795,7 @@ export class InputCoordinator {
 
     this.originalStdoutWrite = process.stdout.write;
     this.originalStderrWrite = process.stderr.write;
-    OutputBuffer.getInstance().setVisibleWriter(this.originalStdoutWrite.bind(process.stdout));
+    OutputBuffer.getInstance().setVisibleOutput({ write: this.originalStdoutWrite.bind(process.stdout) });
 
     const self = this;
 
@@ -856,7 +856,7 @@ export class InputCoordinator {
 
   public stopBuffering(): string {
     if (!this.isBuffering) return '';
-    OutputBuffer.getInstance().setVisibleWriter(null);
+    OutputBuffer.getInstance().setVisibleOutput(null);
     const transport = getTerminalTransport();
     if (transport?.isInstalled() && !this.originalStdoutWrite) {
       this.isBuffering = false;

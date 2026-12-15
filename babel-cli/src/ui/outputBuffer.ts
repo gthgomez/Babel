@@ -19,7 +19,7 @@
 import { isA11yMode, sanitizeForA11y } from './a11y.js';
 import { probeTerminalCapabilities, terminalCapsCompat } from './terminalProbe.js';
 import { truncate, visibleLength } from './theme.js';
-import { getObservedTerminalSize, getTerminalTransport } from './observe/terminalTransport.js';
+import { getObservedTerminalSize, getTerminalTransport, type VisibleTerminalOutput } from './observe/terminalTransport.js';
 
 // ── Error handling ──────────────────────────────────────────────────────────
 
@@ -103,11 +103,11 @@ export class OutputBuffer {
 
   /** True after a broken-stdout error (EPIPE etc.) is caught. */
   private _broken = false;
-  private visibleWriter: ((text: string) => void) | null = null;
+  private visibleOutput: VisibleTerminalOutput | null = null;
 
   /** Keep owned modal rendering visible while the coordinator buffers background logs. */
-  setVisibleWriter(writer: ((text: string) => void) | null): void {
-    this.visibleWriter = writer;
+  setVisibleOutput(output: VisibleTerminalOutput | null): void {
+    this.visibleOutput = output;
   }
 
   /** Whether we are inside a beginFrame() / endFrame() pair. */
@@ -611,15 +611,7 @@ export class OutputBuffer {
     if (this._inFrame) {
       this._frameBytes += text.length;
     }
-    try {
-      getTerminalTransport()?.noteIntent(text, 'stdout');
-      if (this.visibleWriter) this.visibleWriter(output);
-      else process.stdout.write(output);
-    } catch (error: unknown) {
-      if (isBrokenStdoutError(error)) {
-        this._broken = true;
-      }
-    }
+    this.writeToTerminal(text, output);
   }
 
   /**
@@ -639,10 +631,19 @@ export class OutputBuffer {
     if (this._inFrame) {
       this._frameBytes += text.length;
     }
+    this.writeToTerminal(text, output);
+  }
+
+  private writeToTerminal(intent: string, output: string): void {
     try {
-      getTerminalTransport()?.noteIntent(text, 'stdout');
-      if (this.visibleWriter) this.visibleWriter(output);
-      else process.stdout.write(output);
+      getTerminalTransport()?.noteIntent(intent, 'stdout');
+      const visibleOutput = this.visibleOutput;
+      if (visibleOutput) {
+        visibleOutput.write(output);
+        visibleOutput.afterWrite?.(output);
+      } else {
+        process.stdout.write(output);
+      }
     } catch (error: unknown) {
       if (isBrokenStdoutError(error)) {
         this._broken = true;
