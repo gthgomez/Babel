@@ -3,7 +3,7 @@ import { deliveryForOutcome } from '../executor/deliveryStatus.js'
 import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
-import { formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js'
+import { formatArgvAsCommand } from '../utils/commandArgv.js'
 import { splitProse } from '../utils/commandDenialProse.js'
 import { classifyVerifierScope, verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import {
@@ -101,6 +101,7 @@ import {
 } from './chatEngineTaskIntent.js'
 import {
   requestsImplementation,
+  stripScopedEditProhibitions,
   stripTaskRequestPrefix,
 } from '../config/chatTaskClass.js'
 import { isSessionEventPersistenceFailure } from './sessionEventDiagnostics.js'
@@ -639,8 +640,8 @@ export type ChatStreamDoneExtra = {
 /** A recorded, successful source read (detail text is not required here). */
 function hasSuccessfulSourceRead(
   log: ChatTerminalSnapshot['evidence']['observability']['toolCallLog'],
-  task?: string,
-  projectRoot?: string,
+  targets: readonly string[],
+  projectRoot: string,
 ): boolean {
   const reads = log.filter(
     (entry) =>
@@ -648,8 +649,7 @@ function hasSuccessfulSourceRead(
       !entry.error &&
       (entry.exit_code === undefined || entry.exit_code === 0),
   )
-  const targets = namedInspectionPaths(task ?? '')
-  if (!targets.length || !projectRoot) return reads.length > 0
+  if (!targets.length) return reads.length > 0
   const physicalName = (target: string) => {
     const normalized = resolve(projectRoot, target.replace(/\\/g, '/'))
     return process.platform === 'win32' ? normalized.toLowerCase() : normalized
@@ -658,43 +658,36 @@ function hasSuccessfulSourceRead(
 }
 
 const REPOSITORY_EXPLANATION = /\b(explain|describe|summari[sz]e|review|audit|analy[sz]e|overview|what|how|why|tell\s+me\s+about)\b/i
+const REPOSITORY_SUBJECT = /\b(repo(?:sitory)?|codebase|project|source|files?|modules?|packages?|readme|architecture|implementation|functions?|classes?|tests?|workspace)\b/i
+const NAMED_INSPECTION_PATH = /(?:^|[\s`"'(])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,11})(?=[\s`"'),:;!?]|$)/g
+const PRIOR_DEVELOPER_EDIT = /^(?:i|we)\s+(?:(?:just|already|have)\s+){0,2}(?:edited|changed|updated|added|removed|fixed|modified|wrote)\s+([`"']?)[\w./-]+\1$/i
 
-function namedInspectionPaths(task: string): string[] {
+/** Named targets require their own reads. A general explanation needs an
+ * explanatory verb and a repository subject in the same clause. */
+function repositoryInspectionTargets(task: string): string[] | undefined {
+  if (isConversationalTurnText(task)) return undefined
   const { activeProse } = inferFreshTaskAcceptance(task)
-  const prose = activeProse.map(line => splitProse(line, /(?<=[.!?;])(?=\s|$)/).map(clause => {
-    const argv = parseForegroundCommandClause(clause.replace(/[.!;]$/, ''))
-    // Preserve punctuation and the surrounding clauses when masking operands.
-    return argv !== null && isAuthoritativeVerifierCommand(formatArgvAsCommand(argv)) ? ' ' : clause
-  }).join(' ')).join('\n').replace(/https?:\/\/\S+/gi, '')
-  return [...new Set([...prose.matchAll(/(?:^|[\s`"'(])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,11})(?=[\s`"'),:;!?]|\.$|$)/g)]
-    .map(match => match[1]!.replace(/\.$/, '')))]
+  const clauses = activeProse.flatMap(line => splitProse(line, /[.!;](?=\s|$)/)).flatMap(clause => {
+    if (PRIOR_DEVELOPER_EDIT.test(clause)) return []
+    const parts = verificationRequestParts(clause)
+    return parts?.some(verifierCommandInPart) ? parts.filter(part => !verifierCommandInPart(part)) : [clause]
+  }).map(clause => stripScopedEditProhibitions(clause).replace(/https?:\/\/\S+/gi, ''))
+  const paths = [...new Set(clauses.flatMap(clause => [...clause.matchAll(NAMED_INSPECTION_PATH)].map(match => match[1]!)))]
+  return paths.length || clauses.some(clause => REPOSITORY_EXPLANATION.test(clause) && REPOSITORY_SUBJECT.test(clause))
+    ? paths : undefined
 }
 
-/**
- * A repository question that produced no source observation is not a grounded
- * informational answer. Task text only selects the requirement; evidence is
- * still the successful tool log.
- *
- * Heuristic boundary (declared, round-2 P3): the requirement needs BOTH an
- * explanatory/informational verb AND a repository-target keyword. An
- * explain-verb turn with no repo keyword — e.g. "Summarize what you see" —
- * escapes this guard and can still certify NO_CHANGE_REQUIRED with zero
- * reads. Widening on the verb alone is NOT safe: `isConversationalTurnText`
- * only recognizes short greetings/acknowledgements, so it would also sweep
- * conversational-informational follow-ups ("summarize what we discussed",
- * "explain your reasoning") whose referent is the conversation, not the
- * repository, and mark them UNVERIFIED_PATCH/exit 6. The referent of a
- * keyword-less deictic task is unknowable from task text alone; closing
- * this gap needs a task-referent classifier, not a wider regex.
- */
-function taskRequiresRepositoryInspection(task: string): boolean {
-  if (isConversationalTurnText(task)) return false
-  if (namedInspectionPaths(task).length > 0) return true
-  // Only explanatory/informational requests claim repository understanding.
-  // A raw read attempt that failed is handled by the completion gate, not
-  // turned into a second, text-only success claim.
-  if (!REPOSITORY_EXPLANATION.test(task)) return false
-  return /\b(repo(?:sitory)?|codebase|project|source|files?|modules?|packages?|readme|architecture|implementation|functions?|classes?|tests?|workspace)\b/i.test(task)
+/** Shared wording projection for completion evidence. Execution uses its own admission path. */
+function verificationRequestParts(clause: string): string[] | undefined {
+  const directive = stripTaskRequestPrefix(clause.trim().replace(/^(?:[-*+•]|\d+[.)])\s+/, ''))
+  const list = /^(?:run|execute|verify(?:\s+.{1,120}?)?\s+(?:by running|with|via|using|that))\s+(.+)$/i.exec(directive)?.[1]
+  return list ? splitProse(list, /,\s+|\s+(?:and(?:\s+then)?|then|&&)\s+/i) : undefined
+}
+
+function verifierCommandInPart(part: string): string | undefined {
+  const command = part.replace(/^(?:run|execute)\s+/i, '').split(/\s+(?:before|after|to verify|pass(?:es)?)\b/i)[0]?.trim()
+    .replace(/^`([^`]+)`$/, '$1')
+  return command && isAuthoritativeVerifierCommand(command) ? command : undefined
 }
 
 /**
@@ -704,13 +697,10 @@ function taskRequiresRepositoryInspection(task: string): boolean {
 function requestedReadOnlyCheck(task: string): { commands: string[], fullSuite: boolean } | undefined {
   const prose = mandatoryVerifierProse(task, 'intent')
   const commands: string[] = []
-  for (const clause of prose.split(/\n|[;.!?](?=\s|$)|,\s+then\s+/i)) {
-    const directive = stripTaskRequestPrefix(clause.trim())
-    const list = /^(?:run|execute|verify(?:\s+.{1,120}?)?\s+(?:by running|with|via|using|that))\s+(.+)$/i.exec(directive)?.[1]
-    if (!list) continue
-    for (const part of list.split(/,\s+|\s+(?:and(?:\s+then)?|then|&&)\s+/i)) {
-      const command = part.replace(/^(?:run|execute)\s+/i, '').split(/\s+(?:before|after|to verify|pass(?:es)?)\b/i)[0]?.trim()
-      if (command && isAuthoritativeVerifierCommand(command)) commands.push(command)
+  for (const clause of splitProse(prose, /\n|[;.!?](?=\s|$)|,\s+then\s+/i)) {
+    for (const part of verificationRequestParts(clause) ?? []) {
+      const command = verifierCommandInPart(part)
+      if (command) commands.push(command)
     }
   }
   const fullSuite = requestsProjectTests(prose)
@@ -779,7 +769,8 @@ export function normalizeInspectedNoChange(
     if (!snapshot.context.taskContract?.frozen || snapshot.outcome.verifierTampered) return 'UNVERIFIED_PATCH'
     return outcome
   }
-  if (projectRoot && taskRequiresRepositoryInspection(task) && !hasSuccessfulSourceRead(log, task, projectRoot))
+  const inspection = projectRoot && repositoryInspectionTargets(task)
+  if (projectRoot && inspection && !hasSuccessfulSourceRead(log, inspection, projectRoot))
     return 'UNVERIFIED_PATCH'
   return outcome
 }

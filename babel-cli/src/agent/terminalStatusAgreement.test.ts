@@ -169,13 +169,15 @@ describe('TF-11 grounded informational result', () => {
       projectRoot,
       toolCallLog: paths.map(target => ({ tool: 'read_file', target, exit_code: 0 })),
     }), 'NO_CHANGE_REQUIRED');
-    const comparison = 'Compare src/a.ts and src/b.ts.';
+    const comparison = 'Compare src/a.ts and src/b.ts. Keep it brief.';
     assert.equal(result(comparison, []), 'UNVERIFIED_PATCH');
     assert.equal(result(comparison, ['src/a.ts']), 'UNVERIFIED_PATCH');
     assert.equal(result(comparison, ['src/a.ts', 'src/b.ts']), 'NO_CHANGE_REQUIRED');
     const explanation = 'Explain the implementation. Focus on src/a.ts.';
     assert.equal(result(explanation, ['src/b.ts']), 'UNVERIFIED_PATCH');
     assert.equal(result(explanation, ['src/a.ts']), 'NO_CHANGE_REQUIRED');
+    assert.equal(result('I updated `addition.test.mjs`. Preserve that edit. Explain addition.js.', ['addition.js']), 'NO_CHANGE_REQUIRED');
+    assert.equal(result('Keep addition.test.mjs unchanged. Explain addition.js.', ['addition.js']), 'NO_CHANGE_REQUIRED');
   });
 
   test('repository explanation with zero successful reads is UNVERIFIED_PATCH, not success', () => {
@@ -436,6 +438,11 @@ describe('verification-only terminal evidence', () => {
       ['Run node --test one.test.js.', 'node --test one.test.js', 'NO_CHANGE_REQUIRED'],
       ['Run node --test one.test.js. Explain one.test.js.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
       ['Run node --test one.test.js. Explain the repository.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
+      ['Run npm test. Tell me what passed.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run npm test. Summarize the output.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['- Run node --test one.test.js', 'node --test one.test.js', 'NO_CHANGE_REQUIRED'],
+      ['Verify with node --test one.test.js. Explain the repository.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
+      ['Run node --test one.test.js and explain the repository.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
     ] as const) {
       const snapshot = snapshotFor({ task, projectRoot: root, toolCallLog: [] });
       snapshot.outcome.lastVerifierReceipt = await captureChatVerifierReceipt({
