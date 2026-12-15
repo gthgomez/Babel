@@ -149,6 +149,37 @@ describe('TF-08 terminal truth', () => {
 });
 
 describe('TF-11 grounded informational result', () => {
+  test('a request to preserve a human edit can end with an inspected no-change result', () => {
+    const task = 'I updated addition.test.mjs. Preserve that edit. Inspect the current addition function and tell me how it works. Do not change any files or run tests.';
+    const projectRoot = '/tmp/project';
+    const report = normalizeInspectedNoChange(snapshotFor({
+      task,
+      projectRoot,
+      toolCallLog: [{ tool: 'read_file', target: 'addition.js', exit_code: 0, detail: 'export const add = (a, b) => a + b' }],
+    }), 'NO_CHANGE_REQUIRED');
+    assert.equal(report, 'NO_CHANGE_REQUIRED');
+    assert.equal(normalizeInspectedNoChange(snapshotFor({ task, projectRoot, toolCallLog: [] }), 'NO_CHANGE_REQUIRED'),
+      'UNVERIFIED_PATCH');
+  });
+
+  test('comparison and follow-up clauses still require the named source reads', () => {
+    const projectRoot = '/tmp/project';
+    const result = (task: string, paths: string[]) => normalizeInspectedNoChange(snapshotFor({
+      task,
+      projectRoot,
+      toolCallLog: paths.map(target => ({ tool: 'read_file', target, exit_code: 0 })),
+    }), 'NO_CHANGE_REQUIRED');
+    const comparison = 'Compare src/a.ts and src/b.ts. Keep it brief.';
+    assert.equal(result(comparison, []), 'UNVERIFIED_PATCH');
+    assert.equal(result(comparison, ['src/a.ts']), 'UNVERIFIED_PATCH');
+    assert.equal(result(comparison, ['src/a.ts', 'src/b.ts']), 'NO_CHANGE_REQUIRED');
+    const explanation = 'Explain the implementation. Focus on src/a.ts.';
+    assert.equal(result(explanation, ['src/b.ts']), 'UNVERIFIED_PATCH');
+    assert.equal(result(explanation, ['src/a.ts']), 'NO_CHANGE_REQUIRED');
+    assert.equal(result('I updated `addition.test.mjs`. Preserve that edit. Explain addition.js.', ['addition.js']), 'NO_CHANGE_REQUIRED');
+    assert.equal(result('Keep addition.test.mjs unchanged. Explain addition.js.', ['addition.js']), 'NO_CHANGE_REQUIRED');
+  });
+
   test('repository explanation with zero successful reads is UNVERIFIED_PATCH, not success', () => {
     const outcome = normalizeInspectedNoChange(
       snapshotFor({ task: 'Explain this repository', projectRoot: '/tmp/project', toolCallLog: [] }),
@@ -405,6 +436,20 @@ describe('verification-only terminal evidence', () => {
       ['Run npm test and pytest.', 'npm test', 'UNVERIFIED_PATCH'],
       ['Run npm test and then run pytest.', 'pytest', 'UNVERIFIED_PATCH'],
       ['Run node --test one.test.js.', 'node --test one.test.js', 'NO_CHANGE_REQUIRED'],
+      ['Run node --test one.test.js. Explain one.test.js.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
+      ['Run node --test one.test.js. Explain the repository.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
+      ['Run npm test. Tell me what passed.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run npm test. Summarize the output.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run npm test. Summarize the test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run npm test. Tell me how many tests passed.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run the test suite. Summarize the test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run the test suite and summarize the test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run the test suite before you explain one.test.js.', 'npm test', 'UNVERIFIED_PATCH'],
+      ['Run npm test. Summarize the project test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run npm test before you explain one.test.js.', 'npm test', 'UNVERIFIED_PATCH'],
+      ['- Run node --test one.test.js', 'node --test one.test.js', 'NO_CHANGE_REQUIRED'],
+      ['Verify with node --test one.test.js. Explain the repository.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
+      ['Run node --test one.test.js and explain the repository.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
     ] as const) {
       const snapshot = snapshotFor({ task, projectRoot: root, toolCallLog: [] });
       snapshot.outcome.lastVerifierReceipt = await captureChatVerifierReceipt({
@@ -414,6 +459,14 @@ describe('verification-only terminal evidence', () => {
       });
       assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), expected, task + ' / ' + command);
     }
+    const mixed = snapshotFor({ task: 'Run node --test one.test.js. Explain the repository.', projectRoot: root,
+      toolCallLog: [{ tool: 'read_file', target: 'one.test.js', exit_code: 0 }] });
+    mixed.outcome.lastVerifierReceipt = await captureChatVerifierReceipt({
+      projectRoot: root, command: 'node --test one.test.js', exitCode: 0, summary: 'fixture pass',
+      mutationPaths: [], allowRepositoryScopeForGreenNoChange: true,
+      stdout: '# tests 2\n# pass 2\n# fail 0\n# skipped 0\n',
+    });
+    assert.equal(normalizeInspectedNoChange(mixed, 'NO_CHANGE_REQUIRED'), 'NO_CHANGE_REQUIRED');
   });
 
   test('two requested checks need both current receipts', async t => {
