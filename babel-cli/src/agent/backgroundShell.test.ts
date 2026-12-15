@@ -718,8 +718,8 @@ describe('backgroundShell', () => {
     const script = join(root, 'hold.js');
     writeFileSync(script, 'console.log(process.pid);setTimeout(function(){},8000);\n');
     const spawn = childProcess.spawn;
-    t.mock.method(childProcess, 'spawn', (() =>
-      spawn(process.execPath, ['-e', 'process.exitCode = 1'], { windowsHide: true })) as typeof childProcess.spawn);
+    t.mock.method(childProcess, 'spawn', () =>
+      spawn(process.execPath, ['-e', 'process.exitCode = 1'], { windowsHide: true }));
     syncBuiltinESMExports();
     try {
       const job = startBackgroundShell({ command: `node "${script}"`, cwd: root, ownerId: owner });
