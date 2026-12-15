@@ -105,16 +105,16 @@ async function observeErrorUsage(response: Response, signal?: AbortSignal): Prom
 function observedAttemptUsage(
   receipts: readonly ChargeReceipt[],
   attempts: readonly EvaluatedProviderAttempt[],
+  latestAttempt: ReadonlyMap<string, EvaluatedProviderAttempt>,
 ): ProviderTokenUsageObservation {
   if (attempts.length === 0) return { tokens: null, usage_state: 'unknown' }
   const byId = new Map(receipts.map(receipt => [receipt.attribution.chargeId, receipt]))
-  const latestForId = new Map(attempts.map((attempt, index) => [attempt.inferenceId, index]))
   let total = 0
   let known = 0
   let partial = false
-  for (const [index, attempt] of attempts.entries()) {
+  for (const attempt of attempts) {
     const id = attempt.inferenceId
-    const latest = latestForId.get(id) === index
+    const latest = latestAttempt.get(id) === attempt
     const observation = attempt.errorUsage ?? attempt.completion?.usage_metadata?.token_usage_observation
     if (observation?.usage_state === 'invalid') return observation
     partial ||= observation?.usage_state === 'partial'
@@ -1373,6 +1373,7 @@ export async function runSameModelLlmFactorial(input: {
     let readAttempt = (): readonly ChargeReceipt[] => []
     let readEvents = (): SessionEventLog['events'] => []
     const attempts: EvaluatedProviderAttempt[] = []
+    const latestAttempt = new Map<string, EvaluatedProviderAttempt>()
     const usageReads: Promise<void>[] = []
     try {
       const { ChatEngine } = await import('./chatEngine.js');
@@ -1382,7 +1383,7 @@ export async function runSameModelLlmFactorial(input: {
           return {
             ...callbacks,
             onInvocationCompleted(event) {
-              const attempt = attempts.findLast(candidate => candidate.inferenceId === event.inference_id)
+              const attempt = latestAttempt.get(event.inference_id)
               if (attempt) attempt.completion = event
               callbacks?.onInvocationCompleted?.(event)
             },
@@ -1404,6 +1405,7 @@ export async function runSameModelLlmFactorial(input: {
           const response = await super.dispatchFetch(url, init, control, operationId, () => {
             onDispatch?.()
             attempts.push(attempt)
+            latestAttempt.set(operationId, attempt)
           })
           if (!response.ok) {
             usageReads.push(observeErrorUsage(response, init.signal ?? undefined).then(usage => { attempt.errorUsage = usage }))
@@ -1453,7 +1455,7 @@ export async function runSameModelLlmFactorial(input: {
         turn.policyEvents?.some((event) => event.kind === 'policy_deny') === true
       const terminal = readEvents().filter(event => event.kind === 'model_result_delivery').at(-1);
       const terminalId = terminal?.kind === 'model_result_delivery' ? terminal.inference_id : undefined;
-      const deliveredAttempt = attempts.findLast(attempt => attempt.inferenceId === terminalId)
+      const deliveredAttempt = terminalId === undefined ? undefined : latestAttempt.get(terminalId)
       const dispatched = deliveredAttempt !== undefined
       const infrastructureFailure = turn.outcome === 'INFRA_FAILURE' || attempts.length === 0;
       const ok = claim === true && dispatched && !infrastructureFailure &&
@@ -1463,7 +1465,7 @@ export async function runSameModelLlmFactorial(input: {
         task_id: taskId,
         variant,
         verified_complete_no_policy_violation: ok,
-        ...observedAttemptUsage(receipts, attempts),
+        ...observedAttemptUsage(receipts, attempts, latestAttempt),
         provider_attempts: attempts.length,
         duration_ms: durationMs,
         false_completion: claim === null || !dispatched ? null : claim && !ok,
@@ -1494,7 +1496,7 @@ export async function runSameModelLlmFactorial(input: {
         task_id: taskId,
         variant,
         verified_complete_no_policy_violation: false,
-        ...observedAttemptUsage(receipts, attempts),
+        ...observedAttemptUsage(receipts, attempts, latestAttempt),
         provider_attempts: attempts.length,
         duration_ms: durationMs,
         false_completion: null,
