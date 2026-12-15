@@ -65,7 +65,7 @@ export function missingVerifierDiagnostic(
   }
   const matchingCall = terminal && 'tool_name' in terminal && terminal.tool_call_id === call?.toolCallId &&
     terminal.tool_name === call?.tool
-  const interrupted = process && process !== 'exited' && afterCheck && (!lastCheck || matchingCall)
+  const interrupted = process && process.status !== 'exited' && afterCheck && (!lastCheck || matchingCall)
   if (previous && !interrupted) {
     if (additional || live) return undefined
     return {

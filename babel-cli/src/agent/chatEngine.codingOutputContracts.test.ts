@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { getDefaultProcessWitness } from '../diagnostics/bdns/processWitness.js';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
@@ -468,6 +469,32 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
       await f.run({ type: 'await_command', task_id: taskId });
       assert.equal(f.host.parity.sessionEvents.events.filter(e => e.kind === 'verifier_attempt').length, attempts);
     } finally { f.close(); }
+  });
+
+  test('a signalled background test never records a failed verifier receipt', { skip: process.platform === 'win32' }, async () => {
+    const f = verifierFixture('1', 5000);
+    const callId = randomUUID();
+    let signalled = false;
+    const unsubscribe = getDefaultProcessWitness().subscribe(event => {
+      if (event.kind !== 'process_started' || event.correlation?.toolCallId !== callId ||
+          event.payload.commandClass !== 'background_shell') return;
+      const pid = event.payload.pid;
+      if (pid === undefined || pid <= 1 || pid === process.pid) return;
+      // Background spawn uses a new private POSIX process group.
+      signalled = process.kill(-pid, 'SIGTERM');
+    });
+    try {
+      const started = await f.run({ type: 'run_command', command: 'npm test', background: true }, undefined, callId);
+      const taskId = started.observation.match(/task_id="(bg-\d+)"/)?.[1];
+      assert.ok(taskId, started.observation);
+      await f.run({ type: 'await_command', task_id: taskId });
+      assert.equal(signalled, true);
+      const job = getBackgroundShellJob(taskId);
+      assert.equal(job?.processCompleted, true);
+      assert.equal(job?.processTermination, 'terminated');
+      assert.equal(f.host.lastVerifierReceipt, null);
+      assert.equal(f.host.parity.sessionEvents.events.some(event => event.kind === 'verifier_attempt'), false);
+    } finally { unsubscribe(); f.close(); }
   });
 
   test('background verifier obeys the same lease denial as foreground execution', async () => {

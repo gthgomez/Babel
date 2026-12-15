@@ -949,6 +949,16 @@ describe('completion_verification in buildChatRunPayload', () => {
     }
   })
 
+  it('does not treat a normally exited process as an interrupted additional check', async () => {
+    const { missingVerifierDiagnostic } = await import('../projection/missingVerifier.js')
+    const toolCalls = exportToolCallsWithTurns([{
+      tool: 'await_command', target: 'npm test', index: 1, processExecuted: true, processCompleted: true, processExitCode: 0, exit_code: 0,
+    }])
+    const check = { command: 'npm test', exit_code: 0, historical: false }
+    assert.equal(missingVerifierDiagnostic({ ...completedResult('done'), toolCalls }, 'Run npm test.', check, [], 'additional_attempt'),
+      undefined)
+  })
+
   it('distinguishes withheld tests from absent calls and preserves cancellation and tamper safety', () => {
     for (const [task, change, reason, next] of [
       ['Let users download CSV. Do not run tests.', {}, /task prohibits/i, /restriction/],
