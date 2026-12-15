@@ -819,15 +819,17 @@ function cloneInvocationMetadata(
     return null;
   }
 
+  const tokens = metadata.token_usage_observation?.usage_state === 'invalid' ? null : metadata;
   return {
     provider: metadata.provider,
     provider_model_id: metadata.provider_model_id,
     latency_ms: metadata.latency_ms,
-    prompt_tokens: metadata.prompt_tokens,
-    completion_tokens: metadata.completion_tokens,
-    total_tokens: metadata.total_tokens,
-    prompt_cache_hit_tokens: metadata.prompt_cache_hit_tokens ?? null,
-    prompt_cache_miss_tokens: metadata.prompt_cache_miss_tokens ?? null,
+    prompt_tokens: tokens?.prompt_tokens ?? null,
+    completion_tokens: tokens?.completion_tokens ?? null,
+    total_tokens: tokens?.total_tokens ?? null,
+    prompt_cache_hit_tokens: tokens?.prompt_cache_hit_tokens ?? null,
+    prompt_cache_miss_tokens: tokens?.prompt_cache_miss_tokens ?? null,
+    ...(metadata.token_usage_observation ? { token_usage_observation: { ...metadata.token_usage_observation } } : {}),
     estimated_cost_usd: metadata.estimated_cost_usd,
     ...(metadata.provider_reported_total_charge_usd !== undefined
       ? { provider_reported_total_charge_usd: metadata.provider_reported_total_charge_usd } : {}),

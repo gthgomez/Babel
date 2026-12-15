@@ -1259,12 +1259,13 @@ describe('compaction preserves state', () => {
 it('OpenRouter compaction carries reported cost including a valid zero to the settlement callback', async () => {
   const originalFetch = globalThis.fetch
   try {
-    for (const reported of [0.002, 0, undefined]) {
+    for (const [reported, contradictory] of [[0.002, false], [0, false], [undefined, false], [0, true]] as const) {
       let observed: CompactionOptions['onUsageRecorded'] extends ((usage: infer U) => void) | undefined ? U | undefined : never
       globalThis.fetch = async () => new Response(JSON.stringify({
         choices: [{ message: { content: 'KEY_DECISIONS:\n- Retain source evidence.' } }],
         model: 'deepseek/deepseek-v4-flash-0731',
-        usage: { prompt_tokens: 100, completion_tokens: 10, ...(reported !== undefined ? { cost: reported } : {}) },
+        usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: contradictory ? 111 : 110,
+          ...(reported !== undefined ? { cost: reported } : {}) },
       }))
       await new LLMSummarizeCompaction().compact(makeLongConversation(10), {
         model: 'deepseek/deepseek-v4-flash-0731', maxTokens: 1000, targetTokens: 100,
@@ -1274,6 +1275,8 @@ it('OpenRouter compaction carries reported cost including a valid zero to the se
       })
       assert.equal(observed?.reportedCostUsd, reported)
       assert.equal(observed?.provider, 'openrouter')
+      assert.equal(observed?.inputTokens, contradictory ? null : 100)
+      assert.equal(observed?.outputTokens, contradictory ? null : 10)
     }
   } finally { globalThis.fetch = originalFetch }
 })

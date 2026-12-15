@@ -622,13 +622,14 @@ export class LLMSummarizeCompaction implements CompactionStrategy {
         onInvocationStarted: event => { inferenceId = event.inference_id; options.callbacks?.onInvocationStarted?.(event) },
       }, 'You are a precise conversation summarizer. Output only the structured summary with no preamble.', options.signal);
       const metadata = injected.runner.getLastInvocationMetadata();
+      const tokenUsage = metadata?.token_usage_observation?.usage_state === 'invalid' ? null : metadata;
       if (inferenceId) options.onUsageRecorded?.({ inferenceId, modelId: metadata?.provider_model_id ?? injected.defaultModel,
-        inputTokens: metadata?.prompt_tokens ?? null, outputTokens: metadata?.completion_tokens ?? null,
+        inputTokens: tokenUsage?.prompt_tokens ?? null, outputTokens: tokenUsage?.completion_tokens ?? null,
         ...(metadata?.provider && isProviderId(metadata.provider) ? { provider: metadata.provider } : {}),
         ...(metadata?.provider_reported_total_charge_usd != null ? { reportedCostUsd: metadata.provider_reported_total_charge_usd } : {}),
       });
       if (!summary.trim()) throw new Error('Compaction API returned empty summary');
-      return { summary, inputTokens: metadata?.prompt_tokens ?? 0, outputTokens: metadata?.completion_tokens ?? 0, observedModelId: metadata?.observed_model_id ?? null };
+      return { summary, inputTokens: tokenUsage?.prompt_tokens ?? 0, outputTokens: tokenUsage?.completion_tokens ?? 0, observedModelId: metadata?.observed_model_id ?? null };
     }
     const target = injected
       ? {
@@ -787,15 +788,17 @@ export class LLMSummarizeCompaction implements CompactionStrategy {
 
       const data = (await response.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; cost?: number };
         model?: string;
       };
       phase('first_byte');
+      const observedModelId = typeof data.model === 'string' ? data.model : null;
+      const usageMetadata = buildInvocationMetadata(provider, model, 0, data.usage, null, null, null, observedModelId);
       onUsageRecorded?.({
         inferenceId,
-        modelId: typeof data.model === 'string' ? data.model : model,
-        inputTokens: data.usage?.prompt_tokens ?? null,
-        outputTokens: data.usage?.completion_tokens ?? null,
+        modelId: observedModelId ?? model,
+        inputTokens: usageMetadata.prompt_tokens,
+        outputTokens: usageMetadata.completion_tokens,
         provider,
         ...(typeof data.usage?.cost === 'number' && Number.isFinite(data.usage.cost) && data.usage.cost >= 0
           ? { reportedCostUsd: data.usage.cost } : {}),
@@ -809,26 +812,12 @@ export class LLMSummarizeCompaction implements CompactionStrategy {
       }
 
       phase('response_normalized');
-      const usageMetadata = buildInvocationMetadata(
-        provider,
-        model,
-        0,
-        {
-          ...(data.usage?.prompt_tokens !== undefined ? { prompt_tokens: data.usage.prompt_tokens } : {}),
-          ...(data.usage?.completion_tokens !== undefined ? { completion_tokens: data.usage.completion_tokens } : {}),
-          ...(data.usage?.cost !== undefined ? { cost: data.usage.cost } : {}),
-        },
-        null,
-        null,
-        null,
-        typeof data.model === 'string' ? data.model : null,
-      );
       callbacks?.onInvocationCompleted?.({
         inference_id: inferenceId,
         provider,
         model,
         status: 'delivered',
-        observed_model_id: typeof data.model === 'string' ? data.model : null,
+        observed_model_id: observedModelId,
         output_digest: createHash('sha256').update(summary.trim()).digest('hex'),
         usage_metadata: usageMetadata,
       });
@@ -836,9 +825,9 @@ export class LLMSummarizeCompaction implements CompactionStrategy {
 
       return {
         summary: summary.trim(),
-        inputTokens: data?.usage?.prompt_tokens ?? 0,
-        outputTokens: data?.usage?.completion_tokens ?? 0,
-        observedModelId: typeof data.model === 'string' ? data.model : null,
+        inputTokens: usageMetadata.prompt_tokens ?? 0,
+        outputTokens: usageMetadata.completion_tokens ?? 0,
+        observedModelId,
       };
     } catch (error) {
       if (!completed) {

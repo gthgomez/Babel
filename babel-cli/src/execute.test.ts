@@ -131,12 +131,16 @@ test('delegated dispatch records an unknown parent charge before missing telemet
 });
 
 // ─── resolveAggregateWaterfallTimeoutMs (internal) ──────────────────────────────
-test('a reported charge remains known when provider token usage is unavailable', async () => {
+test('a reported charge remains known when delegated token usage is contradictory', async () => {
   const root = mkdtempSync(join(tmpdir(), 'babel-waterfall-usage-'));
   globalCostTracker.resetSession();
   try {
     const evidence = new EvidenceBundle('missing usage fixture', root);
-    const metadata = buildInvocationMetadata('openrouter', 'fixture/model', 1, { cost: 0.125 });
+    const metadata = {
+      ...buildInvocationMetadata('openrouter', 'fixture/model', 1, { prompt_tokens: 0, completion_tokens: 0, total_tokens: 43, cost: 0.125 }),
+      // Injected runners can still return raw counts alongside the invalid observation.
+      prompt_tokens: 0, completion_tokens: 0, total_tokens: 43,
+    };
     const runner = makeRunner({
       async execute<T>(_prompt: string, _schema: unknown, callbacks?: RunnerCallbacks): Promise<T> {
         callbacks?.onInvocationPhase?.({ inference_id: 'fixture-inference', provider: 'openrouter', model: 'fixture/model', phase: 'request_dispatched' });
@@ -145,9 +149,10 @@ test('a reported charge remains known when provider token usage is unavailable',
       getLastInvocationMetadata: () => metadata,
     });
     await runWaterfallForSchemaFailureTest({ prompt: 'usage fixture', schema: z.object({ ok: z.literal(true) }),
-      stage: 'planning', schemaName: 'UsageFixture', evidence, maxAttempts: 1, tiers: [{ name: 'fixture', runner }] });
+      stage: 'child', schemaName: 'UsageFixture', evidence, maxAttempts: 1, tiers: [{ name: 'fixture', runner }],
+      usageAttribution: { taskOwnerId: 'child-invalid-usage', parentTaskOwnerId: 'parent-invalid-usage' } });
     const ledger = buildCostLedger({ runId: evidence.runId, task: 'usage fixture', lane: 'plan', waterfallEntries: evidence.getWaterfallLogSnapshot() });
-    for (const summary of [globalCostTracker.getSessionSummary(), usageSummaryFromCostLedger(ledger)]) {
+    for (const summary of [globalCostTracker.getTaskSummary('parent-invalid-usage'), usageSummaryFromCostLedger(ledger)]) {
       assert.equal(summary.actualCostUSD, 0.125);
       assert.equal(summary.unknownChargeCount, 0);
       assert.equal(summary.usageComplete, false);

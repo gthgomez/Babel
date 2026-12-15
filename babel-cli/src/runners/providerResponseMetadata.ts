@@ -200,12 +200,13 @@ export function buildInvocationMetadata(
   configuredOutputBudget?: number | null,
 ): RunnerInvocationMetadata {
   const tokenObservation = observeProviderTokenUsage(usage)
-  const promptTokens = normalizeTokenCount(usage?.prompt_tokens);
-  const completionTokens = normalizeTokenCount(usage?.completion_tokens);
-  const promptCacheHitTokens = normalizeTokenCount(usage?.prompt_cache_hit_tokens)
-  const promptCacheMissTokens = normalizeTokenCount(usage?.prompt_cache_miss_tokens)
+  const tokenUsage = tokenObservation.usage_state === 'invalid' ? undefined : usage;
+  const promptTokens = normalizeTokenCount(tokenUsage?.prompt_tokens);
+  const completionTokens = normalizeTokenCount(tokenUsage?.completion_tokens);
+  const promptCacheHitTokens = normalizeTokenCount(tokenUsage?.prompt_cache_hit_tokens)
+  const promptCacheMissTokens = normalizeTokenCount(tokenUsage?.prompt_cache_miss_tokens)
   const totalTokens =
-    normalizeTokenCount(usage?.total_tokens) ??
+    normalizeTokenCount(tokenUsage?.total_tokens) ??
     (promptTokens !== null && completionTokens !== null ? promptTokens + completionTokens : null);
   const estimate = estimateProviderUsageCost({
     provider,
@@ -223,8 +224,8 @@ export function buildInvocationMetadata(
   const reportedCost = typeof usage?.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0
     ? usage.cost : null;
   const reasoningTokens =
-    normalizeTokenCount(usage?.reasoning_tokens) ??
-    normalizeTokenCount(usage?.completion_tokens_details?.reasoning_tokens);
+    normalizeTokenCount(tokenUsage?.reasoning_tokens) ??
+    normalizeTokenCount(tokenUsage?.completion_tokens_details?.reasoning_tokens);
   const finish =
     finishReason === undefined
       ? null
