@@ -69,6 +69,7 @@ export interface ChatSubAgentToolLogEntry {
   error?: string;
   index: number;
   exit_code?: number;
+  preDispatchNoEffect?: true;
   stdout?: string;
   stderr?: string;
   verified?: boolean;
@@ -295,7 +296,7 @@ export async function executeSubAgentAction(
     } catch {
       host.toolCallLog.push({ tool, target, index: meta.index,
         ...(meta.idempotencyKey ? { toolCallId: meta.idempotencyKey } : {}),
-        exit_code: 1, error: 'CHILD_MODEL_OVERRIDE_DENIED', effect_status: 'not_applicable',
+        exit_code: 1, error: 'CHILD_MODEL_OVERRIDE_DENIED', effect_status: 'not_applicable', preDispatchNoEffect: true,
         detail: 'No child was dispatched; the tool cannot replace the selected model.' });
       return { index: meta.index, observation: 'CHILD_MODEL_OVERRIDE_DENIED: no child was dispatched; inherit the selected model.' };
     }

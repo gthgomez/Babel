@@ -23,6 +23,7 @@ import type { ChatEngineOptions } from './chatEngineContracts.js';
 import { mapAgentActionToToolCalls } from './toolExecutor.js';
 import type { AgentAction } from './actions.js';
 import { recordToolProposed, recordToolStarted, recordToolTerminal } from './sessionEvents.js';
+import { evaluateFinalRevisionWitness, isFinalRevisionMutation, type FinalRevisionToolEntry } from '../authority/finalRevision.js';
 
 const roots: string[] = [];
 const previousOffline = process.env['BABEL_LITE_OFFLINE'];
@@ -37,14 +38,7 @@ after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-type SubAgentToolLogEntry = {
-  tool: string;
-  target: string;
-  detail?: string;
-  stdout?: string;
-  exit_code?: number;
-  effect_status?: string;
-};
+type SubAgentToolLogEntry = FinalRevisionToolEntry & { detail?: string };
 
 async function dispatchSubAgent(
   task: string,
@@ -394,7 +388,7 @@ describe('S03/#213 production dispatch — resolved spec reaches the child', () 
 
   test('a tool-selected different model is refused before any child runner executes', async () => {
     let calls = 0;
-    const { observation, entry } = await dispatchSubAgent('Research the codebase', { model: 'scout' } as Partial<ChatToolAction>,
+    const { observation, entry, root } = await dispatchSubAgent('Research the codebase', { model: 'scout' } as Partial<ChatToolAction>,
       undefined, { useDeterministicMock: false, actionResolver: async () => {
         calls++;
         return [{ type: 'finish', summary: 'unexpected', verification: [] }];
@@ -402,6 +396,10 @@ describe('S03/#213 production dispatch — resolved spec reaches the child', () 
     assert.match(observation, /CHILD_MODEL_OVERRIDE_DENIED/);
     assert.equal(entry.exit_code, 1);
     assert.equal(calls, 0);
+    assert.equal(isFinalRevisionMutation(entry), false);
+    const witness = evaluateFinalRevisionWitness({ projectRoot: root, toolCallLog: [entry] });
+    assert.equal(witness.candidate, null);
+    assert.equal(witness.reason, 'no_inspection_witness');
   });
 
   test('read-only dispatch clamps an over-limit max_rounds with a visible reason', async () => {
