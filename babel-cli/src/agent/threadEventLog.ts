@@ -12,6 +12,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { readCheckedJournalText } from './journalRead.js';
 import { join, resolve } from 'node:path';
 import type { ProviderMessage, ProviderToolCall } from '../runners/base.js';
+import { withoutPrivateProviderThought } from '../runners/providerMessages.js';
 import type { ContextCheckpoint } from '../runtime/contextCheckpoints.js';
 import type { TerminalOutcome } from '../schemas/agentContracts.js';
 import { writeCheckpointFileSync } from '../utils/atomicCheckpointFile.js';
@@ -380,7 +381,7 @@ export function recordAssistantToolCalls(
     kind: 'assistant_tool_calls',
     turn_id: turnId,
     content,
-    tool_calls: toolCalls,
+    tool_calls: toolCalls.map(withoutPrivateProviderThought),
   });
 }
 
@@ -944,6 +945,9 @@ export function serializeThreadEventLog(log: ThreadEventLog): string {
 export function parseThreadEventLog(raw: string): ThreadEventLog {
   const data = JSON.parse(raw) as unknown;
   assertThreadEventLog(data);
+  for (const event of data.events) {
+    if (event.kind === 'assistant_tool_calls') event.tool_calls = event.tool_calls.map(withoutPrivateProviderThought);
+  }
   return data;
 }
 
