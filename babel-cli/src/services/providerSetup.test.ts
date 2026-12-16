@@ -568,6 +568,12 @@ test('Windows setup holds raw input between native pickers and restores it on fa
   const dir = mkdtempSync(join(tmpdir(), 'babel-picker-mode-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const env = { BABEL_STATE_DIR: dir, BABEL_CONFIG_DIR: dir, OPENROUTER_API_KEY: 'fixture-only' }
+  const a11y = process.env['BABEL_A11Y']
+  process.env['BABEL_A11Y'] = '0'
+  t.after(() => {
+    if (a11y === undefined) delete process.env['BABEL_A11Y']
+    else process.env['BABEL_A11Y'] = a11y
+  })
   const patch = (obj: object, key: string, value: unknown) => {
     const old = Object.getOwnPropertyDescriptor(obj, key)
     Object.defineProperty(obj, key, { value, writable: true, configurable: true })
