@@ -333,11 +333,16 @@ export async function runProviderSetup(options: {
     process.stdout.isTTY && process.stderr.isTTY && process.stdout.rows >= 8 && process.stdout.columns >= 44 &&
     !isA11yMode() && env['TERM'] !== 'dumb'
   write(options.pick || interactivePicker
-    ? 'Choose Back to revisit a step. Esc or Ctrl+C cancels setup.\n'
+    ? 'Esc cancels a menu or goes back in a text field. Ctrl+C cancels setup.\n'
     : 'Enter /back or press Esc to go back. Enter /cancel or press Ctrl+C to discard the draft.\n')
+  // On Windows, toggling cooked mode between adjacent pickers can break the
+  // next console read with EPIPE. Borrow raw mode for the setup interaction.
+  const originalRaw = interactivePicker && !options.pick && process.platform === 'win32'
+    ? Boolean(process.stdin.isRaw) : undefined
   const pick: PickSetup | undefined = options.pick ?? (interactivePicker ? async (choices, pickerOptions) => {
     rl?.off('close', onClose).close()
     rl = undefined
+    if (originalRaw !== undefined && !process.stdin.isRaw) process.stdin.setRawMode(true)
     const { CommandPalette } = await import('../ui/palette.js')
     return await CommandPalette.choose(undefined, choices, pickerOptions) ?? '/cancel'
   } : undefined)
@@ -460,26 +465,28 @@ export async function runProviderSetup(options: {
       }
       let credentialChange: Extract<CredentialEditResult, { source: string }> | undefined
       if (credential) {
-        let showChangeHint = false
         const credentialField = pick ? setupFields(async prompt => {
           const group = prompt.trim()
           const rows: CommandEntry[] = [{
             group, command: 'Use existing key', description: selected, value: 'y', shortcut: 'y',
             compactDescription: credentialSourceLabels[credential.source],
           }]
-          if (credential.source === 'private_profile' && credential.editable && credential.accounts.length < 2) {
+          const replace = credential.source === 'private_profile' && credential.editable && credential.accounts.length < 2
+          if (replace) {
             rows.push({ group, command: 'Enter another key', description: 'Replace after model selection', value: 'a', shortcut: 'a' })
           } else {
             rows.push({ group, command: 'How to change the key', description: credentialChangeHint(credential), value: 'a', shortcut: 'a' })
           }
-          const answer = await pick([
-            ...rows, { group, command: 'No', shortcut: 'n', value: '/back', description: 'Back to providers' },
-          ], {
-            requireSelection: true,
-            compactGroup: `Use ${credential.variable}?`,
-            ...(showChangeHint ? { prompt: credentialChangeHint(credential) } : {}),
-          })
-          showChangeHint = answer === 'a'
+          const choices = [...rows, { group, command: 'No', shortcut: 'n', value: '/back', description: 'Back to providers' }]
+          const options = { requireSelection: true, compactGroup: `Use ${credential.variable}?` }
+          let answer = await pick(choices, options)
+          while (!replace && answer === 'a') {
+            const hint = credential.accounts.length > 1 ? 'Use a separate named connection'
+              : credential.source === 'desktop' ? 'Change the key in Babel Desktop'
+              : credential.source === 'session' ? 'Start a new session with the new key'
+              : 'Update the key and restart Babel'
+            answer = await pick(choices, { ...options, prompt: hint })
+          }
           return answer
         }, write) : field
         const choice = await chooseSetupCredential(credential, credentialField, write)
@@ -541,7 +548,13 @@ export async function runProviderSetup(options: {
   } catch (error) {
     if (!cancellation.signal.aborted) throw error
     return cancelled(`\nSetup cancelled. Run ${CLI_COMMAND} setup or /setup to continue.\n`)
-  } finally { rl?.close() }
+  } finally {
+    try { rl?.close() } finally {
+      if (originalRaw !== undefined && Boolean(process.stdin.isRaw) !== originalRaw) {
+        process.stdin.setRawMode(originalRaw)
+      }
+    }
+  }
 }
 
 /** Contain unexpected setup failures at the caller's command boundary after terminal release. */
