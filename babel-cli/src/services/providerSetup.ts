@@ -1,6 +1,6 @@
 /** First-run provider setup without network requests or automatic provider selection. */
 import { isA11yMode } from '../ui/a11y.js'
-import type { CommandEntry } from '../ui/palette.js'
+import type { CommandEntry, PickerOptions } from '../ui/palette.js'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
@@ -65,7 +65,7 @@ function setupFields(ask: AskSetup, write: (text: string) => void) {
   }
 }
 
-type PickSetup = (choices: CommandEntry[]) => Promise<string>
+type PickSetup = (choices: CommandEntry[], options?: PickerOptions) => Promise<string>
 
 type SetupField = ReturnType<typeof setupFields>
 type SetupSelection = {
@@ -161,15 +161,26 @@ async function reviewSetupModel(
   for (;;) {
     if (pick) {
       const matches = choices.filter(id => id.toLowerCase().includes(query))
-      const group = 'Default model (#number) · Save to profile · Access unverified'
+      const suggested = recommendation && matches.includes(recommendation.entry.model_id) ? recommendation : undefined
+      const group = matches.length
+        ? `${catalogLabel} models for ${providerName} · Save to profile · Access unverified`
+        : query ? 'No matching models. Search again or use /advanced.'
+          : `No ${catalogLabel.toLowerCase()} coding models are available for ${providerName}`
       const rows = matches.map((id, i) => ({
         group, command: sanitizeUntrustedTerminalField(id), value: id, shortcut: '#' + (i + 1), verb: 'save default',
-        description: id === recommendedId ? 'Recommended' : id === draft.model ? 'Current' : '',
+        description: suggested && id === recommendedId ? suggested.name + ' (recommended by Babel)' : id === draft.model ? 'Current' : '',
       }))
       const result = await pick([...rows,
         { group, command: 'Advanced', value: '/advanced', shortcut: '/advanced', description: 'Enter an exact model ID' },
         { group, command: 'Back', value: '/back', description: 'Change provider' },
-      ])
+      ], {
+        requireSelection: !suggested,
+        footer: 'Default model (#number or search)',
+      })
+      if (result === '') {
+        write('Choose a displayed model number, use the arrows, or type to search.\n')
+        continue
+      }
       if (result === '/cancel') return { kind: 'cancel' }
       if (result === '/back') return { kind: 'back' }
       if (result === '/search' || result.startsWith('/search ')) {
@@ -322,11 +333,11 @@ export async function runProviderSetup(options: {
   write(options.pick || interactivePicker
     ? 'Choose Back to revisit a step. Esc or Ctrl+C cancels setup.\n'
     : 'Enter /back or press Esc to go back. Enter /cancel or press Ctrl+C to discard the draft.\n')
-  const pick: PickSetup | undefined = options.pick ?? (interactivePicker ? async choices => {
+  const pick: PickSetup | undefined = options.pick ?? (interactivePicker ? async (choices, pickerOptions) => {
     rl?.off('close', onClose).close()
     rl = undefined
     const { CommandPalette } = await import('../ui/palette.js')
-    return await CommandPalette.choose(undefined, choices) ?? '/cancel'
+    return await CommandPalette.choose(undefined, choices, pickerOptions) ?? '/cancel'
   } : undefined)
   const ask: AskSetup = options.question ?? (async (prompt, allowBack) => {
     if (!rl) {
@@ -447,13 +458,15 @@ export async function runProviderSetup(options: {
       }
       let credentialChange: Extract<CredentialEditResult, { source: string }> | undefined
       if (credential) {
-        const credentialField = pick ? setupFields(async () => {
-          const group = 'Use the API key from ' + credentialSourceLabels[credential.source] + '?'
+        const credentialField = pick ? setupFields(async prompt => {
+          const group = prompt.trim()
           const rows: CommandEntry[] = [{ group, command: 'Use existing key', description: selected, value: 'y', shortcut: 'y' }]
           if (credential.source === 'private_profile' && credential.editable && credential.accounts.length < 2) {
             rows.push({ group, command: 'Enter another key', description: 'Replace after model selection', value: 'a', shortcut: 'a' })
+          } else {
+            rows.push({ group, command: 'How to change the key', description: credentialChangeHint(credential), value: 'a', shortcut: 'a' })
           }
-          return pick([...rows, { group, command: 'No', shortcut: 'n', value: '/back', description: 'Back to providers' }])
+          return pick([...rows, { group, command: 'No', shortcut: 'n', value: '/back', description: 'Back to providers' }], { requireSelection: true })
         }, write) : field
         const choice = await chooseSetupCredential(credential, credentialField, write)
         if (choice.kind === 'cancel') return cancelled()

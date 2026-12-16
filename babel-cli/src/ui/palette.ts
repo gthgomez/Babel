@@ -29,6 +29,11 @@ import { fuzzyScore } from '../utils/fuzzy.js';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
+export interface PickerOptions {
+  requireSelection?: boolean
+  footer?: string
+}
+
 export interface CommandEntry {
   command: string;
   description: string;
@@ -64,9 +69,9 @@ export class CommandPalette extends Component {
   }
 
   /** Reuse the palette's terminal ownership and search for a bounded set of choices. */
-  static async choose(ctx: ReplContext | undefined, choices: CommandEntry[]): Promise<string | null> {
+  static async choose(ctx: ReplContext | undefined, choices: CommandEntry[], options?: PickerOptions): Promise<string | null> {
     if (choices.length === 0) return null;
-    const palette = new CommandPalette(ctx, choices);
+    const palette = new CommandPalette(ctx, choices, undefined, options);
     await palette.run();
     return palette.choice;
   }
@@ -88,7 +93,7 @@ export class CommandPalette extends Component {
   /** Fulfilled when the user selects a command or dismisses the palette. */
   private resolve!: () => void;
 
-  constructor(private ctx: ReplContext | undefined, private choices?: CommandEntry[], private action?: CommandEntry) {
+  constructor(private ctx: ReplContext | undefined, private choices?: CommandEntry[], private action?: CommandEntry, private options: PickerOptions = {}) {
     super();
     // Build a flat command list from the grouped constant
     this.allCommands = choices ?? INTERACTIVE_COMMAND_GROUPS.flatMap((g) =>
@@ -216,7 +221,8 @@ export class CommandPalette extends Component {
    *   string and the description), sort by score descending.
    */
   private filter(): void {
-    if (!this.query) {
+    if (!this.query.trim()) {
+      if (this.options.requireSelection) this.selectedIdx = -1
       this.flatFiltered = [...this.allCommands];
       return;
     }
@@ -307,6 +313,11 @@ export class CommandPalette extends Component {
     if (name === 'enter') {
       if (this.choices?.some(entry => entry.shortcut) && /^\/(?:search(?: .*)?|back|cancel)$/.test(this.query)) {
         this.choice = this.query
+        this.resolve()
+        return
+      }
+      if (this.selectedIdx < 0) {
+        this.choice = ''
         this.resolve()
         return
       }
@@ -424,15 +435,16 @@ export class CommandPalette extends Component {
       frame.push(headerBg(fit('  › ' + (this.query || prompt) + '█')))
 
       const current = this.flatFiltered[this.selectedIdx]
-      if (!current) {
+      const first = current ?? this.flatFiltered[0]
+      if (!first) {
         frame.push('  No matches')
       } else {
         const count = rows - 3
         const start = this.firstVisible()
-        frame.push(fit('  ' + current.group + '  ' + (this.selectedIdx + 1) + '/' + this.flatFiltered.length))
+        frame.push(fit('  ' + first.group + (current ? '  ' + (this.selectedIdx + 1) + '/' + this.flatFiltered.length : '')))
         for (const [offset, entry] of this.flatFiltered.slice(start, start + count).entries()) {
           const selected = start + offset === this.selectedIdx
-          const prefix = entry.shortcut ? entry.shortcut + '  ' : ''
+          const prefix = entry.shortcut ? entry.shortcut + (entry.shortcut.startsWith('#') ? '. ' : '  ') : ''
           const label = fit((selected ? '  > ' : '    ') + prefix + entry.command + '  ' + entry.description)
           frame.push(selected ? bgPanel(label) : label)
         }
@@ -440,8 +452,8 @@ export class CommandPalette extends Component {
 
       while (frame.length < rows - 1) frame.push('')
       const verb = this.choices ? current?.verb ?? 'select' : current === this.action ? 'repair' : 'edit'
-      const hint = current ? ' Enter: ' + verb + '  ↑↓: navigate  ' : ' Backspace: refine  '
-      frame.push(headerBg(fit(hint + 'Esc: cancel')))
+      const hint = current ? ' Enter: ' + verb + '  ↑↓: navigate  ' : first ? ' ↑↓: select or type to search  ' : ' Backspace: refine  '
+      frame.push(headerBg(fit(hint + 'Esc: cancel' + (this.options.footer ? '  ·  ' + this.options.footer : ''))))
       frame.forEach((line, i) => {
         if (line !== this.painted[i]) buf.writeLine(i + 1, 1, line)
       })

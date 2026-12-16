@@ -181,3 +181,22 @@ test('picker releases listeners on end, close, error and input already closed', 
     for (const event of ['end', 'close', 'error']) assert.equal(input.listenerCount(event), 0)
   }
 })
+
+test('a picker without a default requires a deliberate selection even after clearing search', () => {
+  const choose = (events: string[]) => {
+    const picker = new CommandPalette(undefined, [
+      { group: 'Choose a model', command: 'example', description: '' },
+    ], undefined, { requireSelection: true }) as unknown as {
+      resolve(): void; renderToScreen(): void; choice: string | null
+      handleKeyEvent(event: unknown): void
+    }
+    picker.resolve = picker.renderToScreen = () => {}
+    for (const name of events) picker.handleKeyEvent({ name, sequence: name === 'paste' ? 'example' : '', ctrl: name === 'u' })
+    picker.handleKeyEvent({ name: 'enter' })
+    return picker.choice
+  }
+  assert.equal(choose([]), '')
+  assert.equal(choose(['paste', 'u']), '')
+  assert.equal(choose(['down']), 'example')
+  assert.equal(choose(['paste']), 'example')
+})
