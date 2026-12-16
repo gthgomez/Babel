@@ -27,7 +27,7 @@ Want to inspect context without a provider key or model call? In a repository co
 babel-harness context preview @file README.md --json
 For an interactive terminal session:
 babel-harness interactive
-See the CLI reference for setup options and command availability. Use babel-harness --help to check the commands in your installed build.
+See the [CLI reference](docs/CLI_QUICKSTART.md) for setup options and command availability. Use babel-harness --help to check the commands in your installed build.
 Ways to work
 Workflow
 Example
@@ -46,7 +46,7 @@ babel-harness deep "Investigate and fix an intermittent test failure."
 Use the more involved execution path
 Deep is a separate workflow, not a guarantee of greater reliability. Model choice, project context, task scope, permissions, and the available checks all affect the result.
 Desktop
-Prefer a graphical workspace? Download the available bundles from GitHub Releases.
+Prefer a graphical workspace? Download the available bundles from [GitHub Releases](https://github.com/gthgomez/Babel/releases).
 Platform
 Installation
 Windows x64
@@ -55,7 +55,7 @@ Linux x64
 AppImage, when listed
 macOS
 npm CLI
-Verify downloaded assets against the checksums provided with the release. The Windows installer is unsigned and may trigger SmartScreen; see the Windows installation guide.
+Verify downloaded assets against the checksums provided with the release. The Windows installer is unsigned and may trigger SmartScreen; see the [Windows installation guide](babel-desktop/docs/INSTALL-WINDOWS.md).
 Execution and trust
 Babel's execution profile governs how eligible project commands run:
 Profile
