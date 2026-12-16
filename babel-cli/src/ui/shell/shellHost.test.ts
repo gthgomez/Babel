@@ -157,7 +157,7 @@ test('setup clears the viewport and redraws resized geometry before releasing in
   } finally {
     unsubscribe()
   }
-  assert.ok(output.events.some(event => event.endsWith('\x1b[3;1H\n\n\n')))
+  assert.ok(output.events.every(event => !event.includes('\n\n\n')))
   assert.deepEqual(output.events.slice(-4), ['move:3,1', 'write:        ', 'end', 'released'])
   assert.equal(host.exclusiveDepth, 0)
 })

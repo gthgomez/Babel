@@ -290,6 +290,7 @@ export async function runProviderSetup(options: {
   pick?: PickSetup
   question?: AskSetup
   write?: (text: string) => void
+  reportOutcome?: (text: string) => void
   credentialInput?: InteractiveCredentialOptions
 } = {}): Promise<ProviderSetupResult> {
   const env = options.env ?? process.env
@@ -297,7 +298,12 @@ export async function runProviderSetup(options: {
   const envFile = resolvePrivateCredentialEnvPath(env)
   const projectRoot = options.projectRoot ?? env['BABEL_PROJECT_ROOT'] ?? process.cwd()
   const current = () => getSetupStatus(env, {}, projectRoot)
-  const cancelled = () => ({ ...current(), cancelled: true as const })
+  const report = options.reportOutcome ?? write
+  const cancelled = (message?: string) => {
+    if (message) report(message)
+    else options.reportOutcome?.('Setup cancelled. Preferences unchanged.')
+    return { ...current(), cancelled: true as const }
+  }
   write('\nBabel is a coding agent that can inspect your project, make requested changes, and verify the result using the model provider you choose.\n')
   write('Pick a provider and default model. A new API key is saved to your private profile when you pick a model. No model requests are sent.\n')
   write(`Private provider file: ${envFile}\n`)
@@ -454,8 +460,7 @@ export async function runProviderSetup(options: {
         if (choice.kind === 'back') continue
         if (choice.value) {
           if (credential.accounts.length > 1 || !credential.editable) {
-            write('Use /provider key to review the credential source and affected accounts before retrying setup.\n')
-            return cancelled()
+            return cancelled('Use /provider key to review the credential source and affected accounts before retrying setup.\n')
           }
           write(`Enter the API key for ${credential.variable}. Your key is masked and saved only when you pick a default model.\n`)
           rl?.off('close', onClose).close()
@@ -470,24 +475,21 @@ export async function runProviderSetup(options: {
               continue
             }
             if (edited.kind === 'scope_changed') {
-              write('Credential account scope changed. Use /provider status and reopen setup.\n')
-              return cancelled()
+              return cancelled('Credential account scope changed. Use /provider status and reopen setup.\n')
             }
             if (!('source' in edited)) {
               if (reviewed?.kind === 'back') break
-              write(edited.kind === 'unavailable' ? 'Masked key entry is unavailable or the key source changed. Review the credential source and retry.\n'
+              return cancelled(edited.kind === 'unavailable' ? 'Masked key entry is unavailable or the key source changed. Review the credential source and retry.\n'
                 : 'Setup cancelled. No preferences or credentials were saved.\n')
-              return cancelled()
             }
             credentialChange = edited
-            write(`${describeCredentialEdit(credential.variable, edited)}\n`)
+            report(`${describeCredentialEdit(credential.variable, edited)}\n`)
             break
           }
         } else {
           await reviewModel()
           if (generation?.isCurrent() === false) {
-            write('The API key changed during setup. Review the effective source and reopen setup.\n')
-            return cancelled()
+            return cancelled('The API key changed during setup. Review the effective source and reopen setup.\n')
           }
         }
       } else await reviewModel()
@@ -497,7 +499,7 @@ export async function runProviderSetup(options: {
         updateUserSettings(settingsChange, { env })
       } catch (error) {
         if (!credentialChange?.profileChanged) throw error
-        write(`Credential saved to your private Babel profile. The preference write could not be confirmed. Inspect /provider status before rerunning ${CLI_COMMAND} setup.\n`)
+        report(`Credential saved to your private Babel profile. The preference write could not be confirmed. Inspect /provider status before rerunning ${CLI_COMMAND} setup.\n`)
         return {
           state: 'action_required', connection: previousId ?? null, provider: old?.provider ?? null,
           model: previous.defaults?.model ?? old?.model ?? null,
@@ -505,14 +507,13 @@ export async function runProviderSetup(options: {
         }
       }
       const status = current()
-      write(status.state === 'configured_unverified' ? 'Configured, connectivity unverified. No request has been sent.\n'
+      report(status.state === 'configured_unverified' ? 'Configured, connectivity unverified. No request has been sent.\n'
         : 'Preferences saved. Use /provider status to review the effective connection. No request has been sent.\n')
       return status
     }
   } catch (error) {
     if (!cancellation.signal.aborted) throw error
-    write(`\nSetup cancelled. Run ${CLI_COMMAND} setup or /setup to continue.\n`)
-    return cancelled()
+    return cancelled(`\nSetup cancelled. Run ${CLI_COMMAND} setup or /setup to continue.\n`)
   } finally { rl?.close() }
 }
 
