@@ -229,7 +229,7 @@ test('a centered picker accepts mouse events only on its visible rows and column
     resolve(): void; renderToScreen(): void; handleMouse(sequence: string): void
     rowCount: number; colCount: number; mouse: boolean; choice: string | null
   }
-  Object.assign(palette, { rowCount: 32, colCount: 120, mouse: true, resolve() {}, renderToScreen() {} })
+  Object.assign(palette, { rowCount: 32, colCount: 140, mouse: true, resolve() {}, renderToScreen() {} })
   function click(x: number, y: number) {
     for (const phase of ['M', 'm']) palette.handleMouse(`\x1b[<0;${x};${y}${phase}`)
   }
@@ -238,4 +238,19 @@ test('a centered picker accepts mouse events only on its visible rows and column
   assert.equal(palette.choice, null)
   click(16, 16)
   assert.equal(palette.choice, 'two')
+})
+
+test('a centered credential picker uses available columns for the complete question', t => {
+  const cells: string[] = []
+  t.mock.method(OutputBuffer.getInstance(), 'writeLine', (row: number, _col: number, line: string) => {
+    cells[row] = stripAnsi(line)
+  })
+  const prompt = 'Use the API key from your private profile (OPENROUTER_API_KEY)? [y to use existing, a to enter another, /cancel]: '
+  const picker = new CommandPalette(undefined, [
+    { group: prompt, command: 'Use existing', description: '' },
+  ], undefined, { requireSelection: true }) as unknown as { colCount: number; rowCount: number; renderToScreen(): void }
+  picker.rowCount = 30
+  picker.colCount = 120
+  picker.renderToScreen()
+  assert.ok(cells.some(line => line.includes(prompt)))
 })

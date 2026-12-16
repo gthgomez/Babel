@@ -264,7 +264,8 @@ export class CommandPalette extends Component {
   private bounds() {
     const centered = this.choices && this.rowCount >= 16 && this.colCount >= 76
     const rows = centered ? Math.min(this.rowCount, Math.max(8, this.allCommands.length + 3)) : this.rowCount
-    const cols = centered ? Math.min(this.colCount, 100) : this.colCount
+    // Credential choices include the source and replacement options in the group heading.
+    const cols = centered ? Math.min(this.colCount, 120) : this.colCount
     return { rows, cols, top: Math.floor((this.rowCount - rows) / 2), left: Math.floor((this.colCount - cols) / 2) }
   }
 

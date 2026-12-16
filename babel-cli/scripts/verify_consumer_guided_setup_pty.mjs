@@ -211,7 +211,7 @@ const fixtures = [
   {
     name: 'fresh-manual-provider-selection-without-a-cap', startup: 'manual', checkHeadless: true,
     ambientKey: 'OPENROUTER_API_KEY',
-    steps: [wait('Authentication accepted'), wait('Input ›'), ...go(task), wait(mockAnswer), ...closeStartup],
+    steps: [wait('Input ›'), wait('Authentication accepted'), ...go(task), wait(mockAnswer), ...closeStartup],
     verify(settings, profile) {
       assert.equal(settings.defaults.connection, 'openrouter')
       assert.equal(settings.connections.openrouter.model, model)
