@@ -3,14 +3,14 @@ Babel
 An open-source agent harness for controlled, verifiable software engineering.
 Bring your own model. Work in your own repository. Review what the agent changed and what its checks actually established.
 Babel runs on your computer through a terminal or Desktop app. Describe a feature, investigate a bug, or ask it to run your project's tests. Babel coordinates the model's access to project files and commands under your selected execution settings, and keeps local run records.
-Install the CLI · Download Desktop · Documentation
+[Install the CLI](#quick-start) · [Download Desktop](https://github.com/gthgomez/Babel/releases) · [Documentation](docs/README.md)
 What you can do
 Work on an existing codebase. Explore repositories, implement features, repair bugs, and run project-specific tests.
 Choose your own model. Connect a supported provider using your own account, or configure a model already running in local Ollama.
 Control execution. Choose an execution profile, manage workspace trust, and review approvals according to the selected settings.
 Review results and evidence. Inspect changes, recorded command outcomes, and verification status rather than relying only on the model's final answer.
 Inspect the harness itself. Babel is open source, including its versioned instruction catalog and prompt layers.
-Quick start
+## Quick start
 Babel requires Node.js 22.19.0+ in the 22 series or 24.13.1+ in the 24 series. Other major versions are not supported.
 Install the CLI and configure your provider and model:
 node --version
@@ -27,7 +27,7 @@ Want to inspect context without a provider key or model call? In a repository co
 babel-harness context preview @file README.md --json
 For an interactive terminal session:
 babel-harness interactive
-See the CLI reference for setup options and command availability. Use babel-harness --help to check the commands in your installed build.
+See the [CLI reference](docs/CLI_QUICKSTART.md) for setup options and command availability. Use babel-harness --help to check the commands in your installed build.
 Ways to work
 Workflow
 Example
@@ -46,7 +46,7 @@ babel-harness deep "Investigate and fix an intermittent test failure."
 Use the more involved execution path
 Deep is a separate workflow, not a guarantee of greater reliability. Model choice, project context, task scope, permissions, and the available checks all affect the result.
 Desktop
-Prefer a graphical workspace? Download the available bundles from GitHub Releases.
+Prefer a graphical workspace? Download the available bundles from [GitHub Releases](https://github.com/gthgomez/Babel/releases).
 Platform
 Installation
 Windows x64
@@ -55,7 +55,7 @@ Linux x64
 AppImage, when listed
 macOS
 npm CLI
-Verify downloaded assets against the checksums provided with the release. The Windows installer is unsigned and may trigger SmartScreen; see the Windows installation guide.
+Verify downloaded assets against the checksums provided with the release. The Windows installer is unsigned and may trigger SmartScreen; see the [Windows installation guide](babel-desktop/docs/INSTALL-WINDOWS.md).
 Execution and trust
 Babel's execution profile governs how eligible project commands run:
 Profile
