@@ -200,3 +200,24 @@ test('a picker without a default requires a deliberate selection even after clea
   assert.equal(choose(['down']), 'example')
   assert.equal(choose(['paste']), 'example')
 })
+
+test('narrow pickers retain the save scope and cancellation hint', t => {
+  const cells: string[] = []
+  t.mock.method(OutputBuffer.getInstance(), 'writeLine', (row: number, _col: number, line: string) => {
+    cells[row] = stripAnsi(line)
+  })
+  const picker = new CommandPalette(undefined, [
+    { group: 'Bundled models for a provider', command: 'example', description: 'Full recommendation',
+      compactDescription: 'Recommended', verb: 'save default' },
+  ], undefined, { compactGroup: 'Save to profile · Access unverified' }) as unknown as {
+    colCount: number; rowCount: number; renderToScreen(): void
+  }
+  picker.rowCount = 8
+  for (const cols of [44, 80]) {
+    picker.colCount = cols
+    picker.renderToScreen()
+    assert.match(cells[2]!, /Save to profile · Access unverified/)
+    assert.match(cells[3]!, /> example  Recommended/)
+    assert.match(cells[8]!, /Enter: save default.*Esc: cancel/)
+  }
+})

@@ -136,6 +136,7 @@ export class BabelRepl {
     modelId: string;
     source: 'provider_prompt_tokens' | 'estimated' | 'unknown';
   } | null;
+  private shellOverlayKey: ((event: KeyEvent) => void) | undefined;
   private shellKeyCleanup: (() => void) | null = null;
   private shellKeyHost: ShellHost | null = null;
   private shellKeyAdapter: PromptInputAdapter | null = null;
@@ -556,8 +557,10 @@ export class BabelRepl {
     if (rendererWillOwnInput && promptInput?.getState().active) {
       promptInput.deactivate();
     }
-    adapter.setPresentationTarget?.(null);
+    // Restore shell modes before the standalone reader captures its initial
+    // state. Detaching afterwards can pause the reader we just installed.
     this.detachShellKeys();
+    adapter.setPresentationTarget?.(null);
     this.shellKeyHost = null;
     this.shellKeyAdapter = null;
     this.shellExclusiveKeyDepth = 0;
@@ -585,8 +588,9 @@ export class BabelRepl {
     const host = this.shellKeyHost;
     const adapter = this.shellKeyAdapter;
     this.shellKeyCleanup = installKeyHandler(process.stdin, (event: KeyEvent) => {
-      this.dispatchShellKey(event, host, adapter);
-    });
+      if (this.shellOverlayKey) this.shellOverlayKey(event);
+      else this.dispatchShellKey(event, host, adapter);
+    }, undefined, () => Boolean(this.shellOverlayKey));
   }
 
   private detachShellKeys(): void {
@@ -908,7 +912,20 @@ export class BabelRepl {
       const editor = adapter.getPromptInput?.()
       let selected: string | null
       const borrowEditor = !this.shellHost && editor?.getState().active && !this.legacyExclusiveDepth
-      if (borrowEditor) {
+      if (this.shellHost && this.shellKeyCleanup && !this.shellExclusiveKeyDepth) {
+        // Keep the hosted reader active too. Reopening Windows console input
+        // between overlays can strand the next read even after a clean paint.
+        const restore = adapter.suspendInput()
+        try {
+          selected = await this.shellHost.withExclusiveTerminal('command-palette', () =>
+            CommandPalette.show(this, action, handler => {
+              this.shellOverlayKey = handler
+              return () => { this.shellOverlayKey = undefined }
+            }))
+        } finally {
+          restore()
+        }
+      } else if (borrowEditor) {
         // Keep the live console reader in raw mode until the composer itself exits.
         const release = acquireShellInputLease()
         try {

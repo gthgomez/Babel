@@ -168,6 +168,7 @@ async function reviewSetupModel(
           : `No ${catalogLabel.toLowerCase()} coding models are available for ${providerName}`
       const rows = matches.map((id, i) => ({
         group, command: sanitizeUntrustedTerminalField(id), value: id, shortcut: '#' + (i + 1), verb: 'save default',
+        ...(suggested && id === recommendedId ? { compactDescription: 'Recommended' } : {}),
         description: suggested && id === recommendedId ? suggested.name + ' (recommended by Babel)' : id === draft.model ? 'Current' : '',
       }))
       const result = await pick([...rows,
@@ -175,6 +176,7 @@ async function reviewSetupModel(
         { group, command: 'Back', value: '/back', description: 'Change provider' },
       ], {
         requireSelection: !suggested,
+        ...(matches.length ? { compactGroup: 'Save to profile · Access unverified' } : {}),
         footer: 'Default model (#number or search)',
       })
       if (result === '') {
@@ -458,15 +460,27 @@ export async function runProviderSetup(options: {
       }
       let credentialChange: Extract<CredentialEditResult, { source: string }> | undefined
       if (credential) {
+        let showChangeHint = false
         const credentialField = pick ? setupFields(async prompt => {
           const group = prompt.trim()
-          const rows: CommandEntry[] = [{ group, command: 'Use existing key', description: selected, value: 'y', shortcut: 'y' }]
+          const rows: CommandEntry[] = [{
+            group, command: 'Use existing key', description: selected, value: 'y', shortcut: 'y',
+            compactDescription: credentialSourceLabels[credential.source],
+          }]
           if (credential.source === 'private_profile' && credential.editable && credential.accounts.length < 2) {
             rows.push({ group, command: 'Enter another key', description: 'Replace after model selection', value: 'a', shortcut: 'a' })
           } else {
             rows.push({ group, command: 'How to change the key', description: credentialChangeHint(credential), value: 'a', shortcut: 'a' })
           }
-          return pick([...rows, { group, command: 'No', shortcut: 'n', value: '/back', description: 'Back to providers' }], { requireSelection: true })
+          const answer = await pick([
+            ...rows, { group, command: 'No', shortcut: 'n', value: '/back', description: 'Back to providers' },
+          ], {
+            requireSelection: true,
+            compactGroup: `Use ${credential.variable}?`,
+            ...(showChangeHint ? { prompt: credentialChangeHint(credential) } : {}),
+          })
+          showChangeHint = answer === 'a'
+          return answer
         }, write) : field
         const choice = await chooseSetupCredential(credential, credentialField, write)
         if (choice.kind === 'cancel') return cancelled()

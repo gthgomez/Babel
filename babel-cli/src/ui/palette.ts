@@ -32,11 +32,14 @@ import { fuzzyScore } from '../utils/fuzzy.js';
 export interface PickerOptions {
   requireSelection?: boolean
   footer?: string
+  compactGroup?: string
+  prompt?: string
 }
 
 export interface CommandEntry {
   command: string;
   description: string;
+  compactDescription?: string
   verb?: string
   shortcut?: string
   value?: string
@@ -431,7 +434,8 @@ export class CommandPalette extends Component {
         }
         return
       }
-      const prompt = this.choices ? 'type to filter choices' : 'type to filter commands'
+      const compact = cols < 96
+      const prompt = this.options.prompt ?? (this.choices ? 'type to filter choices' : 'type to filter commands')
       frame.push(headerBg(fit('  › ' + (this.query || prompt) + '█')))
 
       const current = this.flatFiltered[this.selectedIdx]
@@ -441,11 +445,13 @@ export class CommandPalette extends Component {
       } else {
         const count = rows - 3
         const start = this.firstVisible()
-        frame.push(fit('  ' + first.group + (current ? '  ' + (this.selectedIdx + 1) + '/' + this.flatFiltered.length : '')))
+        const group = compact ? this.options.compactGroup ?? first.group : first.group
+        frame.push(fit('  ' + group + (current ? '  ' + (this.selectedIdx + 1) + '/' + this.flatFiltered.length : '')))
         for (const [offset, entry] of this.flatFiltered.slice(start, start + count).entries()) {
           const selected = start + offset === this.selectedIdx
           const prefix = entry.shortcut ? entry.shortcut + (entry.shortcut.startsWith('#') ? '. ' : '  ') : ''
-          const label = fit((selected ? '  > ' : '    ') + prefix + entry.command + '  ' + entry.description)
+          const detail = compact ? entry.compactDescription ?? entry.description : entry.description
+          const label = fit((selected ? '  > ' : '    ') + prefix + entry.command + '  ' + detail)
           frame.push(selected ? bgPanel(label) : label)
         }
       }
@@ -453,7 +459,10 @@ export class CommandPalette extends Component {
       while (frame.length < rows - 1) frame.push('')
       const verb = this.choices ? current?.verb ?? 'select' : current === this.action ? 'repair' : 'edit'
       const hint = current ? ' Enter: ' + verb + '  ↑↓: navigate  ' : first ? ' ↑↓: select or type to search  ' : ' Backspace: refine  '
-      frame.push(headerBg(fit(hint + 'Esc: cancel' + (this.options.footer ? '  ·  ' + this.options.footer : ''))))
+      const footer = cols < 52
+        ? (current ? ' Enter: ' + verb : ' ↑↓: select') + '  Esc: cancel'
+        : hint + 'Esc: cancel' + (!compact && this.options.footer ? '  ·  ' + this.options.footer : '')
+      frame.push(headerBg(fit(footer)))
       frame.forEach((line, i) => {
         if (line !== this.painted[i]) buf.writeLine(i + 1, 1, line)
       })
