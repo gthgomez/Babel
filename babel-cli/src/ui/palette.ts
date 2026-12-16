@@ -17,25 +17,33 @@
  */
 
 import process from 'node:process';
+import { terminalCapsCompat } from './terminalProbe.js'
+import { isA11yMode } from './a11y.js'
 import { Component } from './component.js';
 import { INTERACTIVE_COMMAND_GROUPS } from '../interactive/types.js';
-import { parseKeypress, type KeyEvent } from './keyInput.js';
-import { stripAnsi, headerBg, bgPanel } from './theme.js';
+import { installKeyHandler, type KeyEvent } from './keyInput.js';
+import { padRight, truncate, headerBg, bgPanel } from './theme.js';
 import { OutputBuffer } from './outputBuffer.js';
 import type { ReplContext } from '../interactive/context.js';
 import { fuzzyScore } from '../utils/fuzzy.js';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
+export interface PickerOptions {
+  requireSelection?: boolean
+  footer?: string
+  compactGroup?: string
+  prompt?: string
+}
+
 export interface CommandEntry {
   command: string;
   description: string;
+  compactDescription?: string
+  verb?: string
+  shortcut?: string
+  value?: string
   group: string;
-}
-
-interface GroupedResult {
-  group: string;
-  commands: CommandEntry[];
 }
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -49,22 +57,24 @@ export { fuzzyScore } from '../utils/fuzzy.js';
 
 // ─── CommandPalette ─────────────────────────────────────────────────────────
 
+type Listen = (handler: (event: KeyEvent) => void) => () => void
+
 export class CommandPalette extends Component {
   /**
    * Open the command palette overlay.
    * Returns when the user selects a command or dismisses (Esc / Ctrl+C).
    * Restores terminal state exactly on exit.
    */
-  static async show(ctx: ReplContext, action?: CommandEntry): Promise<string | null> {
+  static async show(ctx: ReplContext, action?: CommandEntry, listen?: Listen): Promise<string | null> {
     const palette = new CommandPalette(ctx, undefined, action);
-    await palette.run();
+    await palette.run(listen);
     return palette.choice;
   }
 
   /** Reuse the palette's terminal ownership and search for a bounded set of choices. */
-  static async choose(ctx: ReplContext, choices: CommandEntry[]): Promise<string | null> {
+  static async choose(ctx: ReplContext | undefined, choices: CommandEntry[], options?: PickerOptions): Promise<string | null> {
     if (choices.length === 0) return null;
-    const palette = new CommandPalette(ctx, choices);
+    const palette = new CommandPalette(ctx, choices, undefined, options);
     await palette.run();
     return palette.choice;
   }
@@ -72,7 +82,9 @@ export class CommandPalette extends Component {
   private query = '';
   private selectedIdx = 0;
   private allCommands: CommandEntry[];
-  private filtered: GroupedResult[] = [];
+  private mouse = false
+  private pressed: string | undefined
+  private painted: string[] = []
   private flatFiltered: CommandEntry[] = [];
   private rowCount = 24;
   private colCount = 80;
@@ -84,7 +96,7 @@ export class CommandPalette extends Component {
   /** Fulfilled when the user selects a command or dismisses the palette. */
   private resolve!: () => void;
 
-  constructor(private ctx: ReplContext, private choices?: CommandEntry[], private action?: CommandEntry) {
+  constructor(private ctx: ReplContext | undefined, private choices?: CommandEntry[], private action?: CommandEntry, private options: PickerOptions = {}) {
     super();
     // Build a flat command list from the grouped constant
     this.allCommands = choices ?? INTERACTIVE_COMMAND_GROUPS.flatMap((g) =>
@@ -101,8 +113,8 @@ export class CommandPalette extends Component {
 
   /** Refresh terminal dimensions. Called on init and resize. */
   private updateDimensions(): void {
-    this.rowCount = Math.max(MIN_ROWS, process.stdout.rows || 24);
-    this.colCount = process.stdout.columns || 80;
+    this.rowCount = process.stdout.rows ?? 24;
+    this.colCount = process.stdout.columns ?? 80;
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -115,9 +127,14 @@ export class CommandPalette extends Component {
     const buf = OutputBuffer.getInstance();
     buf.write('\x1b[?1049h\x1b[?25l');
 
-    stdin.setRawMode(true);
+    const caps = terminalCapsCompat()
+    this.mouse = Boolean(stdin.isTTY && process.stdout.isTTY && !isA11yMode() && caps.sgrMouse &&
+      (!caps.isTmux || caps.tmuxMouse) && process.env['TERM'] !== 'dumb')
+    if (this.mouse) buf.write('\x1b[?1006h\x1b[?1000h')
 
     const onResize = (): void => {
+      this.pressed = undefined
+      this.painted = []
       this.updateDimensions();
       this.markDirty();
       this.renderToScreen();
@@ -131,6 +148,7 @@ export class CommandPalette extends Component {
     this.cleanupFns = [];
 
     const buf = OutputBuffer.getInstance();
+    if (this.mouse) buf.write('\x1b[?1000l\x1b[?1006l')
     buf.write('\x1b[?25h\x1b[?1049l');
 
     const stdin = process.stdin;
@@ -158,20 +176,36 @@ export class CommandPalette extends Component {
 
   // ── Run loop ───────────────────────────────────────────────────────────────
 
-  private async run(): Promise<void> {
-    const stdin = process.stdin;
+  private async run(listen: Listen = handler => installKeyHandler(process.stdin, handler, undefined, () => this.mouse), input: NodeJS.ReadableStream = process.stdin): Promise<void> {
 
     this.mounted = true;
     try {
       this.onMount();
-      await new Promise<void>((resolve) => {
-        this.resolve = resolve;
-        const onData = (data: Buffer): void => {
-          this.handleData(data);
-        };
-        stdin.on('data', onData);
-        stdin.resume();
-        this.cleanupFns.push(() => stdin.off('data', onData));
+      await new Promise<void>((resolve, reject) => {
+        let settled = false
+        this.resolve = () => {
+          settled = true
+          resolve()
+        }
+        const closed = () => this.resolve()
+        const failed = () => {
+          settled = true
+          reject(new Error('Terminal input closed unexpectedly.'))
+        }
+        input.on('end', closed).on('close', closed).on('error', failed)
+        this.cleanupFns.push(() => {
+          input.off('end', closed).off('close', closed).off('error', failed)
+        })
+        if (!input.readable) return closed()
+        this.cleanupFns.push(listen(event => {
+          if (settled) return
+          try {
+            this.handleKeyEvent(event)
+          } catch (error) {
+            settled = true
+            reject(error)
+          }
+        }))
         this.renderToScreen();
       });
     } finally {
@@ -187,15 +221,28 @@ export class CommandPalette extends Component {
    *
    * - Empty query: show all commands in their original group order.
    * - Non-empty query: fuzzy-score each command (checks both the command
-   *   string and the description), sort by score descending, group.
+   *   string and the description), sort by score descending.
    */
   private filter(): void {
-    if (!this.query) {
-      this.filtered = this.groupByCategory(this.allCommands);
+    if (!this.query.trim()) {
+      if (this.options.requireSelection) this.selectedIdx = -1
       this.flatFiltered = [...this.allCommands];
       return;
     }
 
+    if (this.choices) {
+      const query = this.query.trim().toLowerCase()
+      const numbered = this.choices.some(entry => entry.shortcut && /^#?\d+$/.test(entry.shortcut))
+      if (numbered && /^#?\d+$/.test(query)) {
+        this.flatFiltered = this.choices.filter(entry => entry.shortcut === query || entry.shortcut === '#' + query)
+        return
+      }
+      const exact = this.choices.find(entry => entry.shortcut === query || entry.value?.toLowerCase() === query || entry.command.toLowerCase() === query)
+      if (exact) {
+        this.flatFiltered = [exact]
+        return
+      }
+    }
     const scored: Array<{ entry: CommandEntry; score: number }> = [];
 
     for (const entry of this.allCommands) {
@@ -210,45 +257,47 @@ export class CommandPalette extends Component {
     scored.sort((a, b) => b.score - a.score);
 
     this.flatFiltered = scored.map((s) => s.entry);
-    this.filtered = this.groupByCategory(this.flatFiltered);
-  }
-
-  /**
-   * Partition entries by their `group` field, preserving the original group
-   * order from INTERACTIVE_COMMAND_GROUPS (empty groups are omitted).
-   */
-  private groupByCategory(entries: CommandEntry[]): GroupedResult[] {
-    const byGroup = new Map<string, CommandEntry[]>();
-    for (const entry of entries) {
-      const list = byGroup.get(entry.group);
-      if (list) {
-        list.push(entry);
-      } else {
-        byGroup.set(entry.group, [entry]);
-      }
-    }
-
-    const result: GroupedResult[] = [];
-    const groups = this.choices ? [...new Set(this.choices.map(entry => entry.group))]
-      : [...new Set([...(this.action ? [this.action.group] : []), ...INTERACTIVE_COMMAND_GROUPS.map(g => g.title)])];
-    for (const title of groups) {
-      const cmds = byGroup.get(title);
-      if (cmds && cmds.length > 0) {
-        result.push({ group: title, commands: cmds });
-      }
-    }
-    return result;
   }
 
   // ── Data Handling ────────────────────────────────────────────────────────
 
-  private handleData(data: Buffer): void {
-    const event = parseKeypress(data);
-    if (event === null) return;
-    this.handleKeyEvent(event);
+  private firstVisible(): number {
+    const count = this.rowCount - 3
+    return Math.max(0, Math.min(this.selectedIdx - Math.floor(count / 2), this.flatFiltered.length - count))
+  }
+
+  private handleMouse(sequence: string): void {
+    const pressed = this.pressed
+    this.pressed = undefined
+    const match = /^\x1b\[<(0|64|65);(\d+);(\d+)([Mm])$/.exec(sequence)
+    if (!this.mouse || !match) return
+    const [, button, x, y, phase] = match
+    const row = Number(y)
+    if (row < 3 || row >= this.rowCount || Number(x) < 1 || Number(x) > this.colCount) return
+    if (button !== '0') {
+      if (phase === 'M') this.handleKeyEvent({
+        name: button === '64' ? 'up' : 'down', ctrl: false, meta: false, shift: false, sequence: '',
+      })
+      return
+    }
+    const index = this.firstVisible() + row - 3
+    if (!this.flatFiltered[index]) return
+    const point = x + ',' + y
+    if (phase === 'M') this.pressed = point
+    else if (pressed === point) {
+      this.selectedIdx = index
+      this.selectAndExit()
+    }
+  }
+
+  private tooSmall(): boolean {
+    return this.rowCount < MIN_ROWS || this.colCount < (this.choices ? 44 : 24)
   }
 
   private handleKeyEvent(event: KeyEvent): void {
+    if (this.tooSmall() && event.name !== 'escape' && !(event.ctrl && event.name === 'c')) return
+    if (event.name === 'mouse') return this.handleMouse(event.sequence)
+    this.pressed = undefined
     const { name, ctrl, meta, sequence } = event;
 
     // Ctrl+C: cancel
@@ -265,6 +314,16 @@ export class CommandPalette extends Component {
 
     // Enter: select the currently highlighted command
     if (name === 'enter') {
+      if (this.choices?.some(entry => entry.shortcut) && /^\/(?:search(?: .*)?|back|cancel)$/.test(this.query)) {
+        this.choice = this.query
+        this.resolve()
+        return
+      }
+      if (this.selectedIdx < 0) {
+        this.choice = ''
+        this.resolve()
+        return
+      }
       if (this.flatFiltered.length > 0) {
         this.selectAndExit();
       }
@@ -291,7 +350,7 @@ export class CommandPalette extends Component {
     // Backspace: remove last character
     if (name === 'backspace') {
       if (this.query.length > 0) {
-        this.query = this.query.slice(0, -1);
+        this.query = Array.from(this.query).slice(0, -1).join('');
         this.selectedIdx = 0;
         this.filter();
       }
@@ -311,8 +370,8 @@ export class CommandPalette extends Component {
     }
 
     // Printable characters
-    if (sequence && sequence.length === 1 && sequence >= ' ' && !ctrl && !meta) {
-      this.query += sequence;
+    if (name === 'paste' || (sequence && Array.from(sequence).length === 1 && sequence >= ' ' && !ctrl && !meta)) {
+      this.query += sequence.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
       this.selectedIdx = 0;
       this.filter();
       this.renderToScreen();
@@ -327,7 +386,7 @@ export class CommandPalette extends Component {
   /**
    * Inject the currently selected command into the readline input and exit.
    *
-   * Writes the base command (e.g. "/mode" from "/mode [name]") followed by
+   * Keep literal subcommands, stop before usage syntax, and append
    * a space so the user can type arguments. The terminal is restored by the
    * `finally` block in `run()` after the promise resolves.
    */
@@ -339,27 +398,24 @@ export class CommandPalette extends Component {
     }
 
     if (this.choices || selected === this.action) {
-      this.choice = selected.command;
+      this.choice = selected.value ?? selected.command;
       this.resolve();
       return;
     }
 
-    // Extract the base command (everything before the first space)
-    const baseCommand = selected.command.split(' ')[0] ?? selected.command;
-
-    // Write to readline input — this works because cleanup hasn't run yet
-    // (resolve only schedules the microtask that resumes `run()`).
-    this.ctx.rl.write(baseCommand + ' ');
+    const literal = []
+    for (const token of selected.command.split(/\s+/)) {
+      if (!/^[a-z0-9/-]+$/i.test(token)) break
+      literal.push(token)
+    }
+    if (literal.length) this.ctx?.rl.write(literal.join(' ') + ' ')
 
     this.resolve();
   }
 
   // ── Rendering ────────────────────────────────────────────────────────────
 
-  /**
-   * Full redraw: search bar, grouped results, footer, and cursor positioning.
-   * Called after every state change (query update, navigation, resize).
-   */
+  /** Paint only changed rows, in the same order used by Enter. */
   renderToScreen(): void {
     const rows = this.rowCount;
     const cols = this.colCount;
@@ -368,98 +424,51 @@ export class CommandPalette extends Component {
     const useSync = OutputBuffer.supportsSyncUpdate();
     if (useSync) buf.beginFrame();
     try {
-      // Clear screen and home cursor
-      buf.write('\x1b[2J\x1b[H');
-
-      // ── Search bar (row 1) ──────────────────────────────────────────────
-      const searchContent = this.query
-        ? `  › ${this.query}█` // "  › query█"
-        : this.choices ? '  › type to filter choices█' : '  › type to filter commands█';
-      const searchLine = this.padLineToCols(searchContent, cols);
-      buf.writeLine(1, 1, headerBg(searchLine));
-
-      // ── Results area (row 2 … rows-1) ───────────────────────────────────
-      const availableRows = rows - 2; // reserve search bar + footer
-      let row = 2;
-      let flatIdx = 0;
-
-      if (this.flatFiltered.length === 0 && this.query) {
-        // No results for the current query
-        buf.writeLine(row, 1, '  \x1b[2mNo matching commands\x1b[0m');
-        row++;
-      } else if (this.choices) {
-        const available = Math.max(1, rows - 3);
-        const start = Math.max(0, Math.min(this.selectedIdx - Math.floor(available / 2), Math.max(0, this.flatFiltered.length - available)));
-        buf.writeLine(row++, 1, this.padLineToCols(`  ${this.choices[0]?.group ?? 'Choices'}`, cols));
-        for (const [offset, choice] of this.flatFiltered.slice(start, start + available).entries()) {
-          const label = `    ${choice.command}  ${choice.description}`.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(0, cols);
-          buf.writeLine(row++, 1, this.padLineToCols(start + offset === this.selectedIdx ? bgPanel(label) : label, cols));
+      const frame: string[] = []
+      const fit = (text: string): string => padRight(truncate(text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''), cols), cols)
+      if (this.tooSmall()) {
+        this.painted = []
+        if (rows > 0 && cols > 0) {
+          buf.writeLine(1, 1, fit('Resize or Esc to cancel'))
+          for (let i = 2; i <= rows; i++) buf.writeLine(i, 1, '')
         }
+        return
+      }
+      const compact = cols < 96
+      const prompt = this.options.prompt ?? (this.choices ? 'type to filter choices' : 'type to filter commands')
+      frame.push(headerBg(fit('  › ' + (this.query || prompt) + '█')))
+
+      const current = this.flatFiltered[this.selectedIdx]
+      const first = current ?? this.flatFiltered[0]
+      if (!first) {
+        frame.push('  No matches')
       } else {
-        for (const group of this.filtered) {
-          if (row > rows) break;
-
-          // Group header
-          const headerLine = this.padLineToCols(`  \x1b[90m${group.group}\x1b[0m`, cols);
-          buf.writeLine(row, 1, headerLine);
-          row++;
-
-          for (const cmd of group.commands) {
-            if (row >= rows) break;
-
-            const isSelected = flatIdx === this.selectedIdx;
-            let line: string;
-
-            if (isSelected) {
-              // Highlighted selection: reverse video on the full line
-              const cmdPart = `    ${cmd.command}`;
-              const descPart = `  ${cmd.description}`;
-              const plainLine = `${cmdPart}${descPart}`;
-              line = this.padLineToCols(bgPanel(plainLine), cols);
-            } else {
-              // Normal: command name in default, description in dim
-              line = this.padLineToCols(
-                `    ${cmd.command}  \x1b[2m${cmd.description}\x1b[0m`,
-                cols,
-              );
-            }
-
-            buf.writeLine(row, 1, line);
-            row++;
-            flatIdx++;
-          }
+        const count = rows - 3
+        const start = this.firstVisible()
+        const group = compact ? this.options.compactGroup ?? first.group : first.group
+        frame.push(fit('  ' + group + (current ? '  ' + (this.selectedIdx + 1) + '/' + this.flatFiltered.length : '')))
+        for (const [offset, entry] of this.flatFiltered.slice(start, start + count).entries()) {
+          const selected = start + offset === this.selectedIdx
+          const prefix = entry.shortcut ? entry.shortcut + (entry.shortcut.startsWith('#') ? '. ' : '  ') : ''
+          const detail = compact ? entry.compactDescription ?? entry.description : entry.description
+          const label = fit((selected ? '  > ' : '    ') + prefix + entry.command + '  ' + detail)
+          frame.push(selected ? bgPanel(label) : label)
         }
       }
 
-      // Clear any unused result lines
-      while (row < rows) {
-        buf.writeLine(row, 1, '');
-        row++;
-      }
-
-      // ── Footer (last row) ───────────────────────────────────────────────
-      const footerText = ' ⏎ Enter: execute  Esc: cancel  ↑↓: navigate  type to filter ';
-      const footerLine =
-        footerText.length <= cols
-          ? footerText + ' '.repeat(cols - footerText.length)
-          : footerText.slice(0, cols);
-      buf.writeLine(rows, 1, headerBg(footerLine));
-
-      // ── Position cursor at the end of the search bar text ───────────────
-      const cursorCol = this.query ? Math.min(cols, 3 + this.query.length + 1) : Math.min(cols, 29);
-      buf.moveCursor(1, cursorCol);
+      while (frame.length < rows - 1) frame.push('')
+      const verb = this.choices ? current?.verb ?? 'select' : current === this.action ? 'repair' : 'edit'
+      const hint = current ? ' Enter: ' + verb + '  ↑↓: navigate  ' : first ? ' ↑↓: select or type to search  ' : ' Backspace: refine  '
+      const footer = cols < 52
+        ? (current ? ' Enter: ' + verb : ' ↑↓: select') + '  Esc: cancel'
+        : hint + 'Esc: cancel' + (!compact && this.options.footer ? '  ·  ' + this.options.footer : '')
+      frame.push(headerBg(fit(footer)))
+      frame.forEach((line, i) => {
+        if (line !== this.painted[i]) buf.writeLine(i + 1, 1, line)
+      })
+      this.painted = frame
     } finally {
       if (useSync) buf.endFrame();
     }
-  }
-
-  /**
-   * Pad `content` with trailing spaces so the visible (non-ANSI) width
-   * equals `cols`. The content is not truncated — only padded.
-   */
-  private padLineToCols(content: string, cols: number): string {
-    const visibleLen = stripAnsi(content).length;
-    if (visibleLen >= cols) return content;
-    return content + ' '.repeat(cols - visibleLen);
   }
 }

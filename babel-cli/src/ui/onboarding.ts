@@ -47,6 +47,17 @@ const QUICK_COMMANDS: Array<[string, string]> = [
 export function showOnboarding(): void {
   const width = Math.min(process.stdout.columns ?? 80, 80);
 
+  if (isFirstRun()) {
+    OutputBuffer.getInstance().write([
+      '',
+      '  ' + accentBright('BABEL') + '   ' + bold('Welcome'),
+      '  Setup runs next. Choose a provider and model.',
+      '  Setup sends no model requests.',
+      '',
+    ].join('\n'))
+    return
+  }
+
   const logo = width < 48 ? accentBright('  BABEL') : [
     accentBright('  ██████╗  █████╗ ██████╗ ███████╗██╗     '),
     accentBright('  ██╔══██╗██╔══██╗██╔══██╗██╔════╝██║     '),
@@ -63,15 +74,7 @@ export function showOnboarding(): void {
       `  ${bold(cmd.padEnd(cmdWidth))}  ${muted(desc)}`,
   );
 
-  // Never imply the agent can take a task before a provider and model exist.
-  const setupPending = isFirstRun();
-  const tips = setupPending
-    ? [
-        `  ${success('!')} ${dim('Setup runs next. Choose a provider and pick a default model.')}`,
-        `  ${success('✓')} ${dim('Setup sends no model requests.')} ${muted('Credentials stay in your private profile.')}`,
-        `  ${success('✓')} ${dim('After setup, type a task or')} ${bold('/help')} ${dim('for commands.')}`,
-      ]
-    : [
+  const tips = [
         `  ${success('✓')} ${dim('Type a task to get started.')} Try: ${muted('"summarize this repo"')}`,
         `  ${success('✓')} ${dim('Type')} ${bold('/help')} ${dim('for the full command list.')}`,
         `  ${success('✓')} ${dim('Use')} ${bold('@')} ${dim('to search files by name.')}`,

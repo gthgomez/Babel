@@ -4,7 +4,7 @@ import test from 'node:test'
 import { stripAnsi } from '../theme.js'
 import { planShellLayout } from './shellLayout.js'
 import { buildShellFrameInput } from './shellPanels.js'
-import { composeShellRows } from './shellFrameRenderer.js'
+import { composeShellRows, createShellFrameRenderer } from './shellFrameRenderer.js'
 import { formatShellSpeaker, formatShellTool } from './shellTranscript.js'
 
 function plain(frameRows: readonly string[]): string {
@@ -34,8 +34,9 @@ test('empty wide frame shows the north star chrome without invented catalog data
   assert.match(text, /QUICK ACTIONS/)
   assert.match(text, /No saved conversations/)
   assert.match(text, /Unknown until/)
-  assert.match(text, /Enter send · Ctrl\+Enter send/)
-  assert.match(text, /BABEL v/)
+  assert.match(text, /Enter at end to send/)
+  assert.match(text, /Ctrl\+P commands/)
+  assert.equal(text.match(/BABEL/g)?.length, 1)
   assert.equal(text.includes('gpt-5.6'), false)
   assert.equal(text.includes('42,318'), false)
   assert.equal(text.includes('All systems operational'), false)
@@ -137,4 +138,24 @@ test('streamed heading markers advance as text until a heading has a title', () 
   const complete = plain(formatShellSpeaker('BABEL', '# 1. Inspect the repository\nA body line', 80))
   assert.match(complete, /┌.*1\. Inspect the repository/)
   assert.match(complete, /A body line/)
+})
+
+test('focused workspace gives the composer both rails and appends only changed rows', () => {
+  for (const cols of [120, 160]) {
+    const dimensions = { cols, rows: 32 }
+    const layout = planShellLayout(dimensions, false)
+    assert.equal(layout.left, null)
+    assert.equal(layout.right, null)
+    assert.equal(layout.composer?.width, cols - 2)
+    const renderer = createShellFrameRenderer({
+      beginFrame() {}, endFrame() {}, write() {}, moveCursor() {},
+    })
+    const render = (conversation: string[]) => renderer.render(buildShellFrameInput(layout, {
+      mode: 'chat', project: 'demo', model: 'auto', conversation,
+    }))
+    assert.match(plain(render([]).rows), /F6 workspace/)
+    assert.equal(render(['first']).changedRows.length, 1)
+    assert.equal(render(['first', 'second']).changedRows.length, 1)
+    assert.ok(planShellLayout(dimensions).left)
+  }
 })

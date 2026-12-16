@@ -84,9 +84,6 @@ export async function bootstrapReplSession(
 ): Promise<void> {
   // Marks interactive TUI so sandbox notices route through OutputBuffer (not stderr).
   process.env['BABEL_INTERACTIVE'] = '1';
-  // Clear viewport + scrollback so prior-session error boxes do not linger above the picker.
-  OutputBuffer.getInstance().writeControl('\x1b[2J\x1b[3J\x1b[H');
-
   // Configuration and local prerequisites precede indexing or daemon warmup.
   globalCostTracker.resetSession()
   const target = ctx.resolveCurrentTarget().targetRoot ?? process.cwd()

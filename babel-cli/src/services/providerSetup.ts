@@ -1,4 +1,6 @@
 /** First-run provider setup without network requests or automatic provider selection. */
+import { isA11yMode } from '../ui/a11y.js'
+import type { CommandEntry, PickerOptions } from '../ui/palette.js'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
@@ -62,6 +64,8 @@ function setupFields(ask: AskSetup, write: (text: string) => void) {
     }
   }
 }
+
+type PickSetup = (choices: CommandEntry[], options?: PickerOptions) => Promise<string>
 
 type SetupField = ReturnType<typeof setupFields>
 type SetupSelection = {
@@ -133,7 +137,7 @@ function recommendedSetupModel(provider: ProviderId, models: SetupModels): { ent
 }
 
 async function reviewSetupModel(
-  connection: Connection, draft: SetupSelection, field: SetupField, write: (text: string) => void,
+  connection: Connection, draft: SetupSelection, field: SetupField, write: (text: string) => void, pick?: PickSetup,
 ): Promise<Answer<true>> {
   let models: SetupModels = []
   let catalogLabel: SetupCatalogLabel = 'Configured'
@@ -155,7 +159,43 @@ async function reviewSetupModel(
   let shown: string[] = []
   let visibleRecommendation: typeof recommendation
   for (;;) {
-    const selected = await field<string | null>(() => {
+    if (pick) {
+      const matches = choices.filter(id => id.toLowerCase().includes(query))
+      const suggested = recommendation && matches.includes(recommendation.entry.model_id) ? recommendation : undefined
+      const group = matches.length
+        ? `${catalogLabel} models for ${providerName} · Save to profile · Access unverified`
+        : query ? 'No matching models. Search again or use /advanced.'
+          : `No ${catalogLabel.toLowerCase()} coding models are available for ${providerName}`
+      const rows = matches.map((id, i) => ({
+        group, command: sanitizeUntrustedTerminalField(id), value: id, shortcut: '#' + (i + 1), verb: 'save default',
+        ...(suggested && id === recommendedId ? { compactDescription: 'Recommended' } : {}),
+        description: suggested && id === recommendedId ? suggested.name + ' (recommended by Babel)' : id === draft.model ? 'Current' : '',
+      }))
+      const result = await pick([...rows,
+        { group, command: 'Advanced', value: '/advanced', shortcut: '/advanced', description: 'Enter an exact model ID' },
+        { group, command: 'Back', value: '/back', description: 'Change provider' },
+      ], {
+        requireSelection: !suggested,
+        ...(matches.length ? { compactGroup: 'Save to profile · Access unverified' } : {}),
+        footer: 'Default model (#number or search)',
+      })
+      if (result === '') {
+        write('Choose a displayed model number, use the arrows, or type to search.\n')
+        continue
+      }
+      if (result === '/cancel') return { kind: 'cancel' }
+      if (result === '/back') return { kind: 'back' }
+      if (result === '/search' || result.startsWith('/search ')) {
+        query = result.slice(7).trim().toLowerCase()
+        continue
+      }
+      if (matches.includes(result)) {
+        draft.model = result
+        return valid(true)
+      }
+      if (result !== '/advanced') return { kind: 'cancel' }
+    }
+    const selected = pick ? valid(null) : await field<string | null>(() => {
       shown = choices.filter(id => id.toLowerCase().includes(query)).slice(0, 8)
       visibleRecommendation = recommendedId && shown.includes(recommendedId) ? recommendation : undefined
       if (shown.length) {
@@ -260,8 +300,10 @@ export async function runProviderSetup(options: {
   env?: NodeJS.ProcessEnv
   interactive?: boolean
   projectRoot?: string
+  pick?: PickSetup
   question?: AskSetup
   write?: (text: string) => void
+  reportOutcome?: (text: string) => void
   credentialInput?: InteractiveCredentialOptions
 } = {}): Promise<ProviderSetupResult> {
   const env = options.env ?? process.env
@@ -269,7 +311,12 @@ export async function runProviderSetup(options: {
   const envFile = resolvePrivateCredentialEnvPath(env)
   const projectRoot = options.projectRoot ?? env['BABEL_PROJECT_ROOT'] ?? process.cwd()
   const current = () => getSetupStatus(env, {}, projectRoot)
-  const cancelled = () => ({ ...current(), cancelled: true as const })
+  const report = options.reportOutcome ?? write
+  const cancelled = (message?: string) => {
+    if (message) report(message)
+    else options.reportOutcome?.('Setup cancelled. Preferences unchanged.')
+    return { ...current(), cancelled: true as const }
+  }
   write('\nBabel is a coding agent that can inspect your project, make requested changes, and verify the result using the model provider you choose.\n')
   write('Pick a provider and default model. A new API key is saved to your private profile when you pick a model. No model requests are sent.\n')
   write(`Private provider file: ${envFile}\n`)
@@ -278,10 +325,22 @@ export async function runProviderSetup(options: {
     write(`Or use provider list, provider connect <provider> --model <exact-id>, then provider use <connection> --save user.\n`)
     return current()
   }
-  write('Enter /back or press Esc to go back. Enter /cancel or press Ctrl+C to discard the draft.\n')
+
   const cancellation = new AbortController()
   const onClose = () => cancellation.abort()
   let rl: ReturnType<typeof createInterface> | undefined
+  const interactivePicker = !options.question && !options.credentialInput && process.stdin.isTTY &&
+    process.stdout.isTTY && process.stderr.isTTY && process.stdout.rows >= 8 && process.stdout.columns >= 44 &&
+    !isA11yMode() && env['TERM'] !== 'dumb'
+  write(options.pick || interactivePicker
+    ? 'Choose Back to revisit a step. Esc or Ctrl+C cancels setup.\n'
+    : 'Enter /back or press Esc to go back. Enter /cancel or press Ctrl+C to discard the draft.\n')
+  const pick: PickSetup | undefined = options.pick ?? (interactivePicker ? async (choices, pickerOptions) => {
+    rl?.off('close', onClose).close()
+    rl = undefined
+    const { CommandPalette } = await import('../ui/palette.js')
+    return await CommandPalette.choose(undefined, choices, pickerOptions) ?? '/cancel'
+  } : undefined)
   const ask: AskSetup = options.question ?? (async (prompt, allowBack) => {
     if (!rl) {
       rl = createInterface({ input: process.stdin, output: process.stderr })
@@ -315,11 +374,20 @@ export async function runProviderSetup(options: {
     const qualified = providers.filter(spec => spec.authorityConformance === 'certified' && spec.operations.includes('native_tool_stream'))
     const codingProviders = [...[...featured.keys()].flatMap(id => qualified.filter(spec => spec.id === id)),
       ...qualified.filter(spec => !featured.has(spec.id))]
-    write(`${codingProviders.map((spec, index) => `${index + 1}. ${featured.get(spec.id) ?? spec.id}\n`).join('')}0. Skip setup\n`)
-    write(`Other registered providers, not yet qualified for coding: ${providers.filter(spec => !codingProviders.includes(spec) && resolveProviderSetupId(spec.id) === spec.id).map(spec => spec.id).join(', ')}. Use provider list for capabilities.\n`)
+    if (!pick) write(`${codingProviders.map((spec, index) => `${index + 1}. ${featured.get(spec.id) ?? spec.id}\n`).join('')}0. Skip setup\n`)
+    if (!pick) write(`Other registered providers, not yet qualified for coding: ${providers.filter(spec => !codingProviders.includes(spec) && resolveProviderSetupId(spec.id) === spec.id).map(spec => spec.id).join(', ')}. Use provider list for capabilities.\n`)
     const field = setupFields(ask, write)
     for (;;) {
-      const provider = await field(`Provider${old ? ` [${featured.get(old.provider) ?? old.provider}]` : ''} (number or name): `, raw => {
+      const group = 'Provider (number or name): connect a model'
+      const providersField = pick ? setupFields(async () => {
+        const rows = codingProviders.map(({ id }, i) => ({
+          command: featured.get(id) ?? id, value: id, group, shortcut: String(i + 1),
+          description: old?.provider === id ? 'Current' : '',
+        }))
+        rows.sort((a, b) => Number(b.value === old?.provider) - Number(a.value === old?.provider))
+        return pick([...rows, { group, command: 'Skip setup', shortcut: '0', value: '0', description: 'Leave settings unchanged' }])
+      }, write) : field
+      const provider = await providersField(`Provider${old ? ` [${featured.get(old.provider) ?? old.provider}]` : ''} (number or name): `, raw => {
         if (raw === '0' || (!raw && !old)) return valid(undefined)
         const choice = /^\d+$/.test(raw) ? codingProviders[Number(raw) - 1]?.id
           : raw ? resolveProviderSetupId(raw) : old?.provider
@@ -385,20 +453,41 @@ export async function runProviderSetup(options: {
       } : undefined
       let reviewed: Answer<true> | undefined
       const reviewModel = async (): Promise<boolean> => {
-        reviewed = await reviewSetupModel(connection, draft, field, write)
+        reviewed = await reviewSetupModel(connection, draft, field, write, pick)
         if (reviewed.kind !== 'value') return false
         prepareUserSettingsUpdate(readUserSettings({ env }), settingsChange)
         return true
       }
       let credentialChange: Extract<CredentialEditResult, { source: string }> | undefined
       if (credential) {
-        const choice = await chooseSetupCredential(credential, field, write)
+        let showChangeHint = false
+        const credentialField = pick ? setupFields(async prompt => {
+          const group = prompt.trim()
+          const rows: CommandEntry[] = [{
+            group, command: 'Use existing key', description: selected, value: 'y', shortcut: 'y',
+            compactDescription: credentialSourceLabels[credential.source],
+          }]
+          if (credential.source === 'private_profile' && credential.editable && credential.accounts.length < 2) {
+            rows.push({ group, command: 'Enter another key', description: 'Replace after model selection', value: 'a', shortcut: 'a' })
+          } else {
+            rows.push({ group, command: 'How to change the key', description: credentialChangeHint(credential), value: 'a', shortcut: 'a' })
+          }
+          const answer = await pick([
+            ...rows, { group, command: 'No', shortcut: 'n', value: '/back', description: 'Back to providers' },
+          ], {
+            requireSelection: true,
+            compactGroup: `Use ${credential.variable}?`,
+            ...(showChangeHint ? { prompt: credentialChangeHint(credential) } : {}),
+          })
+          showChangeHint = answer === 'a'
+          return answer
+        }, write) : field
+        const choice = await chooseSetupCredential(credential, credentialField, write)
         if (choice.kind === 'cancel') return cancelled()
         if (choice.kind === 'back') continue
         if (choice.value) {
           if (credential.accounts.length > 1 || !credential.editable) {
-            write('Use /provider key to review the credential source and affected accounts before retrying setup.\n')
-            return cancelled()
+            return cancelled('Use /provider key to review the credential source and affected accounts before retrying setup.\n')
           }
           write(`Enter the API key for ${credential.variable}. Your key is masked and saved only when you pick a default model.\n`)
           rl?.off('close', onClose).close()
@@ -413,24 +502,21 @@ export async function runProviderSetup(options: {
               continue
             }
             if (edited.kind === 'scope_changed') {
-              write('Credential account scope changed. Use /provider status and reopen setup.\n')
-              return cancelled()
+              return cancelled('Credential account scope changed. Use /provider status and reopen setup.\n')
             }
             if (!('source' in edited)) {
               if (reviewed?.kind === 'back') break
-              write(edited.kind === 'unavailable' ? 'Masked key entry is unavailable or the key source changed. Review the credential source and retry.\n'
+              return cancelled(edited.kind === 'unavailable' ? 'Masked key entry is unavailable or the key source changed. Review the credential source and retry.\n'
                 : 'Setup cancelled. No preferences or credentials were saved.\n')
-              return cancelled()
             }
             credentialChange = edited
-            write(`${describeCredentialEdit(credential.variable, edited)}\n`)
+            report(`${describeCredentialEdit(credential.variable, edited)}\n`)
             break
           }
         } else {
           await reviewModel()
           if (generation?.isCurrent() === false) {
-            write('The API key changed during setup. Review the effective source and reopen setup.\n')
-            return cancelled()
+            return cancelled('The API key changed during setup. Review the effective source and reopen setup.\n')
           }
         }
       } else await reviewModel()
@@ -440,7 +526,7 @@ export async function runProviderSetup(options: {
         updateUserSettings(settingsChange, { env })
       } catch (error) {
         if (!credentialChange?.profileChanged) throw error
-        write(`Credential saved to your private Babel profile. The preference write could not be confirmed. Inspect /provider status before rerunning ${CLI_COMMAND} setup.\n`)
+        report(`Credential saved to your private Babel profile. The preference write could not be confirmed. Inspect /provider status before rerunning ${CLI_COMMAND} setup.\n`)
         return {
           state: 'action_required', connection: previousId ?? null, provider: old?.provider ?? null,
           model: previous.defaults?.model ?? old?.model ?? null,
@@ -448,14 +534,13 @@ export async function runProviderSetup(options: {
         }
       }
       const status = current()
-      write(status.state === 'configured_unverified' ? 'Configured, connectivity unverified. No request has been sent.\n'
+      report(status.state === 'configured_unverified' ? 'Configured, connectivity unverified. No request has been sent.\n'
         : 'Preferences saved. Use /provider status to review the effective connection. No request has been sent.\n')
       return status
     }
   } catch (error) {
     if (!cancellation.signal.aborted) throw error
-    write(`\nSetup cancelled. Run ${CLI_COMMAND} setup or /setup to continue.\n`)
-    return cancelled()
+    return cancelled(`\nSetup cancelled. Run ${CLI_COMMAND} setup or /setup to continue.\n`)
   } finally { rl?.close() }
 }
 

@@ -498,3 +498,40 @@ test('compatible setup validates the endpoint and allows custom exact models wit
   assert.match(output, /Enter an HTTPS or loopback HTTP/)
   assert.equal(calls.mock.callCount(), 0)
 })
+
+test('setup picker supports model search, back and cancel without persisting a draft', async t => {
+  pinCatalogDate(t)
+  const { runProviderSetup } = await import('./providerSetup.js')
+  const { readUserSettings } = await import('../config/userSettings.js')
+  const dir = mkdtempSync(join(tmpdir(), 'babel-picker-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const env = { BABEL_STATE_DIR: dir, BABEL_CONFIG_DIR: dir, OPENROUTER_API_KEY: 'fixture-only' }
+  const before = readUserSettings({ env })
+  const actions = ['openrouter', 'y', '/search deepseek', '/back', '/cancel']
+  const result = await runProviderSetup({
+    env, projectRoot: dir, interactive: true, write() {},
+    question: async () => { throw new Error('unexpected text question') },
+    pick: async rows => {
+      const next = actions.shift()
+      assert.ok(next)
+      if (next === 'y') {
+        const { CommandPalette } = await import('../ui/palette.js')
+        for (const answer of ['n', 'NO', 'No', 'y']) {
+          const picker = new CommandPalette(undefined, rows) as unknown as {
+            handleKeyEvent(event: unknown): void; renderToScreen(): void; resolve(): void; choice: string | null
+          }
+          picker.resolve = picker.renderToScreen = () => {}
+          picker.handleKeyEvent({ name: 'paste', sequence: answer })
+          picker.handleKeyEvent({ name: 'enter' })
+          assert.equal(picker.choice, answer === 'y' ? 'y' : '/back')
+        }
+      }
+      if (next === '/back') assert.ok(rows.some(row => row.command.includes('deepseek')))
+      if (!next.startsWith('/')) assert.ok(rows.some(row => row.value === next))
+      return next
+    },
+  })
+  assert.equal(result.cancelled, true)
+  assert.equal(actions.length, 0)
+  assert.deepEqual(readUserSettings({ env }), before)
+})

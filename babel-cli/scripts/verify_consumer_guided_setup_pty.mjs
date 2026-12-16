@@ -20,7 +20,7 @@ const privateKeySource = [
   wait('y to use existing, a to enter another, /cancel'),
 ]
 const modelPrompt = wait('Default model (#number')
-const recommended = [wait('DeepSeek Flash 4.1 (recommended by Babel)'), wait('[Enter for DeepSeek Flash 4.1]')]
+const recommended = [wait('DeepSeek Flash 4.1 (recommended by Babel)'), wait('Enter: save default')]
 const suggested = [...recommended, ...go('')]
 const explicitModelRequired = wait('Choose a displayed model number')
 const masked = wait('Paste API key (masked)')
@@ -38,7 +38,7 @@ const repairedStartup = [
   wait('Provider authentication was rejected'), wait('Connection ›'),
   { send: 'Hello!x' }, wait('Hello!x'),
   ...openRepair, { key: 'ctrl-c' }, wait('Connection ›'), wait('Hello!x'),
-  ...openRepair, ...go(replacement), wait('Authentication accepted'), wait('Hello!x'),
+  ...openRepair, ...go(replacement), wait('Input › Hello!x'), wait('Authentication accepted'),
   { key: '\x7f' }, wait(task),
 ]
 const closeStartup = [...go('/exit'), wait('Babel session ended')]

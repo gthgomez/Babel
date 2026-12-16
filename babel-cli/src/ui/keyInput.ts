@@ -583,6 +583,7 @@ export function installKeyHandler(
   stream: NodeJS.ReadStream,
   callback: (event: KeyEvent) => void,
   compositionHandler?: CompositionHandler,
+  captureMouse?: () => boolean,
 ): () => void {
   const wasRaw = (stream as unknown as { isRaw?: boolean }).isRaw ?? false;
   const wasPaused = typeof stream.isPaused === 'function' ? stream.isPaused() : false;
@@ -613,7 +614,7 @@ export function installKeyHandler(
   // ── State ──────────────────────────────────────────────────────────────────
   let buffer = Buffer.alloc(0);
   let escapeTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let pasteContent: string | null = null; // null = not inside bracketed paste
+  let pasteContent: Buffer[] | null = null; // null = not inside bracketed paste
   let cleanupCalled = false;
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -639,7 +640,7 @@ export function installKeyHandler(
 
   /**
    * Consume a complete SGR mouse sequence from the front of the buffer,
-   * without emitting any key event. Returns true if a sequence was consumed.
+   * forwarding it only to a surface that explicitly requested mouse input.
    *
    * SGR format:  ESC [ < Btn ; Y ; X m/M
    */
@@ -657,7 +658,11 @@ export function installKeyHandler(
     for (let j = 3; j < buffer.length; j++) {
       const b = buffer[j]!;
       if (b === 0x6d || b === 0x4d) {
-        buffer = buffer.slice(j + 1);
+        const packet = buffer.subarray(0, j + 1)
+        buffer = buffer.slice(j + 1)
+        if (captureMouse?.()) {
+          emit({ name: 'mouse', sequence: packet.toString(), ctrl: false, shift: false, meta: false })
+        }
         return true;
       }
       // If we encounter a byte that is not part of a valid SGR mouse sequence
@@ -715,10 +720,11 @@ export function installKeyHandler(
     while (buffer.length > 0) {
       // ── Bracketed paste start ──────────────────────────────────────────
       if (
+        pasteContent === null &&
         buffer.length >= BRACKETED_PASTE_START.length &&
         buffer.slice(0, BRACKETED_PASTE_START.length).equals(BRACKETED_PASTE_START)
       ) {
-        pasteContent = '';
+        pasteContent = []
         buffer = buffer.slice(BRACKETED_PASTE_START.length);
         continue;
       }
@@ -727,21 +733,25 @@ export function installKeyHandler(
       if (pasteContent !== null) {
         const endIdx = buffer.indexOf(BRACKETED_PASTE_END);
         if (endIdx !== -1) {
-          pasteContent += buffer.slice(0, endIdx).toString('utf8');
+          pasteContent.push(buffer.subarray(0, endIdx))
           emit({
             name: 'paste',
             ctrl: false,
             meta: false,
             shift: false,
-            sequence: pasteContent,
+            sequence: Buffer.concat(pasteContent).toString('utf8'),
           });
           pasteContent = null;
           buffer = buffer.slice(endIdx + BRACKETED_PASTE_END.length);
           continue;
         }
-        // No end marker yet -- accumulate everything, wait for more data
-        pasteContent += buffer.toString('utf8');
-        buffer = Buffer.alloc(0);
+        // Keep a possible split terminator for the next read. Decode UTF-8
+        // only when the paste is complete so split code points survive too.
+        const escape = buffer.lastIndexOf(0x1b)
+        const pending = escape >= 0 && BRACKETED_PASTE_END.subarray(0, buffer.length - escape).equals(buffer.subarray(escape))
+        const consumed = pending ? escape : buffer.length
+        if (consumed) pasteContent.push(buffer.subarray(0, consumed))
+        buffer = buffer.subarray(consumed)
         break;
       }
 
