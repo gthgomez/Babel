@@ -105,8 +105,8 @@ export class CommandPalette extends Component {
 
   /** Refresh terminal dimensions. Called on init and resize. */
   private updateDimensions(): void {
-    this.rowCount = Math.max(MIN_ROWS, process.stdout.rows || 24);
-    this.colCount = process.stdout.columns || 80;
+    this.rowCount = process.stdout.rows ?? 24;
+    this.colCount = process.stdout.columns ?? 80;
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -168,7 +168,7 @@ export class CommandPalette extends Component {
 
   // ── Run loop ───────────────────────────────────────────────────────────────
 
-  private async run(listen: Listen = handler => installKeyHandler(process.stdin, handler, undefined, () => this.mouse)): Promise<void> {
+  private async run(listen: Listen = handler => installKeyHandler(process.stdin, handler, undefined, () => this.mouse), input: NodeJS.ReadableStream = process.stdin): Promise<void> {
 
     this.mounted = true;
     try {
@@ -179,6 +179,16 @@ export class CommandPalette extends Component {
           settled = true
           resolve()
         }
+        const closed = () => this.resolve()
+        const failed = () => {
+          settled = true
+          reject(new Error('Terminal input closed unexpectedly.'))
+        }
+        input.on('end', closed).on('close', closed).on('error', failed)
+        this.cleanupFns.push(() => {
+          input.off('end', closed).off('close', closed).off('error', failed)
+        })
+        if (!input.readable) return closed()
         this.cleanupFns.push(listen(event => {
           if (settled) return
           try {
@@ -218,7 +228,7 @@ export class CommandPalette extends Component {
         this.flatFiltered = this.choices.filter(entry => entry.shortcut === query || entry.shortcut === '#' + query)
         return
       }
-      const exact = this.choices.find(entry => entry.shortcut === query || entry.value?.toLowerCase() === query)
+      const exact = this.choices.find(entry => entry.shortcut === query || entry.value?.toLowerCase() === query || entry.command.toLowerCase() === query)
       if (exact) {
         this.flatFiltered = [exact]
         return
@@ -271,7 +281,12 @@ export class CommandPalette extends Component {
     }
   }
 
+  private tooSmall(): boolean {
+    return this.rowCount < MIN_ROWS || this.colCount < (this.choices ? 44 : 24)
+  }
+
   private handleKeyEvent(event: KeyEvent): void {
+    if (this.tooSmall() && event.name !== 'escape' && !(event.ctrl && event.name === 'c')) return
     if (event.name === 'mouse') return this.handleMouse(event.sequence)
     this.pressed = undefined
     const { name, ctrl, meta, sequence } = event;
@@ -397,6 +412,14 @@ export class CommandPalette extends Component {
     try {
       const frame: string[] = []
       const fit = (text: string): string => padRight(truncate(text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''), cols), cols)
+      if (this.tooSmall()) {
+        this.painted = []
+        if (rows > 0 && cols > 0) {
+          buf.writeLine(1, 1, fit('Resize or Esc to cancel'))
+          for (let i = 2; i <= rows; i++) buf.writeLine(i, 1, '')
+        }
+        return
+      }
       const prompt = this.choices ? 'type to filter choices' : 'type to filter commands'
       frame.push(headerBg(fit('  › ' + (this.query || prompt) + '█')))
 

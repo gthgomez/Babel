@@ -453,7 +453,7 @@ export async function runProviderSetup(options: {
           if (credential.source === 'private_profile' && credential.editable && credential.accounts.length < 2) {
             rows.push({ group, command: 'Enter another key', description: 'Replace after model selection', value: 'a', shortcut: 'a' })
           }
-          return pick([...rows, { group, command: 'Back', value: '/back', description: 'Change provider' }])
+          return pick([...rows, { group, command: 'No', shortcut: 'n', value: '/back', description: 'Back to providers' }])
         }, write) : field
         const choice = await chooseSetupCredential(credential, credentialField, write)
         if (choice.kind === 'cancel') return cancelled()

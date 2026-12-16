@@ -129,3 +129,55 @@ test('invalid menu numbers never activate a fuzzy match and provider IDs work al
     assert.equal(settled, expected !== null)
   }
 })
+
+test('a shrunken picker cannot select a hidden choice and still supports Escape', t => {
+  const buffer = OutputBuffer.getInstance()
+  const lines = t.mock.method(buffer, 'writeLine', () => {})
+  const picker = new CommandPalette(undefined, [
+    { group: 'Models', command: 'example', description: '' },
+  ]) as unknown as {
+    rowCount: number; colCount: number; mouse: boolean; choice: string | null
+    handleKeyEvent(event: unknown): void; renderToScreen(): void; resolve(): void
+  }
+  let settled = 0
+  picker.resolve = () => { settled++ }
+  picker.mouse = true
+  for (const [height, width] of [[3, 80], [10, 12]] as const) {
+    picker.rowCount = height
+    picker.colCount = width
+    lines.mock.resetCalls()
+    picker.renderToScreen()
+    assert.equal(lines.mock.callCount(), height)
+    picker.handleKeyEvent({ name: 'enter' })
+    picker.handleKeyEvent({ name: 'mouse', sequence: '\x1b[<0;2;3M' })
+    picker.handleKeyEvent({ name: 'mouse', sequence: '\x1b[<0;2;3m' })
+    assert.equal(settled, 0)
+  }
+  picker.handleKeyEvent({ name: 'escape' })
+  assert.equal(settled, 1)
+  assert.equal(picker.choice, null)
+})
+
+test('picker releases listeners on end, close, error and input already closed', async () => {
+  const { PassThrough } = await import('node:stream')
+  for (const reason of ['end', 'close', 'error', 'destroyed']) {
+    const input = new PassThrough()
+    const picker = new CommandPalette(undefined) as unknown as {
+      run(listen: () => () => void, stream: NodeJS.ReadableStream): Promise<void>
+      onMount(): void; renderToScreen(): void; cleanupFns: Array<() => void>; onUnmount(): void
+    }
+    picker.onMount = picker.renderToScreen = () => {}
+    picker.onUnmount = () => picker.cleanupFns.forEach(cleanup => cleanup())
+    let active = false
+    if (reason === 'destroyed') input.destroy()
+    const result = picker.run(() => {
+      active = true
+      return () => { active = false }
+    }, input)
+    if (reason !== 'destroyed') input.emit(reason, new Error('synthetic failure'))
+    if (reason === 'error') await assert.rejects(result, /Terminal input closed/)
+    else await result
+    assert.equal(active, false)
+    for (const event of ['end', 'close', 'error']) assert.equal(input.listenerCount(event), 0)
+  }
+})

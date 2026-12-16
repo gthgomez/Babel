@@ -514,6 +514,18 @@ test('setup picker supports model search, back and cancel without persisting a d
     pick: async rows => {
       const next = actions.shift()
       assert.ok(next)
+      if (next === 'y') {
+        const { CommandPalette } = await import('../ui/palette.js')
+        for (const answer of ['n', 'NO', 'No', 'y']) {
+          const picker = new CommandPalette(undefined, rows) as unknown as {
+            handleKeyEvent(event: unknown): void; renderToScreen(): void; resolve(): void; choice: string | null
+          }
+          picker.resolve = picker.renderToScreen = () => {}
+          picker.handleKeyEvent({ name: 'paste', sequence: answer })
+          picker.handleKeyEvent({ name: 'enter' })
+          assert.equal(picker.choice, answer === 'y' ? 'y' : '/back')
+        }
+      }
       if (next === '/back') assert.ok(rows.some(row => row.command.includes('deepseek')))
       if (!next.startsWith('/')) assert.ok(rows.some(row => row.value === next))
       return next
