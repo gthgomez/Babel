@@ -149,8 +149,8 @@ export class BabelRepl {
   private startupHydrationComplete = false;
   private shellInputState: ShellInputState = {
     focus: 'composer',
-    leftDrawerOpen: true,
-    rightDrawerOpen: true,
+    leftDrawerOpen: false,
+    rightDrawerOpen: false,
   };
   /** Row cursor for the hosted shell; never the active-thread authority. */
   private readonly shellNavigator = new ShellNavigator();
@@ -345,9 +345,6 @@ export class BabelRepl {
     }
     this.startupHydrationComplete = true;
     this.startNorthStarShell();
-    if (this.shellRuntime && this.connectionReadiness) {
-      this.shellRuntime.appendNotice(this.connectionReadiness.message);
-    }
     this.replayResponsiveResize();
     await runReplLoop(this, { executeTask: (input) => this.executeTask(input) });
   }
@@ -356,8 +353,7 @@ export class BabelRepl {
     const readiness = this.connectionReadiness;
     if (!readiness) return;
     this.rl.setPrompt(readiness.prompt);
-    if (this.shellRuntime) this.shellRuntime.appendNotice(readiness.message);
-    else if (this.startupHydrationComplete && this.legacyExclusiveDepth === 0) {
+    if (!this.shellRuntime && this.startupHydrationComplete && this.legacyExclusiveDepth === 0 && !shellInputLeaseActive()) {
       OutputBuffer.getInstance().write(`\n  ${readiness.message}\n`);
       if (!shouldUsePromptInputV2()) this.rl.prompt(true);
     }
@@ -417,7 +413,7 @@ export class BabelRepl {
     }
     const frameSource = () => {
       const dimensions = OutputBuffer.getTerminalSize();
-      const layout = planShellLayout(dimensions);
+      const layout = planShellLayout(dimensions, this.shellInputState.leftDrawerOpen);
       const promptRect = layout.composer ?? {
         x: 0,
         y: Math.max(0, layout.rows - 3),
@@ -471,11 +467,16 @@ export class BabelRepl {
             : sources.sessions.map((row) => row.label);
       return buildShellFrameInput(layout, {
         ...(this.connectionReadiness && !this.connectionReadiness.canSend
-          ? { composerHint: '/setup · /provider check · /help · /exit' } : {}),
+          ? { composerHint: 'Ctrl+P  Connection options   ·   /setup  Change provider' } : {}),
         mode: this.state.mode,
         model: this.state.resolvedModelId ?? this.state.model ?? 'auto',
         project: this.state.project ?? 'global',
-        conversation,
+        conversation: conversation.length || activity !== 'idle' ? conversation : [
+          '',
+          this.connectionReadiness?.canSend ? '  What would you like to work on?' : '  Connect a model to start',
+          '',
+          '  ' + (this.connectionReadiness?.message ?? 'Ctrl+P opens commands.'),
+        ],
         sessions: sessionLabels,
         projectRows:
           sources.projectRows.length > 0
@@ -512,7 +513,7 @@ export class BabelRepl {
       .catch(() => {});
     adapter.setPresentationTarget({
       getRect: () => {
-        const layout = planShellLayout(OutputBuffer.getTerminalSize());
+        const layout = planShellLayout(OutputBuffer.getTerminalSize(), this.shellInputState.leftDrawerOpen);
         return layout.composer ?? {
           x: 0,
           y: Math.max(0, layout.rows - 3),
@@ -600,6 +601,9 @@ export class BabelRepl {
     layout: ReturnType<typeof planShellLayout> = planShellLayout(OutputBuffer.getTerminalSize()),
   ): void {
     if (host?.releaseRepaintHold()) host.invalidate('repaint-hold');
+    if (event.name === 'f6' && !shellInputLeaseActive() && layout.left && !this.shellInputState.leftDrawerOpen) {
+      this.shellInputState = { focus: 'composer', leftDrawerOpen: true, rightDrawerOpen: Boolean(layout.right) }
+    }
     this.shellInputState = projectShellPresentation(layout, this.shellInputState).inputState;
     const routed = routeShellInput(event, this.shellInputState);
     this.shellInputState = routed.state;

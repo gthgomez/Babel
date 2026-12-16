@@ -229,3 +229,13 @@ test("shell surface presentation honors colored and uncolored output controls", 
   assert.equal(uncolored.raw, uncolored.stripped);
   assert.match(uncolored.raw, /^›\s*SESSIONS/);
 });
+
+test('workspace inspector and keyboard focus follow medium to wide transitions', () => {
+  let state: ShellInputState = { focus: 'sessions', leftDrawerOpen: true, rightDrawerOpen: false }
+  for (const cols of [120, 160, 120, 160]) {
+    const view = projectShellPresentation(planShellLayout({ cols, rows: 32 }), state)
+    assert.equal(view.rightDrawerOpen, cols === 160)
+    assert.equal(view.availableSurfaces.includes('inspector'), cols === 160)
+    state = view.inputState
+  }
+})

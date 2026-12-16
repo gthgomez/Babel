@@ -2151,7 +2151,7 @@ export class PromptInput {
       // G6 — track IME composition so we can park the hardware cursor at the caret
       this.imeComposing = event.isComposing === true;
       this.handleKey(event);
-    });
+    }, undefined, () => Boolean(this.overlayKey));
   }
 
   /** ConPTY cannot dock with CUP / SCO save-restore — stay on the current line. */

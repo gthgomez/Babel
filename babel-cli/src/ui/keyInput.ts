@@ -583,6 +583,7 @@ export function installKeyHandler(
   stream: NodeJS.ReadStream,
   callback: (event: KeyEvent) => void,
   compositionHandler?: CompositionHandler,
+  captureMouse?: () => boolean,
 ): () => void {
   const wasRaw = (stream as unknown as { isRaw?: boolean }).isRaw ?? false;
   const wasPaused = typeof stream.isPaused === 'function' ? stream.isPaused() : false;
@@ -639,7 +640,7 @@ export function installKeyHandler(
 
   /**
    * Consume a complete SGR mouse sequence from the front of the buffer,
-   * without emitting any key event. Returns true if a sequence was consumed.
+   * forwarding it only to a surface that explicitly requested mouse input.
    *
    * SGR format:  ESC [ < Btn ; Y ; X m/M
    */
@@ -657,7 +658,11 @@ export function installKeyHandler(
     for (let j = 3; j < buffer.length; j++) {
       const b = buffer[j]!;
       if (b === 0x6d || b === 0x4d) {
-        buffer = buffer.slice(j + 1);
+        const packet = buffer.subarray(0, j + 1)
+        buffer = buffer.slice(j + 1)
+        if (captureMouse?.()) {
+          emit({ name: 'mouse', sequence: packet.toString(), ctrl: false, shift: false, meta: false })
+        }
         return true;
       }
       // If we encounter a byte that is not part of a valid SGR mouse sequence

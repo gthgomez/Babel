@@ -17,6 +17,8 @@
  */
 
 import process from 'node:process';
+import { terminalCapsCompat } from './terminalProbe.js'
+import { isA11yMode } from './a11y.js'
 import { Component } from './component.js';
 import { INTERACTIVE_COMMAND_GROUPS } from '../interactive/types.js';
 import { installKeyHandler, type KeyEvent } from './keyInput.js';
@@ -30,6 +32,9 @@ import { fuzzyScore } from '../utils/fuzzy.js';
 export interface CommandEntry {
   command: string;
   description: string;
+  verb?: string
+  shortcut?: string
+  value?: string
   group: string;
 }
 
@@ -59,7 +64,7 @@ export class CommandPalette extends Component {
   }
 
   /** Reuse the palette's terminal ownership and search for a bounded set of choices. */
-  static async choose(ctx: ReplContext, choices: CommandEntry[]): Promise<string | null> {
+  static async choose(ctx: ReplContext | undefined, choices: CommandEntry[]): Promise<string | null> {
     if (choices.length === 0) return null;
     const palette = new CommandPalette(ctx, choices);
     await palette.run();
@@ -69,6 +74,8 @@ export class CommandPalette extends Component {
   private query = '';
   private selectedIdx = 0;
   private allCommands: CommandEntry[];
+  private mouse = false
+  private pressed: string | undefined
   private painted: string[] = []
   private flatFiltered: CommandEntry[] = [];
   private rowCount = 24;
@@ -81,7 +88,7 @@ export class CommandPalette extends Component {
   /** Fulfilled when the user selects a command or dismisses the palette. */
   private resolve!: () => void;
 
-  constructor(private ctx: ReplContext, private choices?: CommandEntry[], private action?: CommandEntry) {
+  constructor(private ctx: ReplContext | undefined, private choices?: CommandEntry[], private action?: CommandEntry) {
     super();
     // Build a flat command list from the grouped constant
     this.allCommands = choices ?? INTERACTIVE_COMMAND_GROUPS.flatMap((g) =>
@@ -112,7 +119,13 @@ export class CommandPalette extends Component {
     const buf = OutputBuffer.getInstance();
     buf.write('\x1b[?1049h\x1b[?25l');
 
+    const caps = terminalCapsCompat()
+    this.mouse = Boolean(stdin.isTTY && process.stdout.isTTY && !isA11yMode() && caps.sgrMouse &&
+      (!caps.isTmux || caps.tmuxMouse) && process.env['TERM'] !== 'dumb')
+    if (this.mouse) buf.write('\x1b[?1006h\x1b[?1000h')
+
     const onResize = (): void => {
+      this.pressed = undefined
       this.painted = []
       this.updateDimensions();
       this.markDirty();
@@ -127,6 +140,7 @@ export class CommandPalette extends Component {
     this.cleanupFns = [];
 
     const buf = OutputBuffer.getInstance();
+    if (this.mouse) buf.write('\x1b[?1000l\x1b[?1006l')
     buf.write('\x1b[?25h\x1b[?1049l');
 
     const stdin = process.stdin;
@@ -154,7 +168,7 @@ export class CommandPalette extends Component {
 
   // ── Run loop ───────────────────────────────────────────────────────────────
 
-  private async run(listen: Listen = handler => installKeyHandler(process.stdin, handler)): Promise<void> {
+  private async run(listen: Listen = handler => installKeyHandler(process.stdin, handler, undefined, () => this.mouse)): Promise<void> {
 
     this.mounted = true;
     try {
@@ -197,6 +211,19 @@ export class CommandPalette extends Component {
       return;
     }
 
+    if (this.choices) {
+      const query = this.query.trim().toLowerCase()
+      const numbered = this.choices.some(entry => entry.shortcut && /^#?\d+$/.test(entry.shortcut))
+      if (numbered && /^#?\d+$/.test(query)) {
+        this.flatFiltered = this.choices.filter(entry => entry.shortcut === query || entry.shortcut === '#' + query)
+        return
+      }
+      const exact = this.choices.find(entry => entry.shortcut === query || entry.value?.toLowerCase() === query)
+      if (exact) {
+        this.flatFiltered = [exact]
+        return
+      }
+    }
     const scored: Array<{ entry: CommandEntry; score: number }> = [];
 
     for (const entry of this.allCommands) {
@@ -215,7 +242,38 @@ export class CommandPalette extends Component {
 
   // ── Data Handling ────────────────────────────────────────────────────────
 
+  private firstVisible(): number {
+    const count = this.rowCount - 3
+    return Math.max(0, Math.min(this.selectedIdx - Math.floor(count / 2), this.flatFiltered.length - count))
+  }
+
+  private handleMouse(sequence: string): void {
+    const pressed = this.pressed
+    this.pressed = undefined
+    const match = /^\x1b\[<(0|64|65);(\d+);(\d+)([Mm])$/.exec(sequence)
+    if (!this.mouse || !match) return
+    const [, button, x, y, phase] = match
+    const row = Number(y)
+    if (row < 3 || row >= this.rowCount || Number(x) < 1 || Number(x) > this.colCount) return
+    if (button !== '0') {
+      if (phase === 'M') this.handleKeyEvent({
+        name: button === '64' ? 'up' : 'down', ctrl: false, meta: false, shift: false, sequence: '',
+      })
+      return
+    }
+    const index = this.firstVisible() + row - 3
+    if (!this.flatFiltered[index]) return
+    const point = x + ',' + y
+    if (phase === 'M') this.pressed = point
+    else if (pressed === point) {
+      this.selectedIdx = index
+      this.selectAndExit()
+    }
+  }
+
   private handleKeyEvent(event: KeyEvent): void {
+    if (event.name === 'mouse') return this.handleMouse(event.sequence)
+    this.pressed = undefined
     const { name, ctrl, meta, sequence } = event;
 
     // Ctrl+C: cancel
@@ -232,6 +290,11 @@ export class CommandPalette extends Component {
 
     // Enter: select the currently highlighted command
     if (name === 'enter') {
+      if (this.choices?.some(entry => entry.shortcut) && /^\/(?:search(?: .*)?|back|cancel)$/.test(this.query)) {
+        this.choice = this.query
+        this.resolve()
+        return
+      }
       if (this.flatFiltered.length > 0) {
         this.selectAndExit();
       }
@@ -306,7 +369,7 @@ export class CommandPalette extends Component {
     }
 
     if (this.choices || selected === this.action) {
-      this.choice = selected.command;
+      this.choice = selected.value ?? selected.command;
       this.resolve();
       return;
     }
@@ -316,7 +379,7 @@ export class CommandPalette extends Component {
       if (!/^[a-z0-9/-]+$/i.test(token)) break
       literal.push(token)
     }
-    if (literal.length) this.ctx.rl.write(literal.join(' ') + ' ')
+    if (literal.length) this.ctx?.rl.write(literal.join(' ') + ' ')
 
     this.resolve();
   }
@@ -342,17 +405,18 @@ export class CommandPalette extends Component {
         frame.push('  No matches')
       } else {
         const count = rows - 3
-        const start = Math.max(0, Math.min(this.selectedIdx - Math.floor(count / 2), this.flatFiltered.length - count))
+        const start = this.firstVisible()
         frame.push(fit('  ' + current.group + '  ' + (this.selectedIdx + 1) + '/' + this.flatFiltered.length))
         for (const [offset, entry] of this.flatFiltered.slice(start, start + count).entries()) {
           const selected = start + offset === this.selectedIdx
-          const label = fit((selected ? '  > ' : '    ') + entry.command + '  ' + entry.description)
+          const prefix = entry.shortcut ? entry.shortcut + '  ' : ''
+          const label = fit((selected ? '  > ' : '    ') + prefix + entry.command + '  ' + entry.description)
           frame.push(selected ? bgPanel(label) : label)
         }
       }
 
       while (frame.length < rows - 1) frame.push('')
-      const verb = this.choices ? 'select' : current === this.action ? 'repair' : 'edit'
+      const verb = this.choices ? current?.verb ?? 'select' : current === this.action ? 'repair' : 'edit'
       const hint = current ? ' Enter: ' + verb + '  ↑↓: navigate  ' : ' Backspace: refine  '
       frame.push(headerBg(fit(hint + 'Esc: cancel')))
       frame.forEach((line, i) => {

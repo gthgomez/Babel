@@ -71,3 +71,61 @@ test('navigation follows the marked command through resize, search and editing',
   key('enter')
   assert.deepEqual(writes, ['/provider continue '])
 })
+
+test('wheel, click and Enter use the same visible item and ignore drags', () => {
+  const choose = (click: boolean) => {
+    const entries = Array.from({ length: 20 }, (_, i) => ({ command: 'item-' + i, description: '', group: 'List' }))
+    const picker = new CommandPalette(undefined, entries) as unknown as {
+      mouse: boolean
+      rowCount: number
+      handleKeyEvent(event: unknown): void
+      renderToScreen(): void
+      resolve(): void
+      choice: string | null
+    }
+    picker.rowCount = 8
+    picker.mouse = true
+    picker.renderToScreen = () => {}
+    let settled = 0
+    picker.resolve = () => { settled++ }
+    const packet = (sequence: string) => picker.handleKeyEvent({ name: 'mouse', sequence })
+    for (let i = 0; i < 9; i++) packet('\x1b[<65;8;5M')
+    packet('\x1b[<0;8;4M')
+    packet('\x1b[<0;9;4m')
+    assert.equal(settled, 0)
+    if (click) {
+      packet('\x1b[<0;8;5M')
+      packet('\x1b[<0;8;5m')
+      packet('\x1b[<0;8;5m')
+    } else picker.handleKeyEvent({ name: 'enter' })
+    assert.equal(settled, 1)
+    return picker.choice
+  }
+  assert.equal(choose(false), 'item-9')
+  assert.equal(choose(true), 'item-9')
+})
+
+test('invalid menu numbers never activate a fuzzy match and provider IDs work alongside labels', () => {
+  for (const [query, expected] of [
+    ['0', null], ['#20', null], ['1', 'model-2020'], ['command-code', 'command-code'],
+    ['Command Code', 'command-code'], ['opencode-go', 'opencode-go'], ['OpenCode', 'opencode-go'],
+  ] as const) {
+    const picker = new CommandPalette(undefined, [
+      { command: 'model-2020', shortcut: '#1', description: '', group: 'Choices' },
+      { command: 'Command Code', value: 'command-code', description: '', group: 'Choices' },
+      { command: 'OpenCode', value: 'opencode-go', description: '', group: 'Choices' },
+    ]) as unknown as {
+      handleKeyEvent(event: unknown): void
+      renderToScreen(): void
+      resolve(): void
+      choice: string | null
+    }
+    let settled = false
+    picker.resolve = () => { settled = true }
+    picker.renderToScreen = () => {}
+    picker.handleKeyEvent({ name: 'paste', sequence: query })
+    picker.handleKeyEvent({ name: 'enter' })
+    assert.equal(picker.choice, expected)
+    assert.equal(settled, expected !== null)
+  }
+})
