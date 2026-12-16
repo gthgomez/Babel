@@ -286,6 +286,22 @@ export class PromptInput {
   private readonly maxUndoStack = 100;
 
   // Rendering
+  private overlayKey: ((event: KeyEvent) => void) | undefined
+
+  /** Route an overlay through the active reader without cycling console modes. */
+  captureOverlay(handler: (event: KeyEvent) => void): () => void {
+    if (!this.cleanupKeyHandler || this.overlayKey) throw new Error('Prompt input is unavailable')
+    this.overlayKey = handler
+    return () => {
+      if (this.overlayKey === handler) this.overlayKey = undefined
+    }
+  }
+
+  /** Redraw the current buffer after restoring the primary screen. */
+  repaint(): void {
+    if (this.active) this.render()
+  }
+
   private cleanupKeyHandler: (() => void) | null = null;
   private unregisterCursorBlink: (() => void) | null = null;
   private unregisterPasteFlush: (() => void) | null = null;
@@ -760,6 +776,7 @@ export class PromptInput {
 
   /** Public entry point retained under the editor's existing terminology. */
   handleKey(event: KeyEvent): void {
+    if (this.overlayKey) return this.overlayKey(event)
     const before = this.lines.join("\n");
     const beforeCursor = this.getCursorOffset();
     const previousOwned = this.pasteStore.snapshotOwned();
@@ -2161,11 +2178,11 @@ export class PromptInput {
     };
   }
 
-  private renderLinear(): void { renderPromptLinear(this.presentationSnapshot()); }
+  private renderLinear(): void { if (!this.overlayKey) renderPromptLinear(this.presentationSnapshot()); }
 
-  private render(): void { renderPrompt(this.presentationSnapshot()); }
+  private render(): void { if (!this.overlayKey) renderPrompt(this.presentationSnapshot()); }
 
-  private renderCursor(): void { renderPromptCursor(this.presentationSnapshot()); }
+  private renderCursor(): void { if (!this.overlayKey) renderPromptCursor(this.presentationSnapshot()); }
 
 }
 

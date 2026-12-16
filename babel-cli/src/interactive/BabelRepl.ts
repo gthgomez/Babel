@@ -62,6 +62,7 @@ import { buildShellFrameInput } from '../ui/shell/shellPanels.js';
 import { createShellHost, type ShellHost } from '../ui/shell/shellHost.js';
 import { selectShellHost } from '../ui/shell/selectShellHost.js';
 import {
+  acquireShellInputLease,
   routeShellInput,
   shellInputLeaseActive,
   onShellSurfaceRelease,
@@ -899,7 +900,28 @@ export class BabelRepl {
     try {
       const command = this.connectionReadiness?.repairCommand;
       const action = command ? { command, description: 'Repair provider key (keeps your draft)', group: 'Connection' } : undefined;
-      const selected = await this.withExclusiveTerminal('command-palette', () => CommandPalette.show(this, action));
+      const adapter = this.rl as unknown as PromptInputAdapter
+      const editor = adapter.getPromptInput?.()
+      let selected: string | null
+      const borrowEditor = !this.shellHost && editor?.getState().active && !this.legacyExclusiveDepth
+      if (borrowEditor) {
+        // Keep the live console reader in raw mode until the composer itself exits.
+        const release = acquireShellInputLease()
+        try {
+          const restore = adapter.suspendInput()
+          try {
+            selected = await withExclusiveStdin(
+              () => CommandPalette.show(this, action, handler => editor.captureOverlay(handler)), null,
+            )
+          } finally {
+            restore()
+          }
+        } finally {
+          release()
+        }
+      } else {
+        selected = await this.withExclusiveTerminal('command-palette', () => CommandPalette.show(this, action))
+      }
       this.connectionReadiness?.refresh();
       if (selected && selected === this.connectionReadiness?.repairCommand) {
         // Run the normal masked credential command outside the palette lease.
@@ -907,6 +929,7 @@ export class BabelRepl {
         await handleCommand(this, selected);
       }
       if (this.shellHost) this.shellHost.invalidate('command-palette-return');
+      else if (borrowEditor && !selected) editor.repaint()
       else {
         this.printIdleHeader();
         this.rl.prompt(true);

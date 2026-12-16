@@ -44,15 +44,17 @@ export { fuzzyScore } from '../utils/fuzzy.js';
 
 // ─── CommandPalette ─────────────────────────────────────────────────────────
 
+type Listen = (handler: (event: KeyEvent) => void) => () => void
+
 export class CommandPalette extends Component {
   /**
    * Open the command palette overlay.
    * Returns when the user selects a command or dismisses (Esc / Ctrl+C).
    * Restores terminal state exactly on exit.
    */
-  static async show(ctx: ReplContext, action?: CommandEntry): Promise<string | null> {
+  static async show(ctx: ReplContext, action?: CommandEntry, listen?: Listen): Promise<string | null> {
     const palette = new CommandPalette(ctx, undefined, action);
-    await palette.run();
+    await palette.run(listen);
     return palette.choice;
   }
 
@@ -152,8 +154,7 @@ export class CommandPalette extends Component {
 
   // ── Run loop ───────────────────────────────────────────────────────────────
 
-  private async run(): Promise<void> {
-    const stdin = process.stdin;
+  private async run(listen: Listen = handler => installKeyHandler(process.stdin, handler)): Promise<void> {
 
     this.mounted = true;
     try {
@@ -164,7 +165,7 @@ export class CommandPalette extends Component {
           settled = true
           resolve()
         }
-        this.cleanupFns.push(installKeyHandler(stdin, event => {
+        this.cleanupFns.push(listen(event => {
           if (settled) return
           try {
             this.handleKeyEvent(event)
