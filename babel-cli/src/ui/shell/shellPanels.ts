@@ -236,9 +236,9 @@ function conversationRows(snapshot: ShellPanelSnapshot, width: number): readonly
   return [paint(`${focusMark(true)}CONVERSATION`, width, false), ...snapshot.conversation.map((line) => pad(line, width))]
 }
 
-function composerRows(prompt: PromptView, width: number, height: number, composerHint?: string): { rows: string[]; rowShift: number; colShift: number } {
+function composerRows(prompt: PromptView, width: number, height: number, composerHint?: string): { rows: string[]; rowShift: number; colShift: number; hintVisible: boolean } {
   if (height < 3 || width < 4) {
-    return { rows: prompt.rows.map((row) => pad(row, width)), rowShift: 0, colShift: 0 }
+    return { rows: prompt.rows.map((row) => pad(row, width)), rowShift: 0, colShift: 0, hintVisible: false }
   }
   const inner = width - 2
   const top = border(`┌${'─'.repeat(inner)}┐`)
@@ -248,12 +248,13 @@ function composerRows(prompt: PromptView, width: number, height: number, compose
   const middleCount = Math.max(1, height - 3)
   const middle = body.slice(0, middleCount)
   while (middle.length < middleCount - 1) middle.push(border(`│${' '.repeat(inner)}│`))
-  if (middle.length < middleCount) middle.push(hint)
-  return { rows: [top, ...middle, bottom].slice(0, height), rowShift: 1, colShift: 1 }
+  const hintVisible = middle.length < middleCount
+  if (hintVisible) middle.push(hint)
+  return { rows: [top, ...middle, bottom].slice(0, height), rowShift: 1, colShift: 1, hintVisible }
 }
 
-function footerRows(snapshot: ShellPanelSnapshot, width: number): readonly string[] {
-  const left = [snapshot.project, snapshot.status?.[0]].filter(Boolean).join('  ·  ')
+function footerRows(snapshot: ShellPanelSnapshot, width: number, hint?: string): readonly string[] {
+  const left = [hint, snapshot.project, snapshot.status?.[0]].filter(Boolean).join('  ·  ')
   const open = snapshot.presentation?.leftDrawerOpen
   const right = width < 120 ? 'Ctrl+P commands' : open ? 'F6 next panel  ·  Esc close' : 'F6 workspace  ·  Ctrl+P commands'
   return [paint(joinEnds(left, right, width), width, false)]
@@ -279,8 +280,10 @@ export function buildShellFrameInput(
   if (snapshot.presentation?.rightDrawerOpen !== false && layout.right) {
     add(surface('right', layout.right, rightRows(snapshot, layout.right.width)))
   }
+  let footerHint: string | undefined
   if (layout.composer && snapshot.prompt) {
     const composed = composerRows(snapshot.prompt, layout.composer.width, layout.composer.height, snapshot.composerHint)
+    if (!composed.hintVisible) footerHint = snapshot.composerHint
     promptShift = { rowShift: composed.rowShift, colShift: composed.colShift }
     add(surface('composer', layout.composer, composed.rows))
     if (snapshot.prompt.popup) {
@@ -307,7 +310,7 @@ export function buildShellFrameInput(
       y: layout.footer.y + 1,
       height: Math.max(0, layout.footer.height - 1),
     }
-    add(surface('footer', footerContent, footerRows(snapshot, footerContent.width)))
+    add(surface('footer', footerContent, footerRows(snapshot, footerContent.width, footerHint)))
   }
 
   const rules: ShellRule[] = []

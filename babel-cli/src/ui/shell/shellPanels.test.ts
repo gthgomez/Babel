@@ -57,3 +57,15 @@ test('buildShellFrameInput keeps hosted editor popups in the composer surface', 
     height: 2,
   })
 })
+
+test('a full composer moves the unsent hint to the footer', () => {
+  for (const [cols, rows] of [[80, 20], [100, 30]] as const) {
+    const layout = planShellLayout({ cols, rows }, false)
+    const frame = buildShellFrameInput(layout, {
+      mode: 'chat', model: 'auto', project: 'Babel', conversation: ['hello'],
+      composerHint: 'Not sent  ·  F2  Connection options',
+      prompt: { rows: rows === 20 ? ['draft'] : ['first', 'last'], cursor: { row: 0, col: 1, visible: true } },
+    })
+    assert.match(frame.surfaces.find(s => s.id === 'footer')!.rows.join(' '), /Not sent  ·  F2/)
+  }
+})
