@@ -500,3 +500,22 @@ test('burst detection: non-printable byte stops accumulation', () => {
 
   cleanup();
 });
+
+test('split paste preserves Unicode and releases the next interrupt', () => {
+  const stream = createMockStream()
+  const events: KeyEvent[] = []
+  const cleanup = installKeyHandler(stream, event => events.push(event))
+  try {
+    const bytes = Buffer.from('\x1b[200~界🌳\x1b[201~\x03')
+    for (let i = 6; i < bytes.length; i++) {
+      sendBytes(stream, bytes.subarray(0, i))
+      sendBytes(stream, bytes.subarray(i))
+      assert.deepEqual(events.map(event => event.name), ['paste', 'c'])
+      assert.equal(events[0]?.sequence, '界🌳')
+      assert.equal(events[1]?.ctrl, true)
+      events.length = 0
+    }
+  } finally {
+    cleanup()
+  }
+})

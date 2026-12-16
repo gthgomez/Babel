@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { OutputBuffer } from './outputBuffer.js'
+import { stripAnsi } from './theme.js'
 import { CommandPalette } from './palette.js'
 
 test('scoped selection filters only supplied options and selects the exact ID', () => {
@@ -35,4 +37,37 @@ test('palette cleans up if terminal setup fails', async () => {
   palette.onUnmount = () => { cleaned = true }
   await assert.rejects(palette.run(), /synthetic terminal failure/)
   assert.equal(cleaned, true)
+})
+
+test('navigation follows the marked command through resize, search and editing', t => {
+  const grid = new Map<number, string>()
+  const writes: string[] = []
+  const buffer = OutputBuffer.getInstance()
+  t.mock.method(buffer, 'writeLine', (row: number, _col: number, text: string) => {
+    grid.set(row, stripAnsi(text))
+  })
+  const output = t.mock.method(buffer, 'write', () => {})
+  const palette = new CommandPalette({ rl: { write: (text: string) => writes.push(text) } } as never) as unknown as {
+    rowCount: number
+    colCount: number
+    handleKeyEvent(event: unknown): void
+    resolve(): void
+  }
+  palette.resolve = () => {}
+  palette.rowCount = 12
+  palette.colCount = 80
+  const key = (name: string, sequence = '') => palette.handleKeyEvent({ name, sequence })
+  const marked = () => Array.from(grid.entries()).filter(([row, text]) =>
+    row < palette.rowCount && text.trimStart().startsWith('> ')).map(([, text]) => text.trim())
+  for (let i = 0; i < 80; i++) key('down')
+  assert.equal(marked().length, 1)
+  assert.match(marked()[0]!, /^> \/palette /)
+  palette.rowCount = 7
+  key('down')
+  assert.match(marked()[0]!, /^> \/palette /)
+  assert.ok(output.mock.calls.every(call => !String(call.arguments[0]).includes('\x1b[2J')))
+  key('paste', '/provider continue')
+  assert.match(marked()[0]!, /^> \/provider continue /)
+  key('enter')
+  assert.deepEqual(writes, ['/provider continue '])
 })

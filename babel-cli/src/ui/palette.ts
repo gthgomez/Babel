@@ -19,8 +19,8 @@
 import process from 'node:process';
 import { Component } from './component.js';
 import { INTERACTIVE_COMMAND_GROUPS } from '../interactive/types.js';
-import { parseKeypress, type KeyEvent } from './keyInput.js';
-import { stripAnsi, headerBg, bgPanel } from './theme.js';
+import { installKeyHandler, type KeyEvent } from './keyInput.js';
+import { padRight, truncate, headerBg, bgPanel } from './theme.js';
 import { OutputBuffer } from './outputBuffer.js';
 import type { ReplContext } from '../interactive/context.js';
 import { fuzzyScore } from '../utils/fuzzy.js';
@@ -31,11 +31,6 @@ export interface CommandEntry {
   command: string;
   description: string;
   group: string;
-}
-
-interface GroupedResult {
-  group: string;
-  commands: CommandEntry[];
 }
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -72,7 +67,7 @@ export class CommandPalette extends Component {
   private query = '';
   private selectedIdx = 0;
   private allCommands: CommandEntry[];
-  private filtered: GroupedResult[] = [];
+  private painted: string[] = []
   private flatFiltered: CommandEntry[] = [];
   private rowCount = 24;
   private colCount = 80;
@@ -115,9 +110,8 @@ export class CommandPalette extends Component {
     const buf = OutputBuffer.getInstance();
     buf.write('\x1b[?1049h\x1b[?25l');
 
-    stdin.setRawMode(true);
-
     const onResize = (): void => {
+      this.painted = []
       this.updateDimensions();
       this.markDirty();
       this.renderToScreen();
@@ -164,14 +158,21 @@ export class CommandPalette extends Component {
     this.mounted = true;
     try {
       this.onMount();
-      await new Promise<void>((resolve) => {
-        this.resolve = resolve;
-        const onData = (data: Buffer): void => {
-          this.handleData(data);
-        };
-        stdin.on('data', onData);
-        stdin.resume();
-        this.cleanupFns.push(() => stdin.off('data', onData));
+      await new Promise<void>((resolve, reject) => {
+        let settled = false
+        this.resolve = () => {
+          settled = true
+          resolve()
+        }
+        this.cleanupFns.push(installKeyHandler(stdin, event => {
+          if (settled) return
+          try {
+            this.handleKeyEvent(event)
+          } catch (error) {
+            settled = true
+            reject(error)
+          }
+        }))
         this.renderToScreen();
       });
     } finally {
@@ -187,11 +188,10 @@ export class CommandPalette extends Component {
    *
    * - Empty query: show all commands in their original group order.
    * - Non-empty query: fuzzy-score each command (checks both the command
-   *   string and the description), sort by score descending, group.
+   *   string and the description), sort by score descending.
    */
   private filter(): void {
     if (!this.query) {
-      this.filtered = this.groupByCategory(this.allCommands);
       this.flatFiltered = [...this.allCommands];
       return;
     }
@@ -210,43 +210,9 @@ export class CommandPalette extends Component {
     scored.sort((a, b) => b.score - a.score);
 
     this.flatFiltered = scored.map((s) => s.entry);
-    this.filtered = this.groupByCategory(this.flatFiltered);
-  }
-
-  /**
-   * Partition entries by their `group` field, preserving the original group
-   * order from INTERACTIVE_COMMAND_GROUPS (empty groups are omitted).
-   */
-  private groupByCategory(entries: CommandEntry[]): GroupedResult[] {
-    const byGroup = new Map<string, CommandEntry[]>();
-    for (const entry of entries) {
-      const list = byGroup.get(entry.group);
-      if (list) {
-        list.push(entry);
-      } else {
-        byGroup.set(entry.group, [entry]);
-      }
-    }
-
-    const result: GroupedResult[] = [];
-    const groups = this.choices ? [...new Set(this.choices.map(entry => entry.group))]
-      : [...new Set([...(this.action ? [this.action.group] : []), ...INTERACTIVE_COMMAND_GROUPS.map(g => g.title)])];
-    for (const title of groups) {
-      const cmds = byGroup.get(title);
-      if (cmds && cmds.length > 0) {
-        result.push({ group: title, commands: cmds });
-      }
-    }
-    return result;
   }
 
   // ── Data Handling ────────────────────────────────────────────────────────
-
-  private handleData(data: Buffer): void {
-    const event = parseKeypress(data);
-    if (event === null) return;
-    this.handleKeyEvent(event);
-  }
 
   private handleKeyEvent(event: KeyEvent): void {
     const { name, ctrl, meta, sequence } = event;
@@ -291,7 +257,7 @@ export class CommandPalette extends Component {
     // Backspace: remove last character
     if (name === 'backspace') {
       if (this.query.length > 0) {
-        this.query = this.query.slice(0, -1);
+        this.query = Array.from(this.query).slice(0, -1).join('');
         this.selectedIdx = 0;
         this.filter();
       }
@@ -311,8 +277,8 @@ export class CommandPalette extends Component {
     }
 
     // Printable characters
-    if (sequence && sequence.length === 1 && sequence >= ' ' && !ctrl && !meta) {
-      this.query += sequence;
+    if (name === 'paste' || (sequence && Array.from(sequence).length === 1 && sequence >= ' ' && !ctrl && !meta)) {
+      this.query += sequence.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
       this.selectedIdx = 0;
       this.filter();
       this.renderToScreen();
@@ -327,7 +293,7 @@ export class CommandPalette extends Component {
   /**
    * Inject the currently selected command into the readline input and exit.
    *
-   * Writes the base command (e.g. "/mode" from "/mode [name]") followed by
+   * Keep literal subcommands, stop before usage syntax, and append
    * a space so the user can type arguments. The terminal is restored by the
    * `finally` block in `run()` after the promise resolves.
    */
@@ -344,22 +310,19 @@ export class CommandPalette extends Component {
       return;
     }
 
-    // Extract the base command (everything before the first space)
-    const baseCommand = selected.command.split(' ')[0] ?? selected.command;
-
-    // Write to readline input — this works because cleanup hasn't run yet
-    // (resolve only schedules the microtask that resumes `run()`).
-    this.ctx.rl.write(baseCommand + ' ');
+    const literal = []
+    for (const token of selected.command.split(/\s+/)) {
+      if (!/^[a-z0-9/-]+$/i.test(token)) break
+      literal.push(token)
+    }
+    if (literal.length) this.ctx.rl.write(literal.join(' ') + ' ')
 
     this.resolve();
   }
 
   // ── Rendering ────────────────────────────────────────────────────────────
 
-  /**
-   * Full redraw: search bar, grouped results, footer, and cursor positioning.
-   * Called after every state change (query update, navigation, resize).
-   */
+  /** Paint only changed rows, in the same order used by Enter. */
   renderToScreen(): void {
     const rows = this.rowCount;
     const cols = this.colCount;
@@ -368,98 +331,35 @@ export class CommandPalette extends Component {
     const useSync = OutputBuffer.supportsSyncUpdate();
     if (useSync) buf.beginFrame();
     try {
-      // Clear screen and home cursor
-      buf.write('\x1b[2J\x1b[H');
+      const frame: string[] = []
+      const fit = (text: string): string => padRight(truncate(text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''), cols), cols)
+      const prompt = this.choices ? 'type to filter choices' : 'type to filter commands'
+      frame.push(headerBg(fit('  › ' + (this.query || prompt) + '█')))
 
-      // ── Search bar (row 1) ──────────────────────────────────────────────
-      const searchContent = this.query
-        ? `  › ${this.query}█` // "  › query█"
-        : this.choices ? '  › type to filter choices█' : '  › type to filter commands█';
-      const searchLine = this.padLineToCols(searchContent, cols);
-      buf.writeLine(1, 1, headerBg(searchLine));
-
-      // ── Results area (row 2 … rows-1) ───────────────────────────────────
-      const availableRows = rows - 2; // reserve search bar + footer
-      let row = 2;
-      let flatIdx = 0;
-
-      if (this.flatFiltered.length === 0 && this.query) {
-        // No results for the current query
-        buf.writeLine(row, 1, '  \x1b[2mNo matching commands\x1b[0m');
-        row++;
-      } else if (this.choices) {
-        const available = Math.max(1, rows - 3);
-        const start = Math.max(0, Math.min(this.selectedIdx - Math.floor(available / 2), Math.max(0, this.flatFiltered.length - available)));
-        buf.writeLine(row++, 1, this.padLineToCols(`  ${this.choices[0]?.group ?? 'Choices'}`, cols));
-        for (const [offset, choice] of this.flatFiltered.slice(start, start + available).entries()) {
-          const label = `    ${choice.command}  ${choice.description}`.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(0, cols);
-          buf.writeLine(row++, 1, this.padLineToCols(start + offset === this.selectedIdx ? bgPanel(label) : label, cols));
-        }
+      const current = this.flatFiltered[this.selectedIdx]
+      if (!current) {
+        frame.push('  No matches')
       } else {
-        for (const group of this.filtered) {
-          if (row > rows) break;
-
-          // Group header
-          const headerLine = this.padLineToCols(`  \x1b[90m${group.group}\x1b[0m`, cols);
-          buf.writeLine(row, 1, headerLine);
-          row++;
-
-          for (const cmd of group.commands) {
-            if (row >= rows) break;
-
-            const isSelected = flatIdx === this.selectedIdx;
-            let line: string;
-
-            if (isSelected) {
-              // Highlighted selection: reverse video on the full line
-              const cmdPart = `    ${cmd.command}`;
-              const descPart = `  ${cmd.description}`;
-              const plainLine = `${cmdPart}${descPart}`;
-              line = this.padLineToCols(bgPanel(plainLine), cols);
-            } else {
-              // Normal: command name in default, description in dim
-              line = this.padLineToCols(
-                `    ${cmd.command}  \x1b[2m${cmd.description}\x1b[0m`,
-                cols,
-              );
-            }
-
-            buf.writeLine(row, 1, line);
-            row++;
-            flatIdx++;
-          }
+        const count = rows - 3
+        const start = Math.max(0, Math.min(this.selectedIdx - Math.floor(count / 2), this.flatFiltered.length - count))
+        frame.push(fit('  ' + current.group + '  ' + (this.selectedIdx + 1) + '/' + this.flatFiltered.length))
+        for (const [offset, entry] of this.flatFiltered.slice(start, start + count).entries()) {
+          const selected = start + offset === this.selectedIdx
+          const label = fit((selected ? '  > ' : '    ') + entry.command + '  ' + entry.description)
+          frame.push(selected ? bgPanel(label) : label)
         }
       }
 
-      // Clear any unused result lines
-      while (row < rows) {
-        buf.writeLine(row, 1, '');
-        row++;
-      }
-
-      // ── Footer (last row) ───────────────────────────────────────────────
-      const footerText = ' ⏎ Enter: execute  Esc: cancel  ↑↓: navigate  type to filter ';
-      const footerLine =
-        footerText.length <= cols
-          ? footerText + ' '.repeat(cols - footerText.length)
-          : footerText.slice(0, cols);
-      buf.writeLine(rows, 1, headerBg(footerLine));
-
-      // ── Position cursor at the end of the search bar text ───────────────
-      const cursorCol = this.query ? Math.min(cols, 3 + this.query.length + 1) : Math.min(cols, 29);
-      buf.moveCursor(1, cursorCol);
+      while (frame.length < rows - 1) frame.push('')
+      const verb = this.choices ? 'select' : current === this.action ? 'repair' : 'edit'
+      const hint = current ? ' Enter: ' + verb + '  ↑↓: navigate  ' : ' Backspace: refine  '
+      frame.push(headerBg(fit(hint + 'Esc: cancel')))
+      frame.forEach((line, i) => {
+        if (line !== this.painted[i]) buf.writeLine(i + 1, 1, line)
+      })
+      this.painted = frame
     } finally {
       if (useSync) buf.endFrame();
     }
-  }
-
-  /**
-   * Pad `content` with trailing spaces so the visible (non-ANSI) width
-   * equals `cols`. The content is not truncated — only padded.
-   */
-  private padLineToCols(content: string, cols: number): string {
-    const visibleLen = stripAnsi(content).length;
-    if (visibleLen >= cols) return content;
-    return content + ' '.repeat(cols - visibleLen);
   }
 }
