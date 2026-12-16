@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { stripVTControlCharacters } from 'node:util'
 import { measureDisplayWidth } from '../textLayout.js'
-import { guideChoices, welcomeRows } from './taskGuide.js'
+import { guideChoices, guideHint, welcomeRows } from './taskGuide.js'
 
 test('the guide offers editable starters only without a draft and never defaults to enabling sends', () => {
   const ready = guideChoices('', true)
@@ -27,4 +27,11 @@ test('guide keeps the action visible and fits without wrapping on resize', () =>
       }
     }
   }
+})
+
+test('an unsent draft remains marked across connection changes', () => {
+  assert.match(guideHint(false, true), /^Not sent.*F2/)
+  assert.match(guideHint(true, true), /^Not sent.*Enter/)
+  assert.doesNotMatch(guideHint(true, false), /Not sent/)
+  assert.doesNotMatch(guideHint(false, false), /Not sent/)
 })

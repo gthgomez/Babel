@@ -51,3 +51,9 @@ export function welcomeRows(width: number, height: number, ready: boolean, messa
   return [...Array<string>(Math.max(0, Math.floor((height - rows.length) / 2))).fill(''),
     ...rows.slice(0, height).map(line => ' '.repeat(inset) + line)]
 }
+
+/** A successful connection check never sends a previously blocked draft. */
+export function guideHint(ready: boolean, unsent: boolean): string {
+  const action = ready ? 'Enter at end to send' : 'F2  Connection options'
+  return (unsent ? 'Not sent  ·  ' : ready ? 'F2  Guide  ·  ' : '') + action
+}

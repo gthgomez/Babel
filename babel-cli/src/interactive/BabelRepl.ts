@@ -22,7 +22,7 @@ import { resolveAgentTarget, type AgentTargetContext } from '../services/targetR
 import { startLiteIndexWarmup } from '../services/liteIndexWarmup.js';
 import { ScreenManager } from '../ui/screenManager.js';
 import { PaneManager } from '../ui/paneManager.js';
-import { guideChoices, welcomeRows } from '../ui/shell/taskGuide.js';
+import { guideChoices, guideHint, welcomeRows } from '../ui/shell/taskGuide.js';
 import { CommandPalette } from '../ui/palette.js';
 import { alert } from '../ui/dialog.js';
 import { SessionPicker } from '../ui/sessionPicker.js';
@@ -351,16 +351,15 @@ export class BabelRepl {
     await runReplLoop(this, { executeTask: (input) => this.executeTask(input) });
   }
 
-  private unsentDraft = false;
+  private unsentDraft: string | undefined;
 
   /** Replace repeated transcript warnings with one recoverable composer hint. */
-  showUnsentDraft(): void {
-    this.unsentDraft = true;
+  showUnsentDraft(input: string): void {
+    this.unsentDraft = input;
     this.shellHost?.invalidate('unsent-draft');
   }
 
   private updateConnectionPresentation(): void {
-    this.unsentDraft = false;
     const readiness = this.connectionReadiness;
     if (!readiness) return;
     this.rl.setPrompt(readiness.prompt);
@@ -478,10 +477,10 @@ export class BabelRepl {
             : sources.sessions.map((row) => row.label);
       const ready = this.connectionReadiness?.canSend ?? true
       const work = this.shellRuntime?.activeWork()
-      const composerHint = activity !== 'idle'
-        ? work || 'Working…'
-        : ready ? 'F2  Guide  ·  Enter at end to send'
-          : (this.unsentDraft ? 'Not sent  ·  ' : '') + 'F2  Connection options'
+      if (this.unsentDraft && adapter.getPromptInput()?.getState().text !== this.unsentDraft) {
+        this.unsentDraft = undefined
+      }
+      const composerHint = activity !== 'idle' ? work || 'Working…' : guideHint(ready, !!this.unsentDraft)
       return buildShellFrameInput(layout, {
         composerHint,
         mode: this.state.mode,
@@ -832,6 +831,7 @@ export class BabelRepl {
   // ── Task Execution ────────────────────────────────────────────────────────
 
   private async executeTask(input: string): Promise<void> {
+    this.unsentDraft = undefined;
     try {
       return await executeTask(this, input);
     } catch (err: any) {
