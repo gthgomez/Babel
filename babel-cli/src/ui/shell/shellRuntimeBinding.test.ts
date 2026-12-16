@@ -27,7 +27,9 @@ describe('ShellRuntimeBinding', () => {
     const binding = new ShellRuntimeBinding({ width: 80 });
     binding.beginTurn(2, 'fix the test', 'thread-c');
     binding.onChatEvent({ type: 'sub_agent_start', id: 'child-1', label: 'inspect auth' });
+    assert.equal(binding.activeWork(), 'Agents: 1');
     binding.onChatEvent({ type: 'sub_agent_complete', id: 'child-1', summary: 'found the bug', tokens: 12 });
+    assert.equal(binding.activeWork(), '');
     binding.onChatEvent({ type: 'file_changed', path: 'src/login.ts', additions: 12, deletions: 4 });
     binding.onChatEvent({ type: 'file_changed', path: 'src/login.ts', additions: 1, deletions: 0 });
     const rows = binding.getVisibleRows(80, 30).join('\n');

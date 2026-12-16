@@ -221,3 +221,21 @@ test('narrow pickers retain the save scope and cancellation hint', t => {
     assert.match(cells[8]!, /Enter: save default.*Esc: cancel/)
   }
 })
+
+test('a centered picker accepts mouse events only on its visible rows and columns', () => {
+  const palette = new CommandPalette(undefined, ['one', 'two'].map(command => ({
+    command, description: '', group: 'Guide',
+  }))) as unknown as {
+    resolve(): void; renderToScreen(): void; handleMouse(sequence: string): void
+    rowCount: number; colCount: number; mouse: boolean; choice: string | null
+  }
+  Object.assign(palette, { rowCount: 32, colCount: 120, mouse: true, resolve() {}, renderToScreen() {} })
+  function click(x: number, y: number) {
+    for (const phase of ['M', 'm']) palette.handleMouse(`\x1b[<0;${x};${y}${phase}`)
+  }
+  click(2, 16)
+  click(12, 4)
+  assert.equal(palette.choice, null)
+  click(16, 16)
+  assert.equal(palette.choice, 'two')
+})

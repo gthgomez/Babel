@@ -72,10 +72,10 @@ export class CommandPalette extends Component {
   }
 
   /** Reuse the palette's terminal ownership and search for a bounded set of choices. */
-  static async choose(ctx: ReplContext | undefined, choices: CommandEntry[], options?: PickerOptions): Promise<string | null> {
+  static async choose(ctx: ReplContext | undefined, choices: CommandEntry[], options?: PickerOptions, listen?: Listen): Promise<string | null> {
     if (choices.length === 0) return null;
     const palette = new CommandPalette(ctx, choices, undefined, options);
-    await palette.run();
+    await palette.run(listen);
     return palette.choice;
   }
 
@@ -261,8 +261,15 @@ export class CommandPalette extends Component {
 
   // ── Data Handling ────────────────────────────────────────────────────────
 
+  private bounds() {
+    const centered = this.choices && this.rowCount >= 16 && this.colCount >= 76
+    const rows = centered ? Math.min(this.rowCount, Math.max(8, this.allCommands.length + 3)) : this.rowCount
+    const cols = centered ? Math.min(this.colCount, 100) : this.colCount
+    return { rows, cols, top: Math.floor((this.rowCount - rows) / 2), left: Math.floor((this.colCount - cols) / 2) }
+  }
+
   private firstVisible(): number {
-    const count = this.rowCount - 3
+    const count = this.bounds().rows - 3
     return Math.max(0, Math.min(this.selectedIdx - Math.floor(count / 2), this.flatFiltered.length - count))
   }
 
@@ -272,8 +279,9 @@ export class CommandPalette extends Component {
     const match = /^\x1b\[<(0|64|65);(\d+);(\d+)([Mm])$/.exec(sequence)
     if (!this.mouse || !match) return
     const [, button, x, y, phase] = match
-    const row = Number(y)
-    if (row < 3 || row >= this.rowCount || Number(x) < 1 || Number(x) > this.colCount) return
+    const { rows, cols, top, left } = this.bounds()
+    const row = Number(y) - top
+    if (row < 3 || row >= rows || Number(x) <= left || Number(x) > left + cols) return
     if (button !== '0') {
       if (phase === 'M') this.handleKeyEvent({
         name: button === '64' ? 'up' : 'down', ctrl: false, meta: false, shift: false, sequence: '',
@@ -417,8 +425,7 @@ export class CommandPalette extends Component {
 
   /** Paint only changed rows, in the same order used by Enter. */
   renderToScreen(): void {
-    const rows = this.rowCount;
-    const cols = this.colCount;
+    const { rows, cols, top, left } = this.bounds()
 
     const buf = OutputBuffer.getInstance();
     const useSync = OutputBuffer.supportsSyncUpdate();
@@ -463,6 +470,9 @@ export class CommandPalette extends Component {
         ? (current ? ' Enter: ' + verb : ' ↑↓: select') + '  Esc: cancel'
         : hint + 'Esc: cancel' + (!compact && this.options.footer ? '  ·  ' + this.options.footer : '')
       frame.push(headerBg(fit(footer)))
+      if (left) frame.forEach((line, i) => { frame[i] = ' '.repeat(left) + line })
+      frame.unshift(...Array<string>(top).fill(''))
+      while (frame.length < this.rowCount) frame.push('')
       frame.forEach((line, i) => {
         if (line !== this.painted[i]) buf.writeLine(i + 1, 1, line)
       })

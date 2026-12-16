@@ -31,6 +31,7 @@ export interface ReplContext {
 
   // ── Session state ────────────────────────────────────────────────────────
   state: SessionState;
+  showUnsentDraft?: () => void;
   connectionReadiness?: InteractiveConnectionReadiness | undefined;
   isRunning: boolean;
   /** An admitted task owns the session during asynchronous preparation too. */

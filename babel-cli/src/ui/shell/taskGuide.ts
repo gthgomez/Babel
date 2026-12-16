@@ -1,0 +1,53 @@
+import type { CommandEntry } from '../palette.js'
+import { accent, accentSecondary, bold, muted } from '../theme.js'
+import { truncateDisplay } from '../textLayout.js'
+
+const starters = [
+  ['Build', 'Start a feature', 'Help me build '],
+  ['Fix', 'Investigate a failure', 'Help me diagnose and fix '],
+  ['Understand', 'Explore the code', 'Explain how this project handles '],
+] as const
+
+/** Offer editable prompts only when the composer has room for a new draft. */
+export function guideChoices(draft: string, ready: boolean, repair?: string, proceed = false): CommandEntry[] {
+  const group = draft ? 'Guide · Your draft stays here' : 'Guide'
+  const choices: CommandEntry[] = []
+  if (repair) choices.push({ group, command: 'Repair provider key', description: 'Open masked entry', value: repair })
+  if (proceed) {
+    choices.push({ group, command: 'Keep editing', description: 'Leave sending disabled', value: 'back' })
+    choices.push({ group, command: 'Continue unverified', description: 'Enable sending this session only', value: 'continue', verb: 'enable sending' })
+  }
+  const setup = { group, command: 'Provider and model', description: 'Open setup', value: '/setup' }
+  if (!ready) choices.push(setup)
+  if (!draft) {
+    for (const [command, description, value] of starters) {
+      choices.push({ group, command, description, value, verb: 'edit draft' })
+    }
+  }
+  if (ready) choices.push(setup)
+  if (!draft) choices.push({ group, command: 'Resume', description: 'Find a saved conversation', value: 'resume' })
+  choices.push({ group, command: 'Review changes', description: 'Open last task diff', value: '/diff' })
+  return choices
+}
+
+/** Fit the welcome into the live conversation rectangle, including narrow split panes. */
+export function welcomeRows(width: number, height: number, ready: boolean, message: string): string[] {
+  if (height < 1 || width < 1) return []
+  const wide = width >= 66 && height >= 9
+  const inset = Math.max(0, Math.floor((width - (wide ? 64 : 42)) / 2))
+  const fit = (text: string) => truncateDisplay(text, width - inset)
+  const title = ready ? 'What would you like to work on?' : 'Connect a model to start'
+  const action = ready ? 'F2  Choose a starter' : 'F2  Connection options'
+  const rows = wide ? [
+    accent('       ▌▀▀') + '        ' + muted('HELLO, I’M BABEL'),
+    accent('     ▄█▀█▄') + '        ' + bold(title),
+    accent('    █ ▪ ▪ █'),
+    accentSecondary('  ▄█▀▀▀▀▀▀▀█▄') + '     ' + accent(action),
+    accentSecondary('  █ ▪ ▐█▌ ▪ █') + '     ' + (ready ? 'Or type your own task below.' : 'You can write a draft before connecting.'),
+    muted(' ▀▀▀▀▀▀▀▀▀▀▀▀▀'),
+    '',
+    ready ? '  Build a feature    ·    Fix a bug    ·    Understand code' : truncateDisplay(message, 64),
+  ] : [accent(fit(action)), fit(title), fit(ready ? 'Build  ·  Fix  ·  Understand' : message)]
+  return [...Array<string>(Math.max(0, Math.floor((height - rows.length) / 2))).fill(''),
+    ...rows.slice(0, height).map(line => ' '.repeat(inset) + line)]
+}
