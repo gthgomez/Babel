@@ -120,11 +120,11 @@ const fixtures = [
     ambientKey: 'OPENROUTER_API_KEY',
     seedProfile: `OPENROUTER_API_KEY=${replacement}\n`,
     steps: [...openRouter, wait('update OPENROUTER_API_KEY in the environment and restart Babel'), keySource,
-      ...go('a'), wait('Enter y to use the existing key or /cancel'), keySource, ...go('y'), ...suggested, configured],
+      ...go('a'), wait('Update the key and restart Babel'), keySource, ...go('y'), ...suggested, configured],
     verify(settings, privateProfile, transcript) {
       verifySaved(settings, defaults)
       assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
-      assert.doesNotMatch(transcript, /a to enter another|Paste API key/)
+      assert.doesNotMatch(transcript, /a to enter another|Paste API key|Enter y to use the existing key or \/cancel/)
     },
   },
   {
