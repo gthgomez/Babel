@@ -25,6 +25,8 @@ test('required Chat truth selection includes focused accounting, Chronicle and b
     'src/agent/backgroundShell.test.ts',
     'src/agent/chatBackgroundShellPolicy.test.ts',
     'src/agent/chatEngine.codingOutputContracts.test.ts',
+    'src/agent/chatEngine.codingOutputContractsFreshness.test.ts',
+    'src/agent/chatEngine.codingOutputContractsArtifacts.test.ts',
     'src/windowsDescendantSettlement.test.ts',
     'src/testinfra/pr242Audit.regression.test.ts',
     'src/testinfra/chatTruthSelection.test.ts',
