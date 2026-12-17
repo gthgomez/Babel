@@ -210,8 +210,10 @@ function readonly(dir, value) {
   }
   chmodSync(dir, value ? 0o555 : 0o755)
 }
-async function tui(configured = false) {
-  const tuiEnv = configured ? configuredTuiEnv : guardedEnv
+async function tui(configured = false, warm = false) {
+  const tuiEnv = { ...(configured ? configuredTuiEnv : guardedEnv) }
+  if (warm) tuiEnv.BABEL_DAEMON_WARM = '1'
+  else delete tuiEnv.BABEL_DAEMON_WARM
   const child = spawn(process.execPath, [bin, 'interactive'], { cwd: project, env: tuiEnv, windowsHide: true })
   let transcript = ''
   let sent = false
@@ -243,6 +245,12 @@ async function tui(configured = false) {
       assert.equal(ready, undefined, 'Fresh setup must not warm up a daemon')
       assert.match(transcript, /SETUP|[Ss]etup required|[Nn]ot configured/)
       records.push({ check: 'fresh TUI setup/doctor/exit without daemon warmup', status: 'pass', transport: 'pipes; PTY qualification separately recorded' })
+      return
+    }
+    if (!warm) {
+      assert.equal(ready, undefined, 'Configured startup must not prewarm by default')
+      assert.ok(!diagnostics.some(entry => /Auto-spawn|daemon-startup-error/i.test(entry.message + entry.channel)))
+      records.push({ check: 'configured TUI doctor before exit without daemon prewarming', status: 'pass', transport: 'pipes' })
       return
     }
     const daemonPid = Number(ready?.message.match(/PID: (\d+)/)?.[1])
@@ -516,6 +524,7 @@ async function verifyConsumer() {
   writeFileSync(profileProbe, `import {updateUserSettings} from ${JSON.stringify(pathToFileURL(join(installed, 'dist/config/userSettings.js')).href)};\nupdateUserSettings({connections:{fixture:{id:'fixture',provider:'openai',model:'fixture-model'}},defaults:{connection:'fixture',model:'fixture-model',budgetUsd:'unlimited'},setup:{completed:true}});\n`)
   command(process.execPath, [profileProbe], { env: configuredTuiEnv })
   await tui(true)
+  await tui(true, true)
   const stateProbe = join(scratch, 'state-probe.mjs')
   const installedModule = relativePath => JSON.stringify(pathToFileURL(join(installed, relativePath)).href)
   writeFileSync(stateProbe, `

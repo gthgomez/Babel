@@ -66,7 +66,6 @@ export interface ReplContext {
   targetOverrideRoot: string | null;
 
   // ── Caching ──────────────────────────────────────────────────────────────
-  warmedIndexRoots: Set<string>;
   sessionIdentity: string | null;
   sessionIdentityRoot: string | null;
 
@@ -120,6 +119,5 @@ export interface ReplContext {
   openCommandPalette?(): Promise<void>;
   withExclusiveTerminal?<T>(reason: string, work: () => Promise<T>): Promise<T>;
   resolveCurrentTarget(): AgentTargetContext;
-  scheduleIndexWarmup(projectRoot: string): void;
   exit(): void;
 }

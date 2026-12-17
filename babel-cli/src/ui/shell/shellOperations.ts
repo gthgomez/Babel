@@ -1,11 +1,7 @@
 /** Dispatch shell selections through the existing repl handlers. */
 
 import type { ReplContext } from '../../interactive/context.js'
-import {
-  formatResumedTerminalNotice,
-  resumeChatSession,
-  type ResumeChatSessionOutcome,
-} from '../../interactive/chatSessionResume.js'
+import type { ResumeChatSessionOutcome } from '../../interactive/chatSessionResume.js'
 import { handleClear, handleMode, handleRetarget } from '../../interactive/commands/config.js'
 import { handleCommand } from '../../interactive/commands.js'
 import type { ShellCommand } from './shellNavigation.js'
@@ -127,9 +123,10 @@ export function createShellCommandOperations(
   host: ShellOperationHost,
   dependencies: ShellOperationDependencies = {},
 ): ShellCommandOperations {
-  const resume = dependencies.resumeChatSession ?? resumeChatSession
   return {
     async resumeSession(id: string): Promise<ShellResumeResult> {
+      const { resumeChatSession, formatResumedTerminalNotice } = await import('../../interactive/chatSessionResume.js')
+      const resume = dependencies.resumeChatSession ?? resumeChatSession
       const outcome = await resume(ctx, id)
       if (outcome.ok) {
         host.onSessionChanged(ctx.chatEngine?.getEngineRunId() ?? id)

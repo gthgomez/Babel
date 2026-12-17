@@ -18,7 +18,6 @@ import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { backgroundTaskRegistry } from './backgroundTaskRegistry.js';
-import { buildSpawnInvocation } from '../tools/mcpTransport.js';
 
 // ── Parsing Helpers ────────────────────────────────────────────────────────
 
@@ -101,6 +100,7 @@ async function runIndexing(): Promise<void> {
     // a trust prompt while the user is only inspecting an unfamiliar folder.
     const { assertWorkspaceExecutionTrust } = await import('../config/workspaceTrust.js');
     assertWorkspaceExecutionTrust(process.cwd());
+    const { buildSpawnInvocation } = await import('../tools/mcpTransport.js');
     const invocation = buildSpawnInvocation('npx', [
       '-y',
       'codebase-memory-mcp',
