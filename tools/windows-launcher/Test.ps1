@@ -17,6 +17,9 @@ if (args.join(' ') === 'provider status --json') {
 }
 '@ | Set-Content -LiteralPath $entry -Encoding ascii
 $exe = & "$PSScriptRoot\Install.ps1" -Destination $base -DefaultFolder $project -Cli $entry -NoShortcuts
+$historyFile = Join-Path $base 'recent.txt'
+$seed = 1..6 | ForEach-Object { Join-Path $base "previous-$_" }
+[IO.File]::WriteAllLines($historyFile, [string[]]$seed)
 function Find-LauncherControl([string]$name) {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $name)
@@ -66,6 +69,9 @@ foreach ($action in 'Start','Resume','Setup','Direct') {
     Remove-Item -LiteralPath $receipt
     Write-Output "$action passed"
 }
-Remove-Item -LiteralPath $entry,$exe
+$recent = [IO.File]::ReadAllLines($historyFile)
+if (($recent -join '|') -ne ((@($project) + $seed[0..4]) -join '|')) { throw 'Unexpected recent folders' }
+Write-Output 'Isolated history passed'
+Remove-Item -LiteralPath $entry,$exe,$historyFile
 [IO.Directory]::Delete($project)
 [IO.Directory]::Delete($base)

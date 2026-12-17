@@ -15,7 +15,7 @@ Use Windows PowerShell or PowerShell 7 on an x64 Windows system with .NET Framew
 The installer builds a local, unsigned executable and puts **Babel Launcher** on
 the desktop and Start menu. Pin the shortcut if desired. The default location is
 `%LOCALAPPDATA%\Programs\BabelLauncher`. Supply `-NoShortcuts` for a standalone
-build. Use `-Cli` only for a trusted alternative installation's absolute
+build with a separate recent list beside the executable. Use `-Cli` only for a trusted alternative installation's absolute
 `bin\babel.js` path. The installer embeds the local paths in the executable.
 Keep it private. Rebuild if Node or the Babel entry point moves.
 

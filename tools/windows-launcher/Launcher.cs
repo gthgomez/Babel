@@ -14,8 +14,7 @@ using System.Windows.Media.Imaging;
 
 internal static class Launcher
 {
-    static readonly string History = Path.Combine(Environment.GetFolderPath(
-        Environment.SpecialFolder.LocalApplicationData), "BabelLauncher", "recent.txt");
+    static string History;
     static readonly string Terminal = Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WindowsApps\wt.exe");
     static readonly Assembly App = Assembly.GetExecutingAssembly();
@@ -211,6 +210,7 @@ internal static class Launcher
                 node = reader.ReadLine();
                 cli = reader.ReadLine();
                 home = reader.ReadLine();
+                History = Path.Combine(reader.ReadLine(), "recent.txt");
             }
             bool direct = args.Length > 0 && args[0] == "--open";
             int index = direct ? 1 : 0;

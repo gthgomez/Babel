@@ -31,7 +31,8 @@ foreach ($item in @($target) + $links) {
 $temp = [IO.Directory]::CreateDirectory((Join-Path $directory ([guid]::NewGuid().ToString('N')))).FullName
 try {
     $paths = Join-Path $temp 'paths.txt'
-    [IO.File]::WriteAllLines($paths, [string[]]@($node,$entry,$homeFolder))
+    $historyDir = if ($NoShortcuts) { $directory } else { Join-Path $env:LOCALAPPDATA 'BabelLauncher' }
+    [IO.File]::WriteAllLines($paths, [string[]]@($node,$entry,$homeFolder,$historyDir))
     $icon = Join-Path $temp 'mark.ico'
     $png = [IO.File]::ReadAllBytes($mark)
     # Single PNG-backed icon with the mark's native dimensions.
