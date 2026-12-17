@@ -142,6 +142,8 @@ export interface ToolContext {
   turnId?: string;
   /** Host-only destination for one already-authorized foreground process. */
   foregroundOutput?: ForegroundOutputCapture;
+  /** Revalidate this governed command when a supervisor delays physical launch. */
+  authorizeCommandRelease?: () => boolean;
   readonlyRuntimeQuery?: true;
 }
 

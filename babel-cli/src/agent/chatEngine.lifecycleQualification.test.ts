@@ -115,13 +115,13 @@ function shellArg(value: string): string {
 }
 
 function makeRunner(
-  firstTurn: (call: number) => Array<Record<string, unknown>>,
+  firstTurn: (call: number) => Array<Record<string, unknown>> | Promise<Array<Record<string, unknown>>>,
   afterYield?: (event: Record<string, unknown>) => void,
 ): TestRunner {
   let call = 0;
   return {
     async *executeWithToolsStream(..._args: unknown[]) {
-      const events = firstTurn(call++);
+      const events = await firstTurn(call++);
       for (const event of events) {
         yield event;
         afterYield?.(event);
@@ -420,9 +420,7 @@ describe('ChatEngine lifecycle and crash qualification', { concurrency: false },
     } finally { fixture.cleanup(); }
   });
 
-  test('await_command enrolls large output for owner-bound artifact retrieval', {
-    skip: process.platform === 'win32' ? 'Background chat is disabled when process-tree settlement is unavailable' : false,
-  }, async () => {
+  test('await_command enrolls large output for owner-bound artifact retrieval', async () => {
     const fixture = makeFixture();
     const sentinel = 'BACKGROUND_MIDDLE_ONLY_91ac';
     const script = writeNodeFixture(
@@ -445,7 +443,7 @@ describe('ChatEngine lifecycle and crash qualification', { concurrency: false },
           };
         } else if (turn === 2) {
           const started = (engine as any).toolCallLog.find(
-            (entry: { detail?: string }) => entry.detail?.startsWith('background started '),
+            (entry: { detail?: string }) => entry.detail?.startsWith('background queued '),
           );
           const taskId = started?.detail?.match(/bg-\d+/)?.[0];
           assert.ok(taskId, 'background job started before await');
@@ -712,9 +710,7 @@ describe('ChatEngine lifecycle and crash qualification', { concurrency: false },
       assert.equal(observedDenial, true, 'replacement task cannot retrieve prior evidence');
     } finally { fixture.cleanup(); }
   });
-  test('cancellation with prior real proof preserves a detached late effect and requires fresh resumed verification', {
-    skip: process.platform === 'win32' ? 'Background chat is disabled when process-tree settlement is unavailable' : false,
-  }, async () => {
+  test('cancellation with prior real proof preserves a detached late effect and requires fresh resumed verification', async () => {
     const fixture = makeFixture();
     const runId = 'late-effect-cancel';
     const release = join(fixture.project, 'release.txt');
@@ -726,14 +722,27 @@ describe('ChatEngine lifecycle and crash qualification', { concurrency: false },
     let engine: ChatEngine;
     let sawRealProof = false;
     let observedProof: any;
-    const runner = makeRunner(call => {
+    const runner = makeRunner(async call => {
       if (call === 2) {
         const receipt = (engine as any).lastVerifierReceipt;
         const proofCall = (engine as any).toolCallLog.find((entry: { toolCallId?: string }) => entry.toolCallId === 'parent-proof');
         observedProof = receipt ? { command: receipt.command, exit_code: receipt.exit_code, stale: receipt.stale, tests_total: receipt.tests_total } : null;
         sawRealProof = receipt?.exit_code === 0 && !receipt?.stale && receipt?.tests_total > 0 && /# pass 1\b/.test(proofCall?.stdout ?? '');
       }
-      if (call === 3) engine.cancel();
+      if (call === 3) {
+        // Exercise cancellation after launch. Cancelling a queued command instead
+        // correctly revokes its permission to start on Windows.
+        const queued = (engine as any).toolCallLog.find((entry: { detail?: string }) => entry.detail?.startsWith('background queued '));
+        const id = queued?.detail?.match(/bg-\d+/)?.[0];
+        assert.ok(id);
+        const deadline = Date.now() + 65_000;
+        while (!getBackgroundShellJob(id)?.processStarted) {
+          assert.equal(getBackgroundShellJob(id)?.status, 'running');
+          assert.ok(Date.now() < deadline, 'detached writer did not start');
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        engine.cancel();
+      }
       const actions = [
         { id: 'parent-repair', name: 'write_file', input: { path: 'result.txt', content: 'green' } },
         { id: 'parent-proof', name: 'run_command', input: { command: 'node --test --test-reporter=tap fixture.test.mjs' } },
@@ -751,7 +760,7 @@ describe('ChatEngine lifecycle and crash qualification', { concurrency: false },
       assert.equal(sawRealProof, true, `the cancellation scenario must first execute a current passing parent test: ${JSON.stringify(observedProof)}`);
       assert.equal(events.filter(event => ['done', 'failed', 'cancelled'].includes(event.type)).length, 1);
       assert.ok(events.every(event => !('outcome' in event) || event.outcome !== 'VERIFIED_COMPLETE'));
-      const call = (engine as any).toolCallLog.find((entry: { detail?: string }) => entry.detail?.startsWith('background started '));
+      const call = (engine as any).toolCallLog.find((entry: { detail?: string }) => entry.detail?.startsWith('background queued '));
       assert.ok(call, 'the actual owned writer was launched');
       job = getBackgroundShellJob(call.detail.match(/bg-\d+/)[0]);
       assert.equal(job?.status, 'running', 'cancellation alone does not settle an explicitly detached process');
