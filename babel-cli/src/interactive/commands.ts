@@ -27,49 +27,12 @@ import {
   handleCost,
 } from './commands/config.js';
 
-// Info commands
-import {
-  handleStatus,
-  handleDoctor,
-  handleTools,
-  handleMemory,
-  handleChat,
-  handleLast,
-  handleCopy,
-  handleTarget,
-  handleStats,
-  handleHistory,
-  handleDashboard,
-  handleWhyStopped,
-} from './commands/info.js';
-
 // MCP commands
-import { handleMcpServers } from './commands/mcp.js';
-
-// Service commands
-import {
-  handlePlugins,
-  handlePluginCommand,
-  handleCheckpoint,
-  handleRestore,
-  handleSession,
-  handleContinue,
-  handleChain,
-  handleAgents,
-  handleGit,
-  handleShip,
-  handleEvidence,
-  handleScrollback,
-  handleReverseSearch,
-} from './commands/service.js';
 
 // Permissions commands
 import { handlePermissions, handleSettings } from './commands/permissions.js';
 import { handleTheme } from './commands/theme.js';
-import { handleWorkflow } from './commands/workflow.js';
-import { handleResume } from './commands/resume.js';
 import { handleCancelTurn, handleDiffReview } from './commands/review.js';
-import { handleFork, handleRewind } from './commands/threadBranch.js';
 import { CommandPalette } from '../ui/palette.js';
 import { KeybindingRemapWizard } from '../ui/keybindingRemap.js';
 import { KeybindingManager } from '../ui/keybindings.js';
@@ -159,23 +122,23 @@ async function dispatchCommand(ctx: ReplContext, input: string): Promise<void> {
       handleHeader(ctx, []);
       break;
     case 'scrollback':
-      await handleScrollback(ctx, []);
+      await (await import('./commands/service.js')).handleScrollback(ctx, []);
       break;
     case 'history':
-      handleHistory(ctx, []);
+      (await import('./commands/info.js')).handleHistory(ctx, []);
       break;
     case 'chat':
     case 'transcript':
-      handleChat(ctx, []);
+      (await import('./commands/info.js')).handleChat(ctx, []);
       break;
     case 'last':
-      handleLast(ctx, []);
+      (await import('./commands/info.js')).handleLast(ctx, []);
       break;
     case 'copy':
-      handleCopy(ctx, []);
+      (await import('./commands/info.js')).handleCopy(ctx, []);
       break;
     case 'dashboard':
-      handleDashboard(ctx, []);
+      (await import('./commands/info.js')).handleDashboard(ctx, []);
       break;
     case 'verbose':
       handleVerbose(ctx, []);
@@ -235,66 +198,66 @@ async function dispatchCommand(ctx: ReplContext, input: string): Promise<void> {
 
     // ── Status ───────────────────────────────────────────────────────
     case 'status':
-      handleStatus(ctx, []);
+      (await import('./commands/info.js')).handleStatus(ctx, []);
       break;
     case 'why-stopped':
     case 'whystopped':
     case 'why':
-      handleWhyStopped(ctx, args);
+      (await import('./commands/info.js')).handleWhyStopped(ctx, args);
       break;
     case 'doctor':
-      await handleDoctor(ctx, []);
+      await (await import('./commands/info.js')).handleDoctor(ctx, []);
       break;
     case 'permissions':
       if (args.length) assertInteractiveRunAvailable(ctx);
       handlePermissions(ctx, args);
       break;
     case 'mcp':
-      await handleMcpServers(ctx, args);
+      await (await import('./commands/mcp.js')).handleMcpServers(ctx, args);
       break;
     case 'tools':
-      handleTools(ctx, []);
+      (await import('./commands/info.js')).handleTools(ctx, []);
       break;
     case 'plugins':
-      handlePlugins(ctx, args);
+      (await import('./commands/service.js')).handlePlugins(ctx, args);
       break;
     case 'plugin':
-      await handlePluginCommand(ctx, args);
+      await (await import('./commands/service.js')).handlePluginCommand(ctx, args);
       break;
     case 'checkpoint':
-      handleCheckpoint(ctx, args);
+      (await import('./commands/service.js')).handleCheckpoint(ctx, args);
       break;
     case 'restore':
-      handleRestore(ctx, args);
+      (await import('./commands/service.js')).handleRestore(ctx, args);
       break;
     case 'conversation':
       if (args[0] !== 'list' && args[0] !== 'resume') throw new Error('Use /conversation list or /conversation resume <id>.');
       return handleCommand(ctx, `/session ${args.join(' ')}`);
     case 'session':
-      if (args[0] === 'resume') await handleResume(ctx, args.slice(1));
+      if (args[0] === 'resume') await (await import('./commands/resume.js')).handleResume(ctx, args.slice(1));
       else if (args[0] === 'list') {
         const { listResumableSessions } = await import('../services/chatSessionIndex.js');
         console.log(JSON.stringify(await listResumableSessions({ limit: 30 }), null, 2));
-      } else handleSession(ctx, args);
+      } else (await import('./commands/service.js')).handleSession(ctx, args);
       break;
     case 'run':
       if (args[0] !== 'resume') throw new Error('Use /run resume <run> for execution recovery; /session resume <id> resumes a conversation.');
-      await handleContinue(ctx, args.slice(1));
+      await (await import('./commands/service.js')).handleContinue(ctx, args.slice(1));
       break;
     case 'continue':
-      await handleContinue(ctx, args);
+      await (await import('./commands/service.js')).handleContinue(ctx, args);
       break;
     case 'chain':
-      handleChain(ctx, args);
+      (await import('./commands/service.js')).handleChain(ctx, args);
       break;
     case 'agents':
-      handleAgents(ctx, args);
+      (await import('./commands/service.js')).handleAgents(ctx, args);
       break;
     case 'memory':
-      handleMemory(ctx, []);
+      (await import('./commands/info.js')).handleMemory(ctx, []);
       break;
     case 'git':
-      await handleGit(ctx, args);
+      await (await import('./commands/service.js')).handleGit(ctx, args);
       break;
     case 'diff':
     case 'd':
@@ -304,10 +267,10 @@ async function dispatchCommand(ctx: ReplContext, input: string): Promise<void> {
       handleCancelTurn(ctx);
       break;
     case 'ship':
-      handleShip(ctx, args);
+      (await import('./commands/service.js')).handleShip(ctx, args);
       break;
     case 'evidence':
-      handleEvidence(ctx, args);
+      (await import('./commands/service.js')).handleEvidence(ctx, args);
       break;
 
     // ── Mode ─────────────────────────────────────────────────────────
@@ -328,7 +291,7 @@ async function dispatchCommand(ctx: ReplContext, input: string): Promise<void> {
       handleProject(ctx, args);
       break;
     case 'target':
-      handleTarget(ctx, []);
+      (await import('./commands/info.js')).handleTarget(ctx, []);
       break;
     case 'retarget':
       assertInteractiveRunAvailable(ctx);
@@ -359,7 +322,7 @@ async function dispatchCommand(ctx: ReplContext, input: string): Promise<void> {
       handleRuns(ctx, []);
       break;
     case 'inspect':
-      handleInspect(ctx, []);
+      await handleInspect(ctx, []);
       break;
     case 'policy':
       handlePolicy(ctx, []);
@@ -368,22 +331,22 @@ async function dispatchCommand(ctx: ReplContext, input: string): Promise<void> {
       handleCost(ctx, []);
       break;
     case 'stats':
-      handleStats(ctx, args);
+      (await import('./commands/info.js')).handleStats(ctx, args);
       break;
     case 'reverse-search':
-      await handleReverseSearch(ctx);
+      await (await import('./commands/service.js')).handleReverseSearch(ctx);
       break;
     case 'workflow':
-      await handleWorkflow(ctx, args);
+      await (await import('./commands/workflow.js')).handleWorkflow(ctx, args);
       break;
     case 'resume':
-      await handleResume(ctx, args);
+      await (await import('./commands/resume.js')).handleResume(ctx, args);
       break;
     case 'fork':
-      await handleFork(ctx, args);
+      await (await import('./commands/threadBranch.js')).handleFork(ctx, args);
       break;
     case 'rewind':
-      await handleRewind(ctx, args);
+      await (await import('./commands/threadBranch.js')).handleRewind(ctx, args);
       break;
 
     default: {

@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 
 import { chatSessionsDir, transcriptPath } from '../cli/runsLayout.js';
-import { listThreads, threadStoreExists } from './threadStore/index.js';
+import { listThreads, threadStoreExists } from './threadStore/threadStore.js';
 
 export interface ChatSessionInfo {
   id: string;

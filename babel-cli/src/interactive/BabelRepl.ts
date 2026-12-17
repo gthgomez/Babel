@@ -19,7 +19,6 @@ import { loadHistory } from '../services/history.js';
 import { BABEL_RUNS_DIR } from '../cli/constants.js';
 import { createPromptInputAdapter, shouldUsePromptInputV2 } from '../ui/promptInputAdapter.js';
 import { resolveAgentTarget, type AgentTargetContext } from '../services/targetResolver.js';
-import { startLiteIndexWarmup } from '../services/liteIndexWarmup.js';
 import { ScreenManager } from '../ui/screenManager.js';
 import { PaneManager } from '../ui/paneManager.js';
 import { guideChoices, guideHint, welcomeRows } from '../ui/shell/taskGuide.js';
@@ -52,7 +51,6 @@ import * as Turn from './turns.js';
 import { handleCommand } from './commands.js';
 import { executeTask } from './execution/dispatch.js';
 import { printRunSummary as printRunSummaryModule } from './execution/summary.js';
-import { reverseHistorySearch } from './commands/service.js';
 import { ChatEngine } from '../agent/chatEngine.js';
 import { VoiceStreamManager } from '../voice/voice-stream-manager.js';
 import type { PromptInputAdapter } from '../ui/promptInputAdapter.js';
@@ -114,7 +112,6 @@ export class BabelRepl {
   lastAssistantStatus: string | null = null;
   lastResolvedTask: string | null = null;
   lastSessionRunDir: string | null = null;
-  warmedIndexRoots = new Set<string>();
   sessionIdentity: string | null = null;
   sessionIdentityRoot: string | null = null;
   lastTargetRoot: string | null = null;
@@ -814,14 +811,6 @@ export class BabelRepl {
     });
   }
 
-  scheduleIndexWarmup(projectRoot: string): void {
-    if (this.warmedIndexRoots.has(projectRoot)) {
-      return;
-    }
-    this.warmedIndexRoots.add(projectRoot);
-    startLiteIndexWarmup(projectRoot);
-  }
-
   // ── Session Model Resolution ──────────────────────────────────────────────
 
   resolveSessionModel(): void {
@@ -1020,8 +1009,8 @@ export class BabelRepl {
 
   private async handleReverseSearch(): Promise<void> {
     const history = (this.rl as ReadlineWithHistory).history;
-    await this.withExclusiveTerminal('reverse-history', () =>
-      reverseHistorySearch(this.rl, history),
+    await this.withExclusiveTerminal('reverse-history', async () =>
+      (await import('./commands/service.js')).reverseHistorySearch(this.rl, history),
     );
   }
 

@@ -3,7 +3,7 @@ import type * as readline from 'node:readline/promises';
 import { dim, muted } from '../../ui/theme.js';
 import { saveHistory } from '../../services/history.js';
 import { InputCoordinator } from '../../ui/inputCoordinator.js';
-import { dequeueComposerMessage, enqueueComposerMessage } from '../../ui/composerQueue.js';
+import { DEFAULT_COMPOSER_QUEUE_MAX, dequeueComposerMessage, enqueueComposerMessage } from '../../ui/composerQueue.js';
 import {
   handleInteractiveInterrupt,
   registerInterruptHost,
@@ -11,6 +11,7 @@ import {
 } from '../../ui/interruptHost.js';
 import { OutputBuffer } from '../../ui/outputBuffer.js';
 import { openEditor } from '../openEditor.js';
+import { handleCancelTurn } from '../commands/review.js';
 import { handleCommand } from '../commands.js';
 import { beginShellOutputCapture } from '../../ui/shell/shellOutputCapture.js';
 import {
@@ -152,14 +153,14 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
   // that line is queued instead of being silently dropped (UX-08/UX-11).
   let lineInFlight = false;
 
-  ctx.rl.on('line', async (line) => {
+  const onLine = async (line: string): Promise<void> => {
     consumeRelease();
     ctx.currentStageIdx = 0;
     const input = line.trim();
 
-    if (line.startsWith('```') && !ctx.inPaste) {
+    if (!ctx.inPaste && startsPaste(line)) {
       ctx.inPaste = true;
-      ctx.pasteBuffer = [];
+      ctx.pasteBuffer = line.startsWith('```') ? [] : [line];
       ctx.rl.setPrompt(dim(`(paste: ${ctx.pasteBuffer.length} lines, Ctrl+C to cancel) ... `));
       ctx.rl.prompt();
       return;
@@ -187,14 +188,6 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
         return;
       }
       ctx.pasteBuffer.push(line);
-      ctx.rl.setPrompt(dim(`(paste: ${ctx.pasteBuffer.length} lines, Ctrl+C to cancel) ... `));
-      ctx.rl.prompt();
-      return;
-    }
-
-    if (hasUnclosedBraces(input)) {
-      ctx.inPaste = true;
-      ctx.pasteBuffer = [line];
       ctx.rl.setPrompt(dim(`(paste: ${ctx.pasteBuffer.length} lines, Ctrl+C to cancel) ... `));
       ctx.rl.prompt();
       return;
@@ -277,7 +270,17 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
       }
       release = await finishReplTurn(ctx, coordinator, release);
     }
-  });
+  };
+
+  ctx.rl.on('line', process.stdin.isTTY ? onLine : orderedPipeInput(onLine, {
+    active: () => ctx.isRunning || ctx.preparingRun === true,
+    cancel: () => handleCancelTurn(ctx),
+    overflow: () => {
+      console.error('Piped input queue full. Remaining input was refused.');
+      process.exitCode = 1;
+      ctx.rl.close();
+    },
+  }));
 
   ctx.rl.on('SIGINT', () => {
     handleInteractiveInterrupt({
@@ -290,4 +293,43 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
   // prevents commands written immediately after startup from being lost in
   // the gap between prompt output and readline listener registration.
   ctx.rl.prompt();
+}
+
+/**
+ * Readline delivers a whole pipe chunk synchronously. Keep mode changes, tasks
+ * and exit ordered even when a command needs to load its implementation.
+ * Count a multiline paste once and never interpret its text as cancellation.
+ */
+export function orderedPipeInput(
+  consume: (line: string) => Promise<void>,
+  controls: { active(): boolean; cancel(): void; overflow(): void },
+): (line: string) => Promise<void> {
+  let tail: Promise<void> | undefined;
+  let pending = 0;
+  let paste = false;
+  let refused = false;
+  return async line => {
+    if (refused) return;
+    if (!paste && /^\s*\/cancel\s*$/i.test(line) && controls.active()) {
+      controls.cancel();
+      return;
+    }
+    if (!paste && pending >= DEFAULT_COMPOSER_QUEUE_MAX + 1) {
+      refused = true;
+      controls.overflow();
+      return;
+    }
+    if (!paste) pending++;
+    paste = paste ? line.trim() !== '```' : startsPaste(line);
+    const complete = !paste;
+    const next = tail ? tail.then(() => consume(line)) : consume(line);
+    tail = next;
+    await next;
+    if (complete) pending--;
+    if (tail === next) tail = undefined;
+  };
+}
+
+function startsPaste(line: string): boolean {
+  return line.startsWith('```') || hasUnclosedBraces(line.trim());
 }
