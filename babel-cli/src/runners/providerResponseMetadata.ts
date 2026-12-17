@@ -156,6 +156,35 @@ export function describeOpenRouterSseUsage(
 }
 
 
+type UsageState = 'complete' | 'partial' | 'unknown' | 'invalid'
+export type ProviderTokenUsageObservation = { tokens: number | null; usage_state: UsageState }
+
+function isTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/** Validate observed input, output and total counters together. */
+export function observeProviderTokenUsage(raw: unknown): ProviderTokenUsageObservation {
+  if (raw == null) return { tokens: null, usage_state: 'unknown' }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { tokens: null, usage_state: 'invalid' }
+  const { total_tokens: total, prompt_tokens: input, completion_tokens: output } = raw as Record<string, unknown>
+  const fields = [total, input, output].filter(value => value !== undefined)
+  if (fields.some(value => !isTokenCount(value))) return { tokens: null, usage_state: 'invalid' }
+  if (isTokenCount(input) && isTokenCount(output)) {
+    const sum = input + output
+    return isTokenCount(sum) && (total === undefined || total === sum)
+      ? { tokens: sum, usage_state: 'complete' }
+      : { tokens: null, usage_state: 'invalid' }
+  }
+  if (isTokenCount(total)) {
+    if ((isTokenCount(input) && input > total) || (isTokenCount(output) && output > total)) {
+      return { tokens: null, usage_state: 'invalid' }
+    }
+    return { tokens: total, usage_state: 'complete' }
+  }
+  return { tokens: null, usage_state: fields.length ? 'partial' : 'unknown' }
+}
+
 export function buildInvocationMetadata(
   provider: ProviderId,
   model: string,
@@ -170,12 +199,14 @@ export function buildInvocationMetadata(
   finishReason?: string | null,
   configuredOutputBudget?: number | null,
 ): RunnerInvocationMetadata {
-  const promptTokens = normalizeTokenCount(usage?.prompt_tokens);
-  const completionTokens = normalizeTokenCount(usage?.completion_tokens);
-  const promptCacheHitTokens = normalizeTokenCount(usage?.prompt_cache_hit_tokens)
-  const promptCacheMissTokens = normalizeTokenCount(usage?.prompt_cache_miss_tokens)
+  const tokenObservation = observeProviderTokenUsage(usage)
+  const tokenUsage = tokenObservation.usage_state === 'invalid' ? undefined : usage;
+  const promptTokens = normalizeTokenCount(tokenUsage?.prompt_tokens);
+  const completionTokens = normalizeTokenCount(tokenUsage?.completion_tokens);
+  const promptCacheHitTokens = normalizeTokenCount(tokenUsage?.prompt_cache_hit_tokens)
+  const promptCacheMissTokens = normalizeTokenCount(tokenUsage?.prompt_cache_miss_tokens)
   const totalTokens =
-    normalizeTokenCount(usage?.total_tokens) ??
+    normalizeTokenCount(tokenUsage?.total_tokens) ??
     (promptTokens !== null && completionTokens !== null ? promptTokens + completionTokens : null);
   const estimate = estimateProviderUsageCost({
     provider,
@@ -193,8 +224,8 @@ export function buildInvocationMetadata(
   const reportedCost = typeof usage?.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0
     ? usage.cost : null;
   const reasoningTokens =
-    normalizeTokenCount(usage?.reasoning_tokens) ??
-    normalizeTokenCount(usage?.completion_tokens_details?.reasoning_tokens);
+    normalizeTokenCount(tokenUsage?.reasoning_tokens) ??
+    normalizeTokenCount(tokenUsage?.completion_tokens_details?.reasoning_tokens);
   const finish =
     finishReason === undefined
       ? null
@@ -231,6 +262,7 @@ export function buildInvocationMetadata(
     prompt_tokens: promptTokens,
     completion_tokens: completionTokens,
     total_tokens: totalTokens,
+    token_usage_observation: tokenObservation,
     ...(provider === 'deepseek' ? {
       prompt_cache_hit_tokens: promptCacheHitTokens,
       prompt_cache_miss_tokens: promptCacheMissTokens,

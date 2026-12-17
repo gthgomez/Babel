@@ -112,11 +112,16 @@ async function dispatchCommand(ctx: ReplContext, input: string): Promise<void> {
     }
     case 'setup': {
       assertInteractiveRunAvailable(ctx);
+      const runtime = ctx.shellRuntime;
+      const reportOutcome = runtime ? (text: string) => runtime.appendNotice(text) : undefined;
       await runSetupCommand(async () => {
         const root = ctx.resolveCurrentTarget().targetRoot;
         const { invalidateConnectionChecks } = await import('../services/connectionSettings.js');
         invalidateConnectionChecks();
-        const setup = () => runProviderSetup({ projectRoot: root });
+        const setup = () => runProviderSetup({
+          projectRoot: root,
+          ...(reportOutcome ? { reportOutcome } : {}),
+        });
         const result = ctx.withExclusiveTerminal ? await ctx.withExclusiveTerminal('provider-setup', setup) : await setup();
         if (result.cancelled) return result;
         if (result.partial) {
@@ -138,7 +143,7 @@ async function dispatchCommand(ctx: ReplContext, input: string): Promise<void> {
         ctx.chatEngine = undefined;
         ctx.saveSessionState();
         return result;
-      });
+      }, reportOutcome);
       break;
     }
     // ── Session control ──────────────────────────────────────────────

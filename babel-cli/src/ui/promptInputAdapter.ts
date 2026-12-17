@@ -457,6 +457,8 @@ class PromptInputAdapterImpl implements PromptInputAdapter {
   write(data: string): void {
     if (this.promptInput) {
       this.promptInput.setText(data);
+      // A palette may prepare text while it still owns the terminal.
+      if (this.paused) return
       this.promptInput.activate();
     } else {
       // Fallback: write to internal readline

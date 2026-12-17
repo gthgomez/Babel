@@ -69,6 +69,7 @@ export interface ChatSubAgentToolLogEntry {
   error?: string;
   index: number;
   exit_code?: number;
+  preDispatchNoEffect?: true;
   stdout?: string;
   stderr?: string;
   verified?: boolean;
@@ -295,7 +296,7 @@ export async function executeSubAgentAction(
     } catch {
       host.toolCallLog.push({ tool, target, index: meta.index,
         ...(meta.idempotencyKey ? { toolCallId: meta.idempotencyKey } : {}),
-        exit_code: 1, error: 'CHILD_MODEL_OVERRIDE_DENIED', effect_status: 'not_applicable',
+        exit_code: 1, error: 'CHILD_MODEL_OVERRIDE_DENIED', effect_status: 'not_applicable', preDispatchNoEffect: true,
         detail: 'No child was dispatched; the tool cannot replace the selected model.' });
       return { index: meta.index, observation: 'CHILD_MODEL_OVERRIDE_DENIED: no child was dispatched; inherit the selected model.' };
     }
@@ -1014,7 +1015,8 @@ export async function executeSubAgentAction(
           detail: details,
           index: meta.index,
           exit_code: clean ? 0 : 1,
-          ...(clean ? {} : { error: subResult.blockedReason || attribution }),
+          // The host restricted this child to reads. Its failure is a result, with no workspace write.
+          ...(clean ? {} : { error: subResult.blockedReason || attribution, effect_status: 'confirmed_no_change' as const }),
           // S02: the text-tools path surfaces the bounded handoff via stdout;
           // `detail` stays untouched for gate/critic consumers. Note: this
           // also makes recordTurnToolObservability capture the child section
@@ -1080,6 +1082,7 @@ export async function executeSubAgentAction(
           target,
           detail: `failed, attribution=${attribution}`,
           error: "error",
+          effect_status: 'confirmed_no_change',
           index: meta.index,
           exit_code: 1,
         });

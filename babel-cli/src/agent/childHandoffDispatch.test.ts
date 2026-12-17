@@ -17,12 +17,14 @@ import { join } from 'node:path';
 import { ChatEngine, formatTextToolResults } from './chatEngine.js';
 import type { ChatToolAction } from './chatToolDefinitions.js';
 import { buildDelegatedChildEnvelope } from './chatEngineChildExecution.js';
+import type { ToolCallLogEntry } from './chatEngineObservability.js';
 import { buildMutationAgentTurnPrompt } from './lanes/runMutationAgentLoop.js';
 import { buildReadOnlyAgentTurnPrompt } from './lanes/readOnlyAgentLoop.js';
 import type { ChatEngineOptions } from './chatEngineContracts.js';
 import { mapAgentActionToToolCalls } from './toolExecutor.js';
 import type { AgentAction } from './actions.js';
 import { recordToolProposed, recordToolStarted, recordToolTerminal } from './sessionEvents.js';
+import { evaluateFinalRevisionWitness, isFinalRevisionMutation } from '../authority/finalRevision.js';
 
 const roots: string[] = [];
 const previousOffline = process.env['BABEL_LITE_OFFLINE'];
@@ -37,15 +39,6 @@ after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-type SubAgentToolLogEntry = {
-  tool: string;
-  target: string;
-  detail?: string;
-  stdout?: string;
-  exit_code?: number;
-  effect_status?: string;
-};
-
 async function dispatchSubAgent(
   task: string,
   action: Partial<ChatToolAction> | ((engine: ChatEngine) => Partial<ChatToolAction>) = {},
@@ -55,7 +48,7 @@ async function dispatchSubAgent(
   engine: ChatEngine;
   root: string;
   observation: string;
-  entry: SubAgentToolLogEntry;
+  entry: ToolCallLogEntry;
   runParentAction: (action: ChatToolAction) => Promise<{ index: number; observation: string; stop?: boolean }>;
   runSameChildAction: () => Promise<{ index: number; observation: string; stop?: boolean }>;
   runChildActionWithKey: (key: string) => Promise<{ index: number; observation: string; stop?: boolean }>;
@@ -82,7 +75,7 @@ async function dispatchSubAgent(
       meta: unknown,
     ) => Promise<{ index: number; observation: string; stop?: boolean }>;
     abortController: AbortController;
-    toolCallLog: SubAgentToolLogEntry[];
+    toolCallLog: ToolCallLogEntry[];
   };
   const toolContext = {
     agentId: 'test-parent',
@@ -164,7 +157,7 @@ describe('S02/#212 production dispatch — child conclusion reaches the parent t
         assert.ok(observation.includes(`completion: ${scenario.completion}`));
         assert.ok(formatTextToolResults([entry]).includes(`completion: ${scenario.completion}`));
         assert.equal(entry.exit_code, scenario.exitCode);
-        assert.equal(entry.effect_status, undefined, 'a read-only conclusion grants no mutation authority');
+        assert.equal(entry.effect_status, scenario.exitCode === 0 ? undefined : 'confirmed_no_change');
       }
     } finally {
       if (offline === undefined) delete process.env['BABEL_LITE_OFFLINE'];
@@ -262,7 +255,7 @@ describe('S02/#212 production dispatch — child conclusion reaches the parent t
     const offline = process.env['BABEL_LITE_OFFLINE'];
     delete process.env['BABEL_LITE_OFFLINE'];
     try {
-      const { observation, entry } = await dispatchSubAgent('Inspect provider failure', {}, undefined, {
+      const { observation, entry, root } = await dispatchSubAgent('Inspect provider failure', {}, undefined, {
         useDeterministicMock: false,
         actionResolver: async () => { throw new Error('Provider connection aborted unexpectedly'); },
       });
@@ -272,6 +265,11 @@ describe('S02/#212 production dispatch — child conclusion reaches the parent t
       assert.match(observation, /attribution: child_provider_failure/);
       assert.match(formatTextToolResults([entry]), /completion: provider_error/);
       assert.equal(entry.exit_code, 1);
+      assert.equal(isFinalRevisionMutation(entry), false);
+      const witness = evaluateFinalRevisionWitness({ projectRoot: root, toolCallLog: [entry] });
+      assert.equal(witness.candidate, null);
+      assert.equal(witness.reason, 'no_inspection_witness');
+      assert.equal(isFinalRevisionMutation({ ...entry, effect_status: 'indeterminate' }), true);
     } finally {
       if (offline === undefined) delete process.env['BABEL_LITE_OFFLINE'];
       else process.env['BABEL_LITE_OFFLINE'] = offline;
@@ -394,7 +392,7 @@ describe('S03/#213 production dispatch — resolved spec reaches the child', () 
 
   test('a tool-selected different model is refused before any child runner executes', async () => {
     let calls = 0;
-    const { observation, entry } = await dispatchSubAgent('Research the codebase', { model: 'scout' } as Partial<ChatToolAction>,
+    const { observation, entry, root } = await dispatchSubAgent('Research the codebase', { model: 'scout' } as Partial<ChatToolAction>,
       undefined, { useDeterministicMock: false, actionResolver: async () => {
         calls++;
         return [{ type: 'finish', summary: 'unexpected', verification: [] }];
@@ -402,6 +400,10 @@ describe('S03/#213 production dispatch — resolved spec reaches the child', () 
     assert.match(observation, /CHILD_MODEL_OVERRIDE_DENIED/);
     assert.equal(entry.exit_code, 1);
     assert.equal(calls, 0);
+    assert.equal(isFinalRevisionMutation(entry), false);
+    const witness = evaluateFinalRevisionWitness({ projectRoot: root, toolCallLog: [entry] });
+    assert.equal(witness.candidate, null);
+    assert.equal(witness.reason, 'no_inspection_witness');
   });
 
   test('read-only dispatch clamps an over-limit max_rounds with a visible reason', async () => {

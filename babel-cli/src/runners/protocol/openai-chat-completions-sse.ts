@@ -32,6 +32,7 @@ const singleChoice = z.array(z.object({
   // The request asks for one choice, and some compatible providers omit its index.
   index: z.literal(0).optional(),
   delta: z.object({
+    role: z.unknown().optional(),
     content: optionalString,
     refusal: z.unknown().optional(),
     reasoning_content: optionalString,
@@ -40,12 +41,36 @@ const singleChoice = z.array(z.object({
     reasoning: z.unknown().optional(),
     reasoning_details: z.unknown().optional(),
     tool_calls: z.array(toolDelta).nullish(),
+    function_call: z.unknown().optional(),
   }).nullish(),
-  message: z.object({ content: optionalString, refusal: z.unknown().optional() }).nullish(),
+  message: z.object({
+    role: z.unknown().optional(),
+    content: optionalString,
+    refusal: z.unknown().optional(),
+    tool_calls: z.array(z.unknown()).nullish(),
+    function_call: z.unknown().optional(),
+  }).nullish(),
   finish_reason: optionalString,
+  error: z.unknown().optional(),
 })).max(1).nullish();
 
 export class MalformedChatCompletionsResponseError extends Error {}
+
+/** A text-only invocation accepts only assistant content without an error or tool request. */
+export function assertTextOnlyChatCompletionsChoice(
+  choice: NonNullable<z.infer<typeof singleChoice>>[number] | undefined,
+): void {
+  if (choice?.error != null) {
+    throw new MalformedChatCompletionsResponseError('Provider reported a choice error');
+  }
+  if ([choice?.delta?.role, choice?.message?.role].some(role => role !== undefined && role !== 'assistant')) {
+    throw new MalformedChatCompletionsResponseError('Unexpected role in a text-only response');
+  }
+  if (choice?.delta?.tool_calls?.length || choice?.delta?.function_call != null ||
+      choice?.message?.tool_calls?.length || choice?.message?.function_call != null) {
+    throw new MalformedChatCompletionsResponseError('Unexpected tool request in a text-only response');
+  }
+}
 
 /** Capture envelope evidence separately from the choice that could produce output. */
 export function readChatCompletionsEnvelope(value: unknown, source: string): z.infer<typeof responseEnvelope> {

@@ -385,6 +385,22 @@ describe('PromptInput', () => {
       assert.equal(input.getState().browsingHistory, false);
     });
 
+    it('keeps the full paste through an unchanged diff review draft', async () => {
+      const { handleDiffReview } = await import('../interactive/commands/review.js');
+      const content = 'H'.repeat(1001);
+      const submitted: string[] = [];
+      const input = createTestInput({ onSubmit: text => submitted.push(text) });
+      input.handleKey(key('paste', { sequence: content }));
+      assert.equal(input.getState().text, '[Pasted Content 1001 chars]');
+      await handleDiffReview({
+        rl: { getInputText: () => input.getState().text, setInputText: (text: string) => input.setText(text) },
+        resolveCurrentTarget: () => ({ targetRoot: process.cwd() }),
+        withExclusiveTerminal: async () => ({ restoredDraft: input.getState().text }),
+      } as never);
+      input.handleKey(key('enter', { ctrl: true }));
+      assert.deepEqual(submitted, [content]);
+    });
+
     it('restores owned paste content when returning to a pasted draft', () => {
       const content = 'H'.repeat(1001);
       const submitted: string[] = [];

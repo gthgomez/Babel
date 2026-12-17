@@ -20,6 +20,7 @@ interface CommandHost {
   emit?: (text: string) => void
   structuredEvidence?: () => object
   select?: (selection: SelectionSession) => void
+  reportCredential?: (text: string) => void
   editCredential?: (edit: () => Promise<void>) => Promise<void>
   isCurrentSelection?: () => boolean
   refreshCredential?: () => void
@@ -143,6 +144,7 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
   }
   if (host.editCredential) {
     const withTerminal = host.editCredential
+    const report = host.reportCredential ?? ((message: string) => process.stderr.write(message))
     provider.command('key [connection]').description('Edit the selected account credential using masked input')
       .option('--session', 'Replace the active key for this Babel process only')
       .option('--remove', 'Remove this key from the private profile')
@@ -151,15 +153,24 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
         invalidateConnectionChecks()
         await withTerminal(async () => {
           if (options.session && options.remove) {
-            process.stderr.write('Choose either --session or --remove.\n')
+            report('Choose either --session or --remove.\n')
             return
           }
-          const { connection, variable } = connectionCredential(reference, host.session, host.projectRoot)
-          const accounts = credentialAccountIds(readUserSettings(), variable)
+          let target: ReturnType<typeof connectionCredential>
+          let accounts: ReturnType<typeof credentialAccountIds>
+          try {
+            target = connectionCredential(reference, host.session, host.projectRoot)
+            accounts = credentialAccountIds(readUserSettings(), target.variable)
+          } catch (error) {
+            if (!host.reportCredential) throw error
+            report('Could not resolve an editable account. Check /provider list or use /setup.\n')
+            return
+          }
+          const { connection, variable } = target
           try {
             authorizeCredentialAccounts(variable, accounts, options.shared)
           } catch (error) {
-            process.stderr.write(`${(error as Error).message}\n`)
+            report(`${(error as Error).message}\n`)
             return
           }
           const source = getCredentialSource(process.env, variable)
@@ -171,16 +182,16 @@ export function registerConnectionCommands(program: Command, host: CommandHost =
             const result = await editProviderCredential(variable, process.env, {
               destination, replace: true, approvedAccounts: accounts, ...(options.remove ? { remove: true } : {}),
             })
-            if (result.kind === 'invalid') process.stderr.write('Enter a valid key using /provider key again. The credential was not changed.\n')
-            else if (result.kind === 'cancelled') process.stderr.write('Credential editing cancelled.\n')
-            else if (result.kind === 'unavailable') process.stderr.write('This credential is managed externally or masked input is unavailable. Use the credential source shown above.\n')
-            else if (result.kind === 'scope_changed') process.stderr.write(`Credential account scope changed. Review affected accounts and retry: ${result.accounts.join(', ') || '(none)'}.\n`)
+            if (result.kind === 'invalid') report('Enter a valid key using /provider key again. The credential was not changed.\n')
+            else if (result.kind === 'cancelled') report('Credential editing cancelled.\n')
+            else if (result.kind === 'unavailable') report('This credential is managed externally or masked input is unavailable. Review /provider status.\n')
+            else if (result.kind === 'scope_changed') report(`Credential account scope changed. Review affected accounts and retry: ${result.accounts.join(', ') || '(none)'}.\n`)
             else if ('source' in result) {
               if (result.activeChanged) host.refreshCredential?.()
-              process.stderr.write(`${describeCredentialEdit(variable, result)}\n`)
+              report(`${describeCredentialEdit(variable, result)}\n`)
             }
           } catch {
-            process.stderr.write('Credential editing failed. Use /provider status to inspect the effective source and check the private profile before retrying.\n')
+            report('Credential editing failed. Use /provider status to inspect the effective source and check the private profile before retrying.\n')
           }
         })
       })
@@ -335,6 +346,7 @@ export async function handleConnectionCommand(ctx: ReplContext, name: 'provider'
       : name !== 'settings' ? { lastInvocation: ctx.chatEngine?.getProviderSelectionStatus() ?? null } : {},
     // Both provider forms use line-oriented/foreign terminal input and share
     // the setup lease's viewport preparation and synchronous return frame.
+    ...(ctx.shellRuntime ? { reportCredential: (text: string) => ctx.shellRuntime?.appendNotice(text) } : {}),
     editCredential: edit => ctx.withExclusiveTerminal
       ? ctx.withExclusiveTerminal('provider-setup', edit)
       : withExclusiveStdin(edit, ctx.rl),

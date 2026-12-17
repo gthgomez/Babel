@@ -48,6 +48,7 @@ import { formatRoutingStatusLabel } from '../../agent/turnRoutingReceipt.js';
 import { notifyRunEnded, notifyRunStarted, takeStreamingDraft } from '../../ui/interruptHost.js';
 import { presentChatReview } from '../../ui/reviewCard.js';
 import { projectTurnViewState, renderProjectedReviewCard } from '../projection/turnViewProjector.js';
+import { missingVerifierDiagnostic } from '../projection/missingVerifier.js';
 import { rememberReviewDiff } from '../../ui/diffReview.js';
 import { isOperatorAbortError } from '../../agent/operatorAbort.js';
 import { isSessionConsistencyFailureMessage } from '../../agent/sessionEventDiagnostics.js';
@@ -341,6 +342,7 @@ export async function executeChatTask(
     const review = renderProjectedReviewCard(projectedState, {
       nextActions: chatLengthStopActions(result),
       foregroundExecutionObserved: result.foregroundExecutionObserved,
+      verificationReason: result.verifierReceipt ? undefined : missingVerifierDiagnostic(result, task, undefined, [])?.reason,
       focusedVerificationNeeded: result.focusedVerificationNeeded,
       delivery: result.delivery,
       verifierReportedNoPasses: result.verifierReceipt?.tests_passed === 0 ||

@@ -53,6 +53,10 @@ export async function readMaskedLine(
   let detach = (): void => {}
   let escapeTimer: ReturnType<typeof setTimeout> | undefined
   let escapeSequence = ''
+  const label = 'Paste API key (masked): '
+  const columns = (outStream as { columns?: number }).columns ?? 80
+  const narrow = columns <= label.length + 8
+  const limit = Math.max(1, Math.min(24, columns - (narrow ? 0 : label.length) - 1))
   try {
     return await new Promise<string>((resolve, reject) => {
       let value = ''
@@ -64,6 +68,16 @@ export async function readMaskedLine(
         reject(error)
       }
       const cancel = (): void => fail(new CredentialEntryCancelledError('Credential setup cancelled. Run setup again to retry.'))
+      const outputFailed = (): void => fail(new Error('Could not display masked input.'))
+      const display = (text: string): boolean => {
+        try {
+          outStream.write(text)
+          return true
+        } catch {
+          outputFailed()
+          return false
+        }
+      }
       const onData = (chunk: Buffer | string): void => {
         if (settled) return
         for (const char of chunk.toString()) {
@@ -73,7 +87,7 @@ export async function readMaskedLine(
               clearTimeout(escapeTimer)
               escapeSequence = ''
             } else if (!FOCUS_IN_SEQUENCE.startsWith(escapeSequence) && !FOCUS_OUT_SEQUENCE.startsWith(escapeSequence)) {
-              outStream.write('\n')
+              display('\n')
               cancel()
               return
             }
@@ -82,26 +96,30 @@ export async function readMaskedLine(
           if (char === '\x1b') {
             escapeSequence = char
             escapeTimer = setTimeout(() => {
-              outStream.write('\n')
+              display('\n')
               cancel()
             }, 50)
             continue
           }
           if (char === '\r' || char === '\n') {
+            if (!display('\n')) return
             settled = true
-            outStream.write('\n')
             resolve(value)
             return
           }
           if (char === '\x03' || char === '\x04') {
-            outStream.write('\n')
+            display('\n')
             cancel()
             return
           }
+          const before = Math.min(value.length, limit)
           value = char === '\x7f' || char === '\b' ? value.slice(0, -1) : value + char
+          const delta = Math.min(value.length, limit) - before
+          if (delta && !display(delta > 0 ? '*'.repeat(delta) : '\b \b'.repeat(-delta))) return
         }
       }
       detach = () => {
+        outStream.removeListener('error', outputFailed)
         inStream.removeListener('data', onData)
         inStream.removeListener('end', cancel)
         inStream.removeListener('close', cancel)
@@ -111,9 +129,10 @@ export async function readMaskedLine(
         cancel()
         return
       }
+      outStream.on('error', outputFailed)
       inStream.setRawMode?.(true)
       inStream.on('end', cancel).on('close', cancel).on('error', fail).on('data', onData)
-      outStream.write('Esc, Ctrl+C or Ctrl+D cancels key entry.\nPaste API key (masked): ')
+      if (!display('Esc, Ctrl+C or Ctrl+D cancels key entry.\n' + label + (narrow ? '\n' : ''))) return
       inStream.resume()
     })
   } finally {

@@ -687,7 +687,7 @@ function* namedPreservations(text: string): Generator<{ start: number, end: numb
 }
 
 // A selection in the requested product is behavior to preserve, not a ban on editing source files.
-const APP_SELECTION_OBJECT = /^which\s+(?:assets|items|results|rows)\s+(?:(?:i|we|they)(?:['’]ve|\s+have)?\s+(?:already\s+)?selected|are\s+(?:currently\s+)?selected)$/i
+const APP_SELECTION_OBJECT = /^which\s+(?:assets|items|results|rows|orders|products|invoices|photos|customers|playlist\s+tracks|cart\s+items)\s+(?:(?:i|we|they)(?:['’]ve|\s+have)?\s+(?:already\s+)?selected|are\s+(?:currently\s+)?selected)$/i
 
 /** One object recognizer shared by Chat and Deep prohibition parsing. */
 export function isScopedEditObject(object: string): boolean {
@@ -830,7 +830,14 @@ export function hasExplicitEditDenial(taskText: string, scopeAppSelection = fals
     // restriction. A later denial or a quoted "then fix" remains independent.
     if (/^without\b/i.test(directive[0]) &&
         new RegExp(`(?:,\\s*|\\band\\s+)${SEQUENCED_MUTATION_SOURCE}`, 'i').test(stripQuotedTaskEvidence(objectClause))) continue
-    if (!(scopeAppSelection && APP_SELECTION_OBJECT.test(objectClause)) &&
+    // A line wrap can continue the same restriction ("or any files").
+    // Require the complete object before exempting a product selection.
+    const productSelection = scopeAppSelection && /^without\s+changing$/i.test(directive[0]) &&
+      APP_SELECTION_OBJECT.test(objectClause) &&
+      APP_SELECTION_OBJECT.test(editDenialObjectClause(
+        evidence.slice(directive.index + directive[0].length).replace(/[\r\n]+/g, ' '), 0,
+      ).trim())
+    if (!productSelection &&
       !isScopedEditObject(objectClause) && !hasResolvedRelativeEditLimit(
       inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse,
       directive[0] + ' ' + objectClause,

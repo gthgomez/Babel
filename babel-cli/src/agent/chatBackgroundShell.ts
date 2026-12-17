@@ -44,6 +44,8 @@ export interface BackgroundShellLogEntry {
   working_directory?: string;
   processExecuted?: boolean;
   processCompleted?: boolean;
+  processExitCode?: number;
+  processTermination?: BackgroundShellJob['processTermination'];
   verifierExecuted?: true;
   processExecutionId?: string;
   detail?: string;
@@ -119,6 +121,8 @@ export async function executeAwaitCommandAction(
     // A direct-child close is insufficient on Windows, where this runner
     // cannot currently observe descendant settlement after the parent exits.
     processCompleted: job?.processCompleted === true && job.processStarted === true,
+    ...(job?.processExitCode !== undefined ? { processExitCode: job.processExitCode } : {}),
+    ...(job?.processTermination ? { processTermination: job.processTermination } : {}),
     ...(settlement.verifierExecuted ? { verifierExecuted: true as const } : {}),
     ...(job ? { processExecutionId: job.id } : {}),
     detail,

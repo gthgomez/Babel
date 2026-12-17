@@ -48,6 +48,13 @@ export class InteractiveConnectionReadiness {
     return this.state === 'accepted' || this.state === 'local' || this.state === 'unverified'
   }
 
+  /** A delayed guide choice cannot authorize a different selection. */
+  continuation(): (() => boolean) | undefined {
+    const selected = this.selection
+    if (!selected || this.state !== 'unknown') return undefined
+    return () => this.isCurrent(selected) && this.continueUnverified()
+  }
+
   /** Exact existing credential command for the blocked selection. */
   get repairCommand(): string | undefined {
     return this.state === 'missing' ? '/provider key' : this.state === 'rejected' ? this.repair : undefined
@@ -71,6 +78,19 @@ export class InteractiveConnectionReadiness {
       case 'unverified': return 'Authentication unverified'
       case 'accepted': return 'Authentication accepted'
       case 'local': return 'Local route selected'
+    }
+  }
+
+  /** One actionable line for the hosted welcome, without command syntax. */
+  get guideSummary(): string {
+    switch (this.state) {
+      case 'unknown': return 'Key not verified. Choose whether to send this session.'
+      case 'missing': return 'Add a key for this connection.'
+      case 'blocked': return 'Choose a different model or account.'
+      case 'offline': return 'Offline. Choose a local provider.'
+      case 'setup': return 'Choose a provider and model.'
+      case 'rejected': return this.message.split('. ')[0] ?? this.label
+      default: return this.label
     }
   }
 

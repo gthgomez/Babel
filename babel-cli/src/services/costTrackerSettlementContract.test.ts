@@ -58,6 +58,43 @@ for (const row of PROVIDERS) {
   }
 }
 
+test('confirmed zero tokens refine an unpriced attempt without awarding a price', () => {
+  const tracker = new CostTracker()
+  const attribution = { taskOwnerId: 'eval', chargeId: 'attempt' }
+  const pending = { taskOwnerId: 'other-eval', chargeId: 'unobserved' }
+  const model = 'synthetic-unpriced-model'
+  assert.equal(tracker.settleUsage(model, 0, 0, null, null, attribution, false, 'openrouter', null).kind, 'inserted')
+  assert.equal(tracker.settleUsage(model, 0, 0, null, null, attribution, true, 'openrouter', null).kind, 'refined')
+  assert.equal(tracker.settleUsage(model, 0, 0, null, null, attribution, false, 'openrouter', null).kind, 'duplicate')
+  assert.equal(tracker.settleUsage(model, 0, 0, null, null, attribution, true, 'deepinfra', null).kind, 'conflict')
+  assert.equal(tracker.clearUnstartedCharge(attribution), false)
+  const [receipt] = tracker.getTaskChargeObservations('eval')
+  assert.ok(receipt?.usageKnown && receipt.usageComplete)
+  assert.equal(receipt.knownCostUSD, null)
+  assert.equal(receipt.reportedCostUSD, undefined)
+  assert.deepEqual(tracker.getTaskChargeIds('eval'), [attribution.chargeId])
+  assert.equal(tracker.getTaskSummary('eval').usageComplete, true)
+  assert.equal(tracker.getTaskSummary('eval').unknownChargeCount, 1)
+  assert.equal(tracker.getTaskSummary('eval').completeCostUSD, null)
+
+  tracker.recordUnknownCharge(model, pending)
+  assert.equal(tracker.getTaskSummary('other-eval').usageComplete, false)
+  assert.equal(tracker.getSessionSummary().unknownChargeCount, 2)
+})
+
+test('a priced charge can gain explicit zero-token evidence without changing allowance', () => {
+  const tracker = new CostTracker()
+  const attribution = { taskOwnerId: 'eval', chargeId: 'priced-zero' }
+  const model = 'synthetic-unpriced-model'
+  assert.equal(tracker.settleUsage(model, 0, 0, null, null, attribution, false, 'openrouter', 0).kind, 'inserted')
+  assert.deepEqual(tracker.settleUsage(model, 0, 0, null, null, attribution, true, 'openrouter', 0),
+    { kind: 'refined', knownCostDelta: 0, unknownDelta: 0 })
+  const [receipt] = tracker.getTaskChargeObservations('eval')
+  assert.equal(receipt?.usageKnown, true)
+  assert.equal(receipt?.reportedCostUSD, 0)
+  assert.equal(tracker.getTaskSummary('eval').unknownChargeCount, 0)
+})
+
 test('second confirmed actual rejects even when tokens match', () => {
   const tracker = new CostTracker()
   const attribution = { taskOwnerId: 'or', chargeId: 'or-twice' }
@@ -149,4 +186,54 @@ test('restore checkpoints prefer newer session receipt over stale pending owner'
   resumed.restoreTaskUsage('A', staleOwner)
   assert.equal(resumed.getTaskSummary('A').totalCostUSD, 0.005)
   assert.equal(resumed.getTaskSummary('A').unknownChargeCount, 0)
+})
+
+test('session and owner checkpoints preserve zero usage confirmation in either direction', () => {
+  for (const price of [0, null]) {
+    const tracker = new CostTracker()
+    const attribution = { taskOwnerId: 'eval', chargeId: 'restored-zero' }
+    const model = 'synthetic-unpriced-model'
+    const checkpoint = () => ({
+      session: {
+        ...tracker.getSessionSummary(),
+        accountedChargeIds: tracker.getSessionChargeIds(),
+        chargeObservations: tracker.getSessionChargeObservations(),
+      },
+      owner: {
+        ...tracker.getTaskSummary('eval'),
+        chargeIds: tracker.getTaskChargeIds('eval'),
+        chargeObservations: tracker.getTaskChargeObservations('eval'),
+      },
+    })
+    tracker.settleUsage(model, 0, 0, null, null, attribution, false, 'openrouter', price)
+    const pending = checkpoint()
+    tracker.settleUsage(model, 0, 0, null, null, attribution, true, 'openrouter', price)
+    const confirmed = checkpoint()
+    for (const [session, owner] of [[pending.session, confirmed.owner], [confirmed.session, pending.owner]] as const) {
+      const resumed = new CostTracker()
+      resumed.restoreSessionCost(session)
+      resumed.restoreTaskUsage('eval', owner)
+      assert.equal(resumed.getTaskSummary('eval').usageComplete, true)
+      assert.equal(resumed.getSessionChargeObservations()[0]?.usageKnown, true)
+      assert.equal(resumed.getSessionSummary().unknownChargeCount, price === null ? 1 : 0)
+      assert.equal(resumed.isSessionProjectionComplete(), true)
+    }
+    const covers = (tracker as unknown as {
+      receiptViewCovers: (a: typeof pending.session.chargeObservations, b: typeof confirmed.session.chargeObservations) => boolean
+    }).receiptViewCovers.bind(tracker)
+    assert.equal(covers(pending.session.chargeObservations, confirmed.session.chargeObservations), true)
+    assert.equal(covers(confirmed.session.chargeObservations, pending.session.chargeObservations), false)
+  }
+})
+
+test('an observation can confirm zero tokens without repeating the price', () => {
+  const tracker = new CostTracker()
+  const attribution = { taskOwnerId: 'eval', chargeId: 'priced-zero' }
+  const model = 'synthetic-unpriced-model'
+  tracker.settleUsage(model, 0, 0, null, null, attribution, false, 'openrouter', 0)
+  assert.equal(tracker.settleUsage(model, 0, 0, null, null, attribution, true, 'openrouter', null).kind, 'refined')
+  assert.equal(tracker.getTaskSummary('eval').totalCostUSD, 0)
+  assert.equal(tracker.getTaskSummary('eval').usageComplete, true)
+  assert.equal(tracker.getSessionChargeObservations()[0]?.usageKnown, true)
+  assert.equal(tracker.getSessionSummary().unknownChargeCount, 0)
 })

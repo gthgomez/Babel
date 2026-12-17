@@ -321,6 +321,21 @@ test('preserving an application selection does not turn a feature request into i
   assert.equal(defaultChat('Download the visible assets without changing which assets I’ve already selected.').effectiveOperation, 'READ_ONLY')
 })
 
+test('Default Chat distinguishes product selections from repository restrictions', () => {
+  const request = (noun: string) => `Let me download the visible ${noun} without changing which ${noun} I selected.`
+  const admitSelection = (userInput: string) =>
+    beginUserSubmission({ userInput, projectRoot: '/repo', scopeAppSelection: true }).effectiveOperation
+  for (const noun of ['orders', 'products', 'invoices', 'photos', 'customers', 'playlist tracks', 'cart items']) {
+    const task = request(noun)
+    assert.equal(admitSelection(task), 'HYBRID', task)
+    assert.equal(admitSelection(task + ' Do not edit files.'), 'READ_ONLY', task)
+    assert.equal(resolveTaskShape(task).operation, 'READ_ONLY', task)
+  }
+  for (const noun of ['files', 'source files', 'configuration files', 'tests', 'scripts', 'orders or files']) {
+    assert.equal(admitSelection(request(noun)), 'READ_ONLY', noun)
+  }
+})
+
 test('global edit denials narrow even explicit change requests, scoped exclusions keep their target', () => {
   for (const request of [
     'Don’t edit any files. Explain how to add an export button.',

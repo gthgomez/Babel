@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { bootstrapReplSession, restoreTerminalBeforeExit } from './replLifecycle.js';
 import { DEC_2026_END } from '../../ui/terminalEscapeSequences.js';
+import { OutputBuffer } from '../../ui/outputBuffer.js';
 import { globalCostTracker } from '../../services/costTracker.js';
 
 describe('restoreTerminalBeforeExit', () => {
@@ -33,7 +34,8 @@ describe('fresh interactive launch cost', () => {
     delete process.env['BABEL_INTERACTIVE'];
   });
 
-  it('resets leftover session.json totals instead of restoring them', async () => {
+  it('resets session totals while preserving terminal history', async t => {
+    const controls = t.mock.method(OutputBuffer.getInstance(), 'writeControl', () => {})
     globalCostTracker.restoreSessionCost({
       totalCostUSD: 1.25,
       totalInputTokens: 1000,
@@ -63,6 +65,7 @@ describe('fresh interactive launch cost', () => {
     );
 
     assert.equal(globalCostTracker.getSessionSummary().totalCostUSD, 0);
+    assert.ok(controls.mock.calls.every(call => !String(call.arguments[0]).includes('\x1b[3J')))
   });
 
   it('runs hermetically without triggering background daemon or indexing handles', async () => {

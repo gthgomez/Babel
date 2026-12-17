@@ -34,7 +34,9 @@ const fixtures = [
     name: 'fresh-setup-cancelled',
     steps: [
       wait('(number or name):'), ...go('0'), wait('Setup ›'),
-      ...go('Hello?'), wait('Choose a provider and default model with /setup'), ...close,
+      ...go('Hello?'), wait('Not sent'), wait('F2  Connection options'),
+      { send: '\x1bOQ' }, wait('Provider and model'), wait('Open setup'),
+      { send: '\x1b' }, wait('Setup › Hello?'), ...close,
     ],
     fresh: true,
   },
@@ -163,9 +165,9 @@ globalThis.fetch = async (url, request) => {
       assert.match(transcript, /"inference": "unverified"/)
     }
     if (resized) {
-      const returned = raw.slice(raw.indexOf('Configured, connectivity unverified'))
-      const beforeNextInput = returned.slice(0, returned.indexOf('Input ›'))
-      assert.match(beforeNextInput, /\x1b\[34;1H(?:\r?\n){34}\x1b\[1;1H/)
+      const returned = raw.slice(raw.lastIndexOf('\x1b[?1049l', raw.indexOf('Configured, connectivity unverified')))
+      assert.doesNotMatch(returned, /(?:\r?\n){34}/)
+      assert.match(returned, /\x1b\[1;1H[\s\S]*Configured, connectivity unverified[\s\S]*Input ›[\s\S]*\x1b\[34;1H/)
     }
     return { name, exitCode: result.exit_code, durationMs: result.duration_ms, cursorRestored: true, ttyModeRestored: true, requests: observedRequests }
   } finally {

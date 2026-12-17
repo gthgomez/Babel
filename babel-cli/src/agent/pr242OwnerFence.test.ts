@@ -739,7 +739,7 @@ test('a delayed provider iterator settles only retired A billing after B owns th
       let next = await a.next()
       while (!next.done && dispatches === 0) next = await a.next()
       assert.equal(dispatches, 1)
-      assert.deepEqual(next.value, { type: 'thought', text: 'Checking A' })
+      assert.deepEqual(next.value, { type: 'thought', text: 'Thinking… (10 chars)' })
       const ownerA = chat.getTaskAllowanceSnapshot()!.taskOwnerId
       const bEvents = []
       for await (const event of chat.submitMessageStream('Task B')) bEvents.push(event)
@@ -811,7 +811,7 @@ test('a late delivered A receipt uses its callback tokens instead of B runner me
       const a = chat.submitMessageStream('Task A')
       let next = await a.next()
       while (!next.done && calls === 0) next = await a.next()
-      assert.deepEqual(next.value, { type: 'thought', text: 'Checking A' })
+      assert.deepEqual(next.value, { type: 'thought', text: 'Thinking… (10 chars)' })
       const ownerA = chat.getTaskAllowanceSnapshot()!.taskOwnerId
       for await (const _event of chat.submitMessageStream('Task B')) { /* successor */ }
       const ownerB = chat.getTaskAllowanceSnapshot()!.taskOwnerId

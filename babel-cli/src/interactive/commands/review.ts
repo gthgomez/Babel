@@ -54,7 +54,8 @@ export async function handleDiffReview(ctx: ReplContext): Promise<void> {
   const result = ctx.withExclusiveTerminal
     ? await ctx.withExclusiveTerminal('diff-review', runReview)
     : await withExclusiveStdin(runReview, ctx.rl);
-  setDraft(ctx, result.restoredDraft);
+  // Replacing unchanged editor text discards the backing data for collapsed pastes.
+  if (getDraft(ctx) !== result.restoredDraft) setDraft(ctx, result.restoredDraft);
 }
 
 export function handleCancelTurn(ctx: ReplContext): void {

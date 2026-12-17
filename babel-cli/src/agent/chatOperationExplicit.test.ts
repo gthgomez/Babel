@@ -118,6 +118,26 @@ test('cold Default Chat keeps its accepted product selection scope', () => {
   }
 })
 
+test('a wrapped file restriction survives selection admission, continuation and replay', () => {
+  const task = 'Let me download the visible assets without changing which assets I selected\nor any files.'
+  for (const operation of ['AUTO', 'CHANGE'] as const) {
+    const options = { model: 'deepseek-v4-flash-openrouter', task, projectRoot: fixture() }
+    const active = new ChatEngine(options)
+    const restored = new ChatEngine(options)
+    try {
+      assert.equal(active.admitUserSubmission({ userInput: task, operation },
+        { model: options.model, provider: 'openrouter' }).status, 'committed')
+      assert.equal(active.getTurnRuntimeSnapshot()?.effectiveOperation, 'READ_ONLY')
+      restored.restoreEventLog(parseThreadEventLog(serializeThreadEventLog(active.getParityRuntime().eventLog)))
+      assert.equal(restored.getTurnRuntimeSnapshot()?.effectiveOperation, 'READ_ONLY')
+      assert.equal(restored.applyUserSubmission({ userInput: 'continue', continueTask: true }).effectiveOperation, 'READ_ONLY')
+    } finally {
+      active.closeAdmissionStore()
+      restored.closeAdmissionStore()
+    }
+  }
+})
+
 test('preparing a Deep engine again retains Deep selection scope', () => {
   const task = 'Let me download the library assets I’m looking at without changing which assets I’ve already selected.'
   const options = { model: 'deepseek-v4-flash-openrouter', task, projectRoot: fixture() }
