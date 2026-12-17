@@ -10,7 +10,7 @@ function runPlanScenario(task: string, cancel: boolean | 'provider' = false, pre
   try{
     writeFileSync(join(fixture.cwd,'calc.js'),'export const value=1;\n');
     writeFileSync(join(fixture.root,'state','preferences.json'),JSON.stringify({schemaVersion:1,connections:{},defaults:{plans:{autoApply:true},budgetUsd:'unlimited'}}));
-    if (savingUnavailable) symlinkSync(join(fixture.root,'tmp'), join(fixture.root,'state','plans'), 'dir');
+    if (savingUnavailable) symlinkSync(join(fixture.root,'tmp'), join(fixture.root,'state','plans'), process.platform === 'win32' ? 'junction' : 'dir');
     const driver=join(fixture.root,'interactive-plan.mjs');
     writeFileSync(driver,`
       process.env.BABEL_LITE_OFFLINE='${cancel === 'provider' ? '0' : '1'}';
