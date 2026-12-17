@@ -197,6 +197,38 @@ describe('PromptInputAdapter API', () => {
     });
   });
 
+  it('prepares command text without taking input back from an overlay', () => {
+    withEnv({ BABEL_PROMPT_V2: '1' }, () => {
+      adapter = createAdapter()
+      const input = (adapter as unknown as { getPromptInput(): import('./promptInput.js').PromptInput }).getPromptInput()
+      try {
+        adapter.pause()
+        adapter.write('/git status ')
+        assert.equal(input.getState().text, '/git status ')
+        assert.equal(input.getState().active, false)
+        adapter.resume()
+        adapter.prompt()
+        assert.equal(input.getState().active, true)
+        const events: string[] = []
+        const listeners = process.stdin.listenerCount('data')
+        const release = input.captureOverlay(event => events.push(event.name))
+        try {
+          assert.throws(() => input.captureOverlay(() => {}), /unavailable/)
+          input.processKey({ name: 'backspace', sequence: '\x7f', ctrl: false, shift: false, meta: false })
+          assert.deepEqual(events, ['backspace'])
+          assert.equal(input.getState().text, '/git status ')
+        } finally {
+          release()
+        }
+        assert.equal(process.stdin.listenerCount('data'), listeners)
+        input.processKey({ name: 'backspace', sequence: '\x7f', ctrl: false, shift: false, meta: false })
+        assert.equal(input.getState().text, '/git status')
+      } finally {
+        adapter.close()
+      }
+    })
+  })
+
   it('pause() and resume() toggle paused state', () => {
     withEnv({ BABEL_PROMPT_V2: '1' }, () => {
       adapter = createAdapter();

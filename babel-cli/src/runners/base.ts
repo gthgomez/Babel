@@ -112,6 +112,8 @@ export interface RunnerInvocationMetadata {
   prompt_tokens: number | null;
   completion_tokens: number | null;
   total_tokens: number | null;
+  /** Validity of the reported token counters, independent of price. */
+  token_usage_observation?: import('./providerResponseMetadata.js').ProviderTokenUsageObservation;
   prompt_cache_hit_tokens?: number | null;
   prompt_cache_miss_tokens?: number | null;
   cache_hit_rate?: number | null;

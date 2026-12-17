@@ -22,6 +22,11 @@ const SAFE_ENV_ALLOWLIST = new Set([
   'NODE_ENV',
   'SYSTEMROOT',
   'SystemRoot',
+  // Windows channel discovery uses the system installation directories.
+  'ProgramFiles',
+  'PROGRAMFILES',
+  'ProgramFiles(x86)',
+  'PROGRAMFILES(X86)',
   'ComSpec',
   'PATHEXT',
 ]);

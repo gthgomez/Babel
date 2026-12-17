@@ -1,17 +1,19 @@
 /**
- * Unit tests for ThoughtCaptureWriter (Tier B1).
+ * Thought diagnostic capture and provider thinking configuration.
  *
  * Coverage:
- *  - Flag off → enabled=false, capture writes nothing
- *  - Flag on → capture appends JSONL with {turn, ts, text} shape
+ *  - Capture checks current consent even after the first event
+ *  - The diagnostic file retains only turn and timestamp
  *  - DeepSeek tool path remains thinking-off by default (config assertion)
  */
 import { describe, it, afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, unlinkSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ThoughtCaptureWriter, type ThoughtCaptureEntry } from './thoughtCapture.js';
+import { captureThought, type ThoughtCaptureEntry } from './thoughtCapture.js';
+import { ChatEngine } from './chatEngine.js';
+import type { ResolvedModelPolicy } from '../modelPolicy.js';
 
 const SAVED_ENV: Record<string, string | undefined> = {};
 
@@ -20,6 +22,9 @@ function saveEnv(): void {
     'BABEL_CHAT_CAPTURE_THOUGHTS',
     'BABEL_DEEPSEEK_THINKING',
     'BABEL_DEEPSEEK_THINKING_WITH_TOOLS',
+    'BABEL_RUNS_DIR',
+    'BABEL_TOOL_PROFILE',
+    'BABEL_NATIVE_TOOLS',
   ] as const) {
     SAVED_ENV[key] = process.env[key];
   }
@@ -35,7 +40,7 @@ function restoreEnv(): void {
   }
 }
 
-describe('ThoughtCaptureWriter', () => {
+describe('captureThought', () => {
   let tmpDir: string;
   let tmpPath: string;
 
@@ -50,74 +55,93 @@ describe('ThoughtCaptureWriter', () => {
     try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* best-effort */ }
   });
 
-  it('flag off → enabled=false, capture does not create file', () => {
+  it('does not create a file without consent', () => {
     delete process.env['BABEL_CHAT_CAPTURE_THOUGHTS'];
-    const writer = new ThoughtCaptureWriter(tmpDir);
-    assert.equal(writer.enabled, false);
-    writer.capture(0, 'test thought');
-    writer.capture(1, 'more thinking');
+    captureThought(tmpDir, 0);
+    captureThought(tmpDir, 1);
     assert.equal(existsSync(tmpPath), false);
   });
 
-  it('flag on → enabled=true, capture appends JSONL with correct shape', () => {
+  it('writes only turn and timestamp metadata in order', () => {
     process.env['BABEL_CHAT_CAPTURE_THOUGHTS'] = '1';
-    const writer = new ThoughtCaptureWriter(tmpDir);
-    assert.equal(writer.enabled, true);
+    captureThought(tmpDir, 0);
+    captureThought(tmpDir, 0);
+    captureThought(tmpDir, 1);
 
-    writer.capture(0, 'first chunk');
-    writer.capture(1, 'second chunk');
-
-    assert.ok(existsSync(tmpPath), 'thoughts.jsonl should exist');
-    const raw = readFileSync(tmpPath, 'utf-8');
-    const lines = raw.trim().split('\n');
-    assert.equal(lines.length, 2);
-
-    for (const line of lines) {
-      const obj = JSON.parse(line) as ThoughtCaptureEntry;
-      assert.equal(typeof obj.turn, 'number');
-      assert.equal(typeof obj.ts, 'string');
-      assert.ok(Date.parse(obj.ts) > 0, `ts must be a valid ISO date: ${obj.ts}`);
-      assert.equal(typeof obj.text, 'string');
-      assert.ok(obj.text.length > 0, 'text must not be empty');
+    const rows = readFileSync(tmpPath, 'utf-8').trim().split('\n')
+      .map(line => JSON.parse(line) as ThoughtCaptureEntry);
+    assert.deepEqual(rows.map(row => row.turn), [0, 0, 1]);
+    for (const row of rows) {
+      assert.deepEqual(Object.keys(row).sort(), ['ts', 'turn']);
+      assert.ok(Date.parse(row.ts) > 0);
     }
   });
 
-  it('flag on → multiple turns write ordered lines', () => {
-    process.env['BABEL_CHAT_CAPTURE_THOUGHTS'] = '1';
-    const writer = new ThoughtCaptureWriter(tmpDir);
-
-    writer.capture(0, 'part A');
-    writer.capture(0, 'part B');
-    writer.capture(1, 'turn 1 thought');
-    writer.capture(2, 'turn 2 final');
-
-    const raw = readFileSync(tmpPath, 'utf-8');
-    const lines = raw.trim().split('\n');
-    assert.equal(lines.length, 4);
-
-    const parsed = lines.map((l) => JSON.parse(l) as ThoughtCaptureEntry);
-    assert.equal(parsed[0]!.turn, 0);
-    assert.equal(parsed[0]!.text, 'part A');
-    assert.equal(parsed[1]!.turn, 0);
-    assert.equal(parsed[1]!.text, 'part B');
-    assert.equal(parsed[2]!.turn, 1);
-    assert.equal(parsed[3]!.turn, 2);
-  });
-
-  it('flag on with truthy variant "yes"', () => {
-    process.env['BABEL_CHAT_CAPTURE_THOUGHTS'] = 'yes';
-    const writer = new ThoughtCaptureWriter(tmpDir);
-    assert.equal(writer.enabled, true);
-    writer.capture(0, 'yes variant');
-    assert.ok(existsSync(tmpPath));
-  });
-
-  it('flag off with "0" string', () => {
-    process.env['BABEL_CHAT_CAPTURE_THOUGHTS'] = '0';
-    const writer = new ThoughtCaptureWriter(tmpDir);
-    assert.equal(writer.enabled, false);
-    writer.capture(0, 'should not write');
+  it('stops and resumes appends when consent changes in the same run', () => {
+    delete process.env['BABEL_CHAT_CAPTURE_THOUGHTS'];
+    captureThought(tmpDir, 0);
     assert.equal(existsSync(tmpPath), false);
+    process.env['BABEL_CHAT_CAPTURE_THOUGHTS'] = '1';
+    captureThought(tmpDir, 1);
+    const admitted = readFileSync(tmpPath, 'utf-8');
+    process.env['BABEL_CHAT_CAPTURE_THOUGHTS'] = '0';
+    captureThought(tmpDir, 2);
+    assert.equal(readFileSync(tmpPath, 'utf-8'), admitted);
+    process.env['BABEL_CHAT_CAPTURE_THOUGHTS'] = 'yes';
+    captureThought(tmpDir, 3);
+    const rows = readFileSync(tmpPath, 'utf-8').trim().split('\n')
+      .map(line => JSON.parse(line) as ThoughtCaptureEntry);
+    assert.deepEqual(rows.map(row => row.turn), [1, 3]);
+  });
+
+  it('keeps native provider reasoning out of Default Chat callbacks and diagnostics', async () => {
+    process.env['BABEL_CHAT_CAPTURE_THOUGHTS'] = '1';
+    process.env['BABEL_TOOL_PROFILE'] = 'native';
+    delete process.env['BABEL_NATIVE_TOOLS'];
+    process.env['BABEL_RUNS_DIR'] = join(tmpDir, 'runs');
+    const projectRoot = join(tmpDir, 'project');
+    mkdirSync(projectRoot);
+    const task = 'Explain in one sentence what the weather symbol for rain means. Do not run tools.';
+    const marker = 'synthetic-private-provider-thought';
+    const publicAnswer = 'The rain symbol indicates that rain is expected.';
+    let nativeCalls = 0;
+    const runner = {
+      async *executeWithToolsStream() {
+        nativeCalls++;
+        yield { type: 'thought_delta', text: marker };
+        yield { type: 'text_delta', text: publicAnswer };
+        yield { type: 'done', finishReason: 'stop' };
+      },
+      async executeRaw() { return publicAnswer; },
+      async execute() { return { type: 'completion', answer: publicAnswer }; },
+      getLastInvocationMetadata() { return null; },
+    };
+    const policy: ResolvedModelPolicy = {
+      policyPath: 'synthetic-fixture', family: 'fixture', selectedTier: 'cheap',
+      resolvedBackendKey: 'fixture', provider: 'opencode-go', providerModelId: 'fixture-model',
+      expensive: false, enabled: true, experimental: true, blockedWithoutExplicitOptIn: false,
+      approximateInputTokens: 0, approximateOutputTokens: 0, warnings: [], waterfall: [],
+      stagePolicies: [], contextWindow: 128_000, contextLimit: 128_000,
+      maxOutputTokens: 1_024, nativeToolUse: true,
+    };
+    const engine = new ChatEngine({
+      task, projectRoot, executionProfile: 'chat', model: 'fixture-model',
+      providerRunner: runner as never, providerPolicy: policy,
+    });
+    try {
+      const thoughts: string[] = [];
+      const result = await engine.submitMessage(task, { onThought: thought => thoughts.push(thought) });
+      assert.equal(nativeCalls, 1);
+      assert.match(result.answer, /rain is expected/);
+      assert.ok(thoughts.includes(`Thinking… (${marker.length} chars)`));
+      assert.ok(thoughts.every(thought => !thought.includes(marker)));
+      assert.ok(result.runDir);
+      const receipt = readFileSync(join(result.runDir, 'thoughts.jsonl'), 'utf-8');
+      assert.ok(receipt.length > 0);
+      assert.equal(receipt.includes(marker), false);
+    } finally {
+      engine.closeAdmissionStore();
+    }
   });
 });
 

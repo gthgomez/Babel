@@ -21,6 +21,8 @@ import { getSafeEnv } from '../utils/safeEnv.js';
 import { quoteWindowsCommandArg } from '../utils/commandArgv.js';
 import { waitForProcessGroupExit } from '../processTree.js';
 import { ChatEngine } from './chatEngine.js';
+import { acknowledgeBackgroundStart, bindBackgroundStart, settleBackgroundStarts } from './chatBackgroundSettlement.js';
+import { createSessionEventLog, interruptedToolRecoveries, recordToolProposed, recordToolStarted } from './sessionEvents.js';
 import type { ProcessWitness } from '../diagnostics/bdns/processWitness.js';
 
 function isProcessAlive(pid: number): boolean {
@@ -179,6 +181,7 @@ describe('backgroundShell', () => {
     assert.equal(result.timed_out, false);
     assert.equal(result.status, 'killed');
     assert.match(result.stderr, /timed out after 400ms/);
+    assert.equal(getBackgroundShellJob(job.id)?.processTermination, 'timed_out');
   });
 
   it('killBackgroundShell stops a running job', async () => {
@@ -551,6 +554,7 @@ describe('backgroundShell', () => {
       assert.equal(killBackgroundShell(job.id).status, 'killed');
       const result = await awaitBackgroundShell(job.id, 5_000);
       assert.equal(result.status, 'killed', 'the recorded cancellation cause remains visible');
+      assert.equal(getBackgroundShellJob(job.id)?.processTermination, 'cancelled');
       assert.equal(getBackgroundShellJob(job.id)?.processCompleted, true);
       assert.equal(hasUnsettledBackgroundShells(ownerId), false);
     } finally {
@@ -712,6 +716,71 @@ describe('backgroundShell', () => {
     assert.equal(next.id, 'bg-1');
   });
 
+  it('settles a post-release cancellation only with explicit proof the command never resumed', {
+    skip: process.platform !== 'win32' ? 'Windows launch protocol' : false,
+  }, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'bg-shell-resume-'));
+    const spawn = childProcess.spawn;
+    // Stub only the native helper. Hold it after the actual release byte until
+    // cancellation closes the pipe, avoiding any dependency on scheduler timing.
+    const helper = `
+      const fs = require('node:fs');
+      let data = '';
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', chunk => {
+        data += chunk;
+        if (data.endsWith('\\nA')) fs.writeFileSync(process.argv[1], 'released');
+      });
+      process.stdin.on('end', () => {
+        if (!data.endsWith('\\nA')) process.exit(2);
+        if (process.argv[2] === 'confirmed') fs.writeFileSync('never-resumed', '1');
+        fs.writeFileSync('settled', '1');
+      });
+      fs.writeFileSync('ready', '1');
+    `;
+    let mode = '';
+    t.mock.method(childProcess, 'spawn', (_file: string, _argv: string[], options: { cwd: string }) =>
+      spawn(process.execPath, ['-e', helper, join(root, mode), mode], { cwd: options.cwd, windowsHide: true }));
+    syncBuiltinESMExports();
+    try {
+      for (mode of ['confirmed', 'unknown']) {
+        const log = createSessionEventLog(mode);
+        const op = { turn_id: 'turn', tool_call_id: 'call', tool_name: 'run_command' };
+        recordToolProposed(log, op);
+        recordToolStarted(log, op);
+        const job = startBackgroundShell({ command: 'node --version', cwd: root, ownerId: mode });
+        bindBackgroundStart(log, 'turn', 'call', mode, job);
+        acknowledgeBackgroundStart(log, 'turn', 'call');
+        try {
+          await waitForFile(join(root, mode), 10_000);
+        } finally {
+          killBackgroundShell(job.id);
+          await job.done;
+        }
+        settleBackgroundStarts(log);
+        settleBackgroundStarts(log);
+        const observed = getBackgroundShellJob(job.id);
+        assert.equal(observed?.processStarted, undefined);
+        assert.equal(observed?.processCompleted, false);
+        assert.equal(observed?.processExitCode, undefined);
+        assert.equal(hasUnsettledBackgroundShells(mode), mode === 'unknown');
+        const failures = log.events.filter(e => e.kind === 'tool_failed' && e.tool_call_id === 'call');
+        if (mode === 'confirmed') {
+          assert.equal(observed?.preDispatchNoEffect, true);
+          assert.equal(failures.length, 1);
+          assert.deepEqual(interruptedToolRecoveries(log), []);
+        } else {
+          assert.equal(observed?.preDispatchNoEffect, undefined);
+          assert.equal(failures.length, 0);
+          assert.equal(interruptedToolRecoveries(log)[0]?.state, 'TOOL_OUTCOME_UNKNOWN');
+        }
+      }
+    } finally {
+      t.mock.restoreAll(); syncBuiltinESMExports();
+      rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+    }
+  });
+
   it('retains owner uncertainty when the Windows supervisor closes without a receipt', { skip: process.platform !== 'win32' ? 'Windows-only process-tree termination contract' : false }, async t => {
     const owner = 'synthetic-unsettled-background';
     const root = mkdtempSync(join(tmpdir(), 'babel-background-uncertain-'));
@@ -727,6 +796,8 @@ describe('backgroundShell', () => {
       await job.done;
       assert.equal(hasUnsettledBackgroundShells(owner), true);
       assert.equal(getBackgroundShellJob(job.id)?.processStarted, undefined);
+      assert.equal(getBackgroundShellJob(job.id)?.processExitCode, undefined);
+      assert.equal(getBackgroundShellJob(job.id)?.preDispatchNoEffect, undefined);
       assert.equal(getBackgroundShellJob(job.id)?.processCompleted, false);
     } finally {
       t.mock.restoreAll(); syncBuiltinESMExports();

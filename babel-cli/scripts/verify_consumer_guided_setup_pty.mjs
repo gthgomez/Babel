@@ -20,7 +20,7 @@ const privateKeySource = [
   wait('y to use existing, a to enter another, /cancel'),
 ]
 const modelPrompt = wait('Default model (#number')
-const recommended = [wait('DeepSeek Flash 4.1 (recommended by Babel)'), wait('[Enter for DeepSeek Flash 4.1]')]
+const recommended = [wait('DeepSeek Flash 4.1 (recommended by Babel)'), wait('Enter: save default')]
 const suggested = [...recommended, ...go('')]
 const explicitModelRequired = wait('Choose a displayed model number')
 const masked = wait('Paste API key (masked)')
@@ -38,7 +38,7 @@ const repairedStartup = [
   wait('Provider authentication was rejected'), wait('Connection ›'),
   { send: 'Hello!x' }, wait('Hello!x'),
   ...openRepair, { key: 'ctrl-c' }, wait('Connection ›'), wait('Hello!x'),
-  ...openRepair, ...go(replacement), wait('Authentication accepted'), wait('Hello!x'),
+  ...openRepair, ...go(replacement), wait('Input › Hello!x'), wait('Authentication accepted'),
   { key: '\x7f' }, wait(task),
 ]
 const closeStartup = [...go('/exit'), wait('Babel session ended')]
@@ -120,11 +120,11 @@ const fixtures = [
     ambientKey: 'OPENROUTER_API_KEY',
     seedProfile: `OPENROUTER_API_KEY=${replacement}\n`,
     steps: [...openRouter, wait('update OPENROUTER_API_KEY in the environment and restart Babel'), keySource,
-      ...go('a'), wait('Enter y to use the existing key or /cancel'), keySource, ...go('y'), ...suggested, configured],
+      ...go('a'), wait('Update the key and restart Babel'), keySource, ...go('y'), ...suggested, configured],
     verify(settings, privateProfile, transcript) {
       verifySaved(settings, defaults)
       assert.equal(privateProfile === `OPENROUTER_API_KEY=${replacement}\n`, true)
-      assert.doesNotMatch(transcript, /a to enter another|Paste API key/)
+      assert.doesNotMatch(transcript, /a to enter another|Paste API key|Enter y to use the existing key or \/cancel/)
     },
   },
   {
@@ -211,7 +211,7 @@ const fixtures = [
   {
     name: 'fresh-manual-provider-selection-without-a-cap', startup: 'manual', checkHeadless: true,
     ambientKey: 'OPENROUTER_API_KEY',
-    steps: [wait('Authentication accepted'), wait('Input ›'), ...go(task), wait(mockAnswer), ...closeStartup],
+    steps: [wait('Input ›'), wait('Authentication accepted'), ...go(task), wait(mockAnswer), ...closeStartup],
     verify(settings, profile) {
       assert.equal(settings.defaults.connection, 'openrouter')
       assert.equal(settings.connections.openrouter.model, model)

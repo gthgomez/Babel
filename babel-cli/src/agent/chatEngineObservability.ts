@@ -128,6 +128,8 @@ export type ToolCallLogEntry = {
   /** Host-observed process lifecycle for cwd-sensitive action recovery. */
   processExecuted?: boolean;
   processCompleted?: boolean;
+  /** Raw process exit when an await tool can also fail its own policy checks. */
+  processExitCode?: number;
   /** The host saw a start but failed to establish a settled process result. */
   processUnsettled?: true;
   processTermination?: import('../sandbox.js').ToolResult['process_termination'];
@@ -147,13 +149,15 @@ export type ToolCallLogEntry = {
   mutation_paths?: string[];
   /** `final-revision-v1`: raw-byte hash of the content this read delivered. */
   read_revision_hash?: string;
+  delegatedSourceReads?: ReadonlyArray<{ path: string; digest: string }>;
   simulated?: boolean;
 };
 
 // Process facts follow the in-memory call through object spreads, never the JSON wire.
 // A deserialized call has no such provenance and falls back to the aggregate evidence.
 const verifierProcess = Symbol('verifierProcess')
-type VerifierProcess = 'blocked' | 'started' | 'unsettled' | NonNullable<ToolCallLogEntry['processTermination']>
+type VerifierProcessStatus = 'blocked' | 'started' | 'unsettled' | NonNullable<ToolCallLogEntry['processTermination']>
+type VerifierProcess = { status: VerifierProcessStatus, exitCode?: number }
 
 /** Read a host observation without parsing user-controlled output or a synthetic tool exit. */
 export function observedVerifierProcess(call: ExportedToolCall): VerifierProcess | undefined {
@@ -164,6 +168,7 @@ export function observedVerifierProcess(call: ExportedToolCall): VerifierProcess
 export type ExportedToolCall = {
   [verifierProcess]?: VerifierProcess
   toolCallId?: string;
+  delegated_source_reads?: number;
   tool: string;
   target: string;
   detail?: string;
@@ -299,12 +304,21 @@ export function exportToolCallsWithTurns(
       index: entry.index,
     };
     if (entry.toolCallId !== undefined) out.toolCallId = entry.toolCallId;
-    if (entry.tool === 'test_run' || entry.tool === 'run_command') {
-      if (entry.preDispatchNoEffect) out[verifierProcess] = 'blocked'
-      else if (entry.processUnsettled && !entry.simulated) out[verifierProcess] = 'unsettled'
-      else if (entry.verifierExecuted && entry.processExecuted && !entry.simulated) {
-        out[verifierProcess] = entry.processCompleted ? 'exited'
-          : entry.processTermination && entry.processTermination !== 'exited' ? entry.processTermination : 'started'
+    if (entry.delegatedSourceReads?.length) out.delegated_source_reads = entry.delegatedSourceReads.length;
+    const awaitedBackgroundCommand = entry.tool === 'await_command'
+    if (entry.tool === 'test_run' || entry.tool === 'run_command' || awaitedBackgroundCommand) {
+      if (entry.preDispatchNoEffect) out[verifierProcess] = { status: 'blocked' }
+      else if (entry.processUnsettled && !entry.simulated) out[verifierProcess] = { status: 'unsettled' }
+      else if ((entry.verifierExecuted || awaitedBackgroundCommand) && entry.processExecuted && !entry.simulated) {
+        const termination = entry.processTermination === 'exited' ? undefined : entry.processTermination
+        const exitCode = awaitedBackgroundCommand ? entry.processExitCode : entry.exit_code
+        if (termination && (!awaitedBackgroundCommand || entry.processCompleted)) {
+          out[verifierProcess] = { status: termination }
+        } else if (entry.processCompleted && exitCode !== undefined) {
+          out[verifierProcess] = { status: 'exited', exitCode }
+        } else {
+          out[verifierProcess] = { status: 'started' }
+        }
       }
     }
     if (entry.detail !== undefined) out.detail = entry.detail;

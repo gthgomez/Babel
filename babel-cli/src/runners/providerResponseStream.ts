@@ -13,6 +13,7 @@ import {
   upstreamProviderFromResponse,
 } from './providerResponseMetadata.js';
 import {
+  assertTextOnlyChatCompletionsChoice,
   parseChatCompletionsStreamFrame,
   readChatCompletionsEnvelope,
   readChatCompletionsStreamChoice,
@@ -163,10 +164,15 @@ export function mapProviderMessages(
   return mapProviderMessagesToWire(messages, defaultSystemPrompt, systemPromptOverride);
 }
 
+// An opaque wire identity stays in memory and is omitted from serialized diagnostics.
+const usageResponseId = Symbol('usageResponseId');
+
 export interface StreamingState {
   ttftMs: number | null;
   generationMs: number | null;
   usage: ChatResponse['usage'] | null;
+  [usageResponseId]?: string;
+  conflictingUsageResponse?: boolean;
   observedModelId: string | null;
   upstreamProvider: string | null;
   routerMetadata: OpenRouterResponseMetadata | null;
@@ -177,6 +183,21 @@ export interface StreamingState {
   /** Local, non-durable material used to produce a truthful failure digest. */
   outputReceipt: string;
   sawDone: boolean;
+}
+
+export function createTextResponseState(): StreamingState {
+  return {
+    ttftMs: null,
+    generationMs: null,
+    usage: null,
+    observedModelId: null,
+    upstreamProvider: null,
+    routerMetadata: null,
+    finishReason: null,
+    partialModelOutput: false,
+    outputReceipt: '',
+    sawDone: false,
+  };
 }
 
 /** A response declared two different model identities in one invocation. */
@@ -258,7 +279,26 @@ function recordTextEnvelope(
   });
   if (upstream) state.upstreamProvider = upstream;
   if (router) state.routerMetadata = router;
-  if (frame.usage) state.usage = frame.usage;
+  const responseId = frame['id'];
+  if (responseId != null) {
+    const priorId = state[usageResponseId];
+    if (typeof responseId !== 'string' || responseId.length === 0 ||
+        (priorId !== undefined && priorId !== responseId)) {
+      state.conflictingUsageResponse = true;
+      state.usage = { total_tokens: NaN };
+    } else {
+      state[usageResponseId] = responseId;
+    }
+  }
+  if (frame.usage && !state.conflictingUsageResponse) {
+    const prior = state.usage;
+    const usage: Record<string, unknown> = { ...prior, ...frame.usage };
+    for (const field of ['prompt_tokens', 'completion_tokens', 'total_tokens'] as const) {
+      if (prior?.[field] !== undefined && frame.usage[field] !== undefined &&
+          prior[field] !== frame.usage[field]) usage[field] = NaN;
+    }
+    state.usage = usage;
+  }
   if (frame.error != null) throw new TextProviderResponseError(frame.error, providerErrorSource);
 }
 
@@ -267,6 +307,7 @@ export function readTextSseFrame(payload: string, state: StreamingState): { delt
   const frame = parseChatCompletionsStreamFrame(payload);
   recordTextEnvelope(frame, state, '[provider stream] Provider stream error');
   const choice = readChatCompletionsStreamChoice(frame.choices, state.finishReason);
+  assertTextOnlyChatCompletionsChoice(choice);
   if (choice?.finish_reason?.trim()) {
     state.finishReason = accumulateStreamFinish(state.finishReason, choice.finish_reason);
     state.providerFinishReason ??= choice.finish_reason;
@@ -280,6 +321,7 @@ export function readBufferedTextResponse(value: unknown, state: StreamingState):
   const envelope = readChatCompletionsEnvelope(value, source);
   recordTextEnvelope(envelope, state, '[provider response] Provider error');
   const choice = readSingleChatCompletionsChoice(envelope.choices, source);
+  assertTextOnlyChatCompletionsChoice(choice);
   state.finishReason = choice?.finish_reason ?? null;
   state.providerFinishReason = state.finishReason;
   return {

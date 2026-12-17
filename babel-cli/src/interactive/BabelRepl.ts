@@ -22,6 +22,7 @@ import { resolveAgentTarget, type AgentTargetContext } from '../services/targetR
 import { startLiteIndexWarmup } from '../services/liteIndexWarmup.js';
 import { ScreenManager } from '../ui/screenManager.js';
 import { PaneManager } from '../ui/paneManager.js';
+import { guideChoices, guideHint, welcomeRows } from '../ui/shell/taskGuide.js';
 import { CommandPalette } from '../ui/palette.js';
 import { alert } from '../ui/dialog.js';
 import { SessionPicker } from '../ui/sessionPicker.js';
@@ -62,6 +63,7 @@ import { buildShellFrameInput } from '../ui/shell/shellPanels.js';
 import { createShellHost, type ShellHost } from '../ui/shell/shellHost.js';
 import { selectShellHost } from '../ui/shell/selectShellHost.js';
 import {
+  acquireShellInputLease,
   routeShellInput,
   shellInputLeaseActive,
   onShellSurfaceRelease,
@@ -71,7 +73,7 @@ import {
 } from '../ui/shell/shellInputRouter.js';
 import { ShellRuntimeBinding } from '../ui/shell/shellRuntimeBinding.js';
 import { projectShellPresentation } from '../ui/shell/shellPresentation.js';
-import { ShellNavigator } from '../ui/shell/shellNavigation.js';
+import { ShellNavigator, type ShellCommand } from '../ui/shell/shellNavigation.js';
 import { ShellSources } from '../ui/shell/shellSources.js';
 import { ShellInspectorStore } from '../ui/shell/shellInspector.js';
 import { getAvailableModels } from '../modelPolicy.js';
@@ -135,6 +137,7 @@ export class BabelRepl {
     modelId: string;
     source: 'provider_prompt_tokens' | 'estimated' | 'unknown';
   } | null;
+  private shellOverlayKey: ((event: KeyEvent) => void) | undefined;
   private shellKeyCleanup: (() => void) | null = null;
   private shellKeyHost: ShellHost | null = null;
   private shellKeyAdapter: PromptInputAdapter | null = null;
@@ -148,8 +151,8 @@ export class BabelRepl {
   private startupHydrationComplete = false;
   private shellInputState: ShellInputState = {
     focus: 'composer',
-    leftDrawerOpen: true,
-    rightDrawerOpen: true,
+    leftDrawerOpen: false,
+    rightDrawerOpen: false,
   };
   /** Row cursor for the hosted shell; never the active-thread authority. */
   private readonly shellNavigator = new ShellNavigator();
@@ -344,19 +347,23 @@ export class BabelRepl {
     }
     this.startupHydrationComplete = true;
     this.startNorthStarShell();
-    if (this.shellRuntime && this.connectionReadiness) {
-      this.shellRuntime.appendNotice(this.connectionReadiness.message);
-    }
     this.replayResponsiveResize();
     await runReplLoop(this, { executeTask: (input) => this.executeTask(input) });
+  }
+
+  private unsentDraft: string | undefined;
+
+  /** Replace repeated transcript warnings with one recoverable composer hint. */
+  showUnsentDraft(input: string): void {
+    this.unsentDraft = input;
+    this.shellHost?.invalidate('unsent-draft');
   }
 
   private updateConnectionPresentation(): void {
     const readiness = this.connectionReadiness;
     if (!readiness) return;
     this.rl.setPrompt(readiness.prompt);
-    if (this.shellRuntime) this.shellRuntime.appendNotice(readiness.message);
-    else if (this.startupHydrationComplete && this.legacyExclusiveDepth === 0) {
+    if (!this.shellRuntime && this.startupHydrationComplete && this.legacyExclusiveDepth === 0 && !shellInputLeaseActive()) {
       OutputBuffer.getInstance().write(`\n  ${readiness.message}\n`);
       if (!shouldUsePromptInputV2()) this.rl.prompt(true);
     }
@@ -416,7 +423,7 @@ export class BabelRepl {
     }
     const frameSource = () => {
       const dimensions = OutputBuffer.getTerminalSize();
-      const layout = planShellLayout(dimensions);
+      const layout = planShellLayout(dimensions, this.shellInputState.leftDrawerOpen);
       const promptRect = layout.composer ?? {
         x: 0,
         y: Math.max(0, layout.rows - 3),
@@ -468,13 +475,22 @@ export class BabelRepl {
           : sources.sessionStatus === 'loading'
             ? ['Loading sessions…']
             : sources.sessions.map((row) => row.label);
+      const ready = this.connectionReadiness?.canSend ?? true
+      const work = this.shellRuntime?.activeWork()
+      if (this.unsentDraft && adapter.getPromptInput()?.getState().text !== this.unsentDraft) {
+        this.unsentDraft = undefined
+      }
+      const composerHint = activity !== 'idle' ? work || 'Working…' : guideHint(ready, !!this.unsentDraft)
       return buildShellFrameInput(layout, {
-        ...(this.connectionReadiness && !this.connectionReadiness.canSend
-          ? { composerHint: '/setup · /provider check · /help · /exit' } : {}),
+        composerHint,
         mode: this.state.mode,
         model: this.state.resolvedModelId ?? this.state.model ?? 'auto',
         project: this.state.project ?? 'global',
-        conversation,
+        conversation: conversation.length || activity !== 'idle' ? conversation : welcomeRows(
+          layout.conversationText?.width ?? layout.center?.width ?? 1,
+          layout.conversationText?.height ?? layout.conversation?.height ?? 0,
+          ready, this.connectionReadiness?.guideSummary ?? '',
+        ),
         sessions: sessionLabels,
         projectRows:
           sources.projectRows.length > 0
@@ -511,7 +527,7 @@ export class BabelRepl {
       .catch(() => {});
     adapter.setPresentationTarget({
       getRect: () => {
-        const layout = planShellLayout(OutputBuffer.getTerminalSize());
+        const layout = planShellLayout(OutputBuffer.getTerminalSize(), this.shellInputState.leftDrawerOpen);
         return layout.composer ?? {
           x: 0,
           y: Math.max(0, layout.rows - 3),
@@ -554,8 +570,10 @@ export class BabelRepl {
     if (rendererWillOwnInput && promptInput?.getState().active) {
       promptInput.deactivate();
     }
-    adapter.setPresentationTarget?.(null);
+    // Restore shell modes before the standalone reader captures its initial
+    // state. Detaching afterwards can pause the reader we just installed.
     this.detachShellKeys();
+    adapter.setPresentationTarget?.(null);
     this.shellKeyHost = null;
     this.shellKeyAdapter = null;
     this.shellExclusiveKeyDepth = 0;
@@ -583,8 +601,9 @@ export class BabelRepl {
     const host = this.shellKeyHost;
     const adapter = this.shellKeyAdapter;
     this.shellKeyCleanup = installKeyHandler(process.stdin, (event: KeyEvent) => {
-      this.dispatchShellKey(event, host, adapter);
-    });
+      if (this.shellOverlayKey) this.shellOverlayKey(event);
+      else this.dispatchShellKey(event, host, adapter);
+    }, undefined, () => Boolean(this.shellOverlayKey));
   }
 
   private detachShellKeys(): void {
@@ -599,6 +618,15 @@ export class BabelRepl {
     layout: ReturnType<typeof planShellLayout> = planShellLayout(OutputBuffer.getTerminalSize()),
   ): void {
     if (host?.releaseRepaintHold()) host.invalidate('repaint-hold');
+    if (event.name === 'f2' && this.shellInputState.focus === 'composer' &&
+        !this.isRunning && !this.preparingRun && !shellInputLeaseActive() &&
+        adapter.getPromptInput?.()?.getState().mode === 'insert') {
+      void this.openCommandPalette(true).catch(() => this.shellRuntime?.appendNotice('Could not open guide action.'));
+      return;
+    }
+    if (event.name === 'f6' && !shellInputLeaseActive() && layout.left && !this.shellInputState.leftDrawerOpen) {
+      this.shellInputState = { focus: 'composer', leftDrawerOpen: true, rightDrawerOpen: Boolean(layout.right) }
+    }
     this.shellInputState = projectShellPresentation(layout, this.shellInputState).inputState;
     const routed = routeShellInput(event, this.shellInputState);
     this.shellInputState = routed.state;
@@ -678,7 +706,10 @@ export class BabelRepl {
     surface: ShellFocus,
     host: ShellHost | undefined,
   ): Promise<void> {
-    const command = this.shellNavigator.activate(surface);
+    await this.runSelectedOperation(this.shellNavigator.activate(surface), host);
+  }
+
+  private async runSelectedOperation(command: ShellCommand, host: ShellHost | undefined): Promise<void> {
     const operations = this.shellCommandOperations;
     if (command.kind === 'none' || !operations) {
       host?.invalidate('activate-noop');
@@ -800,6 +831,7 @@ export class BabelRepl {
   // ── Task Execution ────────────────────────────────────────────────────────
 
   private async executeTask(input: string): Promise<void> {
+    this.unsentDraft = undefined;
     try {
       return await executeTask(this, input);
     } catch (err: any) {
@@ -893,20 +925,88 @@ export class BabelRepl {
 
   private commandPaletteOpen = false;
 
-  async openCommandPalette(): Promise<void> {
+  async openCommandPalette(guide = false): Promise<void> {
     if (this.commandPaletteOpen) return;
     this.commandPaletteOpen = true;
     try {
+      if (guide && (!this.shellHost || !this.shellKeyCleanup || this.shellExclusiveKeyDepth)) return;
+      this.connectionReadiness?.refresh();
+      const proceed = guide ? this.connectionReadiness?.continuation() : undefined
       const command = this.connectionReadiness?.repairCommand;
       const action = command ? { command, description: 'Repair provider key (keeps your draft)', group: 'Connection' } : undefined;
-      const selected = await this.withExclusiveTerminal('command-palette', () => CommandPalette.show(this, action));
+      const adapter = this.rl as unknown as PromptInputAdapter
+      const editor = adapter.getPromptInput?.()
+      let selected: string | null
+      let resume: ShellCommand | undefined
+      const borrowEditor = !this.shellHost && editor?.getState().active && !this.legacyExclusiveDepth
+      if (this.shellHost && this.shellKeyCleanup && !this.shellExclusiveKeyDepth) {
+        // Keep the hosted reader active too. Reopening Windows console input
+        // between overlays can strand the next read even after a clean paint.
+        const restore = adapter.suspendInput()
+        try {
+          const listen = (handler: (event: KeyEvent) => void) => {
+            this.shellOverlayKey = handler
+            return () => { this.shellOverlayKey = undefined }
+          }
+          selected = await this.shellHost.withExclusiveTerminal('command-palette', () => guide
+            ? CommandPalette.choose(this,
+              guideChoices(editor?.getState().text ?? '', this.connectionReadiness?.canSend ?? true, command, !!proceed),
+              { prompt: 'Guide · search actions' }, listen)
+            : CommandPalette.show(this, action, listen))
+          if (guide && selected === 'resume') {
+            const { sessions, sessionStatus } = this.shellSources.snapshot()
+            selected = null
+            if (sessionStatus !== 'ready') {
+              this.shellRuntime?.appendNotice(sessionStatus === 'loading' ? 'Still loading conversations. Try again shortly.'
+                : sessionStatus === 'empty' ? 'No saved conversations yet.' : 'Could not load conversations.')
+            } else {
+              const id = await this.shellHost.withExclusiveTerminal('command-palette', () =>
+                CommandPalette.choose(this, sessions.map(row => ({
+                  group: 'Resume conversation', command: row.label, description: '', value: row.id, verb: 'resume',
+                })), { prompt: 'Search conversations' }, listen))
+              resume = sessions.find(row => row.id === id)?.command
+            }
+          }
+        } finally {
+          restore()
+        }
+      } else if (borrowEditor) {
+        // Keep the live console reader in raw mode until the composer itself exits.
+        const release = acquireShellInputLease()
+        try {
+          const restore = adapter.suspendInput()
+          try {
+            selected = await withExclusiveStdin(
+              () => CommandPalette.show(this, action, handler => editor.captureOverlay(handler)), null,
+            )
+          } finally {
+            restore()
+          }
+        } finally {
+          release()
+        }
+      } else {
+        selected = await this.withExclusiveTerminal('command-palette', () => CommandPalette.show(this, action))
+      }
       this.connectionReadiness?.refresh();
-      if (selected && selected === this.connectionReadiness?.repairCommand) {
+      if (resume) {
+        await this.runSelectedOperation(resume, this.shellHost)
+      } else if (guide && selected && selected !== 'back' && selected !== command) {
+        if (selected === 'continue') {
+          if (!proceed?.()) this.shellRuntime?.appendNotice('Connection changed. Open the guide again.')
+        } else if (selected.startsWith('/')) {
+          await handleCommand(this, selected)
+          this.connectionReadiness?.refresh()
+        } else if (editor && !editor.getState().text) {
+          editor.setText(selected)
+        }
+      } else if (selected && selected === this.connectionReadiness?.repairCommand) {
         // Run the normal masked credential command outside the palette lease.
         // Neither surface replaces or submits the composer draft.
         await handleCommand(this, selected);
       }
       if (this.shellHost) this.shellHost.invalidate('command-palette-return');
+      else if (borrowEditor && !selected) editor.repaint()
       else {
         this.printIdleHeader();
         this.rl.prompt(true);

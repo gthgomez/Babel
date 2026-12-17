@@ -508,9 +508,9 @@ const NOUN_GUARD_PREFIX =
 const ARTIFACT_OBJECT_SOURCE = String.raw`(?:(?:one|a|an|the|this|that|any|my|our|your)\s+)?(?:(?:new|updated|final|resulting|local|self-contained|standalone|plain|text|html|csv|json|pdf|markdown)\s+){0,4}(?:files?|documents?|reports?|briefs?|copies)\b|[\x60"']?[^\s\x60"'<>]+\.[a-z0-9]{1,12}(?=[\s\x60"',.;!?]|$)`;
 const FILE_ARTIFACT_VERB_SOURCE = String.raw`save(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|turn(?=\s+[^.;!?\n]{1,100}\binto\s+(?:${ARTIFACT_OBJECT_SOURCE}))`;
 const GUARDED_MUTATION_VERBS =
-  `${NOUN_GUARD_PREFIX}(?:change|patch|fix|update|repair|resolve|optimize|bump|convert|migrate|port)`;
+  `${NOUN_GUARD_PREFIX}(?:change|edit|patch|fix|update|repair|resolve|optimize|bump|convert|migrate|port)`;
 const MUTATION_VERB_SOURCE =
-  `implement|create|write|refactor|apply|modify|edit|add|replace|rename|improve|${FILE_ARTIFACT_VERB_SOURCE}|${GUARDED_MUTATION_VERBS}`;
+  `implement|create|write|refactor|apply|modify|add|replace|rename|improve|${FILE_ARTIFACT_VERB_SOURCE}|${GUARDED_MUTATION_VERBS}`;
 const DESTRUCTIVE_VERB_SOURCE = 'delete|remove|rm|drop|erase|unlink';
 const READ_ONLY_VERB_SOURCE = `(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE}|${CORRECTION_VERBS}|save|turn|(?:make|produce|generate)(?=\\s+(?:${ARTIFACT_OBJECT_SOURCE}))|change|touch|alter|clean)`;
 const READ_ONLY_VERB_GERUND_SOURCE =

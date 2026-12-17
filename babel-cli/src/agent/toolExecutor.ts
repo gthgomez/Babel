@@ -830,6 +830,8 @@ export async function executeActionWithPolicy(
     hasRecoveredMutationWitness?: () => boolean;
     /** Exact frozen foreground effect, already subject to all tool policy and lease checks. */
     requestedForegroundEffect?: true;
+    /** Observation from the bound background supervisor, independent of rendered output. */
+    backgroundNotStarted?: () => boolean;
     /**
      * The frozen user request names this exact foreground operation. It is
      * only honored together with `requestedForegroundEffect`, which the caller
@@ -1591,11 +1593,12 @@ export async function executeActionWithPolicy(
 
     if (toolFailed) {
       let rollbackConflicts: string[] = [];
-      const foregroundDeniedBeforeStart = (deps.requestedForegroundEffect === true || localCodeGrant !== null) &&
+      const deniedBeforeStart = (deps.requestedForegroundEffect === true || localCodeGrant !== null ||
+        (action.type === 'run_command' && deps.backgroundNotStarted?.() === true)) &&
         execution.results.length === 1 && toolDenied && execution.results[0]?.process_started !== true;
       if (effectIntent && context.runDir) {
         effectIntent = recordEffectTerminal(context.runDir, effectIntent, {
-          status: foregroundDeniedBeforeStart ? 'cancelled' : 'failed',
+          status: deniedBeforeStart ? 'cancelled' : 'failed',
           error: toolDenied ? 'tool execution denied' : 'tool returned a nonzero exit code',
         });
       }
@@ -1640,7 +1643,7 @@ export async function executeActionWithPolicy(
         } : {}),
         policyDecision: toolDenied ? 'deny' : policyDecision,
         policyBlocked: toolDenied,
-        ...(foregroundDeniedBeforeStart ? { preDispatchNoEffect: true as const } : {}),
+        ...(deniedBeforeStart ? { preDispatchNoEffect: true as const } : {}),
         ...(effectIntent ? { effectLedgerRecord: effectIntent } : {}),
         ...(effectTx ? { effectTransaction: effectTx } : {}),
       };

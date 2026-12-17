@@ -418,3 +418,35 @@ test('interactive operator header shows blocked status and deep mode after halt'
   assert.match(output, /BLOCKED/);
   assert.match(output, /DEEP/);
 });
+
+test('hosted palette retains one reader and releases it before a resize installs the standalone prompt', async t => {
+  const { CommandPalette } = await import('./ui/palette.js')
+  const events: string[] = []
+  const repl = Object.assign(Object.create(BabelRepl.prototype), {
+    rl: {
+      suspendInput: () => () => events.push('restored'),
+      setPresentationTarget: () => events.push('standalone'),
+    },
+    shellKeyCleanup: () => events.push('detached'),
+    shellHost: {
+      invalidate() {}, dispose() {},
+      withExclusiveTerminal: async (_reason: string, work: () => Promise<void>) => work(),
+    },
+  })
+  t.mock.method(CommandPalette, 'show', async (...[, , listen]: Parameters<typeof CommandPalette.show>) => {
+    assert.ok(listen)
+    const off = listen(() => events.push('overlay'))
+    try {
+      repl.shellOverlayKey({ name: 'down' })
+      if (events.length === 1) throw new Error('render failed')
+      return null
+    } finally { off() }
+  })
+  await assert.rejects(repl.openCommandPalette(), /render failed/)
+  assert.equal(repl.shellOverlayKey, undefined)
+  await repl.openCommandPalette()
+  assert.equal(repl.shellOverlayKey, undefined)
+  assert.deepEqual(events, ['overlay', 'restored', 'overlay', 'restored'])
+  repl.leaveNorthStarShell()
+  assert.deepEqual(events.slice(-2), ['detached', 'standalone'])
+})

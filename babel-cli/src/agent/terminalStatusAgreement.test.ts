@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -18,6 +18,9 @@ import {
   exitCodeForChatResult,
 } from '../interactive/execution/chatCore.js';
 import { exitCodeFromOutcome, userFacingStatusFromOutcome } from '../cli/userFacingStatus.js';
+import { toGateToolLog } from '../evidence/chatRevisionBinding.js';
+import { createExecutorKernel } from '../executor/kernel.js';
+import { SafeExecutor } from '../sandbox.js';
 import {
   normalizeInspectedNoChange,
   type ChatTerminalSnapshot,
@@ -149,6 +152,86 @@ describe('TF-08 terminal truth', () => {
 });
 
 describe('TF-11 grounded informational result', () => {
+  test('only a current host-recorded delegated read can ground its named source', async t => {
+    const base = mkdtempSync(join(tmpdir(), 'babel-child-inspection-'));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    const root = join(base, 'workspace');
+    mkdirSync(root);
+    const { chatFinalRevisionRequiredForChat, chatFinalRevisionWitness, hashFinalRevisionFile } = await import('../authority/finalRevision.js');
+    writeFileSync(join(root, 'README.md'), '# Current source\n');
+    const digest = hashFinalRevisionFile(root, 'README.md');
+    assert.ok(digest);
+    const finish = (...toolCallLog: Array<Record<string, unknown>>) => normalizeInspectedNoChange(snapshotFor({
+      task: 'Explain README.md.', projectRoot: root, toolCallLog,
+    }), 'NO_CHANGE_REQUIRED');
+    const child = { tool: 'sub_agent', target: 'Inspect README.md.', exit_code: 0, detail: 'README.md was read' };
+    assert.equal(finish(child), 'UNVERIFIED_PATCH');
+    const executor = new SafeExecutor(root);
+    const read = executor.fileRead('/project/README.md').workspace_read;
+    assert.ok(read);
+    assert.deepEqual(read, { path: 'README.md', digest });
+    writeFileSync(join(base, 'outside.md'), 'Separate fixture workspace.\n');
+    assert.equal(executor.fileRead(join(base, 'outside.md')).workspace_read, undefined);
+    const observed = { ...child, delegatedSourceReads: [read] };
+    const mandatory = (entry: typeof child) => chatFinalRevisionRequiredForChat({
+      projectRoot: root, ambientReadOnly: false, toolCallLog: toGateToolLog([entry]),
+    });
+    assert.equal(mandatory(child), false);
+    assert.equal(mandatory(observed), true, 'a delegated read needs the same final revision witness as a direct read');
+    assert.equal(finish(observed), 'NO_CHANGE_REQUIRED');
+    assert.equal(finish({ ...observed, error: 'cancelled' }), 'UNVERIFIED_PATCH');
+
+    const otherFile = join(root, 'notes.md');
+    writeFileSync(otherFile, 'Related file.\n');
+    const otherRead = executor.fileRead('notes.md').workspace_read;
+    assert.ok(otherRead);
+    rmSync(otherFile);
+    const incompleteLog = toGateToolLog([{ ...observed, delegatedSourceReads: [read, otherRead] }]);
+    const witness = chatFinalRevisionWitness(root, incompleteLog);
+    assert.ok(witness);
+    assert.equal(witness.status, 'unavailable');
+    const terminal = createExecutorKernel('chat').completion.decide({
+      mode: 'chat', requestedOutcome: 'NO_CHANGE_REQUIRED', hasWrite: false, verificationPolicy: 'required',
+      toolCallLog: incompleteLog, finalRevision: witness,
+      finalRevisionRequired: chatFinalRevisionRequiredForChat({ projectRoot: root, ambientReadOnly: false, toolCallLog: incompleteLog }),
+    });
+    assert.equal(terminal.finalOutcome, 'UNVERIFIED_PATCH');
+
+    writeFileSync(join(root, 'README.md'), '# Changed since inspection\n');
+    assert.equal(finish(observed), 'UNVERIFIED_PATCH');
+  });
+
+  test('a request to preserve a human edit can end with an inspected no-change result', () => {
+    const task = 'I updated addition.test.mjs. Preserve that edit. Inspect the current addition function and tell me how it works. Do not change any files or run tests.';
+    const projectRoot = '/tmp/project';
+    const report = normalizeInspectedNoChange(snapshotFor({
+      task,
+      projectRoot,
+      toolCallLog: [{ tool: 'read_file', target: 'addition.js', exit_code: 0, detail: 'export const add = (a, b) => a + b' }],
+    }), 'NO_CHANGE_REQUIRED');
+    assert.equal(report, 'NO_CHANGE_REQUIRED');
+    assert.equal(normalizeInspectedNoChange(snapshotFor({ task, projectRoot, toolCallLog: [] }), 'NO_CHANGE_REQUIRED'),
+      'UNVERIFIED_PATCH');
+  });
+
+  test('comparison and follow-up clauses still require the named source reads', () => {
+    const projectRoot = '/tmp/project';
+    const result = (task: string, paths: string[]) => normalizeInspectedNoChange(snapshotFor({
+      task,
+      projectRoot,
+      toolCallLog: paths.map(target => ({ tool: 'read_file', target, exit_code: 0 })),
+    }), 'NO_CHANGE_REQUIRED');
+    const comparison = 'Compare src/a.ts and src/b.ts. Keep it brief.';
+    assert.equal(result(comparison, []), 'UNVERIFIED_PATCH');
+    assert.equal(result(comparison, ['src/a.ts']), 'UNVERIFIED_PATCH');
+    assert.equal(result(comparison, ['src/a.ts', 'src/b.ts']), 'NO_CHANGE_REQUIRED');
+    const explanation = 'Explain the implementation. Focus on src/a.ts.';
+    assert.equal(result(explanation, ['src/b.ts']), 'UNVERIFIED_PATCH');
+    assert.equal(result(explanation, ['src/a.ts']), 'NO_CHANGE_REQUIRED');
+    assert.equal(result('I updated `addition.test.mjs`. Preserve that edit. Explain addition.js.', ['addition.js']), 'NO_CHANGE_REQUIRED');
+    assert.equal(result('Keep addition.test.mjs unchanged. Explain addition.js.', ['addition.js']), 'NO_CHANGE_REQUIRED');
+  });
+
   test('repository explanation with zero successful reads is UNVERIFIED_PATCH, not success', () => {
     const outcome = normalizeInspectedNoChange(
       snapshotFor({ task: 'Explain this repository', projectRoot: '/tmp/project', toolCallLog: [] }),
@@ -405,6 +488,20 @@ describe('verification-only terminal evidence', () => {
       ['Run npm test and pytest.', 'npm test', 'UNVERIFIED_PATCH'],
       ['Run npm test and then run pytest.', 'pytest', 'UNVERIFIED_PATCH'],
       ['Run node --test one.test.js.', 'node --test one.test.js', 'NO_CHANGE_REQUIRED'],
+      ['Run node --test one.test.js. Explain one.test.js.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
+      ['Run node --test one.test.js. Explain the repository.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
+      ['Run npm test. Tell me what passed.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run npm test. Summarize the output.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run npm test. Summarize the test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run npm test. Tell me how many tests passed.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run the test suite. Summarize the test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run the test suite and summarize the test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run the test suite before you explain one.test.js.', 'npm test', 'UNVERIFIED_PATCH'],
+      ['Run npm test. Summarize the project test results.', 'npm test', 'NO_CHANGE_REQUIRED'],
+      ['Run npm test before you explain one.test.js.', 'npm test', 'UNVERIFIED_PATCH'],
+      ['- Run node --test one.test.js', 'node --test one.test.js', 'NO_CHANGE_REQUIRED'],
+      ['Verify with node --test one.test.js. Explain the repository.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
+      ['Run node --test one.test.js and explain the repository.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
     ] as const) {
       const snapshot = snapshotFor({ task, projectRoot: root, toolCallLog: [] });
       snapshot.outcome.lastVerifierReceipt = await captureChatVerifierReceipt({
@@ -414,6 +511,14 @@ describe('verification-only terminal evidence', () => {
       });
       assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), expected, task + ' / ' + command);
     }
+    const mixed = snapshotFor({ task: 'Run node --test one.test.js. Explain the repository.', projectRoot: root,
+      toolCallLog: [{ tool: 'read_file', target: 'one.test.js', exit_code: 0 }] });
+    mixed.outcome.lastVerifierReceipt = await captureChatVerifierReceipt({
+      projectRoot: root, command: 'node --test one.test.js', exitCode: 0, summary: 'fixture pass',
+      mutationPaths: [], allowRepositoryScopeForGreenNoChange: true,
+      stdout: '# tests 2\n# pass 2\n# fail 0\n# skipped 0\n',
+    });
+    assert.equal(normalizeInspectedNoChange(mixed, 'NO_CHANGE_REQUIRED'), 'NO_CHANGE_REQUIRED');
   });
 
   test('two requested checks need both current receipts', async t => {

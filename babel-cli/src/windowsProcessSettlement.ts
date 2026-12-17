@@ -185,7 +185,11 @@ public static class BabelForegroundJob {
         new IntPtr(IntPtr.Size), IntPtr.Zero, IntPtr.Zero), "bind command creation to its job");
       env = Marshal.StringToHGlobalUni(Encoding.Unicode.GetString(Convert.FromBase64String(envBase64)));
 
-      if (Volatile.Read(ref stop) != 0) { WriteReceipt(folder, "settled", 1); return; }
+      if (Volatile.Read(ref stop) != 0) {
+        WriteReceipt(folder, "never-resumed", 1);
+        WriteReceipt(folder, "settled", 1);
+        return;
+      }
       // CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW
       Require(CreateProcess(executable, new StringBuilder(command), IntPtr.Zero, IntPtr.Zero,
         true, 0x08080404, env, cwd, ref startup, out process), "create suspended command");
@@ -195,6 +199,8 @@ public static class BabelForegroundJob {
       if (Volatile.Read(ref stop) == 0) {
         Require(ResumeThread(process.Thread) != UInt32.MaxValue, "resume owned command");
         WriteReceipt(folder, "started", process.Pid);
+      } else {
+        WriteReceipt(folder, "never-resumed", 1);
       }
 
       Stopwatch termination = null;
@@ -240,6 +246,7 @@ if ([Console]::In.Read() -eq 65) {
   $stage = 'job ownership or settlement'
   [BabelForegroundJob]::Run($request.executable, $request.command, $request.cwd, $request.environment, $request.folder)
 } else {
+  [IO.File]::WriteAllText([IO.Path]::Combine($request.folder, 'never-resumed'), '1')
   [IO.File]::WriteAllText([IO.Path]::Combine($request.folder, 'settled'), '1')
 }
 exit 0
@@ -330,7 +337,7 @@ export function spawnOwnedWindowsCommand(
   let pid = 0
   let stopped = false
   let launchReleased = false
-  let releaseSent = false
+  let neverResumed = false
   let launchError: Error | undefined
   let exitCode: number | null = null
   let startedCallback: ((pid: number) => void) | undefined
@@ -349,7 +356,6 @@ export function spawnOwnedWindowsCommand(
           if (!isResolvedCommandCurrent(resolved) || options.validateExecutable?.() === false) {
             throw new Error('Windows command executable identity changed before launch')
           }
-          releaseSent = true
           child.stdin.write('A')
           return true
         }
@@ -379,7 +385,14 @@ export function spawnOwnedWindowsCommand(
     checkStarted()
     clearTimeout(startDeadline)
     clearInterval(watcher)
-    if (code === 0) exitCode = readReceipt(folder, 'settled')
+    if (code === 0) {
+      // Cancellation can reach the helper after release but before ResumeThread.
+      // Missing or contradictory launch evidence must leave the owner fence open.
+      const settled = readReceipt(folder, 'settled')
+      const skipped = readReceipt(folder, 'never-resumed') === 1
+      neverResumed = skipped && !pid && settled === 1
+      if ((pid && !skipped) || neverResumed) exitCode = settled
+    }
     try { rmSync(folder, { recursive: true, force: true }) } catch { /* Host cleanup is best-effort. */ }
   })
   // If the helper closes early, stdin EPIPE cannot take down the supervisor.
@@ -391,6 +404,6 @@ export function spawnOwnedWindowsCommand(
     requestStop,
     launchError() { return launchError },
     readExit(wrapperCode) { return wrapperCode === 0 ? exitCode : null },
-    confirmedNotStarted() { return !releaseSent && exitCode !== null },
+    confirmedNotStarted() { return neverResumed },
   }
 }

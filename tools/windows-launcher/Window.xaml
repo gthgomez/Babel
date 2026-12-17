@@ -1,0 +1,62 @@
+<!-- License: Apache-2.0 -->
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Babel Launcher" Width="636" Height="486" MinWidth="536" MinHeight="470"
+        WindowStartupLocation="CenterScreen" Background="#10131D" Foreground="#F2F5FC" FontFamily="Segoe UI" FontSize="14">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#232A3B"/>
+      <Setter Property="Foreground" Value="#F2F5FC"/>
+      <Setter Property="Padding" Value="16,10"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Frame" CornerRadius="7" BorderThickness="2" BorderBrush="Transparent"
+                    Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="#8CA4FB"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Frame" Property="Opacity" Value=".72"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".55"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Grid Margin="32,25">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <DockPanel>
+      <Image Name="Mark" Width="48" Height="48" Margin="0,0,13,0"/>
+      <TextBlock Text="Babel" FontWeight="SemiBold" FontSize="26" VerticalAlignment="Center"/>
+      <TextBlock Text="TERMINAL" FontSize="12" Foreground="#9EB5FF" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+    </DockPanel>
+    <StackPanel Grid.Row="1" VerticalAlignment="Center">
+      <TextBlock Text="Where do you want to work?" FontSize="23" FontWeight="SemiBold"/>
+      <TextBlock Text="Choose a project folder or paste its path." Foreground="#B4BDD2" Margin="0,4,0,17"/>
+      <DockPanel>
+        <Button Name="Browse" Content="_Browse…" DockPanel.Dock="Right" Margin="10,0,0,0"/>
+        <ComboBox Name="Folder" AutomationProperties.Name="Project folder" IsEditable="True" IsTextSearchEnabled="False"
+                  Padding="10,8" FontSize="15" VerticalContentAlignment="Center"/>
+      </DockPanel>
+      <CheckBox Name="Remember" Content="Remember recent folders on this PC" Foreground="#C4CEE4" Margin="0,12,0,20"/>
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Button Name="Start" Content="_Open Babel" IsDefault="True" FontWeight="SemiBold" Background="#A8BFFF" Foreground="#111932"/>
+        <Button Grid.Column="1" Name="Resume" Content="_Resume" Margin="10,0,0,0" ToolTip="Open the saved session picker"/>
+        <Button Grid.Column="2" Name="Setup" Content="Provider _setup" Margin="10,0,0,0"/>
+      </Grid>
+      <TextBlock Name="Notice" Foreground="#FFCE9D" TextWrapping="Wrap" Margin="0,11,0,0" MinHeight="22" AutomationProperties.LiveSetting="Polite"/>
+    </StackPanel>
+    <DockPanel Grid.Row="2">
+      <Button Name="Status" Content="_Check setup" DockPanel.Dock="Right" FontSize="13" Padding="12,7"/>
+      <TextBlock Name="Result" Text="In Babel, press F2 for the task guide." Foreground="#BAC8E4" TextWrapping="Wrap"
+                 VerticalAlignment="Center" Margin="0,0,10,0" AutomationProperties.LiveSetting="Polite"/>
+    </DockPanel>
+  </Grid>
+</Window>

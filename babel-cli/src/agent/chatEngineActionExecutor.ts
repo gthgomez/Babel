@@ -1420,6 +1420,7 @@ export class ChatEngineActionExecutor {
           : "workspace_write",
         toolContext,
         {
+          ...(background ? { backgroundNotStarted: background.confirmedNotStarted } : {}),
           executor: background?.executor ?? this.host.options.toolExecutorForTesting ?? chatReadToolExecutor,
           mode:
             this.host.executionProfile === "plan"

@@ -39,10 +39,12 @@ export function projectShellPresentation(
   state: ShellInputState,
   selection?: ShellSelectionProjection,
 ): ShellPresentation {
-  const availableSurfaces = getAvailableSurfaces(layout, state)
+  // F6 opens the workspace as a unit. Recompute its inspector after a resize.
+  const rightDrawerOpen = Boolean(layout.right && (state.leftDrawerOpen || state.rightDrawerOpen))
+  const availableSurfaces = getAvailableSurfaces(layout, { ...state, rightDrawerOpen })
   const focus = availableSurfaces.includes(state.focus) ? state.focus : 'composer'
   const leftDrawerOpen = Boolean(layout.left && state.leftDrawerOpen)
-  const rightDrawerOpen = Boolean(layout.right && state.rightDrawerOpen)
+
   const inputState: ShellInputState = {
     focus,
     leftDrawerOpen,

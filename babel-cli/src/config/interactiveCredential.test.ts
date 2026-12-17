@@ -292,3 +292,46 @@ test('credential edits require the exact shared scope before the prompt and agai
   assert.equal(env[name] === 'fixture-shared-original', true)
   assert.equal(existsSync(join(root, '.env')), false)
 })
+
+test('masked feedback follows edits and bounds long pastes without truncating input', async () => {
+  for (const columns of [12, 80]) {
+    const terminal = new VirtualTerminal({ isTTY: true, columns })
+    const read = readMaskedLine(terminal.stdin, terminal.stderr)
+    const send = (chunk: string) => terminal.stdin.emit('data', Buffer.from(chunk))
+    send('\b')
+    send('a')
+    assert.ok(terminal.getRawOutput().endsWith('*'))
+    send('bc')
+    assert.ok(terminal.getRawOutput().endsWith('***'))
+    send('\x7f\b')
+    assert.ok(terminal.getRawOutput().endsWith('\b \b\b \b'))
+    const tail = 'x'.repeat(4095)
+    send(tail + '\r')
+    assert.ok(await requireSettlement(read) === 'a' + tail)
+    assert.ok(!terminal.getRawOutput().includes('xxxx'))
+    assert.ok(terminal.getRawOutput().length < 180)
+    assert.equal(terminal.isRaw, false)
+  }
+})
+
+test('a failed mask write releases input and restores terminal state', async t => {
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const read = readMaskedLine(terminal.stdin, terminal.stderr)
+  t.mock.method(terminal.stderr, 'write', () => { throw new Error('unavailable') })
+  terminal.stdin.emit('data', Buffer.from('x'))
+  await assert.rejects(requireSettlement(read), /Could not display masked input/)
+  assert.equal(terminal.isRaw, false)
+  assert.equal(terminal.stdin.listenerCount('data'), 0)
+})
+
+test('asynchronous output errors cancel masked entry and detach both streams', async () => {
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const listeners = terminal.stderr.listenerCount('error')
+  const read = readMaskedLine(terminal.stdin, terminal.stderr)
+  terminal.stdin.emit('data', Buffer.from('x'))
+  queueMicrotask(() => terminal.stderr.emit('error', new Error('output closed')))
+  await assert.rejects(requireSettlement(read), /Could not display masked input/)
+  assert.equal(terminal.isRaw, false)
+  assert.equal(terminal.stdin.listenerCount('data'), 0)
+  assert.equal(terminal.stderr.listenerCount('error'), listeners)
+})

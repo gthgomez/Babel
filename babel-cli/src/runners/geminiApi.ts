@@ -1,6 +1,6 @@
 /** Gemini native generateContent adapter. */
 import { randomUUID } from 'node:crypto'
-import { normalizeProviderMessages } from './providerMessages.js'
+import { geminiContinuationPart, normalizeProviderMessages, withoutPrivateProviderThought } from './providerMessages.js'
 import type { ProviderMessage, ToolDefinition, ToolStreamEvent } from './base.js'
 import { NativeMessagesRunner, nativeRecord, type NativeRunnerOptions, type NativeStreamState } from './protocol/native-messages.js'
 
@@ -30,7 +30,8 @@ export class GeminiApiRunner extends NativeMessagesRunner {
         if (!call) throw new Error('[gemini] Tool result has no matching function call.')
         parts = [{ functionResponse: { id: call.id, name: call.function.name, response: { result: message.content } } }]
       } else if (message.tool_calls?.length) {
-        const metadata = message.tool_calls.find(call => call.providerMetadata?.provider === 'gemini')?.providerMetadata
+        const retainedCall = message.tool_calls.find(call => call.providerMetadata?.provider === 'gemini')
+        const metadata = retainedCall && withoutPrivateProviderThought(retainedCall).providerMetadata
         parts = metadata ? metadata.parts : message.tool_calls.map(call => ({ functionCall: { id: call.id, name: call.function.name, args: nativeRecord(JSON.parse(call.function.arguments)) } }))
       } else parts = [{ text: message.content }]
       const role = message.role === 'assistant' ? 'model' : 'user'
@@ -67,7 +68,6 @@ export class GeminiApiRunner extends NativeMessagesRunner {
     if (Array.isArray(content['parts'])) for (const rawPart of content['parts']) {
       const part = nativeRecord(rawPart)
       state.outputMaterial += JSON.stringify(part)
-      state.parts.push(part)
       if (typeof part['text'] === 'string') events.push({ type: part['thought'] === true ? 'thought_delta' : 'text_delta', text: part['text'] })
       if (part['functionCall']) {
         const call = nativeRecord(part['functionCall'])
@@ -78,6 +78,8 @@ export class GeminiApiRunner extends NativeMessagesRunner {
         const args = nativeRecord(call['args'] ?? {})
         state.calls.set(state.calls.size, { id, name: call['name'], arguments: JSON.stringify(args), providerMetadata: { provider: 'gemini', parts: state.parts } })
       }
+      const retained = geminiContinuationPart(part)
+      if (retained) state.parts.push(retained)
     }
     if (typeof candidate['finishReason'] === 'string') {
       if (!['STOP', 'MAX_TOKENS'].includes(candidate['finishReason'])) throw new Error('[gemini] Response blocked or stopped before normal completion.')

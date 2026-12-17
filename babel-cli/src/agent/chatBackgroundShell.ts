@@ -42,8 +42,11 @@ export interface BackgroundShellLogEntry {
   tool: string;
   target: string;
   working_directory?: string;
+  preDispatchNoEffect?: true;
   processExecuted?: boolean;
   processCompleted?: boolean;
+  processExitCode?: number;
+  processTermination?: BackgroundShellJob['processTermination'];
   verifierExecuted?: true;
   processExecutionId?: string;
   detail?: string;
@@ -115,11 +118,14 @@ export async function executeAwaitCommandAction(
     tool: ctx.tool,
     target: job?.command ?? action.task_id,
     ...(job?.cwd ? { working_directory: job.cwd } : {}),
+    ...(job?.preDispatchNoEffect ? { preDispatchNoEffect: true } : {}),
     ...(job?.processStarted === true ? { processExecuted: true } : {}),
     // Lifecycle completion is independent of the child exit status: nonzero
     // exits and host-recorded kills can still carry authoritative stderr.
     // A direct-child close never substitutes for owned process-tree settlement.
     processCompleted: job?.processCompleted === true && job.processStarted === true,
+    ...(job?.processExitCode !== undefined ? { processExitCode: job.processExitCode } : {}),
+    ...(job?.processTermination ? { processTermination: job.processTermination } : {}),
     ...(settlement.verifierExecuted ? { verifierExecuted: true as const } : {}),
     ...(job ? { processExecutionId: job.id } : {}),
     detail,
@@ -226,7 +232,7 @@ export function executeChatAwaitCommandAction(
 export function createChatBackgroundExecutor(
   action: Extract<ChatToolAction, { type: 'run_command' }>,
   ctx: Parameters<typeof executeChatAwaitCommandAction>[1],
-): { executor: ToolExecutor; waitForQueue: (completion: Promise<PolicyGatedExecutionResult>) => Promise<BackgroundShellActionResult | null> } {
+): { executor: ToolExecutor; confirmedNotStarted: () => boolean; waitForQueue: (completion: Promise<PolicyGatedExecutionResult>) => Promise<BackgroundShellActionResult | null> } {
   const { host, ownerGeneration } = ctx;
   let queuedJob: BackgroundShellJob | undefined;
   const notStarted = (reasonCode: string, message: string): ToolResult => ({
@@ -266,6 +272,11 @@ export function createChatBackgroundExecutor(
       announceQueue(queueResult);
       try {
         await job.done;
+        if (job.preDispatchNoEffect) {
+          return { action: agentAction, terminal: false, results: [
+            notStarted('BACKGROUND_DISPATCH_NOT_STARTED', job.error ?? 'The background command was never released to run.'),
+          ] };
+        }
         const completed = await awaitBackgroundShell(job.id, 1);
         return { action: agentAction, terminal: false, results: [{
           exit_code: completed.exit_code ?? 1, stdout: completed.stdout, stderr: completed.stderr,
@@ -275,6 +286,7 @@ export function createChatBackgroundExecutor(
   };
   return {
     executor,
+    confirmedNotStarted: () => queuedJob?.preDispatchNoEffect === true,
     async waitForQueue(completion) {
       // Attach rejection handling immediately: a caller may await the job much later.
       const settled = completion.then(() => null, () => null);

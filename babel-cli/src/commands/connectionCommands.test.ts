@@ -60,3 +60,18 @@ test('connection commands share readable defaults and one structured document on
     { saved: 'budgetUsd', value: '0.5', scope: 'user' })
   assert.match(await run(['settings', 'show']), /Budget: USD 0.5 \(user\)/)
 })
+
+test('hosted credential option conflicts survive restoration without entering key input', async () => {
+  const program = new Command().exitOverride()
+  const events: string[] = []
+  registerConnectionCommands(program, {
+    interactive: true,
+    editCredential: async edit => {
+      await edit()
+      events.push('released')
+    },
+    reportCredential: text => events.push(text.trim()),
+  })
+  await program.parseAsync(['node', 'babel', 'provider', 'key', '--session', '--remove'])
+  assert.deepEqual(events, ['Choose either --session or --remove.', 'released'])
+})

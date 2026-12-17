@@ -51,6 +51,9 @@ export interface BackgroundShellJob {
   preDispatchNoEffect?: true;
   /** Set only when host evidence proves no owned process-tree work can continue. */
   processCompleted?: boolean;
+  /** Raw owned command exit, separate from the job's policy or recovery status. */
+  processExitCode?: number;
+  processTermination?: 'cancelled' | 'timed_out' | 'terminated';
   id: string;
   command: string;
   cwd: string;
@@ -356,6 +359,7 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
       if (job.status !== 'running') return;
       if (!stopJobProcess(job)) job.treeTerminationUnknown = true;
       job.status = 'killed';
+      job.processTermination = 'timed_out';
       job.error = `Background shell timed out after ${timeoutMs}ms`;
       job.exitCode = job.exitCode ?? 1;
       processWitness.timeout(processInput, processExecutionId);
@@ -387,7 +391,7 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
     resolveDone();
   });
 
-  child.on('close', (code) => {
+  child.on('close', (code, signal) => {
     clearTimeout(killTimer);
     void (async () => {
       // Read after asynchronous settlement checks too: a timeout or explicit
@@ -422,6 +426,9 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
         if (!processStarted) job.error ??= windowsCommand.launchError()?.message ?? 'Background process did not start';
       }
       job.physicalClosed = descendantsSettled;
+      // On Windows the supervisor can exit successfully even if the owned command failed.
+      if (processStarted && commandExitCode !== null) job.processExitCode = commandExitCode;
+      if (!job.processTermination && (signal || hadLingeringDescendants)) job.processTermination = 'terminated';
       if (job.status === 'running') {
         const ok = processStarted && commandExitCode === 0 && descendantsSettled && !hadLingeringDescendants;
         job.status = ok ? 'completed' : 'failed';
@@ -545,6 +552,7 @@ export function killAllBackgroundShells(options?: {
     if (job.detached && !includeDetached) continue;
     if (ownerId !== undefined && job.ownerId !== ownerId) continue;
     job.status = 'killed';
+    job.processTermination = 'cancelled';
     job.error = job.error ?? 'Killed by turn cancellation';
     job.exitCode = job.exitCode ?? 1;
     setImmediate(() => { if (!stopJobProcess(job)) job.treeTerminationUnknown = true; });
@@ -572,6 +580,7 @@ export function killBackgroundShell(taskId: string): AwaitBackgroundShellResult 
   if (job.status === 'running') {
     if (!stopJobProcess(job)) job.treeTerminationUnknown = true;
     job.status = 'killed';
+    job.processTermination = 'cancelled';
     job.error = job.error ?? 'Killed by killBackgroundShell';
     job.exitCode = job.exitCode ?? 1;
   }

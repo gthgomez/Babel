@@ -918,6 +918,11 @@ describe('completion_verification in buildChatRunPayload', () => {
       [{ processTermination: 'timed_out' }, /"npm test" timed out/, /timeout/],
       [{ processCompleted: true }, /"npm test" exited with code 1/, /output/],
       [{ processCompleted: true, exit_code: 0 }, /"npm test" exited with code 0/, /output/],
+      [{ tool: 'await_command', verifierExecuted: false, processCompleted: true, processExitCode: 0, exit_code: 1 }, /"npm test" exited with code 0/, /output/],
+      [{ tool: 'await_command', verifierExecuted: false, processCompleted: true, processTermination: 'cancelled' }, /was cancelled/, /effects/],
+      [{ tool: 'await_command', verifierExecuted: false, processCompleted: true, processTermination: 'timed_out' }, /timed out/, /timeout/],
+      [{ tool: 'await_command', verifierExecuted: false, processCompleted: true }, /started.*exit.*unknown/, /effects/],
+      [{ tool: 'await_command', verifierExecuted: false, processCompleted: false, exit_code: 1 }, /started.*exit.*unknown/, /effects/],
       [{}, /started.*exit.*unknown/, /effects/],
       [{ processTermination: 'cancelled' }, /was cancelled/, /effects/],
       [{ processTermination: 'terminated' }, /was terminated/, /effects/],
@@ -942,6 +947,16 @@ describe('completion_verification in buildChatRunPayload', () => {
       assert.equal(payload['terminal_outcome'], 'BLOCKED_POLICY')
       assert.deepEqual(payload['checks'], [])
     }
+  })
+
+  it('does not treat a normally exited process as an interrupted additional check', async () => {
+    const { missingVerifierDiagnostic } = await import('../projection/missingVerifier.js')
+    const toolCalls = exportToolCallsWithTurns([{
+      tool: 'await_command', target: 'npm test', index: 1, processExecuted: true, processCompleted: true, processExitCode: 0, exit_code: 0,
+    }])
+    const check = { command: 'npm test', exit_code: 0, historical: false }
+    assert.equal(missingVerifierDiagnostic({ ...completedResult('done'), toolCalls }, 'Run npm test.', check, [], 'additional_attempt'),
+      undefined)
   })
 
   it('distinguishes withheld tests from absent calls and preserves cancellation and tamper safety', () => {

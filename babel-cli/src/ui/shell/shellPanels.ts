@@ -1,5 +1,3 @@
-import { createRequire } from 'node:module'
-
 import {
   accent,
   bgSelected,
@@ -14,10 +12,6 @@ import type { PromptView } from '../promptView.js'
 import type { ShellFrameInput, ShellLayout, ShellRule, ShellSurface } from './shellTypes.js'
 import type { ShellFocus } from './shellInputRouter.js'
 import type { ShellPresentation } from './shellPresentation.js'
-
-const shellPackageVersion = (
-  createRequire(import.meta.url)('../../../package.json') as { version?: string }
-).version ?? '0.0.0'
 
 export interface ShellChoice {
   readonly id: string
@@ -109,7 +103,7 @@ function headerRows(snapshot: ShellPanelSnapshot, width: number): readonly strin
     rightParts.push(`${Math.round((snapshot.meter.used / snapshot.meter.limit) * 100)}%`)
   }
   if (snapshot.clock) rightParts.push(snapshot.clock)
-  rightParts.push('Run. Verify. Understand.')
+
   const right = muted(rightParts.join('  ·  '))
   return [paint(joinEnds(left, right, width), width, false)]
 }
@@ -180,9 +174,6 @@ function rightRows(snapshot: ShellPanelSnapshot, width: number): readonly string
     ? snapshot.presentation.selectedIndex
     : -1
   const rows: string[] = [
-    paint(joinEnds(`${accent('◎')} ${primary('BABEL')}`, '', width), width, false),
-    paint(muted('Run. Verify. Understand.'), width, false),
-    '',
     paint(`${focusMark(focus)}MODE`, width, false),
   ]
   let cursor = 0
@@ -245,26 +236,27 @@ function conversationRows(snapshot: ShellPanelSnapshot, width: number): readonly
   return [paint(`${focusMark(true)}CONVERSATION`, width, false), ...snapshot.conversation.map((line) => pad(line, width))]
 }
 
-function composerRows(prompt: PromptView, width: number, height: number, composerHint?: string): { rows: string[]; rowShift: number; colShift: number } {
+function composerRows(prompt: PromptView, width: number, height: number, composerHint?: string): { rows: string[]; rowShift: number; colShift: number; hintVisible: boolean } {
   if (height < 3 || width < 4) {
-    return { rows: prompt.rows.map((row) => pad(row, width)), rowShift: 0, colShift: 0 }
+    return { rows: prompt.rows.map((row) => pad(row, width)), rowShift: 0, colShift: 0, hintVisible: false }
   }
   const inner = width - 2
   const top = border(`┌${'─'.repeat(inner)}┐`)
   const bottom = border(`└${'─'.repeat(inner)}┘`)
-  const hint = border(`│${pad(muted(composerHint ?? 'Enter send · Ctrl+Enter send · Enter inserts a newline'), inner)}│`)
+  const hint = border(`│${pad(muted(composerHint ?? 'Enter at end to send  ·  Ctrl+P commands'), inner)}│`)
   const body = prompt.rows.map((row) => border(`│${pad(row, inner)}│`))
   const middleCount = Math.max(1, height - 3)
   const middle = body.slice(0, middleCount)
   while (middle.length < middleCount - 1) middle.push(border(`│${' '.repeat(inner)}│`))
-  if (middle.length < middleCount) middle.push(hint)
-  return { rows: [top, ...middle, bottom].slice(0, height), rowShift: 1, colShift: 1 }
+  const hintVisible = middle.length < middleCount
+  if (hintVisible) middle.push(hint)
+  return { rows: [top, ...middle, bottom].slice(0, height), rowShift: 1, colShift: 1, hintVisible }
 }
 
-function footerRows(snapshot: ShellPanelSnapshot, width: number): readonly string[] {
-  const version = snapshot.version ?? shellPackageVersion
-  const left = `BABEL v${version}  ${snapshot.project}`
-  const right = 'Run. Verify. Understand.'
+function footerRows(snapshot: ShellPanelSnapshot, width: number, hint?: string): readonly string[] {
+  const left = [hint, snapshot.project, snapshot.status?.[0]].filter(Boolean).join('  ·  ')
+  const open = snapshot.presentation?.leftDrawerOpen
+  const right = width < 120 ? 'Ctrl+P commands' : open ? 'F6 next panel  ·  Esc close' : 'F6 workspace  ·  Ctrl+P commands'
   return [paint(joinEnds(left, right, width), width, false)]
 }
 
@@ -288,8 +280,10 @@ export function buildShellFrameInput(
   if (snapshot.presentation?.rightDrawerOpen !== false && layout.right) {
     add(surface('right', layout.right, rightRows(snapshot, layout.right.width)))
   }
+  let footerHint: string | undefined
   if (layout.composer && snapshot.prompt) {
     const composed = composerRows(snapshot.prompt, layout.composer.width, layout.composer.height, snapshot.composerHint)
+    if (!composed.hintVisible) footerHint = snapshot.composerHint
     promptShift = { rowShift: composed.rowShift, colShift: composed.colShift }
     add(surface('composer', layout.composer, composed.rows))
     if (snapshot.prompt.popup) {
@@ -316,7 +310,7 @@ export function buildShellFrameInput(
       y: layout.footer.y + 1,
       height: Math.max(0, layout.footer.height - 1),
     }
-    add(surface('footer', footerContent, footerRows(snapshot, footerContent.width)))
+    add(surface('footer', footerContent, footerRows(snapshot, footerContent.width, footerHint)))
   }
 
   const rules: ShellRule[] = []
@@ -344,24 +338,6 @@ export function buildShellFrameInput(
             : false,
         }
       : null,
-    cacheKey: [
-      snapshot.mode,
-      snapshot.model,
-      snapshot.project,
-      snapshot.clock ?? '',
-      snapshot.conversation.length,
-      snapshot.presentation?.focus ?? 'composer',
-      snapshot.presentation?.selectedSurface ?? 'composer',
-      snapshot.presentation?.selectedIndex ?? 0,
-      snapshot.presentation?.leftDrawerOpen ?? true,
-      snapshot.presentation?.rightDrawerOpen ?? true,
-      snapshot.sessions?.length ?? 0,
-      snapshot.projectRows?.length ?? 0,
-      snapshot.actions?.length ?? 0,
-      snapshot.tools?.length ?? 0,
-      snapshot.toolStates?.length ?? 0,
-      snapshot.meter ? `${snapshot.meter.used}/${snapshot.meter.limit}` : '',
-    ].join(':'),
   }
 }
 

@@ -350,6 +350,14 @@ export class ShellRuntimeBinding {
     return this.viewport.getVisibleRows(height);
   }
 
+  /** Live event counts exclude settled calls and never estimate remaining work. */
+  activeWork(): string {
+    return [
+      this.activityIds.size ? `Agents: ${this.activityIds.size}` : '',
+      this.toolIdQueue.length ? `Tools: ${this.toolIdQueue.length}` : '',
+    ].filter(Boolean).join('  ·  ')
+  }
+
   getSnapshot(): ShellRuntimeSnapshot {
     return {
       activity: this.activity,

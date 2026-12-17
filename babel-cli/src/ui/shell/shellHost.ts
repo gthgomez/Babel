@@ -144,12 +144,12 @@ export function createShellHost(options: ShellHostOptions): ShellHost {
           if (exclusiveDepth === 0 && mounted && !disposed) {
             frameRenderer.invalidate('exclusive-return')
             if (setupPrompt) {
-              // Keep the setup result in scrollback. The terminal may have
-              // resized during setup, so scroll and redraw at the new size.
+              // The result belongs to the conversation. Repaint at the current
+              // size without scrolling an entire viewport into terminal history.
               dirty = false
               try {
                 const frame = options.frameSource()
-                control(`${resetPromptModes}\x1b[${frame.rows};1H${'\n'.repeat(frame.rows)}`)
+                control(resetPromptModes)
                 frameRenderer.render(frame)
               } catch {
                 // Retry through the normal paint path. A transient render
