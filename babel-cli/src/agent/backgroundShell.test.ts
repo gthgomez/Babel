@@ -781,6 +781,33 @@ describe('backgroundShell', () => {
     }
   });
 
+  it('keeps the Windows owner fence when the supervisor emits an error before close', {
+    skip: process.platform !== 'win32' ? 'Windows launch protocol' : false,
+  }, async t => {
+    const owner = 'supervisor-signal-failure'
+    const spawn = childProcess.spawn
+    const helper = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true })
+    t.mock.method(childProcess, 'spawn', () => helper)
+    syncBuiltinESMExports()
+    try {
+      const job = startBackgroundShell({ command: 'node --version', cwd: process.cwd(), ownerId: owner })
+      let done = false
+      void job.done.then(() => { done = true })
+      helper.emit('error', Object.assign(new Error('signal failed'), { code: 'EPERM' }))
+      await Promise.resolve()
+      assert.equal(done, false, 'an error is not evidence of process exit')
+      assert.equal(hasUnsettledBackgroundShells(owner), true)
+      assert.equal(helper.stdin.writableEnded, true, 'stop the helper through its control pipe')
+      await job.done
+      assert.equal(hasUnsettledBackgroundShells(owner), true, 'close without a receipt remains uncertain')
+      assert.equal(getBackgroundShellJob(job.id)?.preDispatchNoEffect, undefined)
+    } finally {
+      helper.stdin.end()
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+  })
+
   it('retains owner uncertainty when the Windows supervisor closes without a receipt', { skip: process.platform !== 'win32' ? 'Windows-only process-tree termination contract' : false }, async t => {
     const owner = 'synthetic-unsettled-background';
     const root = mkdtempSync(join(tmpdir(), 'babel-background-uncertain-'));

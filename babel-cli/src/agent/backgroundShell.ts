@@ -377,6 +377,12 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
       job.error = err.message;
       job.exitCode = 1;
     }
+    // A failed signal can emit 'error' while the Windows helper is still
+    // alive. Only its close handler can settle the job from physical receipts.
+    if (windowsCommand) {
+      windowsCommand.requestStop()
+      return
+    }
     if (!processExitRecorded) {
       processExitRecorded = true;
       if (!processStarted) processWitness.failedToStart(processInput, processExecutionId, err);

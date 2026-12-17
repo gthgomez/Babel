@@ -379,7 +379,11 @@ export function spawnOwnedWindowsCommand(
   }
   const watcher = setInterval(checkStarted, 25)
   watcher.unref()
-  const startDeadline = setTimeout(() => child.kill(), START_TIMEOUT_MS)
+  const startDeadline = setTimeout(() => {
+    // Prevent a late ready receipt from releasing work if signalling fails.
+    requestStop()
+    child.kill()
+  }, START_TIMEOUT_MS)
   startDeadline.unref()
   child.once('close', code => {
     checkStarted()
