@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { BABEL_RUNS_DIR } from '../../cli/constants.js'
-import { setSessionEventObservationHook } from '../../agent/sessionEvents.js'
+import { setSessionEventObservationHook } from '../../agent/sessionObservation.js'
 import { createObservationSemanticReducer } from './observationSemantic.js'
 import {
   liveTerminalProfile,

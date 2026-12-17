@@ -142,7 +142,6 @@ function makeContext(opts: MakeContextOptions = {}): ReplContext {
   ctx.lastWorkspaceRoot = opts.lastWorkspaceRoot ?? null;
   ctx.targetOverrideRoot = opts.targetOverrideRoot ?? null;
 
-  ctx.warmedIndexRoots = new Set();
   ctx.sessionIdentity = null;
   ctx.sessionIdentityRoot = null;
 
@@ -197,7 +196,6 @@ function makeContext(opts: MakeContextOptions = {}): ReplContext {
     shellEvents.push({ type: 'settle' });
   };
   ctx.resolveCurrentTarget = () => makeTarget();
-  ctx.scheduleIndexWarmup = () => {};
   ctx.exit = () => {};
 
   return ctx;

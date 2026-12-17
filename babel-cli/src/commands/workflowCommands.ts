@@ -1,4 +1,3 @@
-import { classifyChatTaskIntent } from '../agent/chatEngineTaskIntent.js';
 import { exitCodeForPipelineResult } from '../cli/userFacingStatus.js';
 import { selectedConnectionModel } from '../services/connectionSettings.js'
 import {runDesktopPlan,type DesktopPlanOptions} from './desktopPlan.js';
@@ -998,53 +997,7 @@ function getRecoverableErrorFields(error: unknown): Record<string, unknown> {
   };
 }
 
-export function classifyDoTask(task: string): Exclude<LiteVerb, 'do'> {
-  const normalized = task.toLowerCase();
-  const hasMutationIntent = classifyChatTaskIntent(task) === 'execute';
-  const startsWithPlanningIntent =
-    /^\s*(plan|design|approach|compare|outline)\b/.test(normalized) ||
-    /\b(implementation path|migration plan)\b/.test(normalized);
-  if (
-    startsWithPlanningIntent &&
-    !/^\s*(apply|fix|repair|write|create|delete|remove)\b/.test(normalized)
-  ) {
-    return 'plan';
-  }
-  if (
-    /\b(explain|summarize|what|why|how|read[- ]only|do not edit|do not modify|without editing|without changes)\b/.test(
-      normalized,
-    ) &&
-    !hasMutationIntent
-  ) {
-    return 'ask';
-  }
-  if (
-    /\b(plan|design|approach|compare|implementation path)\b/.test(normalized) &&
-    !hasMutationIntent
-  ) {
-    return 'plan';
-  }
-  if (
-    /\b(investigate|analy[sz]e|audit|diagnose|diagnostic|assess|report|findings?|evaluate)\b/.test(
-      normalized,
-    ) &&
-    !hasMutationIntent
-  ) {
-    return 'report';
-  }
-  if (
-    /\b(patch|diff|propose|proposal)\b/.test(normalized) &&
-    !/\b(apply|edit|modify|change|fix|repair|implement|write|create|delete|remove)\b/.test(
-      normalized,
-    )
-  ) {
-    return 'patch';
-  }
-  if (hasMutationIntent) {
-    return 'fix';
-  }
-  return 'plan';
-}
+export { classifyDoTask } from './taskIntent.js';
 
 export { planApplyCapability } from './planApplySupport.js';
 

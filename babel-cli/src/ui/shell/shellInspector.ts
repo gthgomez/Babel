@@ -1,9 +1,7 @@
 /** Offered-tool names are not in the event stream, so that row stays unavailable. */
 
-import {
-  subscribeSessionEventObservation,
-  type SessionEvent,
-} from '../../agent/sessionEvents.js'
+import { subscribeSessionEventObservation } from '../../agent/sessionObservation.js'
+import type { SessionEvent } from '../../agent/sessionEventSchema.js'
 
 export interface ShellInspectorContext {
   readonly selectedModel: string

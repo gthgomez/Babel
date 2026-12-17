@@ -315,7 +315,6 @@ test('cold conversation resume dispatches exact continuation, status, and amendm
     const { runChatEngineOnce } = await import('./execution/chatCore.js');
     const { appendTurn } = await import('./turns.js');
     const { globalCostTracker } = await import('../services/costTracker.js');
-    ctx.scheduleIndexWarmup = () => {};
     const repl = ctx;
     repl.appendTurn = (turn) => appendTurn(repl, turn);
 

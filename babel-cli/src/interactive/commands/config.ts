@@ -34,7 +34,6 @@ import {
 } from './modelDetail.js';
 import { formatModelPricing } from './modelCatalog.js';
 import { wrapPrefixedBlock } from '../../ui/textLayout.js';
-import { loadInspectBundle, buildInspectRunView } from '../../inspect/loaders.js';
 import { renderInspectRun } from '../../ui/inspection.js';
 import {
   accentBright,
@@ -420,13 +419,14 @@ export function handleRuns(_ctx: ReplContext, _args: string[]): void {
   }
 }
 
-export function handleInspect(ctx: ReplContext, _args: string[]): void {
+export async function handleInspect(ctx: ReplContext, _args: string[]): Promise<void> {
   const target = ctx.lastRunDir ?? getRecentRuns(1)[0];
   if (!target) {
     console.log(muted('\n  No runs to inspect.'));
   } else if (!fs.existsSync(target)) {
     console.log(muted(`\n  Run bundle not found: ${target}`));
   } else {
+    const { loadInspectBundle, buildInspectRunView } = await import('../../inspect/loaders.js');
     const bundle = loadInspectBundle(target);
     console.log(`\n${renderInspectRun(buildInspectRunView(bundle))}\n`);
   }

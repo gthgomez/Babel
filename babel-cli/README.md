@@ -203,7 +203,7 @@ remain available when selected by name; updating the default snapshot does not
 rewrite those selections.
 
 Preamble-budget diagnostics are retained as `preamble-budget.json` in the run
-bundle. Interactive daemon diagnostics go to `diagnostics/interactive-<pid>.jsonl`
+bundle. Interactive chat runs in-process. Set `BABEL_DAEMON_WARM=1` to prestart a separate daemon when opening a configured session. Interactive daemon diagnostics go to `diagnostics/interactive-<pid>.jsonl`
 under the user state directory (`~/.babel`, or `BABEL_STATE_DIR`). The installed
 interactive launcher redirects Node warnings to `diagnostics/node-warnings-<pid>.log`
 before importing the runtime. For direct `node dist/index.js interactive` runs,
