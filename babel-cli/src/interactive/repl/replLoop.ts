@@ -152,7 +152,7 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
   // that line is queued instead of being silently dropped (UX-08/UX-11).
   let lineInFlight = false;
 
-  ctx.rl.on('line', async (line) => {
+  const onLine = async (line: string): Promise<void> => {
     consumeRelease();
     ctx.currentStageIdx = 0;
     const input = line.trim();
@@ -277,6 +277,18 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
       }
       release = await finishReplTurn(ctx, coordinator, release);
     }
+  };
+
+  // Readline emits a whole piped chunk synchronously. An /exit in the same
+  // chunk must not overtake a command awaiting its first module import.
+  // Keep TTY input, interrupt handling and the bounded task queue live.
+  let commands: Promise<void> | undefined;
+  ctx.rl.on('line', line => {
+    if (!process.stdin.isTTY && !ctx.inPaste && /^\s*\//.test(line) && !/^\s*\/cancel(?:\s|$)/i.test(line)) {
+      commands = commands ? commands.then(() => onLine(line)) : onLine(line);
+      return;
+    }
+    return onLine(line);
   });
 
   ctx.rl.on('SIGINT', () => {
