@@ -4,7 +4,7 @@
 |-------|--------|----------|
 | Source ref (qualified) | pass | `185efbe2819bc1ec223caf50a39cf4700810f535` (PR #411 head) |
 | Qualification branch | pass | `cursor/verify-coding-output-contracts-e2ce` (tests only; base tree `d20d9be15a595b1d8591c86ad3f9c852d0709c5c`) |
-| `executeChatAwaitCommandAction` stale fence (logs/callbacks/spill store) | pass | `chatEngine.codingOutputContracts.test.ts` — spill-sized bg + `tool-output-artifacts` count |
+| `executeChatAwaitCommandAction` stale fence (logs/callbacks/spill store) | pass | `chatEngine.codingOutputContractsArtifacts.test.ts` — spill-sized bg + `tool-output-artifacts` count |
 | Repeated await (`timed_out`: top-level `exit_code: null`, log/callback `1`, then `0`) | pass | same file + `observationCompiler` null exit semantics |
 | >32k error recovered via `read_artifact` without rerun | pass | same file |
 | Cross-owner / cross-session artifact denial | pass | same file |
@@ -21,7 +21,7 @@
 
 ```bash
 git rev-parse HEAD && git rev-parse HEAD^{tree}
-cd babel-cli && node --import tsx --test src/agent/chatEngine.codingOutputContracts.test.ts
+cd babel-cli && node --import tsx --test src/agent/chatEngine.codingOutputContracts.test.ts src/agent/chatEngine.codingOutputContractsFreshness.test.ts src/agent/chatEngine.codingOutputContractsArtifacts.test.ts
 cd babel-cli && node --import tsx --test src/agent/codingLoop/observationCompiler.test.ts
 cd babel-cli && node --import tsx --test src/agent/codingOutputAcceptanceOracle.test.ts
 cd babel-cli && node fixtures/coding-output-acceptance/oracle/multi-file/grader.selftest.mjs
