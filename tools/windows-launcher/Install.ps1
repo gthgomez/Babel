@@ -31,7 +31,10 @@ foreach ($item in @($target) + $links) {
 $temp = [IO.Directory]::CreateDirectory((Join-Path $directory ([guid]::NewGuid().ToString('N')))).FullName
 try {
     $paths = Join-Path $temp 'paths.txt'
-    $historyDir = if ($NoShortcuts) { $directory } else { Join-Path $env:LOCALAPPDATA 'BabelLauncher' }
+    $historyDir = if ($NoShortcuts) { Join-Path $directory '.babel-launcher' } else { Join-Path $env:LOCALAPPDATA 'BabelLauncher' }
+    if ($NoShortcuts -and (Test-Path -LiteralPath $historyDir)) {
+        throw 'Standalone history location already exists. Choose another folder.'
+    }
     [IO.File]::WriteAllLines($paths, [string[]]@($node,$entry,$homeFolder,$historyDir))
     $icon = Join-Path $temp 'mark.ico'
     $png = [IO.File]::ReadAllBytes($mark)
