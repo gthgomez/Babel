@@ -1420,6 +1420,7 @@ export class ChatEngineActionExecutor {
           : "workspace_write",
         toolContext,
         {
+          ...(background ? { backgroundNotStarted: background.confirmedNotStarted } : {}),
           executor: background?.executor ?? this.host.options.toolExecutorForTesting ?? chatReadToolExecutor,
           mode:
             this.host.executionProfile === "plan"
@@ -1501,8 +1502,8 @@ export class ChatEngineActionExecutor {
         ? verificationAssets.execute(action.path, action.content, ownerRunDir, executeGovernedAction)
         : executeGovernedAction();
       if (background) {
-        const started = await background.waitForStart(pendingResult);
-        if (started) return started;
+        const queued = await background.waitForQueue(pendingResult);
+        if (queued) return queued;
       }
       const result: PolicyGatedExecutionResult = await pendingResult;
       const control = toolContext.runControl;

@@ -48,7 +48,8 @@ export function settleBackgroundStarts(log: SessionEventLog): void {
         e.turn_id === item.turn && e.tool_call_id === call)) continue
     const job = getBackgroundShellJob(item.id)
     if (!job || job.done !== item.done || job.ownerId !== item.owner ||
-        !job.processStarted || !job.processCompleted || job.exitCode === null || job.status === 'running') continue
+        (!job.preDispatchNoEffect && (!job.processStarted || !job.processCompleted)) ||
+        job.exitCode === null || job.status === 'running') continue
     const start = log.events.find(e => e.kind === 'tool_started' && e.turn_id === item.turn &&
       e.tool_call_id === call && e.idempotency_key === call && e.tool_name === 'run_command')
     if (start?.kind !== 'tool_started') continue
@@ -58,6 +59,7 @@ export function settleBackgroundStarts(log: SessionEventLog): void {
         turn_id: item.turn, tool_call_id: call, tool_name: start.tool_name,
         idempotency_key: start.idempotency_key, exit_code: job.exitCode,
         failed: job.status !== 'completed',
+        ...(job.preDispatchNoEffect ? { preDispatchNoEffect: true as const } : {}),
         ...(start.action_index !== undefined ? { action_index: start.action_index } : {}),
         ...(start.batch_id !== undefined ? { batch_id: start.batch_id } : {}),
       })

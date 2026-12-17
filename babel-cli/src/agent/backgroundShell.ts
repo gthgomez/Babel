@@ -25,6 +25,7 @@ import { childEnvForSandbox } from '../authority/unprivilegedChildEnv.js';
 import { classifyResolvedCommand, commandControlledRoots, hostWindowsSystem32Directory, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, type ResolvedCommandExecutable } from '../authority/commandResolver.js';
 import { getDefaultProcessWitness, type ProcessWitness } from '../diagnostics/bdns/processWitness.js';
 import { assertWorkspaceExecutionTrust } from '../config/workspaceTrust.js'
+import { spawnOwnedWindowsCommand, type OwnedWindowsCommand } from '../windowsProcessSettlement.js'
 
 /** Cap retained on the job record (same ballpark as SafeExecutor maxBuffer). */
 const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
@@ -41,23 +42,16 @@ export function getTrustedBackgroundExecutionBackend(job: BackgroundShellJob): S
   return trustedBackgroundExecutionBackend.get(job.done);
 }
 
-/** A direct-child close is not a process-tree settlement proof on Windows. */
-export function hasConfirmedBackgroundProcessTreeSettlement(
-  platform: NodeJS.Platform,
-  physicalClosed: boolean,
-  treeTerminationUnknown: boolean,
-): boolean {
-  return platform !== 'win32' && physicalClosed && !treeTerminationUnknown;
-}
-
 export type BackgroundShellStatus = 'running' | 'completed' | 'failed' | 'killed';
 
 export interface BackgroundShellJob {
   /** Set only by the owned child spawn event. */
   processStarted?: boolean;
+  /** The supervisor settled without being released to run the command. */
+  preDispatchNoEffect?: true;
   /** Set only when host evidence proves no owned process-tree work can continue. */
   processCompleted?: boolean;
-  /** Raw direct-child exit, separate from the job's policy or recovery status. */
+  /** Raw owned command exit, separate from the job's policy or recovery status. */
   processExitCode?: number;
   processTermination?: 'cancelled' | 'timed_out' | 'terminated';
   id: string;
@@ -95,6 +89,8 @@ export interface StartBackgroundShellInput {
   projectRoot?: string;
   /** Preflight resolution from the policy boundary, reused for the pinned spawn. */
   resolvedExecutable?: ResolvedCommandExecutable;
+  /** The caller still owns the dispatch when a delayed host launch is released. */
+  authorizeLaunch?: () => boolean;
 }
 
 export interface AwaitBackgroundShellResult {
@@ -110,6 +106,7 @@ export interface AwaitBackgroundShellResult {
 
 type InternalJob = BackgroundShellJob & {
   child?: ChildProcessWithoutNullStreams;
+  windowsCommand?: OwnedWindowsCommand;
   physicalClosed?: boolean;
   treeTerminationUnknown?: boolean;
   projectRootKey?: string;
@@ -152,10 +149,14 @@ function activeCount(): number {
   return n;
 }
 
-function killChild(child: ChildProcessWithoutNullStreams | undefined): boolean {
-  if (!child) return false;
+function stopJobProcess(job: InternalJob): boolean {
+  if (job.windowsCommand) {
+    job.windowsCommand.requestStop();
+    return true;
+  }
+  if (!job.child) return false;
   try {
-    return terminateChildTree(child).treeKillAccepted;
+    return terminateChildTree(job.child).treeKillAccepted;
   } catch {
     return false;
   }
@@ -289,24 +290,38 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
   const processExecutionId = processWitness.requested(processInput);
 
   let child: ChildProcessWithoutNullStreams;
+  let windowsCommand: OwnedWindowsCommand | undefined;
   let processStarted = false;
   let processExitRecorded = false;
   try {
     assertWorkspaceExecutionTrust(input.projectRoot ?? cwd)
-    if (!isResolvedCommandCurrent(resolvedExecutable) ||
-        (commandShell !== undefined && !isResolvedCommandCurrent(commandShell))) {
+    const executableCurrent = () => isResolvedCommandCurrent(resolvedExecutable) &&
+      (commandShell === undefined || isResolvedCommandCurrent(commandShell));
+    if (!executableCurrent()) {
       throw new Error('background shell denied: executable identity changed before spawn');
     }
-    child = spawn(spawnCmd, spawnArgs, {
-      cwd,
-      // M10 parity with SafeExecutor.shellExec — strip secrets from child env.
-      env: childEnvironment,
-      windowsHide: true,
-      ...(isWin ? { windowsVerbatimArguments: true } : {}),
-      // POSIX: new process group so terminateChildTree can SIGTERM -pid.
-      detached: process.platform !== 'win32',
-      // shell: false — cmd.exe invoked directly on Windows (same as SafeExecutor).
-    }) as ChildProcessWithoutNullStreams;
+    if (isWin) {
+      const physicalCwd = realpathSync(cwd);
+      windowsCommand = spawnOwnedWindowsCommand(spawnCmd, spawnArgs, {
+        cwd,
+        env: childEnvironment,
+        validateExecutable: executableCurrent,
+        release: launch => {
+          assertWorkspaceExecutionTrust(input.projectRoot ?? cwd);
+          if (input.authorizeLaunch?.() === false || job.status !== 'running' || realpathSync(cwd) !== physicalCwd) return;
+          return launch();
+        },
+      }, spawn);
+      child = windowsCommand.child;
+    } else {
+      child = spawn(spawnCmd, spawnArgs, {
+        cwd,
+        env: childEnvironment,
+        windowsHide: true,
+        // Own a process group so terminateChildTree can signal its descendants.
+        detached: true,
+      });
+    }
   } catch (err) {
     processWitness.failedToStart(processInput, processExecutionId, err);
     job.status = 'failed';
@@ -319,20 +334,10 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
   }
 
   job.child = child;
+  if (windowsCommand) job.windowsCommand = windowsCommand;
   jobs.set(id, job);
 
-  const killTimer = setTimeout(() => {
-    if (job.status !== 'running') return;
-    if (!killChild(child)) job.treeTerminationUnknown = true;
-    job.status = 'killed';
-    job.processTermination = 'timed_out';
-    job.error = `Background shell timed out after ${timeoutMs}ms`;
-    job.exitCode = job.exitCode ?? 1;
-    processWitness.timeout(processInput, processExecutionId);
-    processWitness.killed(processInput, processExecutionId);
-  }, timeoutMs);
-  // Do not keep the process alive solely for idle job timers.
-  if (typeof killTimer.unref === 'function') killTimer.unref();
+  let killTimer: NodeJS.Timeout | undefined;
 
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
@@ -343,12 +348,27 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
     job.stderr = appendCapped(job.stderr, chunk, 'stderr');
   });
 
-  child.once('spawn', () => {
+  const recordStart = (pid: number | undefined): void => {
     processStarted = true;
     job.processStarted = true;
     trustedBackgroundExecutionBackend.set(job.done, 'host-process');
-    processWitness.started(processInput, processExecutionId, child.pid);
-  });
+    processWitness.started(processInput, processExecutionId, pid);
+    // The Windows supervisor already bounds its own startup. The command's
+    // runtime allowance begins when the owned command can do work.
+    killTimer = setTimeout(() => {
+      if (job.status !== 'running') return;
+      if (!stopJobProcess(job)) job.treeTerminationUnknown = true;
+      job.status = 'killed';
+      job.processTermination = 'timed_out';
+      job.error = `Background shell timed out after ${timeoutMs}ms`;
+      job.exitCode = job.exitCode ?? 1;
+      processWitness.timeout(processInput, processExecutionId);
+      processWitness.killed(processInput, processExecutionId);
+    }, timeoutMs);
+    killTimer.unref();
+  };
+  if (windowsCommand) windowsCommand.onStarted(recordStart);
+  else child.once('spawn', () => recordStart(child.pid));
 
   child.on('error', (err) => {
     clearTimeout(killTimer);
@@ -356,6 +376,12 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
       job.status = 'failed';
       job.error = err.message;
       job.exitCode = 1;
+    }
+    // A failed signal can emit 'error' while the Windows helper is still
+    // alive. Only its close handler can settle the job from physical receipts.
+    if (windowsCommand) {
+      windowsCommand.requestStop()
+      return
     }
     if (!processExitRecorded) {
       processExitRecorded = true;
@@ -378,7 +404,8 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
       // cancellation may arrive while this close handler is waiting for the
       // process group to settle.
       const cancellationRecorded = () => job.status === 'killed';
-      let descendantsSettled = true;
+      const commandExitCode = windowsCommand ? windowsCommand.readExit(code) : code;
+      let descendantsSettled = !windowsCommand || commandExitCode !== null;
       let hadLingeringDescendants = false;
       // POSIX jobs run in a private process group. The direct child closing
       // does not prove that an unref'ed grandchild has stopped; allow a brief
@@ -396,24 +423,24 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
         }
         // A previous timeout/cancellation may have failed to signal a group
         // that exited before this close handler ran. A complete POSIX group
-        // observation supersedes that stale uncertainty; Windows has no
-        // equivalent process-group proof and deliberately retains its flag.
+        // observation supersedes that earlier uncertainty.
         if (descendantsSettled) job.treeTerminationUnknown = false;
-      } else if (process.platform === 'win32') {
-        // Without a Windows job-object/process-tree observer, the direct
-        // child's close event cannot prove that an unref'ed descendant has
-        // stopped. Preserve the owner fence and report incomplete settlement.
-        descendantsSettled = false;
-        job.treeTerminationUnknown = true;
+      } else if (windowsCommand) {
+        // The supervisor only publishes a settled receipt after its job empties.
+        job.treeTerminationUnknown = !descendantsSettled;
+        if (windowsCommand.confirmedNotStarted()) job.preDispatchNoEffect = true;
+        if (!processStarted) job.error ??= windowsCommand.launchError()?.message ?? 'Background process did not start';
       }
       job.physicalClosed = descendantsSettled;
-      if (typeof code === 'number') job.processExitCode = code;
+      // On Windows the supervisor can exit successfully even if the owned command failed.
+      if (processStarted && commandExitCode !== null) job.processExitCode = commandExitCode;
       if (!job.processTermination && (signal || hadLingeringDescendants)) job.processTermination = 'terminated';
       if (job.status === 'running') {
-        job.status = code === 0 && descendantsSettled && !hadLingeringDescendants ? 'completed' : 'failed';
-        job.exitCode = code === 0 && descendantsSettled && !hadLingeringDescendants ? 0 : code ?? 1;
+        const ok = processStarted && commandExitCode === 0 && descendantsSettled && !hadLingeringDescendants;
+        job.status = ok ? 'completed' : 'failed';
+        job.exitCode = ok ? 0 : commandExitCode || 1;
       } else if (job.exitCode === null) {
-        job.exitCode = code ?? 1;
+        job.exitCode = commandExitCode ?? 1;
       }
       if (hadLingeringDescendants && descendantsSettled) {
         if (!cancellationRecorded()) {
@@ -441,7 +468,8 @@ export function startBackgroundShell(input: StartBackgroundShellInput): Backgrou
       }
       if (!processExitRecorded) {
         processExitRecorded = true;
-        processWitness.exited(processInput, processExecutionId, {
+        if (!processStarted) processWitness.failedToStart(processInput, processExecutionId, new Error(job.error ?? 'Background process did not start'));
+        else processWitness.exited(processInput, processExecutionId, {
           exitCode: job.exitCode,
           stdoutBytes: Buffer.byteLength(job.stdout, 'utf8'),
           stderrBytes: Buffer.byteLength(job.stderr, 'utf8'),
@@ -533,8 +561,7 @@ export function killAllBackgroundShells(options?: {
     job.processTermination = 'cancelled';
     job.error = job.error ?? 'Killed by turn cancellation';
     job.exitCode = job.exitCode ?? 1;
-    const child = job.child;
-    setImmediate(() => { if (!killChild(child)) job.treeTerminationUnknown = true; });
+    setImmediate(() => { if (!stopJobProcess(job)) job.treeTerminationUnknown = true; });
     killed.push(job.id);
   }
   return { killed };
@@ -557,7 +584,7 @@ export function killBackgroundShell(taskId: string): AwaitBackgroundShellResult 
   }
 
   if (job.status === 'running') {
-    if (!killChild(job.child)) job.treeTerminationUnknown = true;
+    if (!stopJobProcess(job)) job.treeTerminationUnknown = true;
     job.status = 'killed';
     job.processTermination = 'cancelled';
     job.error = job.error ?? 'Killed by killBackgroundShell';
@@ -579,14 +606,10 @@ export function killBackgroundShell(taskId: string): AwaitBackgroundShellResult 
 export function getBackgroundShellJob(taskId: string): BackgroundShellJob | undefined {
   const job = jobs.get(taskId);
   if (!job) return undefined;
-  const { child: _child, physicalClosed, treeTerminationUnknown: _treeTerminationUnknown, projectRootKey: _projectRootKey, ...publicJob } = job;
+  const { child: _child, windowsCommand: _windowsCommand, physicalClosed, treeTerminationUnknown, projectRootKey: _projectRootKey, ...publicJob } = job;
   return {
     ...publicJob,
-    processCompleted: hasConfirmedBackgroundProcessTreeSettlement(
-      process.platform,
-      physicalClosed === true,
-      job.treeTerminationUnknown === true,
-    ),
+    processCompleted: job.processStarted === true && physicalClosed === true && treeTerminationUnknown !== true,
   };
 }
 
@@ -600,7 +623,7 @@ export function clearBackgroundShellRegistry(ownerId?: string): void {
   for (const [id, job] of jobs.entries()) {
     if (ownerId !== undefined && job.ownerId !== ownerId) continue;
     if (job.status === 'running') {
-      killChild(job.child);
+      stopJobProcess(job);
       job.status = 'killed';
       job.error = job.error ?? 'Cleared with background shell registry';
       job.exitCode = job.exitCode ?? 1;

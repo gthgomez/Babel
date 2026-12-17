@@ -42,6 +42,7 @@ export interface BackgroundShellLogEntry {
   tool: string;
   target: string;
   working_directory?: string;
+  preDispatchNoEffect?: true;
   processExecuted?: boolean;
   processCompleted?: boolean;
   processExitCode?: number;
@@ -68,8 +69,10 @@ export interface BackgroundShellActionCtx {
   toolCallId?: string | undefined;
   pushLog: (entry: BackgroundShellLogEntry) => void;
   onToolComplete?: ((id: number, detail?: string | undefined, error?: string | undefined, exitCode?: number | undefined) => void) | undefined;
-  /** Invoked after local validation and immediately before background process spawn. */
-  onBeforeSpawn?: (() => void) | undefined;
+  /** Invoked after local validation and immediately before transferring the job. */
+  onBeforeQueue?: (() => void) | undefined;
+  /** Revalidate a dispatch whose host supervisor has delayed the physical start. */
+  authorizeLaunch?: (() => boolean) | undefined;
   /** Invoked immediately before awaiting a validated known background job. */
   onBeforeAwait?: (() => void) | undefined;
   /** Checks whether the submission still owns this suspended action. */
@@ -78,7 +81,7 @@ export interface BackgroundShellActionCtx {
   settleStale?: (() => BackgroundShellActionResult) | undefined;
   artifactAccess?: RunArtifactAccess | undefined;
   artifactCallId?: string | undefined;
-  onStarted?: ((job: BackgroundShellJob) => void) | undefined;
+  onQueued?: ((job: BackgroundShellJob) => void) | undefined;
   onResult?: ((result: AwaitBackgroundShellResult) => Promise<{
     notes: string[];
     policyRejected?: boolean;
@@ -115,11 +118,11 @@ export async function executeAwaitCommandAction(
     tool: ctx.tool,
     target: job?.command ?? action.task_id,
     ...(job?.cwd ? { working_directory: job.cwd } : {}),
+    ...(job?.preDispatchNoEffect ? { preDispatchNoEffect: true } : {}),
     ...(job?.processStarted === true ? { processExecuted: true } : {}),
     // Lifecycle completion is independent of the child exit status: nonzero
     // exits and host-recorded kills can still carry authoritative stderr.
-    // A direct-child close is insufficient on Windows, where this runner
-    // cannot currently observe descendant settlement after the parent exits.
+    // A direct-child close never substitutes for owned process-tree settlement.
     processCompleted: job?.processCompleted === true && job.processStarted === true,
     ...(job?.processExitCode !== undefined ? { processExitCode: job.processExitCode } : {}),
     ...(job?.processTermination ? { processTermination: job.processTermination } : {}),
@@ -229,9 +232,9 @@ export function executeChatAwaitCommandAction(
 export function createChatBackgroundExecutor(
   action: Extract<ChatToolAction, { type: 'run_command' }>,
   ctx: Parameters<typeof executeChatAwaitCommandAction>[1],
-): { executor: ToolExecutor; waitForStart: (completion: Promise<PolicyGatedExecutionResult>) => Promise<BackgroundShellActionResult | null> } {
+): { executor: ToolExecutor; confirmedNotStarted: () => boolean; waitForQueue: (completion: Promise<PolicyGatedExecutionResult>) => Promise<BackgroundShellActionResult | null> } {
   const { host, ownerGeneration } = ctx;
-  let startedJob: BackgroundShellJob | undefined;
+  let queuedJob: BackgroundShellJob | undefined;
   const notStarted = (reasonCode: string, message: string): ToolResult => ({
     exit_code: 1, stdout: '', stderr: message,
     denial: {
@@ -239,8 +242,8 @@ export function createChatBackgroundExecutor(
       tool: 'shell_exec', active_mode: null, required_mode: null, evidence: null,
     },
   });
-  let announceStart!: (result: BackgroundShellActionResult) => void;
-  const started = new Promise<BackgroundShellActionResult>(resolve => { announceStart = resolve; });
+  let announceQueue!: (result: BackgroundShellActionResult) => void;
+  const queued = new Promise<BackgroundShellActionResult>(resolve => { announceQueue = resolve; });
   const executor: ToolExecutor = {
     mapAction: defaultToolExecutor.mapAction,
     async execute(agentAction, context, budget) {
@@ -257,17 +260,23 @@ export function createChatBackgroundExecutor(
       } catch (error) {
         return { action: agentAction, terminal: false, results: [notStarted('WORKSPACE_TRUST_REQUIRED', String(error instanceof Error ? error.message : error))] };
       }
-      const startResult = startChatBackgroundCommand(action, ctx, job => { startedJob = job; }, context.signal);
-      const job = startedJob;
+      const queueResult = startChatBackgroundCommand(action, ctx, job => { queuedJob = job; },
+        context.signal, context.authorizeCommandRelease);
+      const job = queuedJob;
       // No child ran: preserve denial metadata so the governed caller cannot
       // promote this dispatch failure into an executed red verifier receipt.
-      if (!job) return { action: agentAction, terminal: false, results: [notStarted('BACKGROUND_DISPATCH_NOT_STARTED', startResult.observation)] };
+      if (!job) return { action: agentAction, terminal: false, results: [notStarted('BACKGROUND_DISPATCH_NOT_STARTED', queueResult.observation)] };
       const onAbort = () => { if (!action.detached) killBackgroundShell(job.id); };
       context.signal?.addEventListener('abort', onAbort, { once: true });
       if (context.signal?.aborted) onAbort();
-      announceStart(startResult);
+      announceQueue(queueResult);
       try {
         await job.done;
+        if (job.preDispatchNoEffect) {
+          return { action: agentAction, terminal: false, results: [
+            notStarted('BACKGROUND_DISPATCH_NOT_STARTED', job.error ?? 'The background command was never released to run.'),
+          ] };
+        }
         const completed = await awaitBackgroundShell(job.id, 1);
         return { action: agentAction, terminal: false, results: [{
           exit_code: completed.exit_code ?? 1, stdout: completed.stdout, stderr: completed.stderr,
@@ -277,11 +286,12 @@ export function createChatBackgroundExecutor(
   };
   return {
     executor,
-    async waitForStart(completion) {
+    confirmedNotStarted: () => queuedJob?.preDispatchNoEffect === true,
+    async waitForQueue(completion) {
       // Attach rejection handling immediately: a caller may await the job much later.
       const settled = completion.then(() => null, () => null);
-      const result = await Promise.race([started, settled]);
-      if (startedJob) bindChatBackgroundPolicy(startedJob, completion);
+      const result = await Promise.race([queued, settled]);
+      if (queuedJob) bindChatBackgroundPolicy(queuedJob, completion);
       return result;
     },
   };
@@ -290,28 +300,34 @@ export function createChatBackgroundExecutor(
 function startChatBackgroundCommand(
   action: Extract<ChatToolAction, { type: 'run_command' }>,
   ctx: Parameters<typeof executeChatAwaitCommandAction>[1],
-  onStarted: (job: BackgroundShellJob) => void,
+  onQueued: (job: BackgroundShellJob) => void,
   signal?: AbortSignal,
+  authorizeCommandRelease?: () => boolean,
 ): BackgroundShellActionResult {
   const { host, ownerGeneration } = ctx;
   let register: ((job: BackgroundShellJob) => void) | undefined;
-  let didStart = false;
+  let queuedJob: BackgroundShellJob | undefined;
+  const authorityHash = host.parity.liveAuthority?.taskContract.contract_hash;
   return executeBackgroundRunCommandAction(action, {
     projectRoot: ctx.projectRoot, tool: ctx.tool, target: ctx.target,
     toolId: ctx.toolId, index: ctx.index,
     ownerId: host.engineRunId,
     toolCallId: ctx.meta.idempotencyKey,
     pushLog: entry => {
-      if (didStart && host.isSubmissionCurrent(ownerGeneration)) host.toolCallLog.push(entry);
+      if (queuedJob && host.isSubmissionCurrent(ownerGeneration)) host.toolCallLog.push(entry);
     },
     onToolComplete: (id, detail, error, exitCode) => {
-      if (didStart && host.isSubmissionCurrent(ownerGeneration)) ctx.callbacks.onToolComplete?.(id, detail, error, exitCode);
+      if (queuedJob && host.isSubmissionCurrent(ownerGeneration)) ctx.callbacks.onToolComplete?.(id, detail, error, exitCode);
     },
-    onBeforeSpawn: () => {
+    onBeforeQueue: () => {
       register = prepareChatBackgroundDispatch(host, action.command, action.cwd,
         ownerGeneration, ctx.meta.idempotencyKey ?? String(ctx.toolId), signal);
     },
-    onStarted: job => { register?.(job); onStarted(job); didStart = true; },
+    authorizeLaunch: () => queuedJob !== undefined &&
+      isChatBackgroundOwnerCurrent(host, queuedJob, ownerGeneration) &&
+      authorityHash === host.parity.liveAuthority?.taskContract.contract_hash && isInvocationLive() &&
+      authorizeCommandRelease?.() === true,
+    onQueued: job => { queuedJob = job; register?.(job); onQueued(job); },
   });
 }
 /** run_command(background=true) — non-blocking shell with sandbox parity gates. */
@@ -355,16 +371,6 @@ export function executeBackgroundRunCommandAction(
     return denyBg(
       'Background shell is not available under Docker sandbox profiles. Use foreground run_command.',
       'docker_sandbox_denied',
-    );
-  }
-
-  // The Windows background runner currently lacks a post-close process-tree
-  // observer. Keep commands on the foreground supervisor rather than releasing
-  // the chat execution fence while an unref'ed descendant might still run.
-  if (process.platform === 'win32') {
-    return denyBg(
-      'Background shell cannot confirm process-tree settlement on Windows. Use foreground run_command.',
-      'process_tree_unobservable',
     );
   }
 
@@ -429,18 +435,19 @@ export function executeBackgroundRunCommandAction(
   }
 
   try {
-    ctx.onBeforeSpawn?.();
+    ctx.onBeforeQueue?.();
     const job = startBackgroundShell({
       command: action.command,
       cwd: safeCwd,
       projectRoot: ctx.projectRoot,
       resolvedExecutable: commandPolicy.executable,
       timeoutMs: DEFAULT_BACKGROUND_JOB_TIMEOUT_MS,
+      ...(ctx.authorizeLaunch ? { authorizeLaunch: ctx.authorizeLaunch } : {}),
       detached: action.detached === true,
       ...(ctx.ownerId !== undefined ? { ownerId: ctx.ownerId } : {}),
       ...(ctx.toolCallId !== undefined ? { toolCallId: ctx.toolCallId } : {}),
     });
-    ctx.onStarted?.(job);
+    ctx.onQueued?.(job);
     ctx.pushLog({
       tool: ctx.tool,
       target: ctx.target,
@@ -448,16 +455,16 @@ export function executeBackgroundRunCommandAction(
       processExecuted: job.processStarted === true,
       processCompleted: false,
       processExecutionId: job.id,
-      detail: `background started ${job.id}`,
+      detail: `background queued ${job.id}`,
       index: ctx.index,
       exit_code: 0,
     });
-    ctx.onToolComplete?.(ctx.toolId, `bg ${job.id}`, undefined, 0);
+    ctx.onToolComplete?.(ctx.toolId, `queued ${job.id}`, undefined, 0);
     return {
       index: ctx.index,
       observation:
         `### run_command (background) ${ctx.target}\nexit_code: 0\n\`\`\`\n` +
-        `Started background job ${job.id} (hard timeout ${DEFAULT_BACKGROUND_JOB_TIMEOUT_MS / 1000}s).\n` +
+        `Queued background job ${job.id} (runtime limit ${DEFAULT_BACKGROUND_JOB_TIMEOUT_MS / 1000}s after start).\n` +
         `Use await_command with task_id="${job.id}" to collect exit code and output.\n` +
         `The agent loop is free to continue while this command runs.\n` +
         `Arguments use the shared quote-aware parser; quote paths containing spaces. Shell operators and expansion are unsupported.\n\`\`\``,

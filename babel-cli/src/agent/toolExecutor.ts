@@ -830,6 +830,8 @@ export async function executeActionWithPolicy(
     hasRecoveredMutationWitness?: () => boolean;
     /** Exact frozen foreground effect, already subject to all tool policy and lease checks. */
     requestedForegroundEffect?: true;
+    /** Observation from the bound background supervisor, independent of rendered output. */
+    backgroundNotStarted?: () => boolean;
     /**
      * The frozen user request names this exact foreground operation. It is
      * only honored together with `requestedForegroundEffect`, which the caller
@@ -1141,10 +1143,12 @@ export async function executeActionWithPolicy(
 
   let policyDecision = decide(action, preset);
   const policyDecisionId = randomUUID();
+  let operatorApproved = false;
 
   if (policyDecision === 'ask' && deps.onAskApproval) {
     const approved = await deps.onAskApproval(action);
     if (approved) {
+      operatorApproved = true;
       policyDecision = 'allow';
     } else {
       policyDecision = 'deny';
@@ -1448,16 +1452,22 @@ export async function executeActionWithPolicy(
         isCertificationCommand(action)
       )
     );
+    const commandReleaseDecision = (): PermissionDecision =>
+      signal?.aborted || context.runControl?.stop() ? 'deny' : decideWithLease(action, preset, leaseCtx).decision;
     const executionContext: ToolContext = {
       ...context,
       dispatchObservation: physicalDispatch,
       sessionId: context.sessionId ?? context.runId,
       ...(idempotencyKey ? { toolCallId: context.toolCallId ?? idempotencyKey } : {}),
       ...(deps.readonlyRuntimeQuery ? { readonlyRuntimeQuery: true as const } : {}),
+      ...(action.type === 'run_command' || action.type === 'test_run' ? { authorizeCommandRelease: () => {
+        const decision = commandReleaseDecision();
+        return decision === 'allow' || (decision === 'ask' && operatorApproved);
+      } } : {}),
       ...(foregroundOutput ? { foregroundOutput: {
         ...foregroundOutput,
         release: launch => foregroundOutput.release(() =>
-          decideWithLease(action, preset, leaseCtx).decision === 'allow' ? launch() : undefined),
+          commandReleaseDecision() === 'allow' ? launch() : undefined),
         publish: write => foregroundOutput.publish(() =>
           decideWithLease({ type: 'write_file', path: foregroundOutput.path, content: '', createOnly: true },
             preset, leaseCtx).decision === 'allow' ? write() : undefined),
@@ -1503,7 +1513,13 @@ export async function executeActionWithPolicy(
       }
     }
 
-    if (governanceSnapshot && governanceRepoRoot) {
+    // A lease revoked while queued persists an invalidated authority session.
+    // Only when the bound supervisor proves the command never ran, that change
+    // cannot be a subprocess mutation. Keep the revocation and settle the intent.
+    const confirmedBackgroundRefusal = action.type === 'run_command' &&
+      execution.results.length === 1 && execution.results[0]?.denial !== undefined &&
+      execution.results[0].process_started !== true && deps.backgroundNotStarted?.() === true
+    if (governanceSnapshot && governanceRepoRoot && !confirmedBackgroundRefusal) {
       let recon: ReturnType<typeof reconcileGovernanceAfterEffect>;
       try {
         recon = reconcileGovernanceAfterEffect({
@@ -1583,11 +1599,12 @@ export async function executeActionWithPolicy(
 
     if (toolFailed) {
       let rollbackConflicts: string[] = [];
-      const foregroundDeniedBeforeStart = (deps.requestedForegroundEffect === true || localCodeGrant !== null) &&
+      const deniedBeforeStart = (deps.requestedForegroundEffect === true || localCodeGrant !== null ||
+        confirmedBackgroundRefusal) &&
         execution.results.length === 1 && toolDenied && execution.results[0]?.process_started !== true;
       if (effectIntent && context.runDir) {
         effectIntent = recordEffectTerminal(context.runDir, effectIntent, {
-          status: foregroundDeniedBeforeStart ? 'cancelled' : 'failed',
+          status: deniedBeforeStart ? 'cancelled' : 'failed',
           error: toolDenied ? 'tool execution denied' : 'tool returned a nonzero exit code',
         });
       }
@@ -1632,7 +1649,7 @@ export async function executeActionWithPolicy(
         } : {}),
         policyDecision: toolDenied ? 'deny' : policyDecision,
         policyBlocked: toolDenied,
-        ...(foregroundDeniedBeforeStart ? { preDispatchNoEffect: true as const } : {}),
+        ...(deniedBeforeStart ? { preDispatchNoEffect: true as const } : {}),
         ...(effectIntent ? { effectLedgerRecord: effectIntent } : {}),
         ...(effectTx ? { effectTransaction: effectTx } : {}),
       };

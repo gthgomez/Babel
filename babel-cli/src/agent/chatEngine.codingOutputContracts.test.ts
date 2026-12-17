@@ -30,7 +30,7 @@ import type {
 } from './chatEngineContracts.js';
 import type { ChatToolAction } from './chatToolDefinitions.js';
 import { createWorkingState } from './codingLoop/workingState.js';
-import { recordMutationBatch } from './sessionEvents.js';
+import { interruptedToolRecoveries, loadSessionEventLogFromDir, recordMutationBatch, recordToolProposed, recordToolStarted } from './sessionEvents.js';
 import { evaluateExecuteCompletionHonesty } from './completionGatePolicy.js';
 import {
   killAllBackgroundShells,
@@ -40,9 +40,12 @@ import {
 import { MAX_RUN_OUTPUT_BYTES } from './codingLoop/runOutputArtifacts.js';
 import type { ToolContext } from '../localTools.js';
 import { registerRunOutput, readRunOutput } from './codingLoop/runOutputArtifacts.js';
-import { establishAuthoritySession, AUTHORITY_SESSION_FILENAME } from '../authority/sessionContext.js';
+import { establishAuthoritySession, loadPersistedAuthoritySession, AUTHORITY_SESSION_FILENAME } from '../authority/sessionContext.js';
 import { loadLeaseFromEnv } from '../authority/lease.js';
-import { createParityRuntime, parityOnUserTurn, parityRecordToolBatch, parityArbitrateCycle } from './chatEngineParityBridge.js';
+import { invalidateLease } from '../authority/wire.js';
+import { loadEffectLedger } from '../executor/effectLedger.js';
+import { acknowledgeBackgroundStart } from './chatBackgroundSettlement.js';
+import { checkpointParityEventLog, createParityRuntime, parityOnUserTurn, parityRecordToolBatch, parityArbitrateCycle } from './chatEngineParityBridge.js';
 import { projectDurableToolBatch } from './toolExecutionIdentity.js';
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js';
 import { openAdmissionStore, type AdmissionStore } from '../runtime/admission.js';
@@ -52,9 +55,15 @@ import { normalizeReadCacheKey } from './readThrashPolicy.js';
 import { ProgressController } from './progressController.js';
 import { resetSessionGate } from '../services/searchDepthGate.js';
 
-const windowsBackgroundSkip = process.platform === 'win32'
-  ? 'Background chat is disabled when process-tree settlement is unavailable'
-  : false;
+// A Windows queue acknowledgement precedes the supervisor's physical launch.
+async function waitForBackgroundStart(taskId: string): Promise<void> {
+  const deadline = Date.now() + 65_000;
+  while (!getBackgroundShellJob(taskId)?.processStarted) {
+    assert.equal(getBackgroundShellJob(taskId)?.status, 'running', 'background launch failed');
+    assert.ok(Date.now() < deadline, 'background launch did not complete');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
 
 function shellArg(value: string): string {
   if (process.platform === 'win32') return `"${value.replaceAll('"', '\\"')}"`;
@@ -445,7 +454,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { f.close(); }
   });
 
-  test('background verifier completion supplies the canonical ledger exactly once', { skip: windowsBackgroundSkip }, async () => {
+  test('background verifier completion supplies the canonical ledger exactly once', async () => {
     const f = verifierFixture();
     try {
       const taskId = await f.start();
@@ -471,7 +480,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { f.close(); }
   });
 
-  test('a signalled background test never records a failed verifier receipt', { skip: process.platform === 'win32' }, async () => {
+  test('a signalled background test never records a failed verifier receipt', { skip: process.platform === 'win32' && 'POSIX signal exit' }, async () => {
     const f = verifierFixture('1', 5000);
     const callId = randomUUID();
     let signalled = false;
@@ -508,9 +517,60 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
       for (const background of [false, true]) {
         const denied = await f.run({ type: 'run_command', command: 'npm test', background });
         assert.match(denied.observation, /DENY_|denied/i);
-        assert.doesNotMatch(denied.observation, /Started background job/);
+        assert.doesNotMatch(denied.observation, /Queued background job/);
       }
       assert.equal(f.host.executedVerifierLedger.length, 0);
+    } finally { process.env['BABEL_AUTONOMY_LEASE'] = prior; f.close(); }
+  });
+
+  test('Windows rechecks an acknowledged background job before launch and persists its confirmed refusal', {
+    skip: process.platform !== 'win32' && 'Windows launch protocol',
+  }, async () => {
+    const prior = process.env['BABEL_AUTONOMY_LEASE'];
+    const lease = { ...JSON.parse(prior!), leaseId: randomUUID() };
+    process.env['BABEL_AUTONOMY_LEASE'] = JSON.stringify(lease);
+    const f = verifierFixture();
+    try {
+      const { parity, engineRunDir } = f.host;
+      parityOnUserTurn(parity, { task: f.host.options.task, model: 'fixture', provider: 'fixture', projectRoot: f.projectRoot });
+      const turn = parity.turnId!;
+      const call = 'queued-before-lease-revoked';
+      const operation = { turn_id: turn, tool_call_id: call, tool_name: 'run_command' };
+      recordToolProposed(parity.sessionEvents, operation);
+      f.host.persistToolStartedAtExecutorDispatch = () => {
+        recordToolStarted(parity.sessionEvents, operation);
+      };
+      const marker = join(f.projectRoot, 'started');
+      writeFileSync(join(f.projectRoot, 'verify.test.mjs'),
+        "import { writeFileSync } from 'node:fs'; writeFileSync('started', 'started');\n");
+      const queued = await f.run({ type: 'run_command', command: 'npm test', background: true }, undefined, call);
+      const id = queued.observation.match(/task_id="(bg-\d+)"/)?.[1];
+      assert.ok(id, queued.observation);
+      assert.equal(acknowledgeBackgroundStart(parity.sessionEvents, turn, call), true);
+      assert.equal(getBackgroundShellJob(id)?.processStarted, undefined);
+      invalidateLease(lease.leaseId);
+      await getBackgroundShellJob(id)!.done;
+      const job = getBackgroundShellJob(id);
+      assert.equal(job?.processStarted, undefined);
+      assert.equal(job?.processCompleted, false);
+      assert.equal(job?.preDispatchNoEffect, true);
+      const deadline = Date.now() + 5_000;
+      const lastEffect = () => loadEffectLedger(engineRunDir).filter(e => e.toolName === 'run_command').at(-1);
+      while (lastEffect()?.status === 'intent' && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+      assert.equal(lastEffect()?.status, 'cancelled');
+      assert.equal(parity.authoritySession?.invalidated, true)
+      assert.equal(loadPersistedAuthoritySession(join(engineRunDir, AUTHORITY_SESSION_FILENAME), lease)?.invalidated, true)
+      assert.deepEqual(loadEffectLedger(engineRunDir).filter(e => e.operationId === lastEffect()?.operationId)
+        .map(e => e.status), ['intent', 'cancelled'])
+      assert.equal(lastEffect()?.error, 'tool execution denied');
+      assert.equal(existsSync(marker), false);
+      assert.equal(f.host.executedVerifierLedger.length, 0);
+      checkpointParityEventLog(parity, engineRunDir);
+      const restored = loadSessionEventLogFromDir(engineRunDir);
+      assert.ok(restored);
+      const terminal = restored.events.find(event => event.kind === 'tool_failed' && event.tool_call_id === call);
+      assert.ok(terminal && 'preDispatchNoEffect' in terminal && terminal.preDispatchNoEffect === true);
+      assert.deepEqual(interruptedToolRecoveries(restored), []);
     } finally { process.env['BABEL_AUTONOMY_LEASE'] = prior; f.close(); }
   });
 
@@ -520,7 +580,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     try {
       const denied = await f.run({ type: 'run_command', command: 'npm test', background: true });
       assert.match(denied.observation, /DENY_|isolation/i);
-      assert.doesNotMatch(denied.observation, /Started background job/);
+      assert.doesNotMatch(denied.observation, /Queued background job/);
       assert.equal(f.host.executedVerifierLedger.length, 0);
     } finally { f.close(); }
   });
@@ -531,12 +591,12 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     try {
       process.env['BABEL_DRY_RUN'] = '1';
       const simulated = await f.run({ type: 'run_command', command: 'npm test', background: true });
-      assert.doesNotMatch(simulated.observation, /Started background job/);
+      assert.doesNotMatch(simulated.observation, /Queued background job/);
       assert.match(simulated.observation, /DRY.?RUN|simulat/i);
       process.env['BABEL_DRY_RUN'] = '0';
       f.host.persistToolStartedAtExecutorDispatch = () => { f.controls.ownerGeneration += 1; };
       const stale = await f.run({ type: 'run_command', command: 'npm test', background: true });
-      assert.doesNotMatch(stale.observation, /Started background job/);
+      assert.doesNotMatch(stale.observation, /Queued background job/);
       assert.match(stale.observation, /stale|cancelled/i);
       assert.equal(f.host.executedVerifierLedger.length, 0);
     } finally { process.env['BABEL_DRY_RUN'] = prior; f.close(); }
@@ -548,7 +608,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     f.host.persistToolStartedAtExecutorDispatch = () => controller.abort();
     try {
       const cancelled = await f.run({ type: 'run_command', command: 'npm test', background: true }, controller.signal);
-      assert.doesNotMatch(cancelled.observation, /Started background job/);
+      assert.doesNotMatch(cancelled.observation, /Queued background job/);
       assert.match(cancelled.observation, /cancelled/i);
       assert.equal(f.host.executedVerifierLedger.length, 0, cancelled.observation);
       assert.equal(f.host.lastVerifierReceipt, null);
@@ -569,7 +629,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
       setDockerAvailableForTest(true);
       const denied = await f.run({ type: 'run_command', command: 'npm test', background: true });
       assert.match(denied.observation, /Background shell is not available under Docker sandbox profiles/);
-      assert.doesNotMatch(denied.observation, /Started background job/);
+      assert.doesNotMatch(denied.observation, /Queued background job/);
       assert.equal(f.host.executedVerifierLedger.length, 0, denied.observation);
       assert.equal(f.host.lastVerifierReceipt, null);
       assert.notEqual(f.host.lastVerifierFailed, true);
@@ -584,7 +644,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     }
   });
 
-  test('background child receives the governed unprivileged Git environment', { skip: windowsBackgroundSkip }, async () => {
+  test('background child receives the governed unprivileged Git environment', async () => {
     const f = verifierFixture();
     try {
       writeFileSync(join(f.projectRoot, 'verify.test.mjs'),
@@ -595,7 +655,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { f.close(); }
   });
 
-  test('background completion waits for governance reconciliation before certifying', { skip: windowsBackgroundSkip }, async () => {
+  test('background completion waits for governance reconciliation before certifying', async () => {
     const prior = process.env['BABEL_AUTONOMY_LEASE'];
     const lease = JSON.parse(prior!);
     lease.leaseId = randomUUID();
@@ -615,7 +675,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { process.env['BABEL_AUTONOMY_LEASE'] = prior; f.close(); }
   });
 
-  test('failed background verifier enters repair and phase-gated search executes', { skip: windowsBackgroundSkip }, async () => {
+  test('failed background verifier enters repair and phase-gated search executes', async () => {
     const f = verifierFixture('2');
     const previous = process.env['BABEL_PHASE_GATED_TOOLS'];
     try {
@@ -639,7 +699,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     }
   });
 
-  test('background verification uses fresh proof beyond the small reusable-closure limit', { skip: windowsBackgroundSkip }, async () => {
+  test('background verification uses fresh proof beyond the small reusable-closure limit', async () => {
     const f = verifierFixture('1', 0, 45);
     try {
       const taskId = await f.start();
@@ -651,7 +711,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
   });
 
   for (const changed of ['candidate', 'dependency', 'owner', 'generation', 'session', 'environment', 'cancelled'] as const) {
-    test(`background result cannot certify after ${changed} changes`, { skip: windowsBackgroundSkip }, async () => {
+    test(`background result cannot certify after ${changed} changes`, async () => {
       const f = verifierFixture('1', 100);
       const priorNodeEnv = process.env['NODE_ENV'];
       try {
@@ -661,6 +721,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
           writeFileSync(dependency, 'before')
         }
         const taskId = await f.start();
+        await waitForBackgroundStart(taskId);
         if (changed === 'dependency') writeFileSync(dependency, 'after')
         if (changed === 'candidate') writeFileSync(join(f.projectRoot, 'added.txt'), 'new candidate');
         if (changed === 'owner') f.controls.taskAllowance = allowance('new-owner', 'new-task');
@@ -672,6 +733,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
         if (changed === 'owner' || changed === 'generation' || changed === 'session') {
           assert.match(settled.observation, /stale await_command/);
           assert.doesNotMatch(settled.observation, /source value/);
+          await getBackgroundShellJob(taskId)!.done;
         }
         assert.equal(f.host.executedVerifierLedger.length, 0);
         assert.equal(f.host.lastVerifierReceipt, null);
@@ -684,7 +746,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     });
   }
 
-  test('timed-out await stays receipt-free until the process really finishes', { skip: windowsBackgroundSkip }, async () => {
+  test('timed-out await stays receipt-free until the process really finishes', async () => {
     const f = verifierFixture('1', 1500);
     try {
       const taskId = await f.start();
@@ -696,11 +758,12 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { f.close(); }
   });
 
-  test('cancellation while awaiting a detached verifier permanently retires certification', { skip: windowsBackgroundSkip }, async () => {
+  test('cancellation while awaiting a detached verifier permanently retires certification', async () => {
     const f = verifierFixture('1', 200);
     const controller = new AbortController();
     try {
       const taskId = await f.start(true, controller.signal);
+      await waitForBackgroundStart(taskId);
       const waiting = f.run({ type: 'await_command', task_id: taskId }, controller.signal);
       controller.abort();
       const result = await waiting;
@@ -775,7 +838,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { close(); }
   });
 
-  test('spill-sized await_command enrolls artifact when submission stays current', { skip: windowsBackgroundSkip }, async () => {
+  test('spill-sized await_command enrolls artifact when submission stays current', async () => {
     const storage = mkdtempSync(join(tmpdir(), 'babel-await-spill-control-'));
     cleanup.push(storage);
     const projectRoot = join(storage, 'project');
@@ -806,7 +869,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
       executor,
       projectRoot,
       runDir,
-      { type: 'await_command', task_id: taskId, timeout_seconds: 30 },
+      { type: 'await_command', task_id: taskId, timeout_seconds: process.platform === 'win32' ? 75 : 30 },
       1,
       'spill-await',
     );
@@ -815,7 +878,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { close(); }
   });
 
-  test('repeated await_command: timed_out preserves null exit status, completion settles truthfully', { skip: windowsBackgroundSkip }, async () => {
+  test('repeated await_command: timed_out preserves null exit status, completion settles truthfully', async () => {
     const storage = mkdtempSync(join(tmpdir(), 'babel-await-repeat-'));
     cleanup.push(storage);
     const projectRoot = join(storage, 'project');
@@ -873,7 +936,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
       executor,
       projectRoot,
       runDir,
-      { type: 'await_command', task_id: taskId, timeout_seconds: 30 },
+      { type: 'await_command', task_id: taskId, timeout_seconds: process.platform === 'win32' ? 75 : 30 },
       1,
       'await-complete',
     );

@@ -87,7 +87,7 @@ import {
 } from './taskContract.js';
 import { executeActionWithPolicy } from './toolExecutor.js';
 import { checkToolCapability } from './capabilityBroker.js';
-import { startBackgroundShell } from './backgroundShell.js';
+import { getBackgroundShellJob, startBackgroundShell } from './backgroundShell.js';
 import { prepareChatBackgroundDispatch } from './chatBackgroundVerifier.js';
 import { acknowledgeBackgroundStart, bindBackgroundStart } from './chatBackgroundSettlement.js';
 import type { ChatEngineActionExecutorHost } from './chatEngineContracts.js';
@@ -1008,12 +1008,13 @@ describe('H2 forced-termination at controller-visible boundaries', () => {
       await job.done;
     }
     const settled = reload();
-    if (process.platform === 'win32') {
-      assert.equal(interruptedToolRecoveries(settled)[0]?.state, 'TOOL_OUTCOME_UNKNOWN');
-    } else {
-      assert.deepEqual(interruptedToolRecoveries(settled), []);
-      assert.equal(settled.events.filter(e => e.kind === 'tool_failed' && e.exit_code === 7 && e.tool_call_id === tool.id).length, 1);
-    }
+    const observed = getBackgroundShellJob(job.id);
+    assert.equal(observed?.processStarted, true);
+    assert.equal(observed?.processCompleted, true);
+    assert.equal(observed?.processExitCode, 7);
+    assert.deepEqual(interruptedToolRecoveries(settled), []);
+    assert.equal(settled.events.filter(e => e.kind === 'tool_failed' && e.exit_code === 7 && e.tool_call_id === tool.id).length, 1);
+    assert.equal(settled.events.some(e => e.kind === 'tool_completed' && e.tool_call_id === tool.id), false);
   });
 
   it('historical command and child names keep the original digest through restart and explicit review', () => {
