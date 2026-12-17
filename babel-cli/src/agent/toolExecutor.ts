@@ -1513,7 +1513,13 @@ export async function executeActionWithPolicy(
       }
     }
 
-    if (governanceSnapshot && governanceRepoRoot) {
+    // A lease revoked while queued persists an invalidated authority session.
+    // Only when the bound supervisor proves the command never ran, that change
+    // cannot be a subprocess mutation. Keep the revocation and settle the intent.
+    const confirmedBackgroundRefusal = action.type === 'run_command' &&
+      execution.results.length === 1 && execution.results[0]?.denial !== undefined &&
+      execution.results[0].process_started !== true && deps.backgroundNotStarted?.() === true
+    if (governanceSnapshot && governanceRepoRoot && !confirmedBackgroundRefusal) {
       let recon: ReturnType<typeof reconcileGovernanceAfterEffect>;
       try {
         recon = reconcileGovernanceAfterEffect({
@@ -1594,7 +1600,7 @@ export async function executeActionWithPolicy(
     if (toolFailed) {
       let rollbackConflicts: string[] = [];
       const deniedBeforeStart = (deps.requestedForegroundEffect === true || localCodeGrant !== null ||
-        (action.type === 'run_command' && deps.backgroundNotStarted?.() === true)) &&
+        confirmedBackgroundRefusal) &&
         execution.results.length === 1 && toolDenied && execution.results[0]?.process_started !== true;
       if (effectIntent && context.runDir) {
         effectIntent = recordEffectTerminal(context.runDir, effectIntent, {

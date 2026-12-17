@@ -40,7 +40,7 @@ import {
 import { MAX_RUN_OUTPUT_BYTES } from './codingLoop/runOutputArtifacts.js';
 import type { ToolContext } from '../localTools.js';
 import { registerRunOutput, readRunOutput } from './codingLoop/runOutputArtifacts.js';
-import { establishAuthoritySession, AUTHORITY_SESSION_FILENAME } from '../authority/sessionContext.js';
+import { establishAuthoritySession, loadPersistedAuthoritySession, AUTHORITY_SESSION_FILENAME } from '../authority/sessionContext.js';
 import { loadLeaseFromEnv } from '../authority/lease.js';
 import { invalidateLease } from '../authority/wire.js';
 import { loadEffectLedger } from '../executor/effectLedger.js';
@@ -558,6 +558,10 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
       const lastEffect = () => loadEffectLedger(engineRunDir).filter(e => e.toolName === 'run_command').at(-1);
       while (lastEffect()?.status === 'intent' && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
       assert.equal(lastEffect()?.status, 'cancelled');
+      assert.equal(parity.authoritySession?.invalidated, true)
+      assert.equal(loadPersistedAuthoritySession(join(engineRunDir, AUTHORITY_SESSION_FILENAME), lease)?.invalidated, true)
+      assert.deepEqual(loadEffectLedger(engineRunDir).filter(e => e.operationId === lastEffect()?.operationId)
+        .map(e => e.status), ['intent', 'cancelled'])
       assert.equal(lastEffect()?.error, 'tool execution denied');
       assert.equal(existsSync(marker), false);
       assert.equal(f.host.executedVerifierLedger.length, 0);
