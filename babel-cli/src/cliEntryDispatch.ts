@@ -50,7 +50,7 @@ export function writeCliFailure(
   process.stderr.write(`${message}\n`)
 }
 
-/** Only a bare version probe may skip the full command tree. */
+/** Only a bare version probe may print the version directly. */
 export function isVersionProbe(argv: readonly string[]): boolean {
   return argv.length === 3 && (argv[2] === '--version' || argv[2] === '-V')
 }
@@ -80,7 +80,7 @@ export async function dispatchExecutableCli(argv: string[] = process.argv): Prom
     return
   }
   if (printVersionProbe(argv)) return
-  const { startCli } = await import('./cliMain.js')
+  const { startCli } = await import('./cli/cliStartup.js')
   try { await startCli(argv) }
   catch (error) {
     const message = error instanceof Error ? error.message : 'Command failed.'

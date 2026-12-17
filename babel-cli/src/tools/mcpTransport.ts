@@ -6,7 +6,7 @@ import { isAbsolute } from 'node:path';
 import { trace, SpanStatusCode, type Span } from '@opentelemetry/api';
 import { z } from 'zod';
 
-import { endSpan } from '../telemetry/tracing.js';
+import { endSpan } from '../telemetry/span.js';
 import { readMcpServers, type McpServerConfig } from '../config/mcpServers.js';
 import {
   frameJsonRpcMessage,

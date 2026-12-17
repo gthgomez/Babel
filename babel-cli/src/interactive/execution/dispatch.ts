@@ -17,9 +17,9 @@ import {
 import { globalCostTracker } from '../../services/costTracker.js';
 import { formatRunResultHuman } from '../../cli/structuredOutput.js';
 import { primary } from '../../ui/theme.js';
-import { executeChatTask as _executeChatTask } from './chat.js';
-import { executePlanTask as _executePlanTask } from './plan.js';
-import { executeGovernedTask as _executeGovernedTask } from './governed.js';
+import type { executeChatTask as _executeChatTask } from './chat.js';
+import type { executePlanTask as _executePlanTask } from './plan.js';
+import type { executeGovernedTask as _executeGovernedTask } from './governed.js';
 
 /** Injectable dependencies for routing tests. Mirrors the ExecuteChatTaskDeps pattern. */
 export interface ExecuteTaskDeps {
@@ -39,9 +39,6 @@ export async function executeTask(
   let preparationCancelled = false;
   const cancelPreparation = () => { preparationCancelled = true; };
   ctx.cancelActiveRun = cancelPreparation;
-  const executeChatTask = deps?.executeChatTask ?? _executeChatTask;
-  const executePlanTask = deps?.executePlanTask ?? _executePlanTask;
-  const executeGovernedTask = deps?.executeGovernedTask ?? _executeGovernedTask;
   const resolveIdentity = deps?.loadSessionIdentity ?? loadSessionIdentity;
   try {
     ctx.connectionReadiness?.refresh();
@@ -114,37 +111,38 @@ export async function executeTask(
       ctx.state.lastRunUserStatus = 'blocked';
       return;
     }
-    ctx.preparingRun = false;
-    if (ctx.cancelActiveRun === cancelPreparation) delete ctx.cancelActiveRun;
     ctx.beginShellTurn?.(userTurn.turn_id, input);
     const shellTurnEpoch = ctx.shellRuntime?.store.epoch;
     let executionFailed = false;
     try {
-      if (lane === 'deep') {
-        await executeGovernedTask(ctx, input, resolvedTask, target, 'deep');
-        return;
+      // Show the accepted turn while the selected engine loads. Cancellation
+      // still belongs to preparation until control passes to that engine.
+      ctx.shellHost?.renderNow();
+      const finishPreparation = () => {
+        if (preparationCancelled) throw new Error('Task preparation was cancelled before execution.');
+        ctx.preparingRun = false;
+        if (ctx.cancelActiveRun === cancelPreparation) delete ctx.cancelActiveRun;
+      };
+      if (lane === 'deep' || (ctx.state.mode !== 'plan' && !chatOwnsConversation)) {
+        const execute = deps?.executeGovernedTask ?? (await import('./governed.js')).executeGovernedTask;
+        finishPreparation();
+        if (lane === 'deep') await execute(ctx, input, resolvedTask, target, 'deep');
+        else await execute(ctx, input, effectiveTask, target);
+      } else if (ctx.state.mode === 'plan') {
+        const execute = deps?.executePlanTask ?? (await import('./plan.js')).executePlanTask;
+        finishPreparation();
+        await execute(ctx, input, effectiveTask, target);
+      } else {
+        const execute = deps?.executeChatTask ?? (await import('./chat.js')).executeChatTask;
+        finishPreparation();
+        if (ctx.state.mode === 'chat-headless') process.env['BABEL_HEADLESS'] = '1';
+        await Turn.trackInteractiveChatTurn(ctx, () => execute(ctx, input, effectiveTask, target, systemContext));
       }
-      // Plan mode: run plan pipeline and show interactive review
-      if (ctx.state.mode === 'plan') {
-        await executePlanTask(ctx, input, effectiveTask, target);
-        return;
-      }
-      // Chat mode: direct streaming ChatEngine — no waterfall, no pipeline, no Zod.
-      // Use 'babel deep' or /mode deep to access the full governed pipeline.
-      if (chatOwnsConversation) {
-        if (ctx.state.mode === 'chat-headless') {
-          process.env['BABEL_HEADLESS'] = '1';
-        }
-        await Turn.trackInteractiveChatTurn(ctx, () => executeChatTask(ctx, input, effectiveTask, target, systemContext));
-        return;
-      }
-      // Legacy governed path (non-chat modes)
-      await executeGovernedTask(ctx, input, effectiveTask, target);
     } catch (error) {
       executionFailed = true;
       throw error;
     } finally {
-      ctx.settleShellTurn?.(executionFailed ? 'failed' : undefined, shellTurnEpoch);
+      ctx.settleShellTurn?.(preparationCancelled ? 'cancelled' : executionFailed ? 'failed' : undefined, shellTurnEpoch);
     }
   } finally {
     ctx.preparingRun = false;

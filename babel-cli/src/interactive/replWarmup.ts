@@ -32,16 +32,14 @@ export async function stopReplWarmup(): Promise<void> {
   await stopOwnedDaemon();
 }
 
-function isDaemonWarmEnabled(): boolean {
-  if (process.env['NODE_ENV'] === 'test' || process.env['BABEL_TEST'] === '1') {
+export function isDaemonWarmEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env['NODE_ENV'] === 'test' || env['BABEL_TEST'] === '1') {
     return false;
   }
-  const raw = process.env['BABEL_DAEMON_WARM']?.trim().toLowerCase();
-  if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') {
-    return false;
-  }
-  // Default on for interactive REPL unless explicitly disabled.
-  return true;
+  const raw = env['BABEL_DAEMON_WARM']?.trim().toLowerCase();
+  // Interactive chat runs in this process. Only prestart a separate worker
+  // when requested; daemon commands retain their own on-demand startup.
+  return raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes';
 }
 
 function resolveCompiledDist(): string | null {
