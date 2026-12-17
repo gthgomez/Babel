@@ -11,7 +11,6 @@ import {
   capObservationText,
   clearBackgroundShellRegistry,
   getBackgroundShellJob,
-  hasConfirmedBackgroundProcessTreeSettlement,
   hasUnsettledBackgroundShells,
   killAllBackgroundShells,
   killBackgroundShell,
@@ -22,6 +21,8 @@ import { getSafeEnv } from '../utils/safeEnv.js';
 import { quoteWindowsCommandArg } from '../utils/commandArgv.js';
 import { waitForProcessGroupExit } from '../processTree.js';
 import { ChatEngine } from './chatEngine.js';
+import { acknowledgeBackgroundStart, bindBackgroundStart, settleBackgroundStarts } from './chatBackgroundSettlement.js';
+import { createSessionEventLog, interruptedToolRecoveries, recordToolProposed, recordToolStarted } from './sessionEvents.js';
 import type { ProcessWitness } from '../diagnostics/bdns/processWitness.js';
 
 function isProcessAlive(pid: number): boolean {
@@ -64,7 +65,7 @@ async function waitUntilDead(pid: number, timeoutMs = 2_000): Promise<boolean> {
   return !isProcessAlive(pid);
 }
 
-async function waitForStdoutPid(jobId: string, timeoutMs = 5_000): Promise<number> {
+async function waitForStdoutPid(jobId: string, timeoutMs = process.platform === 'win32' ? 65_000 : 5_000): Promise<number> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const snap = await awaitBackgroundShell(jobId, 50);
@@ -85,14 +86,6 @@ async function waitForFile(filePath: string, timeoutMs = 5_000): Promise<void> {
 }
 
 describe('backgroundShell', () => {
-  it('requires process-tree evidence before reporting a completed background process', () => {
-    assert.equal(hasConfirmedBackgroundProcessTreeSettlement('linux', true, false), true);
-    assert.equal(hasConfirmedBackgroundProcessTreeSettlement('win32', true, false), false,
-      'Windows direct-child close is not a process-tree settlement proof');
-    assert.equal(hasConfirmedBackgroundProcessTreeSettlement('linux', true, true), false,
-      'uncertain tree termination remains incomplete');
-    assert.equal(hasConfirmedBackgroundProcessTreeSettlement('linux', false, false), false);
-  });
   beforeEach(() => {
     resetBackgroundShellRegistryForTests();
   });
@@ -112,9 +105,9 @@ describe('backgroundShell', () => {
 
     const result = await awaitBackgroundShell(job.id, 15_000);
     assert.equal(result.timed_out, false);
-    assert.equal(result.exit_code, process.platform === 'win32' ? 1 : 0, result.stderr);
+    assert.equal(result.exit_code, 0, result.stderr);
     assert.match(result.stdout, /hello-bg/);
-    assert.equal(result.status, process.platform === 'win32' ? 'failed' : 'completed');
+    assert.equal(result.status, 'completed');
   });
 
   it('pins a trusted bare command to the resolved executable path', async () => {
@@ -140,7 +133,7 @@ describe('backgroundShell', () => {
       assert.ok(witnessedExecutable.startsWith('/'), witnessedExecutable);
     }
     const result = await awaitBackgroundShell(job.id, 15_000);
-    assert.equal(result.exit_code, process.platform === 'win32' ? 1 : 0, result.stderr);
+    assert.equal(result.exit_code, 0, result.stderr);
     assert.equal(result.stdout, 'pinned');
   });
 
@@ -152,7 +145,7 @@ describe('backgroundShell', () => {
       cwd: process.cwd(),
     });
     const result = await awaitBackgroundShell(job.id, 15_000);
-    assert.equal(result.exit_code, process.platform === 'win32' ? 1 : 0, result.stderr);
+    assert.equal(result.exit_code, 0, result.stderr);
     assert.equal(result.stdout, 'value with spaces');
   });
 
@@ -188,6 +181,7 @@ describe('backgroundShell', () => {
     assert.equal(result.timed_out, false);
     assert.equal(result.status, 'killed');
     assert.match(result.stderr, /timed out after 400ms/);
+    assert.equal(getBackgroundShellJob(job.id)?.processTermination, 'timed_out');
   });
 
   it('killBackgroundShell stops a running job', async () => {
@@ -493,30 +487,51 @@ describe('backgroundShell', () => {
     assert.equal(existsSync(marker), false, 'the child cannot perform delayed work after await_command returns');
   });
 
-  it('does not certify Windows parent close as process-tree settlement', {
+  it('waits for a surviving Windows descendant before reporting the parent exit', {
     skip: process.platform !== 'win32' ? 'Windows-only process-tree termination contract' : false,
   }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bg-shell-windows-descendant-'));
+    const launcher = join(dir, 'launch.cjs');
+    const worker = join(dir, 'worker.cjs');
+    const marker = join(dir, 'ready');
+    const release = join(dir, 'release');
+    writeFileSync(worker, `
+      const fs = require('node:fs');
+      fs.writeFileSync(${JSON.stringify(marker)}, 'ready');
+      const waiting = setInterval(() => {
+        if (fs.existsSync(${JSON.stringify(release)})) clearInterval(waiting);
+      }, 20);
+    `);
+    writeFileSync(launcher, `
+      require('node:child_process').spawn(process.execPath, [${JSON.stringify(worker)}], {
+        detached: true, stdio: 'ignore', windowsHide: true,
+      }).unref();
+      process.exitCode = 7;
+    `);
+    const ownerId = 'windows-tree-proof-test';
+    const job = startBackgroundShell({
+      command: `node "${launcher}"`, cwd: dir, timeoutMs: 75_000, ownerId,
+    });
     try {
-      const job = startBackgroundShell({
-        command: 'node -e "process.stderr.write(\'EACCES: access denied\\n\');process.exitCode=7"',
-        cwd: dir,
-        timeoutMs: 10_000,
-        ownerId: 'windows-tree-proof-test',
-      });
+      await waitForFile(marker, 65_000);
+      const pending = await awaitBackgroundShell(job.id, 100);
+      assert.equal(pending.timed_out, true);
+      assert.equal(getBackgroundShellJob(job.id)?.processCompleted, false);
+      assert.equal(hasUnsettledBackgroundShells(ownerId), true);
+      writeFileSync(release, 'release');
       const result = await awaitBackgroundShell(job.id, 5_000);
       assert.equal(result.status, 'failed');
-      assert.equal(getBackgroundShellJob(job.id)?.processCompleted, false,
-        'Windows direct-child close cannot certify descendant settlement');
-      assert.equal(hasUnsettledBackgroundShells(job.ownerId), true,
-        'the owner fence stays closed while descendant settlement is unproven');
-      assert.match(result.stderr, /process-tree termination could not be confirmed/i);
+      assert.equal(result.exit_code, 7);
+      assert.equal(getBackgroundShellJob(job.id)?.processCompleted, true);
+      assert.equal(hasUnsettledBackgroundShells(ownerId), false);
     } finally {
+      killBackgroundShell(job.id);
+      await job.done;
       rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
     }
   });
 
-  it('preserves a recorded Windows cancellation while settlement remains unknown', {
+  it('keeps the Windows cancellation and confirms job settlement', {
     skip: process.platform !== 'win32' ? 'Windows-only process-tree termination contract' : false,
   }, async () => {
     const ownerId = 'windows-cancel-unsettled-test';
@@ -533,19 +548,43 @@ describe('backgroundShell', () => {
       timeoutMs: 30_000,
     });
     try {
-      await waitForFile(readyMarker);
+      await waitForFile(readyMarker, 65_000);
       assert.equal(getBackgroundShellJob(job.id)?.processStarted, true,
         'the fixture confirms the owned command actually started before cancellation');
       assert.equal(killBackgroundShell(job.id).status, 'killed');
       const result = await awaitBackgroundShell(job.id, 5_000);
       assert.equal(result.status, 'killed', 'the recorded cancellation cause remains visible');
-      assert.match(result.stderr, /process-tree termination could not be confirmed/i);
-      assert.equal(getBackgroundShellJob(job.id)?.processCompleted, false,
-        'a killed status does not certify process-tree settlement');
-      assert.equal(hasUnsettledBackgroundShells(ownerId), true,
-        'the owner fence remains closed while settlement is unknown');
+      assert.equal(getBackgroundShellJob(job.id)?.processTermination, 'cancelled');
+      assert.equal(getBackgroundShellJob(job.id)?.processCompleted, true);
+      assert.equal(hasUnsettledBackgroundShells(ownerId), false);
     } finally {
       clearBackgroundShellRegistry(ownerId);
+      rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+    }
+  });
+
+  it('does not release a queued Windows command after its authority is withdrawn', {
+    skip: process.platform !== 'win32' ? 'Windows-only delayed launch' : false,
+  }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bg-shell-windows-revoke-'));
+    const script = join(dir, 'launch.cjs');
+    const marker = join(dir, 'started');
+    writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started')`);
+    let authorized = true;
+    const job = startBackgroundShell({
+      command: `node "${script}"`,
+      cwd: dir,
+      authorizeLaunch: () => authorized,
+    });
+    authorized = false;
+    try {
+      await job.done;
+      const result = getBackgroundShellJob(job.id);
+      assert.equal(result?.status, 'failed');
+      assert.equal(result?.processStarted, undefined);
+      assert.equal(result?.processCompleted, false);
+      assert.equal(existsSync(marker), false);
+    } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
     }
   });
@@ -677,25 +716,116 @@ describe('backgroundShell', () => {
     assert.equal(next.id, 'bg-1');
   });
 
-  it('retains owner uncertainty when the Windows tree-kill helper fails', { skip: process.platform !== 'win32' ? 'Windows-only process-tree termination contract' : false }, async t => {
+  it('settles a post-release cancellation only with explicit proof the command never resumed', {
+    skip: process.platform !== 'win32' ? 'Windows launch protocol' : false,
+  }, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'bg-shell-resume-'));
+    const spawn = childProcess.spawn;
+    // Stub only the native helper. Hold it after the actual release byte until
+    // cancellation closes the pipe, avoiding any dependency on scheduler timing.
+    const helper = `
+      const fs = require('node:fs');
+      let data = '';
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', chunk => {
+        data += chunk;
+        if (data.endsWith('\\nA')) fs.writeFileSync(process.argv[1], 'released');
+      });
+      process.stdin.on('end', () => {
+        if (!data.endsWith('\\nA')) process.exit(2);
+        if (process.argv[2] === 'confirmed') fs.writeFileSync('never-resumed', '1');
+        fs.writeFileSync('settled', '1');
+      });
+      fs.writeFileSync('ready', '1');
+    `;
+    let mode = '';
+    t.mock.method(childProcess, 'spawn', (_file: string, _argv: string[], options: { cwd: string }) =>
+      spawn(process.execPath, ['-e', helper, join(root, mode), mode], { cwd: options.cwd, windowsHide: true }));
+    syncBuiltinESMExports();
+    try {
+      for (mode of ['confirmed', 'unknown']) {
+        const log = createSessionEventLog(mode);
+        const op = { turn_id: 'turn', tool_call_id: 'call', tool_name: 'run_command' };
+        recordToolProposed(log, op);
+        recordToolStarted(log, op);
+        const job = startBackgroundShell({ command: 'node --version', cwd: root, ownerId: mode });
+        bindBackgroundStart(log, 'turn', 'call', mode, job);
+        acknowledgeBackgroundStart(log, 'turn', 'call');
+        try {
+          await waitForFile(join(root, mode), 10_000);
+        } finally {
+          killBackgroundShell(job.id);
+          await job.done;
+        }
+        settleBackgroundStarts(log);
+        settleBackgroundStarts(log);
+        const observed = getBackgroundShellJob(job.id);
+        assert.equal(observed?.processStarted, undefined);
+        assert.equal(observed?.processCompleted, false);
+        assert.equal(observed?.processExitCode, undefined);
+        assert.equal(hasUnsettledBackgroundShells(mode), mode === 'unknown');
+        const failures = log.events.filter(e => e.kind === 'tool_failed' && e.tool_call_id === 'call');
+        if (mode === 'confirmed') {
+          assert.equal(observed?.preDispatchNoEffect, true);
+          assert.equal(failures.length, 1);
+          assert.deepEqual(interruptedToolRecoveries(log), []);
+        } else {
+          assert.equal(observed?.preDispatchNoEffect, undefined);
+          assert.equal(failures.length, 0);
+          assert.equal(interruptedToolRecoveries(log)[0]?.state, 'TOOL_OUTCOME_UNKNOWN');
+        }
+      }
+    } finally {
+      t.mock.restoreAll(); syncBuiltinESMExports();
+      rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+    }
+  });
+
+  it('keeps the Windows owner fence when the supervisor emits an error before close', {
+    skip: process.platform !== 'win32' ? 'Windows launch protocol' : false,
+  }, async t => {
+    const owner = 'supervisor-signal-failure'
+    const spawn = childProcess.spawn
+    const helper = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true })
+    t.mock.method(childProcess, 'spawn', () => helper)
+    syncBuiltinESMExports()
+    try {
+      const job = startBackgroundShell({ command: 'node --version', cwd: process.cwd(), ownerId: owner })
+      let done = false
+      void job.done.then(() => { done = true })
+      helper.emit('error', Object.assign(new Error('signal failed'), { code: 'EPERM' }))
+      await Promise.resolve()
+      assert.equal(done, false, 'an error is not evidence of process exit')
+      assert.equal(hasUnsettledBackgroundShells(owner), true)
+      assert.equal(helper.stdin.writableEnded, true, 'stop the helper through its control pipe')
+      await job.done
+      assert.equal(hasUnsettledBackgroundShells(owner), true, 'close without a receipt remains uncertain')
+      assert.equal(getBackgroundShellJob(job.id)?.preDispatchNoEffect, undefined)
+    } finally {
+      helper.stdin.end()
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+  })
+
+  it('retains owner uncertainty when the Windows supervisor closes without a receipt', { skip: process.platform !== 'win32' ? 'Windows-only process-tree termination contract' : false }, async t => {
     const owner = 'synthetic-unsettled-background';
     const root = mkdtempSync(join(tmpdir(), 'babel-background-uncertain-'));
     const script = join(root, 'hold.js');
     writeFileSync(script, 'console.log(process.pid);setTimeout(function(){},8000);\n');
-    const job = startBackgroundShell({
-      command: `node "${script}"`,
-      cwd: root, ownerId: owner, timeoutMs: 15000,
-    });
-    await waitForStdoutPid(job.id);
-    assert.equal(hasUnsettledBackgroundShells(owner), true);
-    assert.equal(hasUnsettledBackgroundShells('other-owner'), false);
-    t.mock.method(childProcess, 'spawnSync', (() => ({ status: 1, error: undefined })) as unknown as typeof childProcess.spawnSync);
+    const spawn = childProcess.spawn;
+    t.mock.method(childProcess, 'spawn', () =>
+      spawn(process.execPath, ['-e', 'process.exitCode = 1'], { windowsHide: true }));
     syncBuiltinESMExports();
     try {
-      killBackgroundShell(job.id);
+      const job = startBackgroundShell({ command: `node "${script}"`, cwd: root, ownerId: owner });
+      assert.equal(hasUnsettledBackgroundShells('other-owner'), false);
       await job.done;
-      assert.equal(hasUnsettledBackgroundShells(owner), true, 'a parent exit cannot prove the failed tree kill settled descendants');
-      assert.equal(getBackgroundShellJob(job.id)?.processCompleted, false, 'direct-child close does not certify completion while tree termination is unknown');
+      assert.equal(hasUnsettledBackgroundShells(owner), true);
+      assert.equal(getBackgroundShellJob(job.id)?.processStarted, undefined);
+      assert.equal(getBackgroundShellJob(job.id)?.processExitCode, undefined);
+      assert.equal(getBackgroundShellJob(job.id)?.preDispatchNoEffect, undefined);
+      assert.equal(getBackgroundShellJob(job.id)?.processCompleted, false);
     } finally {
       t.mock.restoreAll(); syncBuiltinESMExports();
       rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });

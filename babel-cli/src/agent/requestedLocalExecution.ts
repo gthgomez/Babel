@@ -558,6 +558,7 @@ interface ExecutionLogRow {
   preDispatchNoEffect?: true | undefined
   processExecuted?: boolean | undefined
   processCompleted?: boolean | undefined
+  processExecutionId?: string | undefined
   exit_code?: number | undefined
   simulated?: boolean | undefined
   error?: string | undefined
@@ -617,7 +618,8 @@ export function requiredLocalExecutionBlock(
   let authority = ''
   for (const row of [...log].reverse()) {
     if ((row.tool !== 'run_command' && row.tool !== 'test_run') || !row.working_directory ||
-        row.detail?.startsWith('background started ')) continue
+        row.detail?.startsWith('background started ') ||
+        (row.processExecutionId && row.processCompleted !== true)) continue
     const argv = parseSingleProcessArgv(row.target)
     if (!argv) continue
     const key = sha256Canonical({ argv, cwd: row.working_directory })
