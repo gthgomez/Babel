@@ -80,7 +80,7 @@ export async function dispatchExecutableCli(argv: string[] = process.argv): Prom
     return
   }
   if (printVersionProbe(argv)) return
-  const { startCli } = await import('./cliStartup.js')
+  const { startCli } = await import('./cli/cliStartup.js')
   try { await startCli(argv) }
   catch (error) {
     const message = error instanceof Error ? error.message : 'Command failed.'

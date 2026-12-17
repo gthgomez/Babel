@@ -37,7 +37,7 @@ test('explicit invocations retain command discovery and the shared interactive o
 });
 
 test('daemon prewarming requires opt-in and respects test isolation', async () => {
-  const { isDaemonWarmEnabled } = await import('./interactive/replWarmup.js');
+  const { isDaemonWarmEnabled } = await import('../interactive/replWarmup.js');
   assert.equal(isDaemonWarmEnabled({}), false);
   assert.equal(isDaemonWarmEnabled({ BABEL_DAEMON_WARM: '0' }), false);
   assert.equal(isDaemonWarmEnabled({ BABEL_DAEMON_WARM: '1' }), true);

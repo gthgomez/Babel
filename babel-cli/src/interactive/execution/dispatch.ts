@@ -111,37 +111,38 @@ export async function executeTask(
       ctx.state.lastRunUserStatus = 'blocked';
       return;
     }
-    // Keep preparation cancellable until the selected engine is ready. Do not
-    // load any execution engine for blocked sends or empty confirmations.
-    let run: () => Promise<unknown>;
-    if (lane === 'deep' || (ctx.state.mode !== 'plan' && !chatOwnsConversation)) {
-      const execute = deps?.executeGovernedTask ?? (await import('./governed.js')).executeGovernedTask;
-      run = lane === 'deep'
-        ? () => execute(ctx, input, resolvedTask, target, 'deep')
-        : () => execute(ctx, input, effectiveTask, target);
-    } else if (ctx.state.mode === 'plan') {
-      const execute = deps?.executePlanTask ?? (await import('./plan.js')).executePlanTask;
-      run = () => execute(ctx, input, effectiveTask, target);
-    } else {
-      const execute = deps?.executeChatTask ?? (await import('./chat.js')).executeChatTask;
-      run = async () => {
-        if (ctx.state.mode === 'chat-headless') process.env['BABEL_HEADLESS'] = '1';
-        await Turn.trackInteractiveChatTurn(ctx, () => execute(ctx, input, effectiveTask, target, systemContext));
-      };
-    }
-    if (preparationCancelled) throw new Error('Task preparation was cancelled before execution.');
-    ctx.preparingRun = false;
-    if (ctx.cancelActiveRun === cancelPreparation) delete ctx.cancelActiveRun;
     ctx.beginShellTurn?.(userTurn.turn_id, input);
     const shellTurnEpoch = ctx.shellRuntime?.store.epoch;
     let executionFailed = false;
     try {
-      await run();
+      // Show the accepted turn while the selected engine loads. Cancellation
+      // still belongs to preparation until control passes to that engine.
+      ctx.shellHost?.renderNow();
+      const finishPreparation = () => {
+        if (preparationCancelled) throw new Error('Task preparation was cancelled before execution.');
+        ctx.preparingRun = false;
+        if (ctx.cancelActiveRun === cancelPreparation) delete ctx.cancelActiveRun;
+      };
+      if (lane === 'deep' || (ctx.state.mode !== 'plan' && !chatOwnsConversation)) {
+        const execute = deps?.executeGovernedTask ?? (await import('./governed.js')).executeGovernedTask;
+        finishPreparation();
+        if (lane === 'deep') await execute(ctx, input, resolvedTask, target, 'deep');
+        else await execute(ctx, input, effectiveTask, target);
+      } else if (ctx.state.mode === 'plan') {
+        const execute = deps?.executePlanTask ?? (await import('./plan.js')).executePlanTask;
+        finishPreparation();
+        await execute(ctx, input, effectiveTask, target);
+      } else {
+        const execute = deps?.executeChatTask ?? (await import('./chat.js')).executeChatTask;
+        finishPreparation();
+        if (ctx.state.mode === 'chat-headless') process.env['BABEL_HEADLESS'] = '1';
+        await Turn.trackInteractiveChatTurn(ctx, () => execute(ctx, input, effectiveTask, target, systemContext));
+      }
     } catch (error) {
       executionFailed = true;
       throw error;
     } finally {
-      ctx.settleShellTurn?.(executionFailed ? 'failed' : undefined, shellTurnEpoch);
+      ctx.settleShellTurn?.(preparationCancelled ? 'cancelled' : executionFailed ? 'failed' : undefined, shellTurnEpoch);
     }
   } finally {
     ctx.preparingRun = false;

@@ -1,21 +1,21 @@
-import { loadBabelCliEnv } from './config/envBootstrap.js';
-import { conversationScopeRequested } from './config/conversationScope.js';
-import { desktopCapabilities, isDesktopCapabilityProbe } from './config/desktopCapabilities.js';
-import { withInvocationSettings } from './config/invocationSettings.js';
+import { loadBabelCliEnv } from '../config/envBootstrap.js';
+import { conversationScopeRequested } from '../config/conversationScope.js';
+import { desktopCapabilities, isDesktopCapabilityProbe } from '../config/desktopCapabilities.js';
+import { withInvocationSettings } from '../config/invocationSettings.js';
 import { Command } from 'commander';
-import { rewriteArgv } from './cli/argv.js';
-import { invokedCliName } from './cli/commandName.js';
-import { isWorkHelpRequest, workHelpText } from './cli/workHelp.js';
-import { isDeprecatedSurfaceCommand, printDeprecatedSurfaceAndExit } from './cli/deprecation.js';
-import { withWorkspaceTrust } from './config/workspaceTrust.js'
+import { rewriteArgv } from './argv.js';
+import { invokedCliName } from './commandName.js';
+import { isWorkHelpRequest, workHelpText } from './workHelp.js';
+import { isDeprecatedSurfaceCommand, printDeprecatedSurfaceAndExit } from './deprecation.js';
+import { withWorkspaceTrust } from '../config/workspaceTrust.js'
 
 type ProgramFactory = () => Command;
 
 /** Bare invocation always rewrites to interactive. Keep all other command discovery intact. */
 export async function programFactory(argv: readonly string[]): Promise<ProgramFactory> {
   if (argv.length !== 2) return (await import('./cliProgram.js')).createCliProgram;
-  const { applyProgramMetadata, registerInvocationOptions } = await import('./commands/programSetup.js');
-  const { registerInteractiveCommand } = await import('./commands/interactiveCommand.js');
+  const { applyProgramMetadata, registerInvocationOptions } = await import('../commands/programSetup.js');
+  const { registerInteractiveCommand } = await import('../commands/interactiveCommand.js');
   return () => {
     const program = new Command();
     applyProgramMetadata(program);

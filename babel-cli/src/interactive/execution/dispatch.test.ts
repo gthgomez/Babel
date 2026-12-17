@@ -259,6 +259,28 @@ describe('executeTask dispatch routing', { concurrency: 1 }, () => {
     await executeTask(ctx, 'next task', testDeps); assert.equal(calls.length, 1)
   });
 
+  test('shows the turn before engine selection and honors cancellation during loading', async () => {
+    const ctx = makeContext({ mode: 'chat' });
+    const events: string[] = [];
+    ctx.beginShellTurn = () => { events.push('begin'); };
+    ctx.shellHost = { renderNow: () => events.push('paint') } as unknown as ReplContext['shellHost'];
+    ctx.settleShellTurn = outcome => { events.push(String(outcome)); };
+    await assert.rejects(executeTask(ctx, 'first task', {
+      ...testDeps,
+      get executeChatTask() {
+        events.push('load');
+        ctx.cancelActiveRun?.();
+        return testDeps.executeChatTask;
+      },
+    }), /preparation was cancelled/i);
+    assert.deepEqual(events, ['begin', 'paint', 'load', 'cancelled']);
+    assert.equal(calls.length, 0);
+    assert.equal(ctx.preparingRun, false);
+    assert.equal(ctx.cancelActiveRun, undefined);
+    await executeTask(ctx, 'next task', testDeps);
+    assert.equal(calls.length, 1);
+  });
+
   test('chat mode routes plain input to executeChatTask', async () => {
     const ctx = makeContext({ mode: 'chat' });
     await executeTask(ctx, 'what is git status?', testDeps);

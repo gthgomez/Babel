@@ -1,3 +1,3 @@
 // Preserve synchronous program construction for library callers.
-export { createCliProgram } from './cliProgram.js';
-export { runCli, startCli } from './cliStartup.js';
+export { createCliProgram } from './cli/cliProgram.js';
+export { runCli, startCli } from './cli/cliStartup.js';
