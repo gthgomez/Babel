@@ -146,12 +146,9 @@
           "killing the Windows supervisor closes the whole job and leaves unrelated work alone"
         ],
         "src/agent/backgroundShell.test.ts": [
-          "retains owner uncertainty when the Windows tree-kill helper fails",
-          "does not certify Windows parent close as process-tree settlement",
-          "preserves a recorded Windows cancellation while settlement remains unknown"
-        ],
-        "src/agent/chatBackgroundShellPolicy.test.ts": [
-          "Windows declines background execution when process-tree settlement cannot be observed"
+          "waits for a surviving Windows descendant before reporting the parent exit",
+          "keeps the Windows cancellation and confirms job settlement",
+          "retains owner uncertainty when the Windows supervisor closes without a receipt"
         ]
       }
     },
@@ -184,32 +181,31 @@
       }
     },
     {
-      "id": "windows-background-chat-unavailable",
-      "platforms": ["win32"],
-      "reasons": ["Background chat is disabled when process-tree settlement is unavailable"],
-      "rationale": "These lifecycle journeys require governed background execution. Windows disables that capability when process-tree settlement cannot be independently observed; the Windows capability-denial contract remains exercised separately.",
+      "id": "native-windows-background-launch",
+      "platforms": ["linux", "darwin"],
+      "reasons": ["Windows-only delayed launch", "Windows launch protocol"],
+      "rationale": "Only Windows runs the native suspended-launch and supervisor receipt protocol.",
       "suites": ["unit", "chat-truth"],
       "files": {
-        "src/agent/chatEngine.lifecycleQualification.test.ts": [
-          "await_command enrolls large output for owner-bound artifact retrieval",
-          "cancellation with prior real proof preserves a detached late effect and requires fresh resumed verification"
+        "src/agent/backgroundShell.test.ts": [
+          "does not release a queued Windows command after its authority is withdrawn",
+          "settles a post-release cancellation only with explicit proof the command never resumed",
+          "keeps the Windows owner fence when the supervisor emits an error before close"
         ],
         "src/agent/chatEngine.codingOutputContracts.test.ts": [
-          "background verifier completion supplies the canonical ledger exactly once",
-          "background child receives the governed unprivileged Git environment",
-          "background completion waits for governance reconciliation before certifying",
-          "failed background verifier enters repair and phase-gated search executes",
-          "background verification uses fresh proof beyond the small reusable-closure limit",
-          "background result cannot certify after candidate changes",
-          "background result cannot certify after owner changes",
-          "background result cannot certify after generation changes",
-          "background result cannot certify after session changes",
-          "background result cannot certify after environment changes",
-          "background result cannot certify after cancelled changes",
-          "timed-out await stays receipt-free until the process really finishes",
-          "cancellation while awaiting a detached verifier permanently retires certification",
-          "spill-sized await_command enrolls artifact when submission stays current",
-          "repeated await_command: timed_out preserves null exit status, completion settles truthfully"
+          "Windows rechecks an acknowledged background job before launch and persists its confirmed refusal"
+        ]
+      }
+    },
+    {
+      "id": "posix-background-signal",
+      "platforms": ["win32"],
+      "reasons": ["POSIX signal exit"],
+      "rationale": "The Linux lane verifies actual POSIX signal exit semantics. Windows runs owned Job Object cancellation.",
+      "suites": ["unit", "chat-truth"],
+      "files": {
+        "src/agent/chatEngine.codingOutputContracts.test.ts": [
+          "a signalled background test never records a failed verifier receipt"
         ]
       }
     },

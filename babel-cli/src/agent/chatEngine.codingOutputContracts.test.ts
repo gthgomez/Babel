@@ -480,7 +480,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
     } finally { f.close(); }
   });
 
-  test('a signalled background test never records a failed verifier receipt', { skip: process.platform === 'win32' }, async () => {
+  test('a signalled background test never records a failed verifier receipt', { skip: process.platform === 'win32' && 'POSIX signal exit' }, async () => {
     const f = verifierFixture('1', 5000);
     const callId = randomUUID();
     let signalled = false;
@@ -524,7 +524,7 @@ describe('Chat coding output contracts (executor dispatch)', { concurrency: fals
   });
 
   test('Windows rechecks an acknowledged background job before launch and persists its confirmed refusal', {
-    skip: process.platform !== 'win32',
+    skip: process.platform !== 'win32' && 'Windows launch protocol',
   }, async () => {
     const prior = process.env['BABEL_AUTONOMY_LEASE'];
     const lease = { ...JSON.parse(prior!), leaseId: randomUUID() };

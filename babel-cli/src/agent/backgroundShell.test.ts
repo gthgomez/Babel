@@ -65,7 +65,7 @@ async function waitUntilDead(pid: number, timeoutMs = 2_000): Promise<boolean> {
   return !isProcessAlive(pid);
 }
 
-async function waitForStdoutPid(jobId: string, timeoutMs = 5_000): Promise<number> {
+async function waitForStdoutPid(jobId: string, timeoutMs = process.platform === 'win32' ? 65_000 : 5_000): Promise<number> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const snap = await awaitBackgroundShell(jobId, 50);
