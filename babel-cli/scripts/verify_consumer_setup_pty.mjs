@@ -35,10 +35,10 @@ const fixtures = [
     steps: [
       wait('Setup ›'), { send: 'Hello?\r\r' }, wait('Choose an AI service'),
       { send: '\x1b' }, wait('Setup › Hello?'), wait('Not sent'), wait('F2  Connection options'),
-      { send: '\x1bOQ' }, wait('Provider and model'), wait('Open setup'),
-      { send: '\x1b' }, wait('Setup › Hello?'), ...close,
+      { send: '\x1bOQ' }, wait('Choose an AI service'),
+      { send: '\x1b' }, wait('Setup › Hello?'), wait('Not sent'), ...close,
     ],
-    fresh: true,
+    fresh: true, repeated: true,
   },
   {
     name: 'save-after-resize',
@@ -158,7 +158,10 @@ globalThis.fetch = async (url, request) => {
     const observedRequests = read(wirePath).trim().split('\n').filter(Boolean)
     assert.deepEqual(observedRequests, fresh ? [] : accountRecovery ? ['initial', 'initial', 'replacement', 'replacement'] : ['initial'])
     const saved = read(prefs)
-    if (fresh) assert.equal(saved, '', 'fresh cancellation leaves preferences absent')
+    if (fresh) {
+      assert.equal(saved, '', 'fresh cancellation leaves preferences absent')
+      assert.doesNotMatch(transcript, /Guide · search actions/, 'F2 goes straight to setup')
+    }
     else assert.equal(JSON.parse(saved).defaults.budgetUsd, budgetUsd)
     if (name === 'cancel-then-reopen') assert.equal(saved, initialPrefs, 'cancellation leaves preferences untouched')
     if (accountRecovery) {

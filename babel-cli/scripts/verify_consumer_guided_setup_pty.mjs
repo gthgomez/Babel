@@ -24,7 +24,7 @@ const recommended = [wait('DeepSeek Flash 4.1 (recommended by Babel)'), wait('En
 const suggested = [...recommended, ...go('')]
 const explicitModelRequired = wait('Choose a displayed model number')
 const masked = wait('Paste API key (masked)')
-const configured = wait('Configured, connectivity unverified. No request has been sent.')
+const configured = wait('Configured, connectivity unverified. Setup did not send your task.')
 const defaults = { connection: 'openrouter', model, modelsByConnection: { openrouter: model } }
 const initialProfile = `OPENROUTER_API_KEY=${credential}\n`
 const overriddenModel = 'fixture/different-openrouter-model'
@@ -38,7 +38,7 @@ const repairedStartup = [
   ...openRouter, masked, ...go(credential), ...suggested, configured,
   wait('Connection › Hello!'), wait('F2  Repair provider key'), wait('Authentication rejected'),
   { send: 'x' }, wait('Hello!x'),
-  ...openRepair, { key: 'ctrl-c' }, wait('Connection ›'), wait('Hello!x'),
+  { send: '\x1bOQ' }, masked, { key: 'ctrl-c' }, wait('Connection ›'), wait('Hello!x'),
   ...openRepair, ...go(replacement), wait('Input › Hello!x'), wait('Authentication accepted'),
   { key: '\x7f' }, wait(task),
 ]
