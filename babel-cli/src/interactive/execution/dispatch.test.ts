@@ -221,6 +221,27 @@ async function loadDispatch() {
   handleAmbiguousConfirmation = mod.handleAmbiguousConfirmation;
 }
 
+test('a first unscoped PR review keeps the draft without starting work outside a repository', async () => {
+  await loadDispatch()
+  const ctx = makeContext()
+  const notices: string[] = []
+  let draft = ''
+  ctx.shellRuntime = { store: { epoch: 1 }, appendNotice: (text: string) => notices.push(text) } as unknown as ReplContext['shellRuntime']
+  ctx.showUnsentDraft = () => {}
+  Object.assign(ctx.rl, { setInputText: (text: string) => { draft = text } })
+  ctx.resolveCurrentTarget = () => makeTarget('fixture-without-git')
+  const input = 'Can you review my current open PRs?'
+  calls.length = 0
+  await executeTask(ctx, input, testDeps)
+  assert.equal(draft, input)
+  assert.equal(calls.length, 0)
+  assert.equal(ctx.turns.length, 0)
+  assert.match(notices.join(' '), /F2.*repository name/)
+  await executeTask(ctx, 'Review open PRs in org/example', testDeps)
+  assert.equal(calls.length, 1)
+  calls.length = 0
+})
+
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe('executeTask dispatch routing', { concurrency: 1 }, () => {

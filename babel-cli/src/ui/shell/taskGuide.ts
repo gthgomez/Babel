@@ -25,6 +25,7 @@ export function guideChoices(draft: string, ready: boolean, repair?: string, pro
     }
   }
   if (ready) choices.push(setup)
+  choices.push({ group, command: 'Choose project folder', description: 'Keep your draft', value: 'folder' })
   if (!draft) choices.push({ group, command: 'Resume', description: 'Find a saved conversation', value: 'resume' })
   choices.push({ group, command: 'Review changes', description: 'Open workspace diff', value: '/diff' })
   return choices

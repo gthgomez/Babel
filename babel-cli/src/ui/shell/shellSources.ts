@@ -17,7 +17,7 @@ const ACTION_LABELS: Record<string, string> = {
   '/diff': 'Diff',
   '/model': 'Model',
   '/mode': 'Mode',
-  '/project': 'Retarget',
+  '/project': 'Choose project folder',
   '/review': 'Review',
   '/doctor': 'Doctor',
   '/theme': 'Theme',

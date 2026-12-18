@@ -4,6 +4,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { sanitizeUntrustedTerminalField } from '../../ui/sanitize.js';
 
 import type { ReplContext } from '../context.js';
 import { connectionStatus, selectedConnectionModel } from '../../services/connectionSettings.js';
@@ -235,6 +236,10 @@ export function handleRetarget(ctx: ReplContext, args: string[]): void {
   // Invalidate stale engine so the next turn uses the new target root
   ctx.chatEngine?.closeAdmissionStore?.();
   ctx.chatEngine = undefined;
+  if (ctx.shellRuntime) {
+    ctx.shellRuntime.appendNotice('Working in ' + sanitizeUntrustedTerminalField(target.targetRoot));
+    return;
+  }
   console.log(primary(`\n  Target set to ${accentBright(target.targetRoot)}`));
   if (!requested) {
     console.log(muted('  Override cleared; using automatic cwd/project target resolution.'));

@@ -94,6 +94,7 @@ test('guide continuation only applies to the unverified selection shown to the u
   }), () => {})
   readiness.refresh()
   const stale = readiness.continuation()
+  assert.equal(readiness.accountLabel, 'Command Code · primary')
   assert.ok(stale)
   process.env['BABEL_TEST_GUIDE_KEY'] = 'fixture-replacement'
   assert.equal(stale(), false)
@@ -109,7 +110,20 @@ test('guide continuation only applies to the unverified selection shown to the u
   readiness.recordCheck({ ...catalog, models: [...catalog.models] })
   assert.equal(readiness.canSend, true)
   assert.equal(readiness.label, 'Authentication unverified')
+  const reply = readiness.captureReply()
+  assert.ok(reply)
+  const receipt = { connection: 'primary', provider: 'command-code', sentModel: 'vendor/cc-model',
+    observedModel: 'vendor/cc-model', offline: false }
+  reply({ ...receipt, connection: 'another' })
+  reply({ ...receipt, observedModel: null })
+  reply({ ...receipt, offline: true })
+  assert.equal(readiness.label, 'Authentication unverified')
+  reply(receipt)
+  readiness.recordCheck({ ...catalog, models: [...catalog.models] })
+  assert.equal(readiness.label, 'Reply received')
   readiness.captureRejection()({ connection: 'primary', provider: 'command-code' })
+  reply(receipt)
+  assert.equal(readiness.label, 'Authentication rejected')
   readiness.recordCheck({ ...catalog, models: [...catalog.models] })
   assert.equal(readiness.continuation(), undefined)
   assert.equal(readiness.canSend, false)

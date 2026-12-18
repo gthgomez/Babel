@@ -8,6 +8,8 @@ interface ReadlineWithHistory extends readline.Interface {
   history: string[];
 }
 import { dim } from '../ui/theme.js';
+import { sanitizeUntrustedTerminalField } from '../ui/sanitize.js';
+import { chooseProjectFolder } from '../ui/shell/projectPicker.js';
 import {
   drainStdinResiduals,
   registerReadlineInterface,
@@ -162,6 +164,7 @@ export class BabelRepl {
   private shellCommandOperations: ShellCommandOperations | undefined;
   /** Cached target root so the frame path never probes the filesystem (U02). */
   private cachedTargetRoot: string | null = null;
+  private folderSelection?: { base: string; current: string };
 
   constructor(initialState?: Partial<SessionState>) {
     // Load saved history before creating the input interface
@@ -483,9 +486,10 @@ export class BabelRepl {
         : guideHint(ready, !!this.unsentDraft, !!this.connectionReadiness?.repairCommand)
       return buildShellFrameInput(layout, {
         composerHint,
+        account: sanitizeUntrustedTerminalField(this.connectionReadiness?.accountLabel),
         mode: this.state.mode,
         model: this.state.resolvedModelId ?? this.state.model ?? 'auto',
-        project: this.state.project ?? 'global',
+        project: sanitizeUntrustedTerminalField(path.basename(this.targetOverrideRoot ?? this.cachedTargetRoot ?? '') || this.state.project || 'Current folder'),
         conversation: conversation.length || activity !== 'idle' ? conversation : welcomeRows(
           layout.conversationText?.width ?? layout.center?.width ?? 1,
           layout.conversationText?.height ?? layout.conversation?.height ?? 0,
@@ -713,6 +717,10 @@ export class BabelRepl {
   }
 
   private async runSelectedOperation(command: ShellCommand, host: ShellHost | undefined): Promise<void> {
+    if (command.kind === 'action.run' && command.command === '/project') {
+      await this.openCommandPalette(true, true);
+      return;
+    }
     const operations = this.shellCommandOperations;
     if (command.kind === 'none' || !operations) {
       host?.invalidate('activate-noop');
@@ -928,7 +936,7 @@ export class BabelRepl {
 
   private commandPaletteOpen = false;
 
-  async openCommandPalette(guide = false): Promise<void> {
+  async openCommandPalette(guide = false, folderOnly = false): Promise<void> {
     if (this.commandPaletteOpen) return;
     this.commandPaletteOpen = true;
     try {
@@ -941,6 +949,9 @@ export class BabelRepl {
       const editor = adapter.getPromptInput?.()
       let selected: string | null
       let resume: ShellCommand | undefined
+      let folder: string | undefined
+      const origin = this.resolveCurrentTarget().targetRoot
+      const base = this.folderSelection?.current === origin ? this.folderSelection.base : origin
       const borrowEditor = !this.shellHost && editor?.getState().active && !this.legacyExclusiveDepth
       if (this.shellHost && this.shellKeyCleanup && !this.shellExclusiveKeyDepth) {
         // Keep the hosted reader active too. Reopening Windows console input
@@ -951,11 +962,17 @@ export class BabelRepl {
             this.shellOverlayKey = handler
             return () => { this.shellOverlayKey = undefined }
           }
-          selected = await this.shellHost.withExclusiveTerminal('command-palette', () => guide
+          selected = folderOnly ? 'folder' : await this.shellHost.withExclusiveTerminal('command-palette', () => guide
             ? CommandPalette.choose(this,
               guideChoices(editor?.getState().text ?? '', this.connectionReadiness?.canSend ?? true, command, !!proceed),
               { prompt: 'Guide · search actions' }, listen)
             : CommandPalette.show(this, action, listen))
+          if (guide && selected === 'folder') {
+            selected = null
+            const host = this.shellHost
+            folder = await chooseProjectFolder(base, rows => host.withExclusiveTerminal('command-palette', () =>
+              CommandPalette.choose(this, rows, { prompt: 'Search folders' }, listen)), origin)
+          }
           if (guide && selected === 'resume') {
             const { sessions, sessionStatus } = this.shellSources.snapshot()
             selected = null
@@ -992,7 +1009,23 @@ export class BabelRepl {
         selected = await this.withExclusiveTerminal('command-palette', () => CommandPalette.show(this, action))
       }
       this.connectionReadiness?.refresh();
-      if (resume) {
+      if (folder) {
+        const { connectionStatus } = await import('../services/connectionSettings.js')
+        const session = connectionSession(this)
+        const before = connectionStatus(session, origin)
+        const next = connectionStatus(session, folder)
+        if (this.isRunning || this.preparingRun || origin !== this.resolveCurrentTarget().targetRoot ||
+            before.connection !== next.connection || before.provider !== next.provider ||
+            before.resolvedModel !== next.resolvedModel || before.model !== next.model ||
+            before.endpoint !== next.endpoint || before.credential.variable !== next.credential.variable ||
+            before.credential.required !== next.credential.required || before.credential.source !== next.credential.source ||
+            before.budgetUsd.value !== next.budgetUsd.value || before.autoApply.value !== next.autoApply.value) {
+          this.shellRuntime?.appendNotice('Project unchanged. Finish active work and check the folder’s account, model, budget and edit settings.')
+          return
+        }
+        await this.runSelectedOperation({ kind: 'target.set', root: folder }, this.shellHost)
+        this.folderSelection = { base, current: folder }
+      } else if (resume) {
         await this.runSelectedOperation(resume, this.shellHost)
       } else if (guide && selected && selected !== 'back' && selected !== command) {
         if (selected === 'continue') {

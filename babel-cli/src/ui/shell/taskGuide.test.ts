@@ -10,7 +10,7 @@ test('the guide offers editable starters only without a draft and never defaults
   assert.ok(ready.some(c => c.value === 'resume'))
   assert.ok(ready.slice(0, 3).every(c => c.value?.endsWith(' ') && !c.value.startsWith('/')))
   const uncertain = guideChoices('draft', false, undefined, true)
-  assert.deepEqual(uncertain.map(c => c.value), ['back', 'continue', '/setup', '/diff'])
+  assert.deepEqual(uncertain.map(c => c.value), ['back', 'continue', '/setup', 'folder', '/diff'])
   const rejected = guideChoices('draft', false, '/provider key')
   assert.equal(rejected[0]?.value, '/provider key')
   assert.ok(!rejected.some(c => c.value === 'continue'))

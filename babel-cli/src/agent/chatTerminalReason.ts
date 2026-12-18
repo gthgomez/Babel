@@ -67,7 +67,7 @@ const GUIDANCE: Record<TerminalReasonCode, TerminalReasonGuidance> = {
   },
   permission_denied: {
     message: 'Blocked by policy — an action was not permitted',
-    nextActions: ['Review permission', 'Request access'],
+    nextActions: ['Check the project folder and its permissions. Choose an allowed source or provide the relevant text.'],
   },
   external_dependency: {
     message: 'Blocked by an external dependency / toolchain',

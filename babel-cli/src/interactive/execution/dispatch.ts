@@ -3,6 +3,8 @@
 // engine based on lane classification and session mode.
 
 import type { ReplContext } from '../context.js';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { assertInteractiveRunAvailable } from '../context.js';
 import type { AgentTargetContext } from '../../services/targetResolver.js';
 import { parseInteractiveDailyCommand } from '../parsers.js';
@@ -78,6 +80,16 @@ export async function executeTask(
             source: 'current_repo' as const,
           }
         : currentTarget;
+    // Only intercept a standalone, unscoped first request. An explicit
+    // repository, URL, identifier or prior conversation can supply context.
+    if (ctx.shellRuntime && ctx.showUnsentDraft && !ctx.chatEngine && !ctx.turns.length &&
+        /^(?:(?:can|could|would) you )?(?:please )?(?:review|list|check|show|inspect)(?: me)? (?:(?:my|the|all|our|current|open|pending) )*(?:pr['’]?s|pull requests)[?!.]*$/i.test(input.trim()) &&
+        !existsSync(join(target.targetRoot, '.git'))) {
+      (ctx.rl as { setInputText?: (text: string) => void }).setInputText?.(input);
+      ctx.showUnsentDraft(input);
+      ctx.shellRuntime.appendNotice('Which repository should I check? Press F2 and choose a project folder, or add the repository name or pull request link to your request.');
+      return;
+    }
     const userTurn = ctx.appendTurn({
       role: 'user',
       input,

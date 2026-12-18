@@ -30,6 +30,7 @@ export interface ShellMeter {
 }
 
 export interface ShellPanelSnapshot {
+  readonly account?: string
   readonly composerHint?: string
   mode: string
   model: string
@@ -98,12 +99,17 @@ function headerRows(snapshot: ShellPanelSnapshot, width: number): readonly strin
     choice.id === active ? accent(`[ ${choice.label} ]`) : muted(choice.label),
   ).join('  ')
   const left = `${accent('◎')} ${primary('BABEL')}  ${tabs}`
-  const rightParts = [snapshot.model]
+  const rightParts = [snapshot.account, snapshot.model].filter(Boolean)
   if (snapshot.meter && snapshot.meter.limit > 0) {
     rightParts.push(`${Math.round((snapshot.meter.used / snapshot.meter.limit) * 100)}%`)
   }
   if (snapshot.clock) rightParts.push(snapshot.clock)
 
+  if (snapshot.account) {
+    const available = width - measureDisplayWidth(left) - 1
+    while (rightParts.length > 1 && measureDisplayWidth(rightParts.join('  ·  ')) > available) rightParts.pop()
+    if (available > 0) return [paint(joinEnds(left, muted(clip(rightParts.join('  ·  '), available)), width), width, false)]
+  }
   const right = muted(rightParts.join('  ·  '))
   return [paint(joinEnds(left, right, width), width, false)]
 }
