@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { FrameScheduler } from '../frameScheduler.js'
 import { createShellFrameRenderer } from './shellFrameRenderer.js'
 import { createShellHost } from './shellHost.js'
 import { onShellSurfaceRelease, shellInputLeaseActive } from './shellInputRouter.js'
@@ -216,3 +217,83 @@ for (const setupError of [undefined, new Error('setup failed')]) {
     assert.equal(output.events.filter(event => event === 'end').length, 2)
   })
 }
+
+test('a prompt edit advances the pending shell frame once and coalesces further edits', async t => {
+  t.mock.method(performance, 'now', () => 100)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const scheduler = FrameScheduler.getInstance()
+  scheduler.resetForTest()
+  const output = makeOutput()
+  let calls = 0
+  const host = createShellHost({
+    frameRenderer: createShellFrameRenderer(output),
+    frameSource: () => { calls++; return makeFrame() },
+  })
+  try {
+    host.mount()
+    host.invalidate('prompt-render')
+    host.invalidate('prompt-cursor')
+    assert.equal(calls, 0)
+    await Promise.resolve()
+    assert.equal(calls, 1)
+    host.invalidate('prompt-render')
+    await Promise.resolve()
+    assert.equal(calls, 1)
+    t.mock.timers.tick(34)
+    assert.equal(calls, 2)
+  } finally {
+    host.dispose()
+    scheduler.resetForTest()
+  }
+})
+
+test('blur, teardown and stop cancel a pending prompt frame without touching a replacement', async () => {
+  const scheduler = FrameScheduler.getInstance()
+  for (const action of ['blur', 'dispose', 'stop', 'background', 'hold', 'exclusive']) {
+    scheduler.resetForTest()
+    let calls = 0
+    const host = createShellHost({
+      frameRenderer: createShellFrameRenderer(makeOutput()),
+      frameSource: () => { calls++; return makeFrame() },
+    })
+    try {
+      if (action === 'background') scheduler.setWindowFocused(false)
+      host.mount()
+      host.invalidate('prompt-render')
+      if (action === 'blur') scheduler.setWindowFocused(false)
+      if (action === 'dispose') host.dispose()
+      if (action === 'stop') scheduler.stop()
+      if (action === 'hold') host.holdRepaint()
+      if (action === 'exclusive') {
+        await host.withExclusiveTerminal('test', async () => {
+          await Promise.resolve()
+          assert.equal(calls, 0, action)
+        })
+      } else {
+        await Promise.resolve()
+        assert.equal(calls, 0, action)
+      }
+    } finally {
+      host.dispose()
+      scheduler.resetForTest()
+    }
+  }
+})
+
+test('a pending edit cannot advance a replacement component on the same timer', async () => {
+  const scheduler = FrameScheduler.getInstance()
+  scheduler.resetForTest()
+  const release = scheduler.keepAlive()
+  let calls = 0
+  try {
+    const remove = scheduler.scheduleComponent('prompt', () => {})
+    scheduler.markComponentDirty('prompt', true)
+    remove()
+    scheduler.scheduleComponent('prompt', () => { calls++ })
+    await Promise.resolve()
+    assert.equal(calls, 0)
+  } finally {
+    release()
+    scheduler.resetForTest()
+  }
+})

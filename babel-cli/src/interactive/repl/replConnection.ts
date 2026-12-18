@@ -87,7 +87,7 @@ export class InteractiveConnectionReadiness {
       case 'rejected': return 'Authentication rejected'
       case 'unknown': return 'Authentication unverified'
       case 'unverified': return this.lastReply && this.lastReply === this.selection
-        ? 'Reply received' : 'Authentication unverified'
+        ? 'Reply received · Auth unverified' : 'Authentication unverified'
       case 'accepted': return 'Authentication accepted'
       case 'local': return 'Local route selected'
     }

@@ -235,13 +235,16 @@ test('a first unscoped PR review keeps the draft without starting work outside a
   const root = mkdtempSync(join(tmpdir(), 'babel-unscoped-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   ctx.resolveCurrentTarget = () => makeTarget(root)
-  const input = 'Can you review my current open PRs?'
   calls.length = 0
-  await executeTask(ctx, input, testDeps)
-  assert.equal(draft, input)
-  assert.equal(calls.length, 0)
-  assert.equal(ctx.turns.length, 0)
-  assert.match(notices.join(' '), /F2.*repository name/)
+  for (const input of ['Can you review my current open PRs?', 'Could you  review my open PRs?',
+    'List\nopen pull requests', 'Review the PR', 'Check a pull request']) {
+    notices.length = 0
+    await executeTask(ctx, input, testDeps)
+    assert.equal(draft, input)
+    assert.equal(calls.length, 0)
+    assert.equal(ctx.turns.length, 0)
+    assert.match(notices.join(' '), /F2.*repository name/)
+  }
   await executeTask(ctx, 'Review open PRs in org/example', testDeps)
   assert.equal(calls.length, 1)
   calls.length = 0
@@ -302,11 +305,12 @@ describe('executeTask dispatch routing', { concurrency: 1 }, () => {
     await entered; assert.equal(typeof ctx.cancelActiveRun, 'function'); handleCancelTurn(ctx); release()
     const failure = await first
     assert.match(String(failure?.message), /preparation was cancelled/i)
+    assert.equal(ctx.turns.length, 0)
     assert.equal(calls.length, 0); assert.equal(ctx.preparingRun, false); assert.equal(ctx.cancelActiveRun, undefined)
     await executeTask(ctx, 'next task', testDeps); assert.equal(calls.length, 1)
   });
 
-  test('shows the turn before engine selection and honors cancellation during loading', async () => {
+  test('shows the turn before engine selection and honors cancellation during loading', async t => {
     const ctx = makeContext({ mode: 'chat' });
     const events: string[] = [];
     ctx.beginShellTurn = () => { events.push('begin'); };
@@ -324,6 +328,17 @@ describe('executeTask dispatch routing', { concurrency: 1 }, () => {
     assert.equal(calls.length, 0);
     assert.equal(ctx.preparingRun, false);
     assert.equal(ctx.cancelActiveRun, undefined);
+    const root = mkdtempSync(join(tmpdir(), 'babel-cancel-scope-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    ctx.resolveCurrentTarget = () => makeTarget(root)
+    let draft = ''
+    const notices: string[] = []
+    ctx.shellRuntime = { store: { epoch: 1 }, appendNotice: (text: string) => notices.push(text) } as unknown as ReplContext['shellRuntime']
+    ctx.showUnsentDraft = text => { draft = text }
+    await executeTask(ctx, 'Review open PRs', testDeps)
+    assert.equal(draft, 'Review open PRs')
+    assert.match(notices.join(' '), /Which repository/)
+    assert.equal(calls.length, 0)
     await executeTask(ctx, 'next task', testDeps);
     assert.equal(calls.length, 1);
   });
@@ -473,6 +488,7 @@ describe('executeTask dispatch routing', { concurrency: 1 }, () => {
       }),
       /identity preparation failed/,
     );
+    assert.equal(ctx.turns.length, 0)
     assert.deepEqual(shellEvents, []);
   });
 

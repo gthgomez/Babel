@@ -37,6 +37,17 @@ function archiveTools(value) {
   return [];
 }
 
+/** Keep UTF-16 offsets compatible with archive search without cutting an emoji. */
+export function archiveTextSection(content, offset = 0) {
+  const start = offset > 0 && /[\uDC00-\uDFFF]/.test(content[offset]) &&
+    /[\uD800-\uDBFF]/.test(content[offset - 1]) ? offset - 1 : offset;
+  const end = start + 250000;
+  const splitsPair = end < content.length && /[\uD800-\uDBFF]/.test(content[end - 1]) &&
+    /[\uDC00-\uDFFF]/.test(content[end]);
+  const text = content.slice(start, splitsPair ? end - 1 : end).toWellFormed();
+  return {text, charOffset:start};
+}
+
 export function projectArchiveMessage(value) {
   const canonical=value.archive_source==='thread_events';
   const context=canonical&&(value.name==='working_state'||value.name==='harness_feedback'||value.name==='intent_plan');
@@ -44,13 +55,13 @@ export function projectArchiveMessage(value) {
   const tools=archiveTools(value);
   const activity=context?{kind:'context',label:'Retained context'}:candidate?{kind:'model_candidate',label:'Model response before controller completion'}:tools.length?{kind:'tools',label:'Retained tool activity'}:null;
   const outcome=typeof value.terminal_outcome==='string'?value.terminal_outcome:typeof value.outcome==='string'?value.outcome:null;
-  const text=value.content.slice(0,250000);
+  const {text}=archiveTextSection(value.content);
   const route=canonical&&value.route?.source==='turn_started'&&bounded(value.route.provider,128)&&bounded(value.route.model,256)
     ? {provider:value.route.provider,model:value.route.model,source:'turn_started'}:undefined;
   return {
     role:activity?'assistant':value.role,text,textTruncated:value.content.length>text.length,
     historyDetail:canonical?'canonical':'legacy',tools,activity,
-    ...(tools.length?{fullActivityAvailable:true,...(typeof value.assistantText==='string'?{assistantText:value.assistantText.slice(0,250000)}:{})}:{}),
+    ...(tools.length?{fullActivityAvailable:true,...(typeof value.assistantText==='string'?{assistantText:archiveTextSection(value.assistantText).text}:{})}:{}),
     ...(bounded(value.source_event_id)?{sourceEventId:value.source_event_id}:{}),
     ...(bounded(value.item_id)?{itemId:value.item_id}:{}),
     ...(bounded(value.thread_id)?{threadId:value.thread_id}:{}),
