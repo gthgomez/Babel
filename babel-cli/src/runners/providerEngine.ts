@@ -95,6 +95,7 @@ export function createProviderAdapter(options: ProviderEngineOptions): RawLlmRun
       return new CompatibleApiRunner(options.modelId, { ...runtimeOptions, baseUrl: options.baseUrl })
     case 'command-code':
       return new CommandCodeApiRunner(options.modelId, options.sampling, {
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
         ...(options.apiKeyEnvVar ? { apiKeyEnvVar: options.apiKeyEnvVar } : {}),
         ...credential,
       })

@@ -147,7 +147,7 @@ async function reviewSetupModel(
       isExactSetupModelId(entry.model_id) && entry.enabled !== false)
     if (isBundledSetupPolicy(catalog.path)) catalogLabel = 'Bundled'
   } catch {
-    write('The model catalog could not be read. Use /advanced for an exact model ID or /back to choose another provider.\n')
+    write('The model list could not be loaded. Go back to choose another service or use Advanced for manual setup.\n')
   }
   const ordinary = models.filter(({ entry }) => entry.native_tool_use_unverified !== true &&
     (entry.native_tool_use !== false || connection.provider === 'ollama'))
@@ -161,21 +161,24 @@ async function reviewSetupModel(
   for (;;) {
     if (pick) {
       const matches = choices.filter(id => id.toLowerCase().includes(query))
+      const current = matches.indexOf(draft.model)
+      if (current > 0) matches.unshift(...matches.splice(current, 1))
       const suggested = recommendation && matches.includes(recommendation.entry.model_id) ? recommendation : undefined
       const group = matches.length
         ? `${catalogLabel} models for ${providerName} · Save to profile · Access unverified`
         : query ? 'No matching models. Search again or use /advanced.'
           : `No ${catalogLabel.toLowerCase()} coding models are available for ${providerName}`
       const rows = matches.map((id, i) => ({
-        group, command: sanitizeUntrustedTerminalField(id), value: id, shortcut: '#' + (i + 1), verb: 'save default',
-        ...(suggested && id === recommendedId ? { compactDescription: 'Recommended' } : {}),
-        description: suggested && id === recommendedId ? suggested.name + ' (recommended by Babel)' : id === draft.model ? 'Current' : '',
+        group, value: id, shortcut: '#' + (i + 1), verb: 'save default',
+        command: suggested && id === recommendedId
+          ? suggested.name + ' (recommended by Babel)' : sanitizeUntrustedTerminalField(id),
+        description: id === draft.model ? 'Current' : '',
       }))
       const result = await pick([...rows,
-        { group, command: 'Advanced', value: '/advanced', shortcut: '/advanced', description: 'Enter an exact model ID' },
         { group, command: 'Back', value: '/back', description: 'Change provider' },
+        { group, command: 'Advanced', value: '/advanced', shortcut: '/advanced', description: 'Enter an exact model ID' },
       ], {
-        requireSelection: !suggested,
+        requireSelection: current < 0 && (!suggested || Boolean(draft.model)),
         ...(matches.length ? { compactGroup: 'Save to profile · Access unverified' } : {}),
         footer: 'Default model (#number or search)',
       })
@@ -383,13 +386,15 @@ export async function runProviderSetup(options: {
     if (!pick) write(`Other registered providers, not yet qualified for coding: ${providers.filter(spec => !codingProviders.includes(spec) && resolveProviderSetupId(spec.id) === spec.id).map(spec => spec.id).join(', ')}. Use provider list for capabilities.\n`)
     const field = setupFields(ask, write)
     for (;;) {
-      const group = 'Provider (number or name): connect a model'
+      const group = 'Choose an AI service'
       const providersField = pick ? setupFields(async () => {
-        const rows = codingProviders.map(({ id }, i) => ({
+        const rows = [...codingProviders]
+          .sort((a, b) => Number(b.id === old?.provider) - Number(a.id === old?.provider))
+          .map(({ id }, i) => ({
           command: featured.get(id) ?? id, value: id, group, shortcut: String(i + 1),
-          description: old?.provider === id ? 'Current' : '',
+          description: old?.provider === id ? 'Current' : id === 'command-code' || id === 'openrouter'
+            ? 'Use your API key · messages may use your allowance' : '',
         }))
-        rows.sort((a, b) => Number(b.value === old?.provider) - Number(a.value === old?.provider))
         return pick([...rows, { group, command: 'Skip setup', shortcut: '0', value: '0', description: 'Leave settings unchanged' }])
       }, write) : field
       const provider = await providersField(`Provider${old ? ` [${featured.get(old.provider) ?? old.provider}]` : ''} (number or name): `, raw => {
@@ -405,13 +410,33 @@ export async function runProviderSetup(options: {
       const selected = provider.value!
       const accounts = Object.values(previous.connections).filter(account => account.provider === selected)
       let id = old?.provider === selected ? old.id : accounts[0]?.id ?? selected
-      if (accounts.length || (Object.hasOwn(previous.connections, id) && previous.connections[id]?.provider !== selected)) {
+      let askName = accounts.length > 0 || (Object.hasOwn(previous.connections, id) && previous.connections[id]?.provider !== selected)
+      if (pick && accounts.length) {
+        const group = 'Choose an account'
+        const ordered = [...accounts].sort((a, b) => Number(b.id === id) - Number(a.id === id))
+        const account = await pick([
+          ...ordered.map((entry, index) => ({
+            group, command: sanitizeUntrustedTerminalField(entry.id), value: entry.id,
+            description: entry.id === old?.id ? 'Current' : 'Saved account', shortcut: String(index + 1),
+          })),
+          { group, command: 'Add account', value: '/add', description: 'Create a named connection' },
+          { group, command: 'Back', value: '/back', description: 'Choose another service' },
+        ])
+        if (account === '/back') continue
+        askName = account === '/add'
+        if (!askName) {
+          if (!accounts.some(entry => entry.id === account)) return cancelled()
+          id = account
+        }
+      }
+      if (askName) {
         if (accounts.length) write(`Saved ${selected} accounts: ${accounts.map(account => account.id).join(', ')}\n`)
-        const suggested = id
+        const suggested = pick ? '' : id
         const name = await field(`Connection name [${suggested}]: `, raw => {
           const value = raw || suggested
           if (!isConnectionName(value) || ['__proto__', 'constructor', 'prototype'].includes(value)) return invalid('Choose another connection name.')
           const existing = Object.hasOwn(previous.connections, value) ? previous.connections[value] : undefined
+          if (pick && existing) return invalid('This account already exists. Choose a different name.')
           if (existing && existing.provider !== selected) return invalid('That connection name belongs to another provider. Choose another name.')
           return valid(value)
         })
@@ -496,7 +521,9 @@ export async function runProviderSetup(options: {
           if (credential.accounts.length > 1 || !credential.editable) {
             return cancelled('Use /provider key to review the credential source and affected accounts before retrying setup.\n')
           }
-          write(`Enter the API key for ${credential.variable}. Your key is masked and saved only when you pick a default model.\n`)
+          write(pick
+            ? 'Use the API key from your service account. Saved privately after model selection. Your task stays here.\n'
+            : `Enter the API key for ${credential.variable}. Your key is masked and saved only when you pick a default model.\n`)
           rl?.off('close', onClose).close()
           rl = undefined
           for (;;) {

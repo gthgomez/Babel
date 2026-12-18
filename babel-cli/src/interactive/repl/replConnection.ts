@@ -44,6 +44,8 @@ export class InteractiveConnectionReadiness {
     private readonly repairShortcut = 'Ctrl+P',
   ) {}
 
+  get needsSetup(): boolean { return this.state === 'setup' }
+
   get canSend(): boolean {
     return this.state === 'accepted' || this.state === 'local' || this.state === 'unverified'
   }
@@ -88,7 +90,7 @@ export class InteractiveConnectionReadiness {
       case 'missing': return 'Add a key for this connection.'
       case 'blocked': return 'Choose a different model or account.'
       case 'offline': return 'Offline. Choose a local provider.'
-      case 'setup': return 'Choose a provider and model.'
+      case 'setup': return 'Press Enter to connect. Your request stays here.'
       case 'rejected': return this.message.split('. ')[0] ?? this.label
       default: return this.label
     }
@@ -187,6 +189,9 @@ export class InteractiveConnectionReadiness {
       this.show('accepted')
     } else if (result.status === 'rejected') {
       this.reject(selected)
+    } else if (result.status === 'public_catalog' && this.canSend) {
+      // A public list neither verifies a key nor revokes the same route's consent.
+      return
     } else if (this.state !== 'rejected') {
       this.show(result.status === 'offline' ? 'offline' : 'unknown')
     }

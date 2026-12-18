@@ -3,6 +3,17 @@ import { describe, it } from 'node:test';
 import { ShellRuntimeBinding, compactOutcomeNote } from './shellRuntimeBinding.js';
 
 describe('ShellRuntimeBinding', () => {
+  it('keeps fragment progress out of history while retaining the answer', () => {
+    const binding = new ShellRuntimeBinding({ width: 80 });
+    binding.beginTurn(1, 'inspect', 'thread');
+    for (const n of [3, 4, 5]) binding.onChatEvent({ type: 'thought', text: `Thinking… (${n} chars)` });
+    assert.equal(binding.getSnapshot().activity, 'running');
+    binding.onChatEvent({ type: 'answer_chunk', text: 'Result found' });
+    const rows = binding.getVisibleRows(80, 20).join('\n');
+    assert.match(rows, /Result found/);
+    assert.doesNotMatch(rows, /Thinking…|chars\)/);
+  });
+
   it('keeps streamed revisions and tool lifecycle cells in one hosted view', () => {
     const binding = new ShellRuntimeBinding({ width: 80 });
     binding.beginTurn(1, 'inspect the project', 'thread-a');

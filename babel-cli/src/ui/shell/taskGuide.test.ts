@@ -31,6 +31,7 @@ test('guide keeps the action visible and fits without wrapping on resize', () =>
 
 test('an unsent draft remains marked across connection changes', () => {
   assert.match(guideHint(false, true), /^Not sent.*F2/)
+  assert.match(guideHint(false, true, true), /^Not sent.*F2  Repair provider key/)
   assert.match(guideHint(true, true), /^Not sent.*Enter/)
   assert.doesNotMatch(guideHint(true, false), /Not sent/)
   assert.doesNotMatch(guideHint(false, false), /Not sent/)

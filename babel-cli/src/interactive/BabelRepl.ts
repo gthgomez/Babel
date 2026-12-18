@@ -331,7 +331,9 @@ export class BabelRepl {
   }
 
   public async start(): Promise<void> {
-    await bootstrapReplSession(this, () => BabelRepl.loadSessionState());
+    await bootstrapReplSession(this, () => BabelRepl.loadSessionState(), {
+      composeFirst: this.canMountShell(),
+    });
     await maybeShowResumePicker(this);
     if (process.stdin.isTTY && process.stdout.isTTY) {
       this.connectionReadiness = new InteractiveConnectionReadiness(
@@ -367,6 +369,14 @@ export class BabelRepl {
     this.shellHost?.invalidate('connection-readiness');
   }
 
+  private canMountShell(): boolean {
+    const adapter = this.rl as unknown as PromptInputAdapter;
+    return canHostResponsiveShell(OutputBuffer.getTerminalSize()) &&
+      selectShellHost().host === 'north_star' &&
+      typeof adapter.setPresentationTarget === 'function' &&
+      typeof adapter.getView === 'function' && typeof adapter.processKey === 'function';
+  }
+
   private startNorthStarShell(): void {
     // Startup resume-picker release notifications can replay a resize before
     // start() reaches its normal host initialization call. Treat promotion as
@@ -377,18 +387,8 @@ export class BabelRepl {
     // null-rect linear fallback. Mounting the host there paints an empty frame
     // over the terminal (blank 44x16 viewport) and never shows the composer;
     // the legacy line editor below is the supported narrow-terminal path.
-    if (!canHostResponsiveShell(OutputBuffer.getTerminalSize())) return;
-    const selection = selectShellHost();
-    if (selection.host !== 'north_star') return;
-
+    if (!this.canMountShell()) return;
     const adapter = this.rl as unknown as PromptInputAdapter;
-    if (
-      typeof adapter.setPresentationTarget !== 'function' ||
-      typeof adapter.getView !== 'function' ||
-      typeof adapter.processKey !== 'function'
-    ) {
-      return;
-    }
 
     // A resize can promote a running legacy turn into North Star after Chat
     // already installed ConversationalRenderer raw input. Transfer ownership
@@ -477,7 +477,8 @@ export class BabelRepl {
       if (this.unsentDraft && adapter.getPromptInput()?.getState().text !== this.unsentDraft) {
         this.unsentDraft = undefined
       }
-      const composerHint = activity !== 'idle' ? work || 'Working…' : guideHint(ready, !!this.unsentDraft)
+      const composerHint = activity !== 'idle' ? work || 'Working…'
+        : guideHint(ready, !!this.unsentDraft, !!this.connectionReadiness?.repairCommand)
       return buildShellFrameInput(layout, {
         composerHint,
         mode: this.state.mode,
@@ -822,7 +823,13 @@ export class BabelRepl {
   private async executeTask(input: string): Promise<void> {
     this.unsentDraft = undefined;
     try {
-      return await executeTask(this, input);
+      await executeTask(this, input);
+      // The blocked turn has restored the editor and released admission.
+      // Setup can now borrow the terminal. Sending needs another explicit Enter.
+      if (this.shellHost && this.unsentDraft === input && this.connectionReadiness?.needsSetup) {
+        await this.handleCommand('/setup');
+        this.connectionReadiness.refresh();
+      }
     } catch (err: any) {
       if (!(err instanceof InteractiveRunBusyError)) this.isRunning = false;
       // Skip if an inner boundary (governed/plan/chat) already showed a dialog

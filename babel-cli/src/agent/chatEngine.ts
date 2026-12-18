@@ -3128,6 +3128,9 @@ export class ChatEngine {
     // parity rebuild — this is the primary event-log resume path
     // (construct without runId, then assignRunId).
     const admissionStore = this.parity.admissionStore;
+    if (this.modelPolicy?.provider === 'command-code' && this.engineRunId !== runId) {
+      this.deliberationRunner = this.synthesisRunner = null;
+    }
     this.engineRunId = runId;
     this.parity = createParityRuntime(runId);
     if (authority) this.parity.liveAuthority = authority;
@@ -4355,6 +4358,7 @@ export class ChatEngine {
       this.modelPolicy,
       this.modelPolicy?.provider === "opencode-go" && !this.options.providerRunner
         ? this.taskAllowanceOwner.resolveGoRunnerOptions() : undefined,
+      this.engineRunId,
     );
     this.assertAuxiliaryDispatchAllowed(this.synthesisRunner, ownerGeneration);
     const usageScope = this.captureProviderUsageScope(ownerGeneration);
@@ -4517,6 +4521,7 @@ export class ChatEngine {
       this.modelPolicy,
       this.modelPolicy?.provider === "opencode-go" && !this.options.providerRunner
         ? this.taskAllowanceOwner.resolveGoRunnerOptions() : undefined,
+      this.engineRunId,
     );
     return this.deliberationRunner;
   }

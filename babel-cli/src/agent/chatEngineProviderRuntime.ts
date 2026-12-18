@@ -70,6 +70,7 @@ export function resolveChatDeliberationRunner(
   current: ChatProviderRunner | null,
   modelPolicy: ResolvedModelPolicy | undefined,
   goOptions?: OpenCodeGoRunnerOptions,
+  conversationId?: string,
 ): ChatProviderRunner {
   if (!modelPolicy?.providerModelId || !isProviderId(modelPolicy.provider)) {
     if (current) return current // explicit embedding owns its injected runner
@@ -100,6 +101,8 @@ export function resolveChatDeliberationRunner(
     ...(modelPolicy.contextWindow ? { contextWindowTokens: modelPolicy.contextWindow } : {}),
     ...(modelPolicy.requestedOutputTokens ? { sampling: { maxTokens: modelPolicy.requestedOutputTokens } } : {}),
     ...goOptions,
+    ...(provider === 'command-code' && conversationId
+      ? { sessionId: JSON.stringify([conversationId, modelPolicy.connectionId ?? null]) } : {}),
     ...(modelPolicy.apiKeyEnvVar ? { apiKeyEnvVar: modelPolicy.apiKeyEnvVar } : {}),
     ...(modelPolicy.baseUrl ? { baseUrl: modelPolicy.baseUrl } : {}),
     requireExactModelId: isExactOpenRouterRoute(modelPolicy),
@@ -130,8 +133,9 @@ export function resolveChatSynthesisRunner(
   current: ChatProviderRunner | null,
   modelPolicy: ResolvedModelPolicy | undefined,
   goOptions?: OpenCodeGoRunnerOptions,
+  conversationId?: string,
 ): ChatProviderRunner {
-  return resolveChatDeliberationRunner(current, modelPolicy, goOptions)
+  return resolveChatDeliberationRunner(current, modelPolicy, goOptions, conversationId)
 }
 
 /** Synthesize an answer and settle usage against the captured submission owner. */

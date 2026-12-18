@@ -73,6 +73,7 @@ export function exitRepl(): void {
 }
 
 export interface BootstrapReplHooks {
+  composeFirst?: boolean;
   warmRuntime?: boolean | (() => void);
   startIndexing?: boolean | (() => void);
 }
@@ -118,8 +119,8 @@ export async function bootstrapReplSession(
     if (!ctx.state.model && merged.model) OutputBuffer.getInstance().write(muted('Legacy project model found. Use /setup to explicitly select its provider and account.\n'))
   }
   const needsSetup = !ctx.state.model && !effective.model.value
-  if (needsSetup && isFirstRun()) showOnboarding()
-  if (needsSetup && process.stdin.isTTY && process.stderr.isTTY && !process.env['CI']) {
+  if (needsSetup && !hooks.composeFirst && isFirstRun()) showOnboarding()
+  if (needsSetup && !hooks.composeFirst && process.stdin.isTTY && process.stderr.isTTY && !process.env['CI']) {
     const setup = () => runProviderSetup({ projectRoot: target })
     await runSetupCommand(() => ctx.withExclusiveTerminal ? ctx.withExclusiveTerminal('first-run-setup', setup) : setup())
     const selected = selectedConnectionModel({}, target)

@@ -61,6 +61,22 @@ if (!isSyntheticProviderFixtureReady()) {
     assert.equal(dispatches, 0)
   })
 
+  test('session headers survive runner recreation without exposing the caller identifier', async () => {
+    const seen: (string | null)[] = []
+    globalThis.fetch = async (_input, init) => {
+      seen.push(new Headers(init?.headers).get('CommandCode-Session-Id'))
+      return buffered()
+    }
+    for (const sessionId of ['example one', 'example one', 'example two', undefined, undefined]) {
+      const api = new ProviderEngine({ provider: 'command-code', modelId: model, explicitCredential: credential,
+        ...(sessionId ? { sessionId } : {}) })
+      await api.execute('Reply with JSON', z.object({ ok: z.literal(true) }))
+    }
+    assert.ok(seen.every(id => id && /^[a-f0-9]{64}$/.test(id)))
+    assert.ok(seen[0] === seen[1])
+    assert.equal(new Set(seen).size, 4)
+  })
+
   test('structured requests use the Command Code endpoint, key and truthful accounting', async () => {
     let url = ''
     let authenticated = false

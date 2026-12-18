@@ -195,6 +195,8 @@ export class ShellRuntimeBinding {
       case 'thought':
       case 'context_compacted':
         this.activity = 'running';
+        // Progress already owns the activity row. Never persist per-chunk counters.
+        if (event.type === 'thought' && /^Thinking… \(\d+ chars\)$/.test(event.text.trim())) break;
         this.transcript.onThought(event.type === 'thought' ? event.text : event.message);
         break;
       case 'tool_start': {

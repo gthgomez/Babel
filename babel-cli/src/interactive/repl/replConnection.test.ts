@@ -101,8 +101,16 @@ test('guide continuation only applies to the unverified selection shown to the u
   assert.equal(readiness.canSend, false)
   assert.equal(readiness.continuation()?.(), true)
   assert.equal(readiness.canSend, true)
+  const catalog = {
+    connection: 'primary', provider: 'command-code', status: 'public_catalog', models: ['vendor/cc-model'],
+    credentialSource: 'environment', authentication: 'unverified', inference: 'unverified',
+    catalog: 'public', modelVisibility: 'listed',
+  } as const
+  readiness.recordCheck({ ...catalog, models: [...catalog.models] })
+  assert.equal(readiness.canSend, true)
   assert.equal(readiness.label, 'Authentication unverified')
   readiness.captureRejection()({ connection: 'primary', provider: 'command-code' })
+  readiness.recordCheck({ ...catalog, models: [...catalog.models] })
   assert.equal(readiness.continuation(), undefined)
   assert.equal(readiness.canSend, false)
   assert.equal(fetch.mock.callCount(), 0)
