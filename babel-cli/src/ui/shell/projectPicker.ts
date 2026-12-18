@@ -13,7 +13,8 @@ export async function chooseProjectFolder(root: string, pick: (rows: CommandEntr
     if (await fs.realpath(current) !== current || !isPathInside(base, current)) throw new Error('Folder changed')
     const group = 'Project · ' + sanitizeUntrustedTerminalField(basename(current) || current)
     const children = (await fs.readdir(current, { withFileTypes: true }))
-      .filter(item => item.isDirectory() && !item.name.startsWith('.') && item.name !== 'node_modules')
+      .filter(item => item.isDirectory() && !item.name.startsWith('.') && item.name !== 'node_modules' &&
+        sanitizeUntrustedTerminalField(item.name) === item.name)
       .map(item => item.name).sort()
     const rows: CommandEntry[] = [
       { group, command: 'Use this folder', description: 'Set project for this session', value: 'use' },

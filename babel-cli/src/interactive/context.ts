@@ -64,6 +64,7 @@ export interface ReplContext {
   lastTargetRoot: string | null;
   lastWorkspaceRoot: string | null;
   targetOverrideRoot: string | null;
+  onTargetChanged?: () => void;
 
   // ── Caching ──────────────────────────────────────────────────────────────
   sessionIdentity: string | null;

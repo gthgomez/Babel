@@ -151,7 +151,8 @@ export function createShellCommandOperations(
       return { ok: true }
     },
     setTarget(root: string): void {
-      handleRetarget(ctx, [root])
+      if (root !== root.trim()) throw new Error('The selected folder name contains surrounding whitespace.')
+      handleRetarget(ctx, [root], true)
       host.onSessionChanged(undefined)
     },
     toggleDirectory(root: string): void {

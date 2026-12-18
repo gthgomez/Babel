@@ -818,6 +818,17 @@ export class BabelRepl {
 
   // ── Target resolution ────────────────────────────────────────────────────
 
+  onTargetChanged(): void {
+    this.lastTargetRoot = null;
+    this.lastWorkspaceRoot = null;
+    delete this.folderSelection;
+    if (!this.shellHost) return;
+    this.cachedTargetRoot = this.resolveCurrentTarget().targetRoot;
+    this.shellSources.ensureProjectRoot(this.cachedTargetRoot);
+    this.connectionReadiness?.refresh();
+    this.shellHost.invalidate('target-changed');
+  }
+
   resolveCurrentTarget(): AgentTargetContext {
     return resolveAgentTarget({
       ...(this.state.project !== undefined ? { project: this.state.project } : {}),

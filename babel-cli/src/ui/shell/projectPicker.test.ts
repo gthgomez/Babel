@@ -13,12 +13,14 @@ test('folder picker preserves scope and requires a distinct selection to retarge
   mkdirSync(app, { recursive: true })
   mkdirSync(join(root, 'node_modules'))
   mkdirSync(join(root, '.git'))
+  if (process.platform !== 'win32') mkdirSync(join(root, 'Example App '))
   const outside = join(fixture, 'other')
   mkdirSync(outside)
   symlinkSync(outside, join(root, 'linked'), 'junction')
   const choices = ['Example App', 'Back', 'Example App', 'Use this folder']
   assert.equal(await chooseProjectFolder(root, async rows => {
     assert.ok(!rows.some(row => ['linked', '.git', 'node_modules'].includes(row.command)))
+    assert.ok(rows.filter(row => row.command === 'Example App').length <= 1)
     const command = choices.shift()
     const row = rows.find(entry => entry.command === command)
     assert.ok(row?.value)
