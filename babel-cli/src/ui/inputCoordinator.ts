@@ -297,10 +297,12 @@ export async function withExclusiveStdin<T>(
  * digits typed into the resume picker) cannot be delivered to the REPL as
  * the first chat task.
  */
-export function drainStdinResiduals(): void {
-  const stdin = process.stdin;
+export function drainStdinResiduals(
+  options: { preserveRaw?: boolean; input?: Pick<NodeJS.ReadStream, 'isTTY' | 'setRawMode' | 'pause' | 'read'> } = {},
+): void {
+  const stdin = options.input ?? process.stdin;
   try {
-    if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
+    if (!options.preserveRaw && stdin.isTTY && typeof stdin.setRawMode === 'function') {
       // Cooked mode for a clean drain; PromptInput re-enables raw on activate.
       stdin.setRawMode(false);
     }

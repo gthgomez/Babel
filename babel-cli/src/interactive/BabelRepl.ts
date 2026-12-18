@@ -1103,7 +1103,10 @@ export class BabelRepl {
         try {
           return await work();
         } finally {
-          if (outer && reason === 'provider-setup') drainStdinResiduals();
+          if (outer && reason === 'provider-setup') {
+            // Keep the Windows reader raw through the return trip as well.
+            drainStdinResiduals({ preserveRaw: Boolean(resumeKeys) });
+          }
         }
       });
     } finally {
