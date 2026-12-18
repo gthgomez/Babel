@@ -47,6 +47,13 @@ export class ShellConversationStore {
   private committedRecords: HistoryCellRecord[] = [];
   private currentTurnRecords: HistoryCellRecord[] = [];
   private viewEpoch = 0;
+  private inspection: { readonly body: string } | undefined;
+
+  get inspectionDetails() { return this.inspection; }
+
+  rememberInspection(body: string, sourceEpoch: number | undefined): void {
+    if (sourceEpoch === this.viewEpoch) this.inspection = { body };
+  }
   private activeThreadId: string | undefined;
   private activeTurnId: number | undefined;
 
@@ -80,6 +87,7 @@ export class ShellConversationStore {
     records: readonly HistoryCellRecord[] = [],
   ): number {
     this.viewEpoch += 1;
+    this.inspection = undefined;
     this.activeThreadId = threadId;
     this.activeTurnId = undefined;
     this.committedRecords = dedupeRecords(records);
@@ -98,6 +106,7 @@ export class ShellConversationStore {
   /** Start a turn-local live segment without changing durable records. */
   beginTurn(turnId: number, sourceEpoch = this.viewEpoch): boolean {
     if (!this.accepts(sourceEpoch)) return false;
+    this.inspection = undefined;
     this.activeTurnId = turnId;
     this.currentTurnRecords = [];
     return true;

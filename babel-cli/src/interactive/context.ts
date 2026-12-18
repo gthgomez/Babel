@@ -31,7 +31,6 @@ export interface ReplContext {
 
   // ── Session state ────────────────────────────────────────────────────────
   state: SessionState;
-  lastInspectionDetails?: string;
   showUnsentDraft?: (input: string, action?: 'project') => void;
   connectionReadiness?: InteractiveConnectionReadiness | undefined;
   isRunning: boolean;

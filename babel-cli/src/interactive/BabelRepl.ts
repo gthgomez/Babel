@@ -356,7 +356,6 @@ export class BabelRepl {
   private unsentDraft: string | undefined;
   private restoringDraft = false;
 
-  lastInspectionDetails?: string;
   private needsProject = false;
 
   /** Replace repeated transcript warnings with one recoverable composer hint. */
@@ -417,7 +416,6 @@ export class BabelRepl {
       },
     });
     this.shellRuntime.hydrateTurns(this.turns, threadId);
-    delete this.lastInspectionDetails;
     this.shellInspector.setActiveSession(threadId);
     this.cachedTargetRoot = this.resolveCurrentTarget().targetRoot;
     this.shellSources.ensureProjectRoot(this.cachedTargetRoot);
@@ -854,7 +852,6 @@ export class BabelRepl {
   // ── Task Execution ────────────────────────────────────────────────────────
 
   private async executeTask(input: string): Promise<void> {
-    delete this.lastInspectionDetails;
     this.unsentDraft = undefined;
     this.needsProject = false;
     try {
@@ -966,6 +963,7 @@ export class BabelRepl {
       this.connectionReadiness?.refresh();
       const proceed = guide ? this.connectionReadiness?.continuation() : undefined
       const command = this.connectionReadiness?.repairCommand;
+      const inspection = this.shellRuntime?.store.inspectionDetails
       const action = command ? { command, description: 'Repair provider key (keeps your draft)', group: 'Connection' } : undefined;
       const adapter = this.rl as unknown as PromptInputAdapter
       const editor = adapter.getPromptInput?.()
@@ -987,7 +985,7 @@ export class BabelRepl {
           const direct = guide && (this.connectionReadiness?.needsSetup ? '/setup' : command)
           selected = folderOnly ? 'folder' : direct || await this.shellHost.withExclusiveTerminal('command-palette', () => guide
             ? CommandPalette.choose(this,
-              guideChoices(editor?.getState().text ?? '', this.connectionReadiness?.canSend ?? true, command, !!proceed, !!this.lastInspectionDetails),
+              guideChoices(editor?.getState().text ?? '', this.connectionReadiness?.canSend ?? true, command, !!proceed, !!inspection),
               { prompt: proceed ? 'Connection · sending may use your allowance' : 'Guide · search actions' }, listen)
             : CommandPalette.show(this, action, listen))
           if (guide && selected === 'folder') {
@@ -1054,7 +1052,9 @@ export class BabelRepl {
         await this.runSelectedOperation(resume, this.shellHost)
       } else if (guide && selected && selected !== 'back' && selected !== command) {
         if (selected === 'inspection') {
-          if (this.lastInspectionDetails) this.shellRuntime?.appendNote(this.lastInspectionDetails)
+          if (inspection && this.shellRuntime?.store.inspectionDetails === inspection) {
+            this.shellRuntime.appendNotice(inspection.body)
+          }
         } else if (selected === 'continue') {
           if (!proceed?.()) this.shellRuntime?.appendNotice('Connection changed. Open the guide again.')
         } else if (selected.startsWith('/')) {

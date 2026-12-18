@@ -432,7 +432,7 @@ export async function executeChatTask(
           (result.reason_code === 'permission_denied' ||
            (terminal.outcome === 'NO_CHANGE_REQUIRED' && terminal.status === 'completed' &&
             result.toolCalls?.every(call => call.exit_code === 0 && !call.error)))) {
-        ctx.lastInspectionDetails = review.body
+        ctx.shellRuntime.store.rememberInspection(review.body, shellEpoch)
         const count = inspectionCoverage.source_reads
         const summary = result.reason_code === 'permission_denied'
           ? 'Access blocked. Choose an allowed project folder with F2 or share the relevant text. '
