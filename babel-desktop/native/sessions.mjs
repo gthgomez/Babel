@@ -3,7 +3,7 @@ import { join, dirname, basename } from 'node:path';
 import { statusFromTerminalOutcome } from '../src/core.mjs';
 import { readTranscriptPage, scanTranscript } from './transcript-reader.mjs';
 import { openSessionFile, readSnapshot } from './session-files.mjs';
-import {parseArchiveRecord,projectArchiveMessage} from './archive-messages.mjs';
+import {archiveTextSection,parseArchiveRecord,projectArchiveMessage} from './archive-messages.mjs';
 
 const SESSION_ID = /^[\w-]{1,80}$/;
 export const HISTORY_MESSAGE_WINDOW = 150;
@@ -248,8 +248,8 @@ export async function readSavedMessage(packageRoot, sessionId, messageIndex, {ru
       if(sourceEventId?record.archive_source!=='thread_events'||record.source_event_id!==sourceEventId:currentIndex!==messageIndex)return;
       if(result)throw new Error('Archive message identity is ambiguous; refresh the conversation');
       if(charOffset>=record.content.length)throw new Error('Archive character offset is outside the message');
-      const text=record.content.slice(charOffset,charOffset+250000);
-      result={text,charOffset,totalCharacters:record.content.length,hasPrevious:charOffset>0,hasNext:charOffset+text.length<record.content.length,messageIndex:currentIndex,...(sourceEventId?{sourceEventId}:{})};
+      const {text,charOffset:start}=archiveTextSection(record.content,charOffset);
+      result={text,charOffset:start,totalCharacters:record.content.length,hasPrevious:start>0,hasNext:start+text.length<record.content.length,messageIndex:currentIndex,...(sourceEventId?{sourceEventId}:{})};
     });
     if(!result)throw new Error('Archived message is unavailable; refresh the conversation');
     const after=await handle.stat();

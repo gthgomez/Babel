@@ -87,3 +87,37 @@ test('case-insensitive search retains original Unicode offsets and treats query 
     assert.equal((await sessions.searchSavedChats(root,'[a.+]',{runsDir})).totalMatches,0);
   }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('live-sized previews and archive pages preserve Unicode around a section boundary',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'babel-unicode-'));
+  try{
+    const runsDir=join(root,'runs'),dir=join(runsDir,'chat-sessions','unicode');
+    await mkdir(dir,{recursive:true});
+    const content='x'.repeat(249999)+'😀'+'y'.repeat(249997)+'🌍tail';
+    await writeFile(join(dir,'transcript.jsonl'),JSON.stringify({role:'assistant',content})+'\n');
+    const loaded=await sessions.readSavedChat(root,'unicode',{runsDir});
+    assert.equal(loaded.messages[0].text.length,249999);
+    let result='';
+    do{
+      const page=await sessions.readSavedMessage(root,'unicode',0,{runsDir,charOffset:result.length});
+      assert.ok(page.text.isWellFormed());
+      assert.ok(page.text.length>0);
+      assert.equal(page.charOffset,result.length);
+      result+=page.text;
+      if(!page.hasNext)break;
+    }while(result.length<content.length);
+    assert.equal(result,content);
+    const hit=await sessions.searchSavedChats(root,'😀',{runsDir});
+    assert.equal(hit.results[0].matchOffset,249999);
+    const atHit=await sessions.readSavedMessage(root,'unicode',0,{runsDir,charOffset:hit.results[0].matchOffset});
+    assert.ok(atHit.text.startsWith('😀'));
+    const second=await sessions.searchSavedChats(root,'🌍',{runsDir});
+    assert.equal(second.results[0].matchOffset,499998);
+    const page=await sessions.readSavedMessage(root,'unicode',0,{runsDir,charOffset:second.results[0].matchOffset});
+    assert.equal(page.text,'🌍tail');
+    await writeFile(join(dir,'transcript.jsonl'),JSON.stringify({role:'assistant',content:'bad\uD800'})+'\n');
+    const last=await sessions.readSavedMessage(root,'unicode',0,{runsDir,charOffset:3});
+    assert.equal(last.text,'\uFFFD');
+    assert.equal(last.hasNext,false);
+  }finally{await rm(root,{recursive:true,force:true});}
+});

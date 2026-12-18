@@ -72,7 +72,16 @@ input.on('data', chunk => {
       threads += 1
       if (marker) writeFileSync(join(marker, 'threads.txt'), `${threads}\n`, { flag: 'a' })
       respond(id, { thread_id: `chat-fixture-${threads}` })
+    } else if (method === 'worker.thread_release') {
+      if (process.env.FAKE_REFUSE_RELEASE) {
+        respond(id, { released: false })
+        continue
+      }
+      if (marker) writeFileSync(join(marker, 'released.txt'), params.thread_id + '\n', { flag: 'a' })
+      respond(id, { released: true })
     } else if (method === 'thread.resume') {
+      if (params.thread_id === 'chat-missing') { fail(id, 'missing thread'); continue }
+      if (marker) writeFileSync(join(marker, 'resumed.txt'), params.thread_id + '\n', { flag: 'a' })
       respond(id, { thread_id: params.thread_id })
     } else if (method === 'turn.submit') {
       if (current) { fail(id, 'A worker turn is already active'); continue }

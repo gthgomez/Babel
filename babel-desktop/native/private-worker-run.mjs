@@ -132,6 +132,8 @@ export class PrivateWorkerRun {
   #runId = null
   #runGeneration = 0
   #threadId = null
+  #releasedThreads = new Set()
+  #retiring = null
   #turnId = null
   #pendingTurnEvents = null
   #pendingTurnBytes = 0
@@ -283,6 +285,10 @@ export class PrivateWorkerRun {
       stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'], env,
     })
     this.#child = child
+    this.#threadId = null
+    this.#releasedThreads.clear()
+    this.#buffer = ''
+    this.#stderr = ''
     this.#exited = false
     this.#reportedExit = false
     child.stdout?.resume()
@@ -300,7 +306,7 @@ export class PrivateWorkerRun {
     this.#input = input
     this.#output = output
     output.setEncoding('utf8')
-    output.on('data', chunk => this.#onData(chunk))
+    output.on('data', chunk => { if (this.#child === child) this.#onData(chunk) })
     output.on('error', () => this.#workerFailed(child, 'The Babel worker connection failed.'))
     child.on('error', error => this.#workerFailed(child, `Could not start the Babel runtime: ${error.message}`))
     child.on('close', (code, signal) => {
@@ -312,6 +318,7 @@ export class PrivateWorkerRun {
       this.#child = null
       this.#input = null
       this.#output = null
+      if (this.#retiring === child) return
       if (this.#busy) {
         this.#emit({ kind: 'event', event: { type: 'run_error', error: 'The Babel runtime exited before the turn settled.' } })
         this.#finish({ code: code ?? 1, signal })
@@ -367,21 +374,55 @@ export class PrivateWorkerRun {
   }
 
   async #ensureThread(request, generation) {
-    if (typeof request.sessionId === 'string' && request.sessionId) {
-      if (request.sessionId !== this.#threadId) {
-        await this.#request('thread.resume', { thread_id: request.sessionId })
-        if (!this.#busy || this.#runGeneration !== generation) throw new Error('The worker turn was superseded')
-        this.#threadId = request.sessionId
-      }
-      return this.#threadId
+    // A terminal packet need not imply physical settlement. Only the worker
+    // can confirm that the old thread (including background work) is idle.
+    if (this.#threadId && request.sessionId !== this.#threadId) {
+      const previous = this.#threadId
+      const result = await this.#request('worker.thread_release', { thread_id: previous })
+      if (!this.#busy || this.#runGeneration !== generation) throw new Error('The worker turn was superseded')
+      if (result?.released !== true) throw new Error('The Babel worker did not release the previous conversation')
+      this.#releasedThreads.add(previous)
+      this.#threadId = null
     }
-    // No session id means a new conversation; never silently append a fresh
-    // Desktop conversation to the previous thread.
-    const created = await this.#request('thread.create', { task: String(request.task ?? '') })
-    if (!this.#busy || this.#runGeneration !== generation) throw new Error('The worker turn was superseded')
-    if (!created || typeof created.thread_id !== 'string') throw new Error('The Babel worker did not create a thread')
-    this.#threadId = created.thread_id
-    return this.#threadId
+    // The protocol limits distinct threads over the lifetime of a child,
+    // even after release. Rotate only between conversations with no owner.
+    if (!this.#threadId && this.#releasedThreads.size >= 64) {
+      await this.#retireIdleChild()
+      if (!this.#canSubmitTurn(generation)) return
+      await this.#ensureStarted()
+    }
+    if (!this.#canSubmitTurn(generation)) return
+    if (this.#threadId) return this.#threadId
+    // Without an explicit session, always create a fresh conversation.
+    const session = typeof request.sessionId === 'string' && request.sessionId
+    const child = this.#child
+    try {
+      const result = session
+        ? await this.#request('thread.resume', { thread_id: session })
+        : await this.#request('thread.create', { task: String(request.task ?? '') })
+      if (!this.#busy || this.#runGeneration !== generation) throw new Error('The worker turn was superseded')
+      if (!isSafeId(result?.thread_id) || (session && result.thread_id !== session)) {
+        throw new Error('The Babel worker did not confirm the requested conversation')
+      }
+      this.#threadId = result.thread_id
+      return this.#threadId
+    } catch (error) {
+      // The worker may already have acquired a lease before admission failed.
+      // No turn was submitted. Settle that owner before accepting another run.
+      if (child && child === this.#child && this.#busy && this.#runGeneration === generation) {
+        await this.#retireIdleChild()
+      }
+      throw error
+    }
+  }
+
+  async #retireIdleChild() {
+    this.#retiring = this.#child
+    try {
+      await this.#stopChild(this.#child, 8_000)
+    } finally {
+      this.#retiring = null
+    }
   }
 
   #canSubmitTurn(generation) {
@@ -519,14 +560,16 @@ export class PrivateWorkerRun {
     this.#closing = true
     this.#busy = false
     this.#stopApprovalPolling()
-    const child = this.#child
+    return this.#stopChild(this.#child, timeoutMs)
+  }
+
+  async #stopChild(child, timeoutMs) {
+    let forced = false
     const exited = new Promise(resolve => {
-      if (child.exitCode !== null) { resolve({ forced: false }); return }
       child.once('close', () => resolve({ forced }))
     })
     try { this.#send({ jsonrpc: '2.0', id: this.#nextId++, method: 'worker.shutdown', params: {} }) } catch { /* already gone */ }
     const timer = setTimeout(() => { forced = true; try { child.kill() } catch { /* exited */ } }, timeoutMs)
-    let forced = false
     const result = await exited
     clearTimeout(timer)
     return { forced: result.forced || forced }
