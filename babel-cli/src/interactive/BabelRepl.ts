@@ -351,9 +351,11 @@ export class BabelRepl {
   }
 
   private unsentDraft: string | undefined;
+  private restoringDraft = false;
 
   /** Replace repeated transcript warnings with one recoverable composer hint. */
   showUnsentDraft(input: string): void {
+    this.restoringDraft = true;
     this.unsentDraft = input;
     this.shellHost?.invalidate('unsent-draft');
   }
@@ -615,6 +617,9 @@ export class BabelRepl {
     adapter: PromptInputAdapter,
     layout: ReturnType<typeof planShellLayout> = planShellLayout(OutputBuffer.getTerminalSize()),
   ): void {
+    // A second Enter in the same input chunk must not queue the restored
+    // draft while the blocked submission transfers ownership to setup.
+    if (this.restoringDraft && event.name === 'enter') return;
     if (host?.releaseRepaintHold()) host.invalidate('repaint-hold');
     if (event.name === 'f2' && this.shellInputState.focus === 'composer' &&
         !this.isRunning && !this.preparingRun && !shellInputLeaseActive() &&
@@ -850,6 +855,8 @@ export class BabelRepl {
       } else {
         console.error(`\nExecution Error: ${message}\n`);
       }
+    } finally {
+      this.restoringDraft = false;
     }
   }
 

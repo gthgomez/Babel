@@ -376,7 +376,7 @@ export async function runProviderSetup(options: {
   })
   try {
     const previous = readUserSettings({ env })
-    const previousId = typeof previous.setup?.['connection'] === 'string' ? previous.setup['connection'] : previous.defaults?.connection
+    const previousId = previous.defaults?.connection
     const old = previousId ? previous.connections[previousId] : undefined
     const providers = listProviderSpecs()
     const qualified = providers.filter(spec => spec.authorityConformance === 'certified' && spec.operations.includes('native_tool_stream'))
@@ -392,7 +392,7 @@ export async function runProviderSetup(options: {
           .sort((a, b) => Number(b.id === old?.provider) - Number(a.id === old?.provider))
           .map(({ id }, i) => ({
           command: featured.get(id) ?? id, value: id, group, shortcut: String(i + 1),
-          description: old?.provider === id ? 'Current' : id === 'command-code' || id === 'openrouter'
+          description: old?.provider === id ? 'Saved default' : id === 'command-code' || id === 'openrouter'
             ? 'Use your API key · messages may use your allowance' : '',
         }))
         return pick([...rows, { group, command: 'Skip setup', shortcut: '0', value: '0', description: 'Leave settings unchanged' }])
@@ -415,9 +415,9 @@ export async function runProviderSetup(options: {
         const group = 'Choose an account'
         const ordered = [...accounts].sort((a, b) => Number(b.id === id) - Number(a.id === id))
         const account = await pick([
-          ...ordered.map((entry, index) => ({
+          ...ordered.map(entry => ({
             group, command: sanitizeUntrustedTerminalField(entry.id), value: entry.id,
-            description: entry.id === old?.id ? 'Current' : 'Saved account', shortcut: String(index + 1),
+            description: entry.id === old?.id ? 'Saved default' : 'Saved account',
           })),
           { group, command: 'Add account', value: '/add', description: 'Create a named connection' },
           { group, command: 'Back', value: '/back', description: 'Choose another service' },

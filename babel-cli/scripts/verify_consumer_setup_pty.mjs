@@ -33,7 +33,7 @@ const fixtures = [
   {
     name: 'fresh-setup-cancelled',
     steps: [
-      wait('Setup ›'), ...go('Hello?'), wait('Choose an AI service'),
+      wait('Setup ›'), { send: 'Hello?\r\r' }, wait('Choose an AI service'),
       { send: '\x1b' }, wait('Setup › Hello?'), wait('Not sent'), wait('F2  Connection options'),
       { send: '\x1bOQ' }, wait('Provider and model'), wait('Open setup'),
       { send: '\x1b' }, wait('Setup › Hello?'), ...close,

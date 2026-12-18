@@ -34,7 +34,7 @@ const openRepair = [
   { send: '\x10' }, wait('Repair provider key (keeps your draft)'), { key: 'enter' }, masked,
 ]
 const repairedStartup = [
-  wait('Setup ›'), ...go(task),
+  wait('Setup ›'), { send: task + '\r\r' },
   ...openRouter, masked, ...go(credential), ...suggested, configured,
   wait('Connection › Hello!'), wait('F2  Repair provider key'), wait('Authentication rejected'),
   { send: 'x' }, wait('Hello!x'),

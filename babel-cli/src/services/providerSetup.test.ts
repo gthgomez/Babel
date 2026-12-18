@@ -506,8 +506,12 @@ test('saved accounts use a picker and provider shortcuts follow the displayed or
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const env = { BABEL_STATE_DIR: dir, BABEL_CONFIG_DIR: dir }
   updateUserSettings({
-    connections: { work: { id: 'work', provider: 'command-code', model: 'vendor/example' } },
-    defaults: { connection: 'work' }, setup: { completed: true },
+    connections: {
+      Work: { id: 'Work', provider: 'command-code', model: 'vendor/old' },
+      work: { id: 'work', provider: 'command-code', model: 'vendor/example' },
+      '1': { id: '1', provider: 'command-code', model: 'vendor/other' },
+    },
+    defaults: { connection: 'work' }, setup: { completed: true, connection: 'Work' },
   }, { env })
   const before = readUserSettings({ env })
   let steps = 0
@@ -520,7 +524,19 @@ test('saved accounts use a picker and provider shortcuts follow the displayed or
         assert.equal(rows[0]?.shortcut, '1')
         return 'command-code'
       }
-      assert.deepEqual(rows.map(row => row.value), ['work', '/add', '/back'])
+      assert.deepEqual(rows.map(row => row.value), ['work', '1', 'Work', '/add', '/back'])
+      assert.equal(rows[0]?.description, 'Saved default')
+      assert.ok(rows.every(row => !row.shortcut))
+      const { CommandPalette } = await import('../ui/palette.js')
+      for (const id of ['work', 'Work', '1']) {
+        const picker = new CommandPalette(undefined, rows) as unknown as {
+          handleKeyEvent(event: unknown): void; renderToScreen(): void; resolve(): void; choice: string | null
+        }
+        picker.resolve = picker.renderToScreen = () => {}
+        picker.handleKeyEvent({ name: 'paste', sequence: id })
+        picker.handleKeyEvent({ name: 'enter' })
+        assert.equal(picker.choice, id)
+      }
       return '/cancel'
     },
   })
