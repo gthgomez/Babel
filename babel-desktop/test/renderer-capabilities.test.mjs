@@ -424,7 +424,7 @@ test('canonical archive search and message sections bind the source identity ins
   await page.locator('#history-search-form').evaluate(form=>form.requestSubmit());
   await page.locator('[data-action="search-archive-hit"]').click();
   await page.waitForFunction(()=>window.__sections?.length===1);
-  assert.deepEqual(await page.evaluate(()=>window.__sections[0]),{sessionId:'history',messageIndex:0,charOffset:250000,sourceEventId:'right-event'});
+  assert.deepEqual(await page.evaluate(()=>window.__sections[0]),{sessionId:'history',messageIndex:0,charOffset:300000,sourceEventId:'right-event'});
   assert.equal(await page.locator('#conversation [data-source-event-id="right-event"]').count(),1);
   await page.locator('[data-action="message-section"]').filter({hasText:'Next section'}).click();
   await page.waitForFunction(()=>window.__sections?.length===2);
@@ -479,10 +479,10 @@ test('a search match beyond the preview opens its full-message section and suppo
   await page.locator('[data-action="search-archive-hit"]').click();
   await page.waitForFunction(()=>document.querySelector('#dialog').textContent.includes('NEEDLE'));
   assert.equal(await page.locator('#dialog script').count(),0);
-  assert.equal(await page.evaluate(()=>window.__messageRequests[0].charOffset),250000);
+  assert.equal(await page.evaluate(()=>window.__messageRequests[0].charOffset),260000);
   await page.locator('[data-action="message-section"]').click();
   await page.waitForFunction(()=>window.__messageRequests.length===2);
-  assert.equal(await page.evaluate(()=>window.__messageRequests[1].charOffset),0);
+  assert.equal(await page.evaluate(()=>window.__messageRequests[1].charOffset),10000);
   await page.locator('[data-action="close-dialog"]').click();
   assert.match(await page.locator('#conversation').innerText(),/preview truncated/);
   await page.locator('[data-action="view-full-message"]').click();

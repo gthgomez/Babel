@@ -290,6 +290,9 @@ function assistantBody(m) {
 function messageMarkup(m, index) {
   const identity=m.sourceEventId?` data-source-event-id="${e(m.sourceEventId)}"`:'';
   const archiveInfo=m.historyDetail==='legacy'?'<p class="fine-print">Older history · tool and route details unavailable.</p>':m.route&&!m.activity?`<p class="fine-print">Selected route · ${e(m.route.provider)} / ${e(m.route.model)}</p>`:'';
+  const warnings = [m.transportWarning, m.streamWarning].filter(Boolean)
+    .map(text => `<p class="fine-print" role="status">${e(text)}</p>`).join('');
+  const liveLimit = m.liveTextTruncated ? '<p class="fine-print">Live text truncated. Copy includes only the displayed response text.</p>' : '';
   const expansion=m.textTruncated||m.fullActivityAvailable?`<p class="fine-print">${m.fullActivityAvailable?'Tool previews are bounded. Complete retained arguments and output are available in sections.':'Message preview truncated. The complete retained text is available in sections.'}</p><button class="button" data-action="view-full-message" data-message-index="${e(m.archiveIndex)}" data-source-event-id="${e(m.sourceEventId??'')}" ${native?.readSessionMessage?'':'disabled'}>${m.fullActivityAvailable?'View retained tool details':'View full message'}</button>`:'';
   if (m.role === 'user') return `<article class="message user-message"${identity}><div class="message-label">YOU</div><div class="message-body message-text">${e(m.text)}${expansion}</div></article>`;
   const canApprove=m.approval&&m.approval.run_id===activeRun?.runId&&Date.parse(m.approval.expires_at)>Date.now()&&!activeRun?.stopping;
@@ -298,7 +301,7 @@ function messageMarkup(m, index) {
   const delivery = m.status && m.status !== 'running' && (m.result?.delivery || m.historical) ? deliveryStatusLabels(m.result,{historical:m.historical===true}) : null;
   const deliveryMarkup = delivery ? `<p class="fine-print">${e(delivery.review)} · ${e(delivery.behavior)}${delivery.historical?' · Historical evidence needs revalidation.':''}</p>` : '';
   const evidence = m.result && ['failed','blocked','unverified'].includes(m.status) ? `<details class="raw-result"><summary>CLI result / evidence</summary><pre class="tool-detail">${e(JSON.stringify(m.result,null,2))}</pre></details>` : '';
-  return `<article class="message assistant-message"${identity}><img class="assistant-avatar" src="${LOGO}" alt=""><div class="message-label">BABEL</div><div class="message-body">${assistantBody(m)}${expansion}${archiveInfo}${m.toolsTruncated?'<p class="fine-print">Tool preview limited to 100 entries. Complete retained details are available in message sections.</p>':''}${m.terminalConflict?'<p class="fine-print">Terminal records disagree. Refresh or inspect the session evidence.</p>':''}${review}${approval}${m.status && m.status !== 'running' ? `<div class="message-status ${e(m.status)}">${''}${e(({complete:'Response complete',plan_ready:'Plan ready · not applied',no_change:'No change required',failed:'Run failed',blocked:'Approval or environment action required',cancelled:'Response stopped',unverified:'Run ended · not verified'})[m.status] ?? m.status)}</div>` : ''}${deliveryMarkup}${evidence}</div><div class="message-actions"><button data-action="copy-message" data-index="${index}" ${!m.text || m.status === 'running' ? 'disabled' : ''}>${icon('copy')} Copy</button></div></article>`;
+  return `<article class="message assistant-message"${identity}><img class="assistant-avatar" src="${LOGO}" alt=""><div class="message-label">BABEL</div><div class="message-body">${assistantBody(m)}${liveLimit}${warnings}${expansion}${archiveInfo}${m.toolsTruncated?'<p class="fine-print">Tool preview limited to 100 entries. Complete retained details are available in message sections.</p>':''}${m.terminalConflict?'<p class="fine-print">Terminal records disagree. Refresh or inspect the session evidence.</p>':''}${review}${approval}${m.status && m.status !== 'running' ? `<div class="message-status ${e(m.status)}">${''}${e(({complete:'Response complete',plan_ready:'Plan ready · not applied',no_change:'No change required',failed:'Run failed',blocked:'Approval or environment action required',cancelled:'Response stopped',unverified:'Run ended · not verified'})[m.status] ?? m.status)}</div>` : ''}${deliveryMarkup}${evidence}</div><div class="message-actions"><button data-action="copy-message" data-index="${index}" ${!m.text || m.status === 'running' ? 'disabled' : ''}>${icon('copy')} Copy</button></div></article>`;
 }
 let conversationFrame = null;
 const conversationDom = createConversationDom($('#conversation'));
@@ -755,10 +758,18 @@ function appendNote(message, extra) {
   else message.blocks.push({kind:'note', text:line});
 }
 function appendLiveText(message, extra) {
-  message.text = (message.text + extra).slice(0, 250000);
+  if (message.liveTextTruncated || !extra) return;
+  // Copy and every displayed block share one budget across tools and notes.
+  const remaining = 250000 - message.text.length;
+  if (extra.length > remaining || (extra.length === remaining && /[\uD800-\uDBFF]$/.test(extra))) {
+    message.liveTextTruncated = true;
+    extra = extra.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, '');
+    if (!extra) return;
+  }
+  message.text += extra;
   message.blocks ??= [];
   const last = message.blocks.at(-1);
-  if (last?.kind === 'text') last.text = (last.text + extra).slice(0, 250000);
+  if (last?.kind === 'text') last.text += extra;
   else message.blocks.push({kind:'text', text:extra});
 }
 function upsertLiveTool(message, tool) {
@@ -834,7 +845,7 @@ function handleNativeEvent(packet) {
     } else if(poisoned && ['running','complete','plan_ready'].includes(message.status)){
       message.status='unverified';
       settleTools(message,'unverified');
-      appendLiveText(message,'\n\nThe event stream was incomplete. Inspect Babel’s run evidence before trusting completion.');
+      message.streamWarning="The event stream was incomplete. Inspect Babel's run evidence before trusting completion.";
     } else if(message.status==='running' && run.stopping){
       message.status='cancelled';
       settleTools(message,'cancelled');
@@ -847,7 +858,7 @@ function handleNativeEvent(packet) {
     message.stopping=false;
     activeRun=null;
   } else if(packet.kind==='transport-error') {
-    run.transportError=true;appendLiveText(message,`\n\nTransport: ${String(packet.error).slice(0,4000)}`);
+    run.transportError=true;message.transportWarning=`Transport: ${String(packet.error).slice(0,4000)}`;
   } else if(packet.kind==='event') {
     const ev=normalizeEvent(packet.event);
     if (packet.event?.type === 'file.changed') {
@@ -905,7 +916,7 @@ function handleNativeEvent(packet) {
       settleTools(message, status==='cancelled'?'cancelled':'unverified');
       if(ev.text && !message.text.includes(ev.text)){
         const missingText=ev.text.startsWith(message.text)?ev.text.slice(message.text.length):`${message.text?'\n\n':''}${ev.text}`;
-        appendLiveText(message,missingText.slice(0,250000));
+        appendLiveText(message,missingText);
       }
       if(!message.text)appendLiveText(message,'Babel returned a structured result.');
       message.result=ev.raw;
@@ -1074,7 +1085,12 @@ document.addEventListener('click',async event=>{
       announce('Opened matching conversation message.');
       const matchOffset=Number(button.dataset.matchOffset);
       const matchedMessage=session.messages[entries.indexOf(target)];
-      if(matchOffset>=250000||matchedMessage?.fullActivityAvailable)await showSavedMessage(session.babelSessionId,Number(button.dataset.messageIndex),Math.floor(matchOffset/250000)*250000,button.dataset.sourceEventId);
+      if(matchOffset>=250000||matchedMessage?.fullActivityAvailable||
+        (matchedMessage?.textTruncated&&matchOffset>=matchedMessage.text.length)){
+        // A section can end one code unit early to keep a surrogate pair intact.
+        const offset=matchedMessage?.fullActivityAvailable&&matchOffset<249999?0:matchOffset;
+        await showSavedMessage(session.babelSessionId,Number(button.dataset.messageIndex),offset,button.dataset.sourceEventId);
+      }
     }catch(error){toast(error.message);}
   }
   else if(a==='view-full-message')await showSavedMessage(activeSession()?.babelSessionId,Number(button.dataset.messageIndex),0,button.dataset.sourceEventId);
