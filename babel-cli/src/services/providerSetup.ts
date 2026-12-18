@@ -527,6 +527,8 @@ export async function runProviderSetup(options: {
           for (;;) {
             const edited = await editProviderCredential(credential.variable, env, {
               ...options.credentialInput, destination: 'private_profile', replace: credential.present, approvedAccounts: credential.accounts,
+              // The Windows picker left raw mode on but released paste mode.
+              ...(originalRaw !== undefined ? { managePasteMode: true } : {}),
               confirmBeforeSaving: reviewModel,
             })
             if (edited.kind === 'invalid') {

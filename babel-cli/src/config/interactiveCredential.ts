@@ -22,6 +22,8 @@ type CredentialInput = NodeJS.ReadableStream & {
 export interface InteractiveCredentialOptions {
   input?: CredentialInput;
   output?: NodeJS.WritableStream & { isTTY?: boolean };
+  /** Setup can retain raw mode after its picker has disabled bracketed paste. */
+  managePasteMode?: boolean;
 }
 
 function isInteractive(
@@ -49,11 +51,12 @@ function safeApiKey(key: string): boolean {
 export async function readMaskedLine(
   inStream: CredentialInput = input,
   outStream: NodeJS.WritableStream & { isTTY?: boolean } = output,
+  managePasteMode = !inStream.isRaw,
 ): Promise<string> {
   if (!inStream.isTTY) return ''
   const wasRaw = Boolean(inStream.isRaw)
   // The interactive shell manages paste mode around its own raw input lease.
-  const ownsPasteMode = !wasRaw && outStream.isTTY && process.env.TERM !== 'dumb'
+  const ownsPasteMode = managePasteMode && outStream.isTTY && process.env.TERM !== 'dumb'
   let requestedPaste = false
   const wasPaused = inStream.isPaused()
   let detach = (): void => {}
@@ -325,7 +328,7 @@ export async function editProviderCredential(name: string, env: NodeJS.ProcessEn
   let key: string | undefined
   if (!options.remove) {
     try {
-      key = (await readMaskedLine(inStream, outStream)).trim()
+      key = (await readMaskedLine(inStream, outStream, options.managePasteMode)).trim()
     } catch (error) {
       if (error instanceof CredentialEntryCancelledError) return { kind: 'cancelled' }
       throw error

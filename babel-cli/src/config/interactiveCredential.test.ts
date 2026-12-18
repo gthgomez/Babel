@@ -265,7 +265,7 @@ test('masked bracketed paste waits for deliberate Enter and keeps edits private'
   t.after(() => { if (oldTerm === undefined) delete process.env.TERM; else process.env.TERM = oldTerm })
   process.env.TERM = 'xterm-256color'
   const terminal = new VirtualTerminal({ isTTY: true })
-  const read = readMaskedLine(terminal.stdin, terminal.stderr)
+  const read = readMaskedLine(Object.assign(terminal.stdin, { isRaw: true }), terminal.stderr, true)
   const send = (text: string) => terminal.stdin.emit('data', Buffer.from(text))
   send('demo-\x1b[2')
   await delay(80)
@@ -278,7 +278,7 @@ test('masked bracketed paste waits for deliberate Enter and keeps edits private'
   assert.ok(await requireSettlement(read) === 'demo-fixture!')
   assert.ok(terminal.getRawOutput().endsWith('\x1b[?2004l'))
   assert.equal(terminal.getRawOutput().includes('fixture'), false)
-  assert.equal(terminal.isRaw, false)
+  assert.equal(terminal.isRaw, true)
   assert.equal(terminal.stdin.listenerCount('data'), 0)
 })
 
