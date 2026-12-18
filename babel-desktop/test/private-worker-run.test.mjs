@@ -217,3 +217,59 @@ test('event and approval projections stay in the renderer contract', () => {
   assert.equal(done.result.verification.status, 'unverified')
   assert.equal(approvalToDesktop({ approval_id: 'bad' }, 'run'), null)
 })
+
+test('switching releases the previous thread, rotates at the lifetime limit and resumes history', { timeout: 120_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-worker-lifetime-'))
+  const { runner, packets } = harness(root)
+  const lines = file => readFileSync(join(root, file), 'utf8').trim().split('\n')
+  try {
+    for (let i = 1; i <= 65; i++) {
+      await runner.start({ runId: 'turn-' + i, task: 'test', ...(i === 65 ? { sessionId: 'chat-fixture-1' } : {}) }, packet => packets.push(packet))
+      const exit = await take(packets, packet => packet.kind === 'exit')
+      assert.equal(exit.code, 0)
+      const complete = await take(packets, packet => packet.event?.type === 'run_complete')
+      assert.equal(complete.event.result.session_id, 'chat-fixture-' + (i === 65 ? 1 : i))
+    }
+    assert.deepEqual(lines('released.txt'), Array.from({ length: 64 }, (_, i) => 'chat-fixture-' + (i + 1)))
+    assert.equal(lines('spawns.txt').length, 2)
+    assert.deepEqual(lines('exits.txt'), lines('spawns.txt').slice(0, 1))
+    assert.deepEqual(lines('resumed.txt'), ['chat-fixture-1'])
+  } finally {
+    await runner.shutdown()
+    removeFixtureDir(root)
+  }
+})
+
+test('unacknowledged release blocks switching without losing the current thread', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-worker-settling-'))
+  const { runner, packets } = harness(root, { FAKE_REFUSE_RELEASE: '1' })
+  try {
+    for (const [runId, sessionId, code] of [['a1', null, 0], ['a2', null, 1], ['a3', 'chat-fixture-1', 0]]) {
+      await runner.start({ runId, task: 'test', sessionId }, packet => packets.push(packet))
+      assert.equal((await take(packets, packet => packet.kind === 'exit')).code, code)
+    }
+    assert.equal(readFileSync(join(root, 'threads.txt'), 'utf8').trim(), '1')
+    assert.equal(packets.filter(p => p.event?.type === 'run_complete').length, 2)
+  } finally {
+    await runner.shutdown()
+    removeFixtureDir(root)
+  }
+})
+
+test('failed resume retires a possible hidden owner before the next request', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-worker-rejected-'))
+  const { runner, packets } = harness(root)
+  try {
+    await runner.start({ runId: 'missing', task: 'retry', sessionId: 'chat-missing' }, packet => packets.push(packet))
+    assert.match((await take(packets, packet => packet.event?.type === 'run_error')).event.error, /missing thread/)
+    assert.equal((await take(packets, packet => packet.kind === 'exit')).code, 1)
+    assert.equal(runner.alive, false)
+    await runner.start({ runId: 'next', task: 'fresh' }, packet => packets.push(packet))
+    assert.equal((await take(packets, packet => packet.kind === 'exit')).code, 0)
+    assert.equal(readFileSync(join(root, 'spawns.txt'), 'utf8').trim().split('\n').length, 2)
+    assert.equal(packets.filter(p => p.event?.type === 'run_complete').length, 1)
+  } finally {
+    await runner.shutdown()
+    removeFixtureDir(root)
+  }
+})
