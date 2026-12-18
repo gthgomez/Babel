@@ -58,7 +58,7 @@ export async function executeTask(
     ctx.connectionReadiness?.refresh();
     if (ctx.connectionReadiness && !ctx.connectionReadiness.canSend) {
       (ctx.rl as { setInputText?: (text: string) => void }).setInputText?.(input);
-      const message = `Prompt not sent. ${ctx.connectionReadiness.message}`;
+      const message = `This send attempt was blocked. ${ctx.connectionReadiness.message}`;
       if (ctx.shellRuntime && ctx.showUnsentDraft) ctx.showUnsentDraft(input);
       else if (ctx.shellRuntime) ctx.shellRuntime.appendNotice(message);
       else console.log(message);
@@ -92,16 +92,22 @@ export async function executeTask(
             source: 'current_repo' as const,
           }
         : currentTarget;
-    // Only intercept a standalone, unscoped first request. An explicit
+    // An interrupted user turn alone supplies no repository context. An explicit
     // repository, URL, identifier or prior conversation can supply context.
-    if (ctx.shellRuntime && ctx.showUnsentDraft && !ctx.chatEngine && !ctx.turns.length &&
-        /^(?:(?:can|could|would) you )?(?:please )?(?:review|list|check|show|inspect)(?: me)? (?:(?:my|the|all|our|current|open|pending) )*(?:pr['’]?s|pull requests)[?!.]*$/i.test(input.trim()) &&
+    if (ctx.shellRuntime && ctx.showUnsentDraft && !ctx.chatEngine && !ctx.turns.some(turn => turn.role === 'assistant') &&
+        /^(?:(?:can|could|would) you )?(?:please )?(?:review|list|check|show|inspect)(?: me)? (?:(?:a|my|the|all|our|current|open|pending) )*(?:pr(?:['’]?s)?|pull requests?)[?!.]*$/i.test(input.trim().replace(/\s+/g, ' ')) &&
         !hasRepositoryContext(target.targetRoot)) {
       (ctx.rl as { setInputText?: (text: string) => void }).setInputText?.(input);
       ctx.showUnsentDraft(input);
       ctx.shellRuntime.appendNotice('Which repository should I check? Press F2 and choose a project folder, or add the repository name or pull request link to your request.');
       return;
     }
+    // Session identity no longer pastes instruction files. The chat stack
+    // delivers AGENTS.md, ENGINEERING.md, and the user-wide context.md.
+    const systemContext = await resolveIdentity(ctx, target.targetRoot);
+    if (preparationCancelled) throw new Error('Task preparation was cancelled before execution.');
+
+    // An interrupted preparation must not count as prior conversation for scope checks.
     const userTurn = ctx.appendTurn({
       role: 'user',
       input,
@@ -109,11 +115,6 @@ export async function executeTask(
       target_root: target.targetRoot,
       workspace_root: target.workspaceRoot,
     });
-    // Session identity no longer pastes instruction files. The chat stack
-    // delivers AGENTS.md, ENGINEERING.md, and the user-wide context.md.
-    const systemContext = await resolveIdentity(ctx, target.targetRoot);
-    if (preparationCancelled) throw new Error('Task preparation was cancelled before execution.');
-
     const approvalFollowUp =
       !chatOwnsConversation &&
       !explicitDailyCommand &&
