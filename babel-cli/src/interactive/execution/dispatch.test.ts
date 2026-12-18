@@ -20,7 +20,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -248,6 +248,37 @@ test('a first unscoped PR review keeps the draft without starting work outside a
   await executeTask(ctx, 'Review open PRs in org/example', testDeps)
   assert.equal(calls.length, 1)
   calls.length = 0
+})
+
+test('linked governance parent stops before identity or inference and keeps a recoverable draft', async t => {
+  await loadDispatch()
+  const base = mkdtempSync(join(tmpdir(), 'babel-parent-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const folder = join(base, 'browse')
+  const project = join(folder, 'project')
+  mkdirSync(project, { recursive: true })
+  mkdirSync(join(project, '.agents'))
+  symlinkSync(join(project, '.agents'), join(folder, '.agents'), process.platform === 'win32' ? 'junction' : 'dir')
+  const ctx = makeContext()
+  const notices: string[] = []
+  let draft = ''
+  ctx.shellRuntime = { store: { epoch: 1 }, appendNotice: (text: string) => notices.push(text) } as unknown as ReplContext['shellRuntime']
+  ctx.showUnsentDraft = (_, action) => assert.equal(action, 'project')
+  Object.assign(ctx.rl, { setInputText: (text: string) => { draft = text } })
+  ctx.resolveCurrentTarget = () => makeTarget(folder)
+  const task = 'what is this folder about?'
+  await executeTask(ctx, task, { ...testDeps, loadSessionIdentity: async () => assert.fail('no identity') })
+  assert.equal(draft, task)
+  assert.equal(ctx.turns.length, 0)
+  assert.match(notices.join(' '), /agents.*not sent.*F2/)
+  let greeting = ''
+  await executeTask(ctx, 'hello?', { ...testDeps, executeChatTask: async (_, input) => { greeting = input } })
+  assert.equal(greeting, 'hello?')
+  await executeTask(ctx, task, { ...testDeps, loadSessionIdentity: async () => assert.fail('still blocked') })
+  ctx.resolveCurrentTarget = () => makeTarget(project)
+  let sent = ''
+  await executeTask(ctx, task, { ...testDeps, executeChatTask: async (_, input) => { sent = input } })
+  assert.equal(sent, task)
 })
 
 test('PR requests inside nested packages keep the selected execution root', async t => {

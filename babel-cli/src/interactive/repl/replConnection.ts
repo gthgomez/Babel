@@ -1,3 +1,7 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { lstatSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { resolveRuntimeUserStateRoot } from '../../config/runtimePaths.js'
 import { captureCredentialGeneration } from '../../config/envBootstrap.js'
 import { connectionModelSelector } from '../../config/connectionModelPolicy.js'
 import { checkSelectedConnection, connectionStatus, type SelectionSession } from '../../services/connectionSettings.js'
@@ -15,6 +19,30 @@ interface Selection {
   status: ConnectionStatus
   modelMatches: boolean
   credential?: ReturnType<typeof captureCredentialGeneration>
+}
+
+// Historical evidence about a named route only. Never persist a key, a key
+// fingerprint, a request, or permission to send. File contents are never read.
+function replyHistory(selected: Selection, event?: 'reply' | 'reject'): string | undefined {
+  const { status } = selected
+  if (status.provider !== 'command-code' || !status.connection ||
+      (status.endpoint !== 'provider default' && status.endpoint !== setupMetadataEndpoint(status.provider))) return
+  try {
+    const id = createHash('sha256').update(JSON.stringify([status.provider, status.connection, status.endpoint,
+      status.resolvedModel ?? status.model, status.credential.source, status.credential.variable])).digest('hex')
+    const file = join(resolveRuntimeUserStateRoot(), 'route-' + id + '.stamp')
+    if (event) {
+      const tmp = file + '.' + randomUUID()
+      writeFileSync(tmp, event === 'reply' ? '1' : '', { flag: 'wx', mode: 0o600 })
+      renameSync(tmp, file)
+    }
+    const stat = lstatSync(file)
+    if (!stat.isFile() || stat.size !== 1 || stat.mtimeMs > Date.now() + 1000) return
+    return stat.mtime.toISOString().slice(0, 10)
+  } catch {
+    // A missing or read-only state directory must never block the conversation.
+    return
+  }
 }
 
 function matchesRoute(previous: Selection, next: Selection): boolean {
@@ -36,6 +64,7 @@ function matchesSelection(previous: Selection, next: Selection): boolean {
 export class InteractiveConnectionReadiness {
   private selection: Selection | undefined
   private state: Readiness = 'setup'
+  private previousReply: string | undefined
   private lastReply?: Selection
   private repair: string | undefined
   private readonly rejections = new Map<string | null, { selection: Selection; command: string; inference: boolean }>()
@@ -85,9 +114,9 @@ export class InteractiveConnectionReadiness {
       case 'offline': return 'Offline'
       case 'checking': return 'Checking authentication'
       case 'rejected': return 'Authentication rejected'
-      case 'unknown': return 'Authentication unverified'
+      case 'unknown': return this.previousReply ? 'Last reply ' + this.previousReply + ' · Key unchecked' : 'Authentication unverified'
       case 'unverified': return this.lastReply && this.lastReply === this.selection
-        ? 'Reply received · Auth unverified' : 'Authentication unverified'
+        ? 'Connected this session' : 'Authentication unverified'
       case 'accepted': return 'Authentication accepted'
       case 'local': return 'Local route selected'
     }
@@ -96,7 +125,9 @@ export class InteractiveConnectionReadiness {
   /** One actionable line for the hosted welcome, without command syntax. */
   get guideSummary(): string {
     switch (this.state) {
-      case 'unknown': return 'Key not verified. Choose whether to send this session.'
+      case 'unknown': return this.previousReply
+        ? 'Last reply ' + this.previousReply + ' UTC. Confirm before sending.'
+        : 'Key not checked. Choose whether to send this session.'
       case 'missing': return 'Add a key for this connection.'
       case 'blocked': return 'Choose a different model or account.'
       case 'offline': return 'Offline. Choose a local provider.'
@@ -109,14 +140,14 @@ export class InteractiveConnectionReadiness {
   get message(): string {
     switch (this.state) {
       case 'setup': return 'Choose a provider and default model with /setup or select a saved account with /provider use. /help and /exit are available.'
-      case 'missing': return `The selected connection needs a credential. Press ${this.repairShortcut} and choose Repair provider key to keep your draft, or use /provider key or /setup.`
+      case 'missing': return `The selected connection needs a credential. Press ${this.repairShortcut} to open masked entry and keep your draft, or use /provider key or /setup.`
       case 'blocked': return 'Choose a usable model on the selected account with /model use or /setup. See /provider status.'
       case 'offline': return 'Offline mode blocks the selected hosted connection. Use /provider use to choose a local route.'
       case 'checking': return 'Checking provider authentication using metadata only. /help and /exit are available.'
       case 'rejected': {
         const inference = this.rejections.get(this.selection?.status.connection ?? null)?.inference
         const reason = inference ? 'The provider rejected the authentication of a sent request.' : 'Provider authentication was rejected.'
-        return `${reason} Press ${this.repairShortcut} and choose Repair provider key to keep your draft, or use ${this.repair ?? '/provider key'} or /setup.`
+        return `${reason} Press ${this.repairShortcut} to open masked entry and keep your draft, or use ${this.repair ?? '/provider key'} or /setup.`
       }
       case 'unknown': return 'Authentication is unverified. Use /provider check to check again, /provider continue to proceed unverified, or /setup.'
       case 'unverified': return 'Proceeding with authentication unverified.'
@@ -152,6 +183,7 @@ export class InteractiveConnectionReadiness {
     const next = this.read()
     if (next && this.selection && matchesSelection(this.selection, next)) return
     this.selection = next
+    this.previousReply = undefined
     const status = next?.status
     if (!next || !status || status.reason === 'setup_required') return this.show('setup')
     if (status.reason === 'offline_blocked') return this.show('offline')
@@ -167,6 +199,7 @@ export class InteractiveConnectionReadiness {
     if (!provider || !isProviderId(provider) || status.authorityConformance !== 'certified' ||
         !hasAuthenticatedSetupMetadata(provider) || !status.credential.required ||
         (status.endpoint !== 'provider default' && status.endpoint !== setupMetadataEndpoint(provider))) {
+      this.previousReply = replyHistory(next)
       return this.show('unknown')
     }
 
@@ -209,6 +242,8 @@ export class InteractiveConnectionReadiness {
 
   private reject(selection: Selection, inference = false): void {
     delete this.lastReply
+    this.previousReply = undefined
+    replyHistory(selection, 'reject')
     const source = selection.credential?.source
     const session = source === 'environment' || source === 'opted_in_project' || source === 'legacy_profile' || source === 'session'
     this.repair = session ? '/provider key --session' : '/provider key'
@@ -229,6 +264,7 @@ export class InteractiveConnectionReadiness {
           route.connection !== selected.status.connection || route.provider !== selected.status.provider ||
           !route.sentModel || route.sentModel !== route.observedModel ||
           route.sentModel !== (selected.status.resolvedModel ?? selected.status.model)) return
+      this.previousReply = replyHistory(selected, 'reply')
       this.lastReply = selected
       this.onChange()
     }

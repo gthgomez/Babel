@@ -568,8 +568,8 @@ export async function runProviderSetup(options: {
         }
       }
       const status = current()
-      report(status.state === 'configured_unverified' ? 'Configured, connectivity unverified. No request has been sent.\n'
-        : 'Preferences saved. Use /provider status to review the effective connection. No request has been sent.\n')
+      report(status.state === 'configured_unverified' ? 'Configured, connectivity unverified. Setup did not send your task.\n'
+        : 'Preferences saved. Use /provider status to review the effective connection. Setup did not send your task.\n')
       return status
     }
   } catch (error) {

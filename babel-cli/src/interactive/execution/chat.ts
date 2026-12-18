@@ -425,7 +425,20 @@ export async function executeChatTask(
     }
 
     if (!ordinaryConversation) {
-      if (ctx.shellRuntime) ctx.shellRuntime.appendNote(review.body);
+      const readOnly = inspectionCoverage && !changedFiles.length && !result.verifierReceipt &&
+        !result.foregroundExecutionObserved && result.toolCalls?.length &&
+        result.toolCalls.every(call => call.tool === 'read_file' || call.tool === 'read_range')
+      if (ctx.shellRuntime && ctx.shellHost && readOnly && !ctx.verboseMode &&
+          (result.reason_code === 'permission_denied' ||
+           (terminal.outcome === 'NO_CHANGE_REQUIRED' && terminal.status === 'completed' &&
+            result.toolCalls?.every(call => call.exit_code === 0 && !call.error)))) {
+        ctx.lastInspectionDetails = review.body
+        const count = inspectionCoverage.source_reads
+        const summary = result.reason_code === 'permission_denied'
+          ? 'Access blocked. Choose an allowed project folder with F2 or share the relevant text. '
+          : ''
+        ctx.shellRuntime.appendNote(summary + count + ' successful file ' + (count === 1 ? 'read' : 'reads') + '  ·  F2 Task details')
+      } else if (ctx.shellRuntime) ctx.shellRuntime.appendNote(review.body);
       else console.log(`\n${review.body}\n`);
     }
     rememberReviewDiff({ files: changedFiles, draft: '', cwd: target.targetRoot });
