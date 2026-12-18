@@ -20,6 +20,9 @@
  */
 
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { ReplContext } from '../context.js';
 import type { AgentTargetContext } from '../../services/targetResolver.js';
@@ -221,7 +224,7 @@ async function loadDispatch() {
   handleAmbiguousConfirmation = mod.handleAmbiguousConfirmation;
 }
 
-test('a first unscoped PR review keeps the draft without starting work outside a repository', async () => {
+test('a first unscoped PR review keeps the draft without starting work outside a repository', async t => {
   await loadDispatch()
   const ctx = makeContext()
   const notices: string[] = []
@@ -229,7 +232,9 @@ test('a first unscoped PR review keeps the draft without starting work outside a
   ctx.shellRuntime = { store: { epoch: 1 }, appendNotice: (text: string) => notices.push(text) } as unknown as ReplContext['shellRuntime']
   ctx.showUnsentDraft = () => {}
   Object.assign(ctx.rl, { setInputText: (text: string) => { draft = text } })
-  ctx.resolveCurrentTarget = () => makeTarget('fixture-without-git')
+  const root = mkdtempSync(join(tmpdir(), 'babel-unscoped-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  ctx.resolveCurrentTarget = () => makeTarget(root)
   const input = 'Can you review my current open PRs?'
   calls.length = 0
   await executeTask(ctx, input, testDeps)
@@ -240,6 +245,27 @@ test('a first unscoped PR review keeps the draft without starting work outside a
   await executeTask(ctx, 'Review open PRs in org/example', testDeps)
   assert.equal(calls.length, 1)
   calls.length = 0
+})
+
+test('PR requests inside nested packages keep the selected execution root', async t => {
+  await loadDispatch()
+  for (const linked of [false, true]) {
+    const root = mkdtempSync(join(tmpdir(), 'babel-subproject-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const folder = join(root, 'packages', 'cli')
+    mkdirSync(folder, { recursive: true })
+    if (linked) writeFileSync(join(root, '.git'), 'gitdir: synthetic')
+    else mkdirSync(join(root, '.git'))
+    const ctx = makeContext()
+    ctx.resolveCurrentTarget = () => makeTarget(folder)
+    ctx.shellRuntime = { store: { epoch: 1 }, appendNotice: () => {} } as unknown as ReplContext['shellRuntime']
+    ctx.showUnsentDraft = () => assert.fail('already in a repository')
+    let target = ''
+    await executeTask(ctx, 'review open PRs', {
+      ...testDeps, executeChatTask: async (_ctx, _input, _task, selected) => { target = selected.targetRoot },
+    })
+    assert.equal(target, folder)
+  }
 })
 
 // ─── Tests ────────────────────────────────────────────────────────────────────

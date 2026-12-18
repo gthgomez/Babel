@@ -4,7 +4,7 @@
 
 import type { ReplContext } from '../context.js';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { assertInteractiveRunAvailable } from '../context.js';
 import type { AgentTargetContext } from '../../services/targetResolver.js';
 import { parseInteractiveDailyCommand } from '../parsers.js';
@@ -29,6 +29,18 @@ export interface ExecuteTaskDeps {
   executePlanTask?: typeof _executePlanTask;
   executeGovernedTask?: typeof _executeGovernedTask;
   loadSessionIdentity?: typeof loadSessionIdentity;
+}
+
+// A nested package can be a project in its own right. Check only marker
+// presence for this prompt, never expand the execution root or follow gitdir.
+function hasRepositoryContext(folder: string): boolean {
+  let current = resolve(folder);
+  while (!existsSync(join(current, '.git'))) {
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+  return true;
 }
 
 export async function executeTask(
@@ -84,7 +96,7 @@ export async function executeTask(
     // repository, URL, identifier or prior conversation can supply context.
     if (ctx.shellRuntime && ctx.showUnsentDraft && !ctx.chatEngine && !ctx.turns.length &&
         /^(?:(?:can|could|would) you )?(?:please )?(?:review|list|check|show|inspect)(?: me)? (?:(?:my|the|all|our|current|open|pending) )*(?:pr['’]?s|pull requests)[?!.]*$/i.test(input.trim()) &&
-        !existsSync(join(target.targetRoot, '.git'))) {
+        !hasRepositoryContext(target.targetRoot)) {
       (ctx.rl as { setInputText?: (text: string) => void }).setInputText?.(input);
       ctx.showUnsentDraft(input);
       ctx.shellRuntime.appendNotice('Which repository should I check? Press F2 and choose a project folder, or add the repository name or pull request link to your request.');
