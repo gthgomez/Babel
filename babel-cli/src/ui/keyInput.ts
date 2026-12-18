@@ -584,7 +584,7 @@ export function installKeyHandler(
   callback: (event: KeyEvent) => void,
   compositionHandler?: CompositionHandler,
   captureMouse?: () => boolean,
-): () => void {
+): (() => void) & { suspend: () => () => void } {
   const wasRaw = (stream as unknown as { isRaw?: boolean }).isRaw ?? false;
   const wasPaused = typeof stream.isPaused === 'function' ? stream.isPaused() : false;
 
@@ -616,6 +616,7 @@ export function installKeyHandler(
   let escapeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let pasteContent: Buffer[] | null = null; // null = not inside bracketed paste
   let cleanupCalled = false;
+  let suspended = false;
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -717,7 +718,7 @@ export function installKeyHandler(
    * Try to parse and consume as many key events from the buffer as possible.
    */
   function processBuffer(): void {
-    while (buffer.length > 0) {
+    while (buffer.length > 0 && !cleanupCalled && !suspended) {
       // ── Bracketed paste start ──────────────────────────────────────────
       if (
         pasteContent === null &&
@@ -815,7 +816,7 @@ export function installKeyHandler(
   // ── Data handler ───────────────────────────────────────────────────────────
 
   function onData(data: Buffer): void {
-    if (cleanupCalled) return;
+    if (cleanupCalled || suspended) return;
     // Feed raw data through the composition handler if attached
     if (compositionHandler) {
       compositionHandler.handleData(data);
@@ -829,10 +830,10 @@ export function installKeyHandler(
 
   // ── Cleanup ────────────────────────────────────────────────────────────────
 
-  return () => {
-    if (cleanupCalled) return;
-    cleanupCalled = true;
+  function detachReader(): void {
     clearEscapeTimeout();
+    pasteContent = null;
+    buffer = Buffer.alloc(0);
     stream.off('data', onData);
     if (stream.isTTY) {
       try {
@@ -843,7 +844,19 @@ export function installKeyHandler(
         if (kittyEnabled) {
           OutputBuffer.getInstance().write(kittyDisableSequence());
         }
-        (stream as unknown as { setRawMode: (mode: boolean) => void }).setRawMode(wasRaw);
+      } catch {
+        // Terminal output may have closed before input.
+      }
+    }
+  }
+
+  function dispose(): void {
+    if (cleanupCalled) return;
+    cleanupCalled = true;
+    if (!suspended) detachReader();
+    if (stream.isTTY) {
+      try {
+        stream.setRawMode(wasRaw);
         if (wasPaused) {
           stream.pause();
         }
@@ -851,7 +864,30 @@ export function installKeyHandler(
         // Ignore errors during cleanup
       }
     }
-  };
+  }
+
+  // Give the next reader sole access without briefly returning Windows
+  // console input to line mode. Only final disposal restores the old mode.
+  function suspend(): () => void {
+    if (cleanupCalled || suspended) return () => {};
+    suspended = true;
+    detachReader();
+    let restored = false;
+    return () => {
+      if (cleanupCalled || restored) return;
+      restored = true;
+      suspended = false;
+      if (stream.isTTY && !stream.isRaw) stream.setRawMode(true);
+      stream.on('data', onData);
+      if (stream.isTTY) {
+        stream.resume();
+        OutputBuffer.getInstance().write('\x1b[?2004h');
+        if (kittyEnabled) OutputBuffer.getInstance().write(kittyEnableSequence());
+      }
+    };
+  }
+
+  return Object.assign(dispose, { suspend });
 }
 
 /**

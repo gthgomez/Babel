@@ -100,6 +100,23 @@ test('exclusive terminal surfaces delegate to the hosted shell boundary', async 
   }
 });
 
+test('a borrowed raw reader drains pending input without switching the console to line mode', async () => {
+  const { drainStdinResiduals } = await import('./inputCoordinator.js')
+  const calls: string[] = []
+  const pending = ['unused', '\r']
+  const input = {
+    isTTY: true,
+    setRawMode: () => calls.push('mode'),
+    pause: () => calls.push('pause'),
+    read: () => pending.shift() ?? null,
+  } as unknown as NodeJS.ReadStream
+  drainStdinResiduals({ input, preserveRaw: true })
+  assert.deepEqual(calls, ['pause'])
+  assert.deepEqual(pending, [])
+  drainStdinResiduals({ input })
+  assert.deepEqual(calls, ['pause', 'mode', 'pause'])
+})
+
 test('drainStdinResiduals is safe to call when stdin has no buffered data', async () => {
   const { drainStdinResiduals } = await import('./inputCoordinator.js');
   // Must not throw even when stdin is not a TTY / has nothing to read

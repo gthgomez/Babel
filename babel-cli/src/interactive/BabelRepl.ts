@@ -137,7 +137,7 @@ export class BabelRepl {
     source: 'provider_prompt_tokens' | 'estimated' | 'unknown';
   } | null;
   private shellOverlayKey: ((event: KeyEvent) => void) | undefined;
-  private shellKeyCleanup: (() => void) | null = null;
+  private shellKeyCleanup: ReturnType<typeof installKeyHandler> | null = null;
   private shellKeyHost: ShellHost | null = null;
   private shellKeyAdapter: PromptInputAdapter | null = null;
   private shellExclusiveKeyDepth = 0;
@@ -962,8 +962,8 @@ export class BabelRepl {
       let selected: string | null
       let resume: ShellCommand | undefined
       let folder: string | undefined
-      const origin = this.resolveCurrentTarget().targetRoot
-      const base = this.folderSelection?.current === origin ? this.folderSelection.base : origin
+      let origin: string | undefined
+      let base: string | undefined
       const borrowEditor = !this.shellHost && editor?.getState().active && !this.legacyExclusiveDepth
       if (this.shellHost && this.shellKeyCleanup && !this.shellExclusiveKeyDepth) {
         // Keep the hosted reader active too. Reopening Windows console input
@@ -981,6 +981,8 @@ export class BabelRepl {
             : CommandPalette.show(this, action, listen))
           if (guide && selected === 'folder') {
             selected = null
+            origin = this.resolveCurrentTarget().targetRoot
+            base = this.folderSelection?.current === origin ? this.folderSelection.base : origin
             const host = this.shellHost
             folder = await chooseProjectFolder(base, rows => host.withExclusiveTerminal('command-palette', () =>
               CommandPalette.choose(this, rows, { prompt: 'Search folders' }, listen)), origin)
@@ -1021,7 +1023,7 @@ export class BabelRepl {
         selected = await this.withExclusiveTerminal('command-palette', () => CommandPalette.show(this, action))
       }
       this.connectionReadiness?.refresh();
-      if (folder) {
+      if (folder && origin && base) {
         const { connectionStatus } = await import('../services/connectionSettings.js')
         const session = connectionSession(this)
         const before = connectionStatus(session, origin)
@@ -1090,7 +1092,9 @@ export class BabelRepl {
     }
     const adapter = this.rl as unknown as PromptInputAdapter;
     const outer = this.shellExclusiveKeyDepth === 0;
-    if (outer) this.detachShellKeys();
+    const resumeKeys = outer && reason === 'provider-setup' && process.platform === 'win32'
+      ? this.shellKeyCleanup?.suspend() : undefined;
+    if (outer && !resumeKeys) this.detachShellKeys();
     this.shellExclusiveKeyDepth += 1;
     let resumeInput: (() => void) | undefined;
     try {
@@ -1099,7 +1103,10 @@ export class BabelRepl {
         try {
           return await work();
         } finally {
-          if (outer && reason === 'provider-setup') drainStdinResiduals();
+          if (outer && reason === 'provider-setup') {
+            // Keep the Windows reader raw through the return trip as well.
+            drainStdinResiduals({ preserveRaw: Boolean(resumeKeys) });
+          }
         }
       });
     } finally {
@@ -1107,7 +1114,10 @@ export class BabelRepl {
         resumeInput?.();
       } finally {
         this.shellExclusiveKeyDepth = Math.max(0, this.shellExclusiveKeyDepth - 1);
-        if (this.shellExclusiveKeyDepth === 0 && this.shellHost) this.attachShellKeys();
+        if (this.shellExclusiveKeyDepth === 0 && this.shellHost) {
+          resumeKeys?.();
+          this.attachShellKeys();
+        }
       }
     }
   }
