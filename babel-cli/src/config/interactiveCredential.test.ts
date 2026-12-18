@@ -260,6 +260,61 @@ test('credential repair cannot change process control variables', async () => {
   assert.equal(terminal.getRawOutput(), '')
 })
 
+test('masked bracketed paste waits for deliberate Enter and keeps edits private', async t => {
+  const oldTerm = process.env.TERM
+  t.after(() => { if (oldTerm === undefined) delete process.env.TERM; else process.env.TERM = oldTerm })
+  process.env.TERM = 'xterm-256color'
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const read = readMaskedLine(Object.assign(terminal.stdin, { isRaw: true }), terminal.stderr, true)
+  const send = (text: string) => terminal.stdin.emit('data', Buffer.from(text))
+  send('demo-\x1b[2')
+  await delay(80)
+  for (const char of '00~fixtureX\r\n\x1b[201~') send(char)
+  await delay(60)
+  assert.equal(terminal.isRaw, true)
+  assert.match(terminal.getRawOutput(), /\*{13}$/)
+  assert.ok(terminal.getRawOutput().includes('\x1b[?2004h'))
+  send('\x7f!\r')
+  assert.ok(await requireSettlement(read) === 'demo-fixture!')
+  assert.ok(terminal.getRawOutput().endsWith('\x1b[?2004l'))
+  assert.equal(terminal.getRawOutput().includes('fixture'), false)
+  assert.equal(terminal.isRaw, true)
+  assert.equal(terminal.stdin.listenerCount('data'), 0)
+})
+
+test('raw terminal owner retains its paste settings through masked entry', async () => {
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const read = readMaskedLine(Object.assign(terminal.stdin, { isRaw: true }), terminal.stderr)
+  terminal.sendLine('fixture-edited')
+  await requireSettlement(read)
+  assert.equal(terminal.getRawOutput().includes('?2004'), false)
+  assert.equal(terminal.isRaw, true)
+})
+
+test('an interrupted bracketed paste remains cancellable without a closing marker', async () => {
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const read = readMaskedLine(terminal.stdin, terminal.stderr)
+  terminal.stdin.emit('data', Buffer.from('\x1b[200~fixture-interrupted'))
+  terminal.sendCtrlC()
+  await assert.rejects(requireSettlement(read), /cancelled/)
+  assert.equal(terminal.getRawOutput().includes('fixture'), false)
+  assert.equal(terminal.isRaw, false)
+  assert.equal(terminal.stdin.listenerCount('data'), 0)
+})
+
+test('pasted controls cannot submit a partial key or edit it as keystrokes', async () => {
+  for (const paste of ['fixture-one\nfixture-two', 'fixture-\x7fextra', 'x'.repeat(4097)]) {
+    const terminal = new VirtualTerminal({ isTTY: true })
+    const read = readMaskedLine(terminal.stdin, terminal.stderr)
+    terminal.stdin.emit('data', Buffer.from('\x1b[200~' + paste))
+    assert.equal(terminal.isRaw, true)
+    terminal.stdin.emit('data', Buffer.from('\x1b[201~\r'))
+    assert.equal(await requireSettlement(read), '')
+    assert.equal(terminal.getRawOutput().includes('fixture'), false)
+    assert.equal(terminal.isRaw, false)
+  }
+})
+
 test('masked key input ignores complete and split terminal focus reports', async () => {
   const terminal = new VirtualTerminal({ isTTY: true })
   const read = readMaskedLine(terminal.stdin, terminal.stderr)

@@ -218,6 +218,8 @@ export async function executeChatTask(
     const shellEpoch = ctx.shellRuntime?.store.epoch;
     // Terminal tool logs can span submissions. Keep the current receipts for this card.
     const currentSuccessfulTools: Array<{ tool: string; exit_code: number }> = [];
+    const recordReply = ctx.connectionReadiness?.captureReply();
+    let receivedText = false;
     const result = await runChatEngineOnce({
       task,
       target,
@@ -233,6 +235,7 @@ export async function executeChatTask(
       ...(preflightContext ? { preflightContext } : {}),
       onCancel: () => ctx.chatEngine!.abortTurn(),
       onChatEvent: (event) => {
+        if (event.type === 'answer_chunk' && event.text.trim()) receivedText = true;
         if (event.type === 'tool_complete' && event.exitCode === 0 && event.error === undefined) {
           currentSuccessfulTools.push({ tool: event.tool, exit_code: event.exitCode });
         }
@@ -338,6 +341,9 @@ export async function executeChatTask(
     const taskUsage = costOwnerId ? globalCostTracker.getTaskSummary(costOwnerId) : null;
     const authenticationRejected = result.reason_code === 'provider_failure' && result.reason_detail === 'authentication';
     if (authenticationRejected && recordRejection) recordRejection(ctx.chatEngine.getProviderSelectionStatus());
+    if (recordReply && receivedText && terminal.status === 'completed' && result.answer?.trim()) {
+      recordReply(ctx.chatEngine.getProviderSelectionStatus());
+    }
     const inspectionCoverage = authenticationRejected
       ? chatInspectionCoverage(currentSuccessfulTools)
       : activeProfile === 'investigate' || activeProfile === 'quick_inspect'

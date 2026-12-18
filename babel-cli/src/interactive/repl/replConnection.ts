@@ -3,6 +3,7 @@ import { connectionModelSelector } from '../../config/connectionModelPolicy.js'
 import { checkSelectedConnection, connectionStatus, type SelectionSession } from '../../services/connectionSettings.js'
 import { hasAuthenticatedSetupMetadata, setupMetadataEndpoint } from '../../services/providerSetupCatalog.js'
 import { isProviderId } from '../../runners/providerRegistry.js'
+import { featuredServices } from '../../services/providerLabels.js'
 
 type ConnectionStatus = ReturnType<typeof connectionStatus>
 type CheckResult = Awaited<ReturnType<typeof checkSelectedConnection>>
@@ -35,6 +36,7 @@ function matchesSelection(previous: Selection, next: Selection): boolean {
 export class InteractiveConnectionReadiness {
   private selection: Selection | undefined
   private state: Readiness = 'setup'
+  private lastReply?: Selection
   private repair: string | undefined
   private readonly rejections = new Map<string | null, { selection: Selection; command: string; inference: boolean }>()
 
@@ -45,6 +47,13 @@ export class InteractiveConnectionReadiness {
   ) {}
 
   get needsSetup(): boolean { return this.state === 'setup' }
+
+  get accountLabel(): string {
+    const status = this.selection?.status
+    if (!status?.connection || !status.provider || !isProviderId(status.provider)) return ''
+    const service = featuredServices.get(status.provider) ?? status.provider
+    return status.connection === status.provider ? service : service + ' · ' + status.connection
+  }
 
   get canSend(): boolean {
     return this.state === 'accepted' || this.state === 'local' || this.state === 'unverified'
@@ -76,8 +85,9 @@ export class InteractiveConnectionReadiness {
       case 'offline': return 'Offline'
       case 'checking': return 'Checking authentication'
       case 'rejected': return 'Authentication rejected'
-      case 'unknown':
-      case 'unverified': return 'Authentication unverified'
+      case 'unknown': return 'Authentication unverified'
+      case 'unverified': return this.lastReply && this.lastReply === this.selection
+        ? 'Reply received' : 'Authentication unverified'
       case 'accepted': return 'Authentication accepted'
       case 'local': return 'Local route selected'
     }
@@ -198,6 +208,7 @@ export class InteractiveConnectionReadiness {
   }
 
   private reject(selection: Selection, inference = false): void {
+    delete this.lastReply
     const source = selection.credential?.source
     const session = source === 'environment' || source === 'opted_in_project' || source === 'legacy_profile' || source === 'session'
     this.repair = session ? '/provider key --session' : '/provider key'
@@ -207,6 +218,20 @@ export class InteractiveConnectionReadiness {
       inference: inference || Boolean(previous?.inference && matchesRoute(previous.selection, selection)),
     })
     this.show('rejected')
+  }
+
+  /** Display evidence only. Never enable a route or clear a rejection here. */
+  captureReply() {
+    const selected = this.selection
+    if (!selected || this.state !== 'unverified') return undefined
+    return (route: { connection: string | null; provider: string | null; sentModel: string | null; observedModel: string | null; offline: boolean }) => {
+      if (this.state !== 'unverified' || !this.isCurrent(selected) || route.offline ||
+          route.connection !== selected.status.connection || route.provider !== selected.status.provider ||
+          !route.sentModel || route.sentModel !== route.observedModel ||
+          route.sentModel !== (selected.status.resolvedModel ?? selected.status.model)) return
+      this.lastReply = selected
+      this.onChange()
+    }
   }
 
   /** Bind a runtime 401 to the selected credential that was admitted for this turn. */

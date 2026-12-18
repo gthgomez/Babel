@@ -1,5 +1,6 @@
 /** First-run provider setup without network requests or automatic provider selection. */
 import { isA11yMode } from '../ui/a11y.js'
+import { featuredServices as featured } from './providerLabels.js'
 import type { CommandEntry, PickerOptions } from '../ui/palette.js'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
@@ -38,9 +39,6 @@ export function getSetupStatus(env: NodeJS.ProcessEnv = process.env, session: Se
 
 type AskSetup = (prompt: string, allowBack?: boolean) => Promise<string>
 const backChoice = '/back'
-const featured = new Map<ProviderId, string>([
-  ['openrouter', 'OpenRouter'], ['command-code', 'Command Code'], ['opencode-go', 'OpenCode'],
-])
 const setupRecommendations = new Map<ProviderId, { key: string; modelId: string; name: string }>([
   ['openrouter', { key: 'deepseek-v4.1-flash-openrouter', modelId: 'deepseek/deepseek-v4.1-flash-1017', name: 'DeepSeek Flash 4.1' }],
 ])
@@ -529,6 +527,8 @@ export async function runProviderSetup(options: {
           for (;;) {
             const edited = await editProviderCredential(credential.variable, env, {
               ...options.credentialInput, destination: 'private_profile', replace: credential.present, approvedAccounts: credential.accounts,
+              // The Windows picker left raw mode on but released paste mode.
+              ...(originalRaw !== undefined ? { managePasteMode: true } : {}),
               confirmBeforeSaving: reviewModel,
             })
             if (edited.kind === 'invalid') {

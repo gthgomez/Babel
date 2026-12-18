@@ -3,6 +3,16 @@ import test from 'node:test'
 import { buildShellFrameInput } from './shellPanels.js'
 import { planShellLayout } from './shellLayout.js'
 
+test('the selected account remains visible when the model and clock do not fit', () => {
+  const frame = buildShellFrameInput(planShellLayout({ cols: 80, rows: 24 }), {
+    mode: 'chat', account: 'Command Code · work', model: 'vendor/' + 'm'.repeat(80),
+    project: 'Example', clock: '12:20', conversation: [],
+  })
+  const header = frame.surfaces.find(surface => surface.id === 'header')!.rows.join('')
+  assert.match(header, /Command Code · work/)
+  assert.doesNotMatch(header, /12:20/)
+})
+
 test('buildShellFrameInput keeps required panels inside the planned layout', () => {
   const layout = planShellLayout({ cols: 160, rows: 40 })
   const frame = buildShellFrameInput(layout, {

@@ -59,6 +59,19 @@ test('handleRetarget invalidates chatEngine so tools use new root next turn', ()
   assert.equal(ctx.chatEngine, undefined);
 });
 
+test('folder selection preserves Plan and clearing a target refreshes the shell', () => {
+  const ctx = makeCtx()
+  ctx.state.mode = 'plan'
+  ctx.state.modeExplicit = false
+  const changes: Array<string | null> = []
+  ctx.onTargetChanged = () => changes.push(ctx.targetOverrideRoot)
+  handleRetarget(ctx, [process.cwd()], true)
+  assert.equal(ctx.state.mode, 'plan')
+  handleRetarget(ctx, [])
+  handleProject(ctx, [])
+  assert.deepEqual(changes, [process.cwd(), null, null])
+})
+
 test('project and target changes retain unqualified legacy Plan text', () => {
   for (const change of [(ctx: ReplContext) => handleProject(ctx, ['some-project']), (ctx: ReplContext) => handleRetarget(ctx, [process.cwd()])]) {
     const ctx = makeCtx(); ctx.state.pendingPlanBody = 'retained legacy Plan'; change(ctx)

@@ -58,14 +58,13 @@ export function findNearestAgentTargetRoot(cwd = process.cwd()): string {
 
   let cursor = current;
   while (true) {
+    // Drive-wide instructions are not an implicit project selection.
+    // An explicit root (including a launch at the root itself) still wins.
+    if (parentOf(cursor) === cursor) return current;
     if (hasTargetMarker(cursor)) {
       return cursor;
     }
-    const parent = parentOf(cursor);
-    if (parent === cursor) {
-      return current;
-    }
-    cursor = parent;
+    cursor = parentOf(cursor);
   }
 }
 

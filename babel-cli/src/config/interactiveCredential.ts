@@ -22,6 +22,8 @@ type CredentialInput = NodeJS.ReadableStream & {
 export interface InteractiveCredentialOptions {
   input?: CredentialInput;
   output?: NodeJS.WritableStream & { isTTY?: boolean };
+  /** Setup can retain raw mode after its picker has disabled bracketed paste. */
+  managePasteMode?: boolean;
 }
 
 function isInteractive(
@@ -38,6 +40,9 @@ function isMachineOutput(argv: string[]): boolean {
 
 class CredentialEntryCancelledError extends Error {}
 
+const pasteStart = '\x1b[200~'
+const pasteEnd = '\x1b[201~'
+
 function safeApiKey(key: string): boolean {
   return key.length >= 8 && key.length <= 4096 && /^[A-Za-z0-9_./:+==-]+$/.test(key);
 }
@@ -46,9 +51,13 @@ function safeApiKey(key: string): boolean {
 export async function readMaskedLine(
   inStream: CredentialInput = input,
   outStream: NodeJS.WritableStream & { isTTY?: boolean } = output,
+  managePasteMode = !inStream.isRaw,
 ): Promise<string> {
   if (!inStream.isTTY) return ''
   const wasRaw = Boolean(inStream.isRaw)
+  // The interactive shell manages paste mode around its own raw input lease.
+  const ownsPasteMode = managePasteMode && outStream.isTTY && process.env.TERM !== 'dumb'
+  let requestedPaste = false
   const wasPaused = inStream.isPaused()
   let detach = (): void => {}
   let escapeTimer: ReturnType<typeof setTimeout> | undefined
@@ -60,6 +69,8 @@ export async function readMaskedLine(
   try {
     return await new Promise<string>((resolve, reject) => {
       let value = ''
+      let paste: string | undefined
+      let invalidPaste = false
       let settled = false
       const fail = (error: Error): void => {
         if (settled) return
@@ -81,12 +92,41 @@ export async function readMaskedLine(
       const onData = (chunk: Buffer | string): void => {
         if (settled) return
         for (const char of chunk.toString()) {
+          if (char === '\x03' || char === '\x04') {
+            display('\n')
+            cancel()
+            return
+          }
+          // Keep ownership through the closing marker, even for a malformed
+          // paste. A copied newline must never submit the key or the next form.
+          if (paste !== undefined) {
+            paste += char
+            if (paste.endsWith(pasteEnd)) {
+              const text = paste.slice(0, -pasteEnd.length).replace(/\r?\n$|\r$/, '')
+              paste = undefined
+              if (value.length + text.length > 4096 || /[^ -~]/.test(text)) invalidPaste = true
+              if (!invalidPaste) {
+                const before = Math.min(value.length, limit)
+                value += text
+                const added = Math.min(value.length, limit) - before
+                if (added && !display('*'.repeat(added))) return
+              }
+            } else if (paste.length > 4096 + 2 + pasteEnd.length) {
+              invalidPaste = true
+              paste = paste.slice(-pasteEnd.length)
+            }
+            continue
+          }
           if (escapeSequence) {
             escapeSequence += char
-            if (escapeSequence === FOCUS_IN_SEQUENCE || escapeSequence === FOCUS_OUT_SEQUENCE) {
+            // Only a standalone Esc is ambiguous. A CSI prefix may arrive
+            // well before the rest of a paste marker over a slow connection.
+            if (escapeSequence === '\x1b[') clearTimeout(escapeTimer)
+            if (escapeSequence === pasteStart || escapeSequence === FOCUS_IN_SEQUENCE || escapeSequence === FOCUS_OUT_SEQUENCE) {
+              if (escapeSequence === pasteStart) paste = ''
               clearTimeout(escapeTimer)
               escapeSequence = ''
-            } else if (!FOCUS_IN_SEQUENCE.startsWith(escapeSequence) && !FOCUS_OUT_SEQUENCE.startsWith(escapeSequence)) {
+            } else if (![FOCUS_IN_SEQUENCE, FOCUS_OUT_SEQUENCE, pasteStart].some(seq => seq.startsWith(escapeSequence))) {
               display('\n')
               cancel()
               return
@@ -104,12 +144,7 @@ export async function readMaskedLine(
           if (char === '\r' || char === '\n') {
             if (!display('\n')) return
             settled = true
-            resolve(value)
-            return
-          }
-          if (char === '\x03' || char === '\x04') {
-            display('\n')
-            cancel()
+            resolve(invalidPaste ? '' : value)
             return
           }
           const before = Math.min(value.length, limit)
@@ -132,11 +167,18 @@ export async function readMaskedLine(
       outStream.on('error', outputFailed)
       inStream.setRawMode?.(true)
       inStream.on('end', cancel).on('close', cancel).on('error', fail).on('data', onData)
+      if (ownsPasteMode) {
+        requestedPaste = true
+        if (!display('\x1b[?2004h')) return
+      }
       if (!display('Esc, Ctrl+C or Ctrl+D cancels key entry.\n' + label + (narrow ? '\n' : ''))) return
       inStream.resume()
     })
   } finally {
     clearTimeout(escapeTimer)
+    if (requestedPaste && outStream.writable) {
+      try { outStream.write('\x1b[?2004l') } catch { /* terminal already closed */ }
+    }
     detach()
     if (wasPaused) inStream.pause()
     try {
@@ -286,7 +328,7 @@ export async function editProviderCredential(name: string, env: NodeJS.ProcessEn
   let key: string | undefined
   if (!options.remove) {
     try {
-      key = (await readMaskedLine(inStream, outStream)).trim()
+      key = (await readMaskedLine(inStream, outStream, options.managePasteMode)).trim()
     } catch (error) {
       if (error instanceof CredentialEntryCancelledError) return { kind: 'cancelled' }
       throw error

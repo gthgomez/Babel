@@ -4,6 +4,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { sanitizeUntrustedTerminalField } from '../../ui/sanitize.js';
 
 import type { ReplContext } from '../context.js';
 import { connectionStatus, selectedConnectionModel } from '../../services/connectionSettings.js';
@@ -185,10 +186,10 @@ export function handleExecutePlan(_ctx: ReplContext, _args: string[]): never {
 
 // ── Project ──────────────────────────────────────────────────────────────────
 
-function refreshProjectDefaults(ctx: ReplContext): void {
+function refreshProjectDefaults(ctx: ReplContext, preserveMode = false): void {
   const root = ctx.resolveCurrentTarget().targetRoot;
   const status = connectionStatus({}, root);
-  if (!ctx.state.modeExplicit) ctx.state.mode = status.workflow.value === 'plan' ? 'plan' : status.review.value === 'thorough' ? 'deep' : 'chat';
+  if (!preserveMode && !ctx.state.modeExplicit) ctx.state.mode = status.workflow.value === 'plan' ? 'plan' : status.review.value === 'thorough' ? 'deep' : 'chat';
   if (ctx.state.modelSource === 'session' || ctx.state.modelSource === 'invocation' ||
     (!ctx.state.modelSource && ctx.state.model)) return;
   const model = selectedConnectionModel({}, root);
@@ -223,18 +224,24 @@ export function handleProject(ctx: ReplContext, args: string[]): void {
     ctx.chatEngine = undefined;
     console.log(primary('\n  Project cleared — auto-detect enabled'));
   }
+  ctx.onTargetChanged?.();
 }
 
-export function handleRetarget(ctx: ReplContext, args: string[]): void {
+export function handleRetarget(ctx: ReplContext, args: string[], preserveMode = false): void {
   delete ctx.state.savedPlanId;
   const requested = args.join(' ').trim();
   ctx.targetOverrideRoot = requested ? path.resolve(requested) : null;
   const target = ctx.resolveCurrentTarget();
-  refreshProjectDefaults(ctx);
+  refreshProjectDefaults(ctx, preserveMode);
   ctx.saveSessionState();
   // Invalidate stale engine so the next turn uses the new target root
   ctx.chatEngine?.closeAdmissionStore?.();
   ctx.chatEngine = undefined;
+  ctx.onTargetChanged?.();
+  if (ctx.shellRuntime) {
+    ctx.shellRuntime.appendNotice('Working in ' + sanitizeUntrustedTerminalField(target.targetRoot));
+    return;
+  }
   console.log(primary(`\n  Target set to ${accentBright(target.targetRoot)}`));
   if (!requested) {
     console.log(muted('  Override cleared; using automatic cwd/project target resolution.'));
