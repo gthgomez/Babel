@@ -47,7 +47,7 @@ export interface TaskObjectiveLifecycleV1 {
 export function acceptedObjectiveInputDigest(
   input: Pick<Extract<ThreadEvent, { kind: 'turn_started' }>,
     'task' | 'requestedOperation' | 'requestedTaskIntent' | 'requestedContinueTask' | 'objectiveOperation' |
-    'objectiveVerificationFiles' | 'verificationDecisionReply'>,
+    'objectiveVerificationFiles' | 'scopeAppSelection' | 'verificationDecisionReply'>,
 ): string {
   return sha256Canonical({
     task: input.task,
@@ -55,6 +55,7 @@ export function acceptedObjectiveInputDigest(
     requestedTaskIntent: input.requestedTaskIntent ?? null,
     requestedContinueTask: input.requestedContinueTask ?? false,
     ...(input.objectiveOperation ? { objectiveOperation: input.objectiveOperation } : {}),
+    ...(input.scopeAppSelection ? { scopeAppSelection: true } : {}),
     ...(input.objectiveVerificationFiles !== undefined ? { objectiveVerificationFiles: input.objectiveVerificationFiles } : {}),
     ...(input.verificationDecisionReply ? { verificationDecisionReply: input.verificationDecisionReply } : {}),
   })

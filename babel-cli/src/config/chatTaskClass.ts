@@ -686,6 +686,9 @@ function* namedPreservations(text: string): Generator<{ start: number, end: numb
   }
 }
 
+// A selection in the requested product is behavior to preserve, not a ban on editing source files.
+const APP_SELECTION_OBJECT = /^which\s+(?:assets|items|results|rows|orders|products|invoices|photos|customers|playlist\s+tracks|cart\s+items)\s+(?:(?:i|we|they)(?:['’]ve|\s+have)?\s+(?:already\s+)?selected|are\s+(?:currently\s+)?selected)$/i
+
 /** One object recognizer shared by Chat and Deep prohibition parsing. */
 export function isScopedEditObject(object: string): boolean {
   return PROTECTED_EDIT_OBJECT_LIST.test(object) ||
@@ -817,7 +820,7 @@ function directiveEvidence(taskText: string): string {
 }
 
 /** Explicit no-edit language, independent of topic nouns such as "patch" or "fix". */
-export function hasExplicitEditDenial(taskText: string): boolean {
+export function hasExplicitEditDenial(taskText: string, scopeAppSelection = false): boolean {
   if (hasExplicitNoChangeClause(taskText)) return true;
   const evidence = directiveEvidence(taskText);
   for (const directive of evidence.matchAll(new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'))) {
@@ -827,7 +830,15 @@ export function hasExplicitEditDenial(taskText: string): boolean {
     // restriction. A later denial or a quoted "then fix" remains independent.
     if (/^without\b/i.test(directive[0]) &&
         new RegExp(`(?:,\\s*|\\band\\s+)${SEQUENCED_MUTATION_SOURCE}`, 'i').test(stripQuotedTaskEvidence(objectClause))) continue
-    if (!isScopedEditObject(objectClause) && !hasResolvedRelativeEditLimit(
+    // A line wrap can continue the same restriction ("or any files").
+    // Require the complete object before exempting a product selection.
+    const productSelection = scopeAppSelection && /^without\s+changing$/i.test(directive[0]) &&
+      APP_SELECTION_OBJECT.test(objectClause) &&
+      APP_SELECTION_OBJECT.test(editDenialObjectClause(
+        evidence.slice(directive.index + directive[0].length).replace(/[\r\n]+/g, ' '), 0,
+      ).trim())
+    if (!productSelection &&
+      !isScopedEditObject(objectClause) && !hasResolvedRelativeEditLimit(
       inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse,
       directive[0] + ' ' + objectClause,
     )) return true;
@@ -942,7 +953,7 @@ const PRESERVATION_ONLY = new RegExp(
  * Lightweight multi-dimensional task-shape analysis.
  * Analyzes operation kind (READ_ONLY vs MUTATING vs HYBRID) and complexity (TRIVIAL vs BOUNDED vs OPEN_ENDED).
  */
-function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
+function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean, scopeAppSelection = false): {
   shape: TaskShape
   implementation: boolean
   readOnlyFrame: boolean
@@ -991,7 +1002,7 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
     ' ',
   );
   const firstProseLine = taskText.split(/\r?\n/).find(line => line.trim());
-  const declarativePoint = allowDeclarativePoint && !hasExplicitEditDenial(taskText) && (
+  const declarativePoint = allowDeclarativePoint && !hasExplicitEditDenial(taskText, scopeAppSelection) && (
     goal?.operative
       ? isDeclarativeBehaviorPoint(goal.text)
       : firstProseLine !== undefined && /^ {0,3}\S/.test(firstProseLine) && isDeclarativeBehaviorPoint(firstProseLine)
@@ -1193,8 +1204,9 @@ export function resolveTaskShape(
   allowDeclarativePoint = true,
   acceptedOperation?: TaskOperation,
   acceptedVerificationFiles?: boolean,
+  scopeAppSelection = false,
 ): TaskShape {
-  const { shape, readOnlyFrame } = analyzeTaskRequest(taskText, allowDeclarativePoint)
+  const { shape, readOnlyFrame } = analyzeTaskRequest(taskText, allowDeclarativePoint, scopeAppSelection)
   const scopedTest = protectedTestRequest(taskText)
   if (scopedTest) {
     const canGrant = scopedTest.allowNewFiles && allowDeclarativePoint && !readOnlyFrame &&
@@ -1203,7 +1215,7 @@ export function resolveTaskShape(
     return { ...restricted, operation: 'READ_ONLY',
       ...(canGrant ? { verification: requested === 'READ_ONLY' ? { allowNewFiles: false } : scopedTest } : {}) }
   }
-  if (hasExplicitEditDenial(taskText) || (readOnlyFrame && shape.operation === 'READ_ONLY')) {
+  if (hasExplicitEditDenial(taskText, scopeAppSelection) || (readOnlyFrame && shape.operation === 'READ_ONLY')) {
     return { ...shape, operation: 'READ_ONLY',
       ...(requested === 'READ_ONLY' && shape.verification ? { verification: { allowNewFiles: false } } : {}) }
   }

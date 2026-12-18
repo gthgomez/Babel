@@ -97,6 +97,8 @@ export type ThreadEvent =
       requestedOperation?: import('../config/chatTaskClass.js').RequestedTaskOperation;
       /** Accepted objective operation; status presentation may be narrower. */
       objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
+      /** This admission used Default Chat's product-selection interpretation. */
+      scopeAppSelection?: true;
       objectiveVerificationFiles?: boolean
       requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;
       requestedContinueTask?: boolean;
@@ -265,6 +267,7 @@ export function startTurn(
     continuedTask?: boolean;
     requestedOperation?: import('../config/chatTaskClass.js').RequestedTaskOperation;
     objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
+    scopeAppSelection?: true;
     objectiveVerificationFiles?: boolean
     requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;
     requestedContinueTask?: boolean;
@@ -298,6 +301,7 @@ export function startTurn(
     ...(input.continuedTask !== undefined ? { continuedTask: input.continuedTask } : {}),
     ...(input.requestedOperation !== undefined ? { requestedOperation: input.requestedOperation } : {}),
     ...(input.objectiveOperation !== undefined ? { objectiveOperation: input.objectiveOperation } : {}),
+    ...(input.scopeAppSelection ? { scopeAppSelection: true as const } : {}),
     ...(input.objectiveVerificationFiles !== undefined ? { objectiveVerificationFiles: input.objectiveVerificationFiles } : {}),
     ...(input.requestedTaskIntent !== undefined ? { requestedTaskIntent: input.requestedTaskIntent } : {}),
     ...(input.requestedContinueTask !== undefined ? { requestedContinueTask: input.requestedContinueTask } : {}),
@@ -1017,6 +1021,7 @@ function assertThreadEventPayload(event: Record<string, unknown>, kind: string, 
       requireOptionalBoolean(event, 'continuedTask', context);
       if(event['requestedOperation']!==undefined&&!['AUTO','READ_ONLY','CHANGE'].includes(event['requestedOperation'] as string))throw new Error(`${context} has invalid requestedOperation`);
       if(event['objectiveOperation']!==undefined&&!['READ_ONLY','MUTATING','HYBRID'].includes(event['objectiveOperation'] as string))throw new Error(`${context} has invalid objectiveOperation`);
+      if(event['scopeAppSelection']!==undefined&&event['scopeAppSelection']!==true)throw new Error(`${context} has invalid scopeAppSelection`);
       requireOptionalBoolean(event, 'objectiveVerificationFiles', context);
       if(event['requestedTaskIntent']!==undefined&&!['execute','explain'].includes(event['requestedTaskIntent'] as string))throw new Error(`${context} has invalid requestedTaskIntent`);
       requireOptionalBoolean(event, 'requestedContinueTask', context);

@@ -1159,7 +1159,7 @@ export class ChatEngine {
     });
   }
   static classifyChatTaskIntent(task: string): TaskIntent {
-    return classifyChatTaskIntent(task);
+    return classifyChatTaskIntent(task, true);
   }
 
   private evaluateCompletionGate(
@@ -3328,6 +3328,7 @@ export class ChatEngine {
       ...(this.options.executionScope?{executionScope:this.options.executionScope}:{}),
       requiredVerifierCommands: this.options.requiredVerifierCommands ?? null,
       operation: input.operation ?? this.options.operation,
+      scopeAppSelection: this.executionProfile === 'chat',
       ...(this.options.model !== undefined
         ? { model: this.options.model }
         : {}),

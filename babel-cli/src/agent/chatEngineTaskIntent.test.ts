@@ -301,6 +301,41 @@ test('feature topics, evidence, and conversational let phrases stay read-only', 
   }
 })
 
+test('preserving an application selection does not turn a feature request into inspection', () => {
+  const request = 'Let me download the visible assets without changing which assets I’ve already selected.'
+  const defaultChat = (userInput: string, operation?: 'READ_ONLY' | 'CHANGE') =>
+    beginUserSubmission({ userInput, projectRoot: '/repo', operation, scopeAppSelection: true })
+  const state = defaultChat(request)
+  assert.equal(state.taskIntent, 'execute')
+  assert.equal(state.effectiveOperation, 'HYBRID')
+  assert.equal(state.taskText, request)
+  assert.equal(classifyChatTaskIntent(request, true), 'execute')
+  assert.equal(classifyChatTaskIntent(request), 'explain')
+  assert.equal(resolveTaskShape(request).operation, 'READ_ONLY')
+  assert.equal(admit(request).effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat(request, 'READ_ONLY').effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat(`${request} Do not edit files.`, 'CHANGE').effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat('Let me download the visible assets without changing which files I’ve already selected.').effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat('Let me download the visible assets without changing which assets I selected or any files.').effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat('Explain how to download the visible assets without changing which assets I’ve already selected.').effectiveOperation, 'READ_ONLY')
+  assert.equal(defaultChat('Download the visible assets without changing which assets I’ve already selected.').effectiveOperation, 'READ_ONLY')
+})
+
+test('Default Chat distinguishes product selections from repository restrictions', () => {
+  const request = (noun: string) => `Let me download the visible ${noun} without changing which ${noun} I selected.`
+  const admitSelection = (userInput: string) =>
+    beginUserSubmission({ userInput, projectRoot: '/repo', scopeAppSelection: true }).effectiveOperation
+  for (const noun of ['orders', 'products', 'invoices', 'photos', 'customers', 'playlist tracks', 'cart items']) {
+    const task = request(noun)
+    assert.equal(admitSelection(task), 'HYBRID', task)
+    assert.equal(admitSelection(task + ' Do not edit files.'), 'READ_ONLY', task)
+    assert.equal(resolveTaskShape(task).operation, 'READ_ONLY', task)
+  }
+  for (const noun of ['files', 'source files', 'configuration files', 'tests', 'scripts', 'orders or files']) {
+    assert.equal(admitSelection(request(noun)), 'READ_ONLY', noun)
+  }
+})
+
 test('global edit denials narrow even explicit change requests, scoped exclusions keep their target', () => {
   for (const request of [
     'Don’t edit any files. Explain how to add an export button.',
