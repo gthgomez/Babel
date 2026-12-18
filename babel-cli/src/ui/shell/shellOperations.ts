@@ -153,7 +153,8 @@ export function createShellCommandOperations(
     setTarget(root: string): void {
       if (root !== root.trim()) throw new Error('The selected folder name contains surrounding whitespace.')
       handleRetarget(ctx, [root], true)
-      host.onSessionChanged(undefined)
+      // The hosted target hook already rebound the transcript before the notice.
+      if (!ctx.onTargetChanged) host.onSessionChanged(undefined)
     },
     toggleDirectory(root: string): void {
       host.onProjectToggle?.(root)

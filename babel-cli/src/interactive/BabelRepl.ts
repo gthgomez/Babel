@@ -823,6 +823,7 @@ export class BabelRepl {
     this.lastWorkspaceRoot = null;
     delete this.folderSelection;
     if (!this.shellHost) return;
+    this.rebindShellRuntime(undefined);
     this.cachedTargetRoot = this.resolveCurrentTarget().targetRoot;
     this.shellSources.ensureProjectRoot(this.cachedTargetRoot);
     this.connectionReadiness?.refresh();
