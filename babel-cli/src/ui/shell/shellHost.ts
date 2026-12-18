@@ -8,7 +8,7 @@ import type { ShellFrameInput, ShellOutputPort } from './shellTypes.js'
 
 export interface ShellHostScheduler {
   register(id: string, callback: () => void): () => void
-  request(id: string): void
+  request(id: string, interactive?: boolean): void
 }
 
 export interface ShellHostOptions {
@@ -53,7 +53,7 @@ function defaultScheduler(): ShellHostScheduler {
   const scheduler = FrameScheduler.getInstance()
   return {
     register: (id, callback) => scheduler.scheduleComponent(id, callback, { priority: 1, label: id }),
-    request: (id) => scheduler.markComponentDirty(id),
+    request: (id, interactive) => scheduler.markComponentDirty(id, interactive),
   }
 }
 
@@ -106,12 +106,13 @@ export function createShellHost(options: ShellHostOptions): ShellHost {
       repaintHeld = false
       return held
     },
-    invalidate(_reason) {
+    invalidate(reason) {
       if (repaintHeld) return
       if (!mounted || disposed || exclusiveDepth > 0) return
-      if (dirty) return
+      const interactive = reason === 'prompt-render'
+      if (dirty && !interactive) return
       dirty = true
-      scheduler.request(componentId)
+      scheduler.request(componentId, interactive)
     },
     renderNow() {
       if (!mounted || disposed || exclusiveDepth > 0) return

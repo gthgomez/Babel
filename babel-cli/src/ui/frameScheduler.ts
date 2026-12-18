@@ -78,6 +78,7 @@ export class FrameScheduler {
 
   /** Whether a frame is currently scheduled to fire */
   private frameRequested = false;
+  private lastInteractiveFrame = -Infinity;
 
   /** Fix 6: Reference-counted keep-alive — auto-stops when count reaches 0. */
   private _keepAliveCount = 0;
@@ -219,10 +220,25 @@ export class FrameScheduler {
    * Mark a single component as dirty (needs to tick next frame).
    * Safe to call from any context.
    */
-  markComponentDirty(id: string): void {
-    if (!this.componentEntries.has(id)) return;
+  markComponentDirty(id: string, interactive = false): void {
+    const entry = this.componentEntries.get(id);
+    if (!entry) return;
     this.dirtyComponents.add(id);
     this.requestFrame();
+
+    // Don't leave a fresh edit behind a pending animation timer. Advance the
+    // same frame after input dispatch, at most once per foreground interval.
+    if (!interactive || !this._windowFocused) return;
+    const now = performance.now();
+    if (now - this.lastInteractiveFrame < this.minFrameInterval) return;
+    this.lastInteractiveFrame = now;
+    const pending = this.tickTimer;
+    queueMicrotask(() => {
+      // Stop, focus changes and replacement frames revoke the old timer.
+      if (!pending || this.tickTimer !== pending || this.componentEntries.get(id) !== entry || entry.paused) return;
+      clearTimeout(pending);
+      this.tick();
+    });
   }
 
   /**
@@ -297,6 +313,7 @@ export class FrameScheduler {
    */
   stop(): void {
     this.running = false;
+    this.lastInteractiveFrame = -Infinity;
     if (this.tickTimer) {
       clearTimeout(this.tickTimer);
       this.tickTimer = null;
