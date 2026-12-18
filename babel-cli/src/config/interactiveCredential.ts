@@ -52,6 +52,9 @@ export async function readMaskedLine(
 ): Promise<string> {
   if (!inStream.isTTY) return ''
   const wasRaw = Boolean(inStream.isRaw)
+  // The interactive shell manages paste mode around its own raw input lease.
+  const ownsPasteMode = !wasRaw && outStream.isTTY && process.env.TERM !== 'dumb'
+  let requestedPaste = false
   const wasPaused = inStream.isPaused()
   let detach = (): void => {}
   let escapeTimer: ReturnType<typeof setTimeout> | undefined
@@ -113,6 +116,9 @@ export async function readMaskedLine(
           }
           if (escapeSequence) {
             escapeSequence += char
+            // Only a standalone Esc is ambiguous. A CSI prefix may arrive
+            // well before the rest of a paste marker over a slow connection.
+            if (escapeSequence === '\x1b[') clearTimeout(escapeTimer)
             if (escapeSequence === pasteStart || escapeSequence === FOCUS_IN_SEQUENCE || escapeSequence === FOCUS_OUT_SEQUENCE) {
               if (escapeSequence === pasteStart) paste = ''
               clearTimeout(escapeTimer)
@@ -158,11 +164,18 @@ export async function readMaskedLine(
       outStream.on('error', outputFailed)
       inStream.setRawMode?.(true)
       inStream.on('end', cancel).on('close', cancel).on('error', fail).on('data', onData)
+      if (ownsPasteMode) {
+        requestedPaste = true
+        if (!display('\x1b[?2004h')) return
+      }
       if (!display('Esc, Ctrl+C or Ctrl+D cancels key entry.\n' + label + (narrow ? '\n' : ''))) return
       inStream.resume()
     })
   } finally {
     clearTimeout(escapeTimer)
+    if (requestedPaste && outStream.writable) {
+      try { outStream.write('\x1b[?2004l') } catch { /* terminal already closed */ }
+    }
     detach()
     if (wasPaused) inStream.pause()
     try {
