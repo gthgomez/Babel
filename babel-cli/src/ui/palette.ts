@@ -237,7 +237,8 @@ export class CommandPalette extends Component {
         this.flatFiltered = this.choices.filter(entry => entry.shortcut === query || entry.shortcut === '#' + query)
         return
       }
-      const exact = this.choices.find(entry => entry.shortcut === query || entry.value?.toLowerCase() === query || entry.command.toLowerCase() === query)
+      const exact = this.choices.find(entry => entry.value === this.query.trim())
+        ?? this.choices.find(entry => entry.shortcut === query || entry.value?.toLowerCase() === query || entry.command.toLowerCase() === query)
       if (exact) {
         this.flatFiltered = [exact]
         return

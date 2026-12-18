@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto'
 import { OpenAiCompatibleRunner, type FetchRedirectPolicy } from './protocol/openai-chat-completions.js'
 import type { ResolvedExecutionEnvelope } from '../intelligence/types.js'
 import { COMMAND_CODE_BASE_URL } from './providerEndpoint.js'
@@ -8,11 +9,18 @@ export class CommandCodeApiRunner extends OpenAiCompatibleRunner {
     return `${COMMAND_CODE_BASE_URL}/chat/completions`
   }
 
+  private readonly conversation: string
+
+  protected override getRequestHeadersExtras(): Record<string, string> {
+    return { 'CommandCode-Session-Id': this.conversation }
+  }
+
   constructor(
     model: string,
     sampling: { maxTokens?: number; temperature?: number } = {},
     credential: {
       apiKeyEnvVar?: string
+      sessionId?: string
       contextWindowTokens?: number
       explicitCredential?: string
       env?: NodeJS.ProcessEnv
@@ -26,6 +34,10 @@ export class CommandCodeApiRunner extends OpenAiCompatibleRunner {
       ...(credential.env ? { env: credential.env } : {}),
       ...(credential.executionEnvelope ? { executionEnvelope: credential.executionEnvelope } : {}),
     })
+    // Never transmit caller-supplied names or internal thread identifiers.
+    this.conversation = createHash('sha256').update('command-code:').update(
+      credential.sessionId?.trim() || randomUUID(),
+    ).digest('hex')
   }
 
   protected override getRequestRedirect(): FetchRedirectPolicy {

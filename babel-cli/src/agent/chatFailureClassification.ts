@@ -22,7 +22,8 @@ const NETWORK_CODE_RE = /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFO
 /** Stable presentation categories for trusted transport/configuration failures. */
 export function providerFailureDetail(error: string): string | null {
   if (/SETUP_REQUIRED|PROVIDER_CREDENTIAL_MISSING|\[provider:[^\]]+\].*(?:not set|missing)/i.test(error)) return 'credential_missing';
-  if (/\bHTTP\s+(?:401|403)\b|auth_fatal/i.test(error)) return 'authentication';
+  if (/\bHTTP\s+403\b/i.test(error)) return 'authorization';
+  if (/\bHTTP\s+401\b|auth_fatal/i.test(error)) return 'authentication';
   if (/\bHTTP\s+402\b|quota_fatal|insufficient[_ ]quota/i.test(error)) return 'quota';
   if (/\bHTTP\s+429\b|rate limit/i.test(error)) return 'rate_limit';
   if (/\bHTTP\s+404\b.*model|model.*(?:unavailable|not found)/i.test(error)) return 'model_unavailable';

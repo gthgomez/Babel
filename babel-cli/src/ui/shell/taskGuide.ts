@@ -36,14 +36,14 @@ export function welcomeRows(width: number, height: number, ready: boolean, messa
   const wide = width >= 66 && height >= 9
   const inset = Math.max(0, Math.floor((width - (wide ? 64 : 42)) / 2))
   const fit = (text: string) => truncateDisplay(text, width - inset)
-  const title = ready ? 'What would you like to work on?' : 'Connect a model to start'
+  const title = 'What would you like to work on?'
   const action = ready ? 'F2  Choose a starter' : 'F2  Connection options'
   const rows = wide ? [
     accent('       ▌▀▀') + '        ' + muted('HELLO, I’M BABEL'),
     accent('     ▄█▀█▄') + '        ' + bold(title),
     accent('    █ ▪ ▪ █'),
     accentSecondary('  ▄█▀▀▀▀▀▀▀█▄') + '     ' + accent(action),
-    accentSecondary('  █ ▪ ▐█▌ ▪ █') + '     ' + (ready ? 'Or type your own task below.' : 'You can write a draft before connecting.'),
+    accentSecondary('  █ ▪ ▐█▌ ▪ █') + '     ' + (ready ? 'Or type your own task below.' : 'Write your task now. Connect when ready.'),
     muted(' ▀▀▀▀▀▀▀▀▀▀▀▀▀'),
     '',
     ready ? '  Build a feature    ·    Fix a bug    ·    Understand code' : truncateDisplay(message, 64),
@@ -53,7 +53,7 @@ export function welcomeRows(width: number, height: number, ready: boolean, messa
 }
 
 /** A successful connection check never sends a previously blocked draft. */
-export function guideHint(ready: boolean, unsent: boolean): string {
-  const action = ready ? 'Enter at end to send' : 'F2  Connection options'
+export function guideHint(ready: boolean, unsent: boolean, repair = false): string {
+  const action = ready ? 'Enter at end to send' : repair ? 'F2  Repair provider key' : 'F2  Connection options'
   return (unsent ? 'Not sent  ·  ' : ready ? 'F2  Guide  ·  ' : '') + action
 }

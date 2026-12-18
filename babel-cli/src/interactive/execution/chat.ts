@@ -190,7 +190,11 @@ export async function executeChatTask(
       // Disclose the OS-enforced boundary, not just the profile name, before
       // the first command can run. Escalation is never silent.
       const boundary = resolveEffectiveExecutionBoundary({ profile: executionPolicy.profile });
-      console.log(boundary.escalation ? warning(`  ! ${boundary.disclosure}`) : muted(`  ${boundary.disclosure}`));
+      const disclosure = boundary.escalation ? warning(`  ! ${boundary.disclosure}`) : muted(`  ${boundary.disclosure}`);
+      if (ctx.shellRuntime && ctx.shellHost) {
+        ctx.shellRuntime.appendNotice(disclosure);
+        ctx.shellHost.renderNow();
+      } else console.log(disclosure);
       const engineOptions: ChatEngineOptions = {
         task,
         executionPolicy,

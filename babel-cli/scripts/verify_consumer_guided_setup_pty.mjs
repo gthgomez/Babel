@@ -12,7 +12,7 @@ const replacement = 'synthetic-guided-replacement-key'
 const model = 'deepseek/deepseek-v4.1-flash-1017'
 const wait = text => ({ wait_for: text, timeout_ms: 12000 })
 const go = text => [...(text ? [{ send: text }] : []), { key: 'enter' }]
-const provider = key => [wait('(number or name):'), ...go(key)]
+const provider = key => [wait('Choose an AI service'), ...go(key)]
 const openRouter = provider('1')
 const keySource = wait('Use the API key from the environment (OPENROUTER_API_KEY)')
 const privateKeySource = [
@@ -34,9 +34,10 @@ const openRepair = [
   { send: '\x10' }, wait('Repair provider key (keeps your draft)'), { key: 'enter' }, masked,
 ]
 const repairedStartup = [
+  wait('Setup ›'), { send: task + '\r\r' },
   ...openRouter, masked, ...go(credential), ...suggested, configured,
-  wait('Provider authentication was rejected'), wait('Connection ›'),
-  { send: 'Hello!x' }, wait('Hello!x'),
+  wait('Connection › Hello!'), wait('F2  Repair provider key'), wait('Authentication rejected'),
+  { send: 'x' }, wait('Hello!x'),
   ...openRepair, { key: 'ctrl-c' }, wait('Connection ›'), wait('Hello!x'),
   ...openRepair, ...go(replacement), wait('Input › Hello!x'), wait('Authentication accepted'),
   { key: '\x7f' }, wait(task),

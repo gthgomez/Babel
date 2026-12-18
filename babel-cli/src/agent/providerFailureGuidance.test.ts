@@ -64,7 +64,20 @@ test('authentication detail survives an actual Chat failure and durable terminal
   }
 })
 
-for (const provider of ['openrouter', 'command-code', 'deepseek'] as const) for (const mode of ['native', 'text', 'legacy'] as const) for (const status of [401, 403]) test(`${provider} ${mode} Chat stops after a ${status} without another request`, async () => {
+const rejections = [
+  [401, 'invalid_api_key', 'authentication', /credential|authentication/i],
+  [403, 'model_not_allowed', 'authorization', /forbidden/i],
+] as const
+const commandCodeRejections = [
+  [400, 'session_id_required', 'session_id_required', /compatibility update/i],
+  [403, 'model_region_unavailable', 'model_region_unavailable', /region/i],
+  [403, 'upgrade_required', 'upgrade_required', /plan/i],
+  [403, 'content_policy_refused', 'content_policy_refused', /content policy/i],
+] as const
+for (const provider of ['openrouter', 'command-code', 'deepseek'] as const)
+for (const mode of ['native', 'text', 'legacy'] as const)
+for (const [status, code, detail, guidance] of provider === 'command-code' ? [...rejections, ...commandCodeRejections] : rejections)
+test(`${provider} ${mode} Chat stops after ${status} ${code} without another request`, async () => {
   const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs'); const { join } = await import('node:path'); const { tmpdir } = await import('node:os')
   const { ChatEngine } = await import('./chatEngine.js'); const { OpenRouterApiRunner } = await import('../runners/openRouterApi.js')
   const { CommandCodeApiRunner } = await import('../runners/commandCodeApi.js')
@@ -77,7 +90,11 @@ for (const provider of ['openrouter', 'command-code', 'deepseek'] as const) for 
   process.env['BABEL_NATIVE_TOOLS'] = mode === 'native' ? 'enabled' : 'disabled'; process.env['BABEL_TOOL_PROFILE'] = mode
   let engine: InstanceType<typeof ChatEngine> | undefined; let calls = 0
   try {
-    globalThis.fetch = async () => { calls++; return new Response(JSON.stringify({ error: { code: status === 403 ? 'model_not_allowed' : 'invalid_api_key', message: 'SYNTHETIC_PRIVATE_ERROR_BODY' } }), { status }) }
+    globalThis.fetch = async (_url, init) => {
+      calls++
+      if (provider === 'command-code') assert.match(new Headers(init?.headers).get('CommandCode-Session-Id') ?? '', /^[a-f0-9]{64}$/)
+      return new Response(JSON.stringify({ error: { code, message: 'SYNTHETIC_PRIVATE_ERROR_BODY' } }), { status })
+    }
     const discoveredPolicy = resolveModelByKey({ key: provider === 'command-code' ? 'command-code/deepseek-v4.1-flash' : 'deepseek-v4-flash-openrouter' })
     const { nativeToolUseUnverified: _unverified, ...knownCapability } = discoveredPolicy
     // Native cases simulate a supported model to exercise the fatal-auth
@@ -90,10 +107,11 @@ for (const provider of ['openrouter', 'command-code', 'deepseek'] as const) for 
     for await (const event of engine.submitMessageStream('Explain README')) if (event.type === 'failed') failures.push(event)
     assert.equal(calls, 1, 'authentication rejection must stop all subsequent inference')
     assert.equal(failures.length, 1)
-    if (status === 403) assert.match(JSON.stringify(failures), /model_not_allowed/)
+    if (status === 403) assert.ok(JSON.stringify(failures).includes(code))
     assert.doesNotMatch(JSON.stringify(failures), /SYNTHETIC_PRIVATE_ERROR_BODY/)
     const view = projectTurnViewStateFromSessionEvents(engine.getParityRuntime().sessionEvents.events)
-    assert.equal(view.reviewCard.reasonDetail, status === 401 ? 'authentication' : 'authorization')
+    assert.equal(view.reviewCard.reasonDetail, detail)
+    assert.match(renderProjectedReviewCard(view).body, guidance)
     assert.doesNotMatch(renderProjectedReviewCard(view).body, /Next\s+Retry/)
   } finally {
     engine?.closeAdmissionStore(); globalThis.fetch = prior.fetch

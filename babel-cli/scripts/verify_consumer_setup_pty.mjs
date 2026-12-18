@@ -16,10 +16,10 @@ const wait = text => ({ wait_for: text, timeout_ms: 12000 })
 
 const startup = [wait('Input ›')]
 const setup = [
-  ...go('/setup'), wait(`${intro} that can inspect`), wait('(number or name):'),
+  ...go('/setup'), wait(`${intro} that can inspect`), wait('Choose an AI service'),
 ]
 const fields = [
-  ...go(''), wait('Connection name'), ...go(''), wait('Use the API key'), ...go('y'),
+  ...go(''), wait('Choose an account'), ...go(''), wait('Use the API key'), ...go('y'),
   wait('Default model (#number'), ...go('/advanced'), wait('Exact model ID'),
   ...go(''), wait('Context capacity in tokens'), ...go(''), wait('Output budget in tokens'),
   ...go(''), wait('Save this model'),
@@ -33,8 +33,8 @@ const fixtures = [
   {
     name: 'fresh-setup-cancelled',
     steps: [
-      wait('(number or name):'), ...go('0'), wait('Setup ›'),
-      ...go('Hello?'), wait('Not sent'), wait('F2  Connection options'),
+      wait('Setup ›'), { send: 'Hello?\r\r' }, wait('Choose an AI service'),
+      { send: '\x1b' }, wait('Setup › Hello?'), wait('Not sent'), wait('F2  Connection options'),
       { send: '\x1bOQ' }, wait('Provider and model'), wait('Open setup'),
       { send: '\x1b' }, wait('Setup › Hello?'), ...close,
     ],
@@ -66,7 +66,8 @@ const fixtures = [
     steps: [
       wait('Provider authentication was rejected'), wait('Connection ›'),
       ...go('/provider check'), wait('provider rejected the credential'),
-      ...setup, ...go(''), wait('Connection name'), ...go('pty-recovery'), wait('Paste API key (masked)'),
+      ...setup, ...go(''), wait('Choose an account'), ...go('Add account'),
+      wait('Connection name'), ...go('pty-recovery'), wait('Paste API key (masked)'),
       ...go(replacement), wait('Default model (#number'), ...go('/search deepseek-v4.1-flash-1017'),
       wait('Default model (#number'), ...go('#1'), wait('Configured, connectivity unverified'), wait('Input ›'),
       ...go('/provider check --json'), wait('"status": "authenticated"'), ...close,

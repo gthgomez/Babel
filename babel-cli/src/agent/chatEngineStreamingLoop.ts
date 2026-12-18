@@ -579,10 +579,10 @@ export class ChatEngineStreamingLoop {
             providerEnd,
           );
           if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
-          if (err instanceof ProviderHttpError && (err.status === 401 || err.status === 403)) {
+          if (err instanceof ProviderHttpError && err.rejectionDetail) {
             this.host.trackRunnerUsage(runner, usageScope);
             endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
-            yield this.host.streamFailed(err.message, { code: 'provider_failure', cause_class: 'provider', detail: err.status === 401 ? 'authentication' : 'authorization' });
+            yield this.host.streamFailed(err.message, { code: 'provider_failure', cause_class: 'provider', detail: err.rejectionDetail });
             return;
           }
           const admissionRecovery = yield* recoverStreamingRequestAdmission(
@@ -744,7 +744,7 @@ export class ChatEngineStreamingLoop {
                 break;
               }
               case "error":
-                if (event.failure instanceof ProviderHttpError && (event.failure.status === 401 || event.failure.status === 403)) throw event.failure;
+                if (event.failure instanceof ProviderHttpError && event.failure.rejectionDetail) throw event.failure;
                 if (event.retryableBlankStop) throw new RetryableBlankStopError(event.message);
                 if (event.malformedToolArguments) {
                   const malformed = event.malformedToolArguments;
@@ -818,11 +818,11 @@ export class ChatEngineStreamingLoop {
             providerEnd,
           );
           if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
-          if (err instanceof ProviderHttpError && (err.status === 401 || err.status === 403)) {
+          if (err instanceof ProviderHttpError && err.rejectionDetail) {
             if (nativeToolCallIds.length > 0) yield* settleUnexecutedNativeCalls();
             this.host.trackRunnerUsage(runner, usageScope);
             endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
-            yield this.host.streamFailed(err.message, { code: 'provider_failure', cause_class: 'provider', detail: err.status === 401 ? 'authentication' : 'authorization' });
+            yield this.host.streamFailed(err.message, { code: 'provider_failure', cause_class: 'provider', detail: err.rejectionDetail });
             return;
           }
           if (!nativeStreamExhausted && isRejectedProviderResponse(err)) this.host.trackRunnerUsage(runner, usageScope);
@@ -1033,10 +1033,10 @@ export class ChatEngineStreamingLoop {
               endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
               yield cancelled; return;
             }
-            if (fbErr instanceof ProviderHttpError && (fbErr.status === 401 || fbErr.status === 403)) {
+            if (fbErr instanceof ProviderHttpError && fbErr.rejectionDetail) {
               this.host.trackRunnerUsage(fb, usageScope);
               endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
-              yield this.host.streamFailed(fbErr.message, { code: 'provider_failure', cause_class: 'provider', detail: fbErr.status === 401 ? 'authentication' : 'authorization' });
+              yield this.host.streamFailed(fbErr.message, { code: 'provider_failure', cause_class: 'provider', detail: fbErr.rejectionDetail });
               return;
             }
             if (isRejectedProviderResponse(fbErr)) {
@@ -1196,10 +1196,10 @@ export class ChatEngineStreamingLoop {
             legacyEnd,
           );
           if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
-          if (err instanceof ProviderHttpError && (err.status === 401 || err.status === 403)) {
+          if (err instanceof ProviderHttpError && err.rejectionDetail) {
             this.host.trackRunnerUsage(runner, usageScope);
             endSpan(_turnSpan, SpanStatusCode.ERROR); _turnSpan = null;
-            yield this.host.streamFailed(err.message, { code: 'provider_failure', cause_class: 'provider', detail: err.status === 401 ? 'authentication' : 'authorization' });
+            yield this.host.streamFailed(err.message, { code: 'provider_failure', cause_class: 'provider', detail: err.rejectionDetail });
             return;
           }
           const admissionRecovery = yield* recoverStreamingRequestAdmission(

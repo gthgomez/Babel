@@ -499,6 +499,80 @@ test('compatible setup validates the endpoint and allows custom exact models wit
   assert.equal(calls.mock.callCount(), 0)
 })
 
+test('saved accounts use a picker and provider shortcuts follow the displayed order', async t => {
+  const { runProviderSetup } = await import('./providerSetup.js')
+  const { updateUserSettings, readUserSettings } = await import('../config/userSettings.js')
+  const dir = mkdtempSync(join(tmpdir(), 'babel-saved-picker-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const env = { BABEL_STATE_DIR: dir, BABEL_CONFIG_DIR: dir }
+  updateUserSettings({
+    connections: {
+      Work: { id: 'Work', provider: 'command-code', model: 'vendor/old' },
+      work: { id: 'work', provider: 'command-code', model: 'vendor/example' },
+      '1': { id: '1', provider: 'command-code', model: 'vendor/other' },
+    },
+    defaults: { connection: 'work' }, setup: { completed: true, connection: 'Work' },
+  }, { env })
+  const before = readUserSettings({ env })
+  let steps = 0
+  const result = await runProviderSetup({
+    env, projectRoot: dir, interactive: true, write() {},
+    question: async () => { throw new Error('unexpected account name prompt') },
+    pick: async rows => {
+      if (++steps === 1) {
+        assert.equal(rows[0]?.value, 'command-code')
+        assert.equal(rows[0]?.shortcut, '1')
+        return 'command-code'
+      }
+      assert.deepEqual(rows.map(row => row.value), ['work', '1', 'Work', '/add', '/back'])
+      assert.equal(rows[0]?.description, 'Saved default')
+      assert.ok(rows.every(row => !row.shortcut))
+      const { CommandPalette } = await import('../ui/palette.js')
+      for (const id of ['work', 'Work', '1']) {
+        const picker = new CommandPalette(undefined, rows) as unknown as {
+          handleKeyEvent(event: unknown): void; renderToScreen(): void; resolve(): void; choice: string | null
+        }
+        picker.resolve = picker.renderToScreen = () => {}
+        picker.handleKeyEvent({ name: 'paste', sequence: id })
+        picker.handleKeyEvent({ name: 'enter' })
+        assert.equal(picker.choice, id)
+      }
+      return '/cancel'
+    },
+  })
+  assert.equal(result.cancelled, true)
+  assert.equal(steps, 2)
+  assert.deepEqual(readUserSettings({ env }), before)
+})
+
+test('a saved compatible model takes precedence over a new recommendation', async t => {
+  pinCatalogDate(t)
+  const { runProviderSetup } = await import('./providerSetup.js')
+  const { updateUserSettings } = await import('../config/userSettings.js')
+  const dir = mkdtempSync(join(tmpdir(), 'babel-current-model-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const env = { BABEL_STATE_DIR: dir, BABEL_CONFIG_DIR: dir, OPENROUTER_API_KEY: 'fixture-only' }
+  const model = 'xiaomi/mimo-v2.6-flash'
+  updateUserSettings({
+    connections: { openrouter: { id: 'openrouter', provider: 'openrouter', model } },
+    defaults: { connection: 'openrouter' }, setup: { completed: true },
+  }, { env })
+  const steps = ['openrouter', 'openrouter', 'y', '/cancel']
+  await runProviderSetup({ env, projectRoot: dir, interactive: true, write() {},
+    pick: async (rows, options) => {
+      const step = steps.shift()
+      assert.ok(step)
+      if (step === '/cancel') {
+        assert.equal(rows[0]?.value, model)
+        assert.equal(rows[0]?.description, 'Current')
+        assert.equal(options?.requireSelection, false)
+      }
+      return step
+    },
+  })
+  assert.equal(steps.length, 0)
+})
+
 test('setup picker supports model search, back and cancel without persisting a draft', async t => {
   pinCatalogDate(t)
   const { runProviderSetup } = await import('./providerSetup.js')
@@ -526,7 +600,7 @@ test('setup picker supports model search, back and cancel without persisting a d
           assert.equal(picker.choice, answer === 'y' ? 'y' : '/back')
         }
       }
-      if (next === '/back') assert.ok(rows.some(row => row.command.includes('deepseek')))
+      if (next === '/back') assert.ok(rows.some(row => /deepseek/i.test(row.command)))
       if (!next.startsWith('/')) assert.ok(rows.some(row => row.value === next))
       return next
     },
