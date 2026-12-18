@@ -11,6 +11,28 @@ import { planShellLayout } from './shellLayout.js'
 import { createShellCommandOperations, type ShellCommandOperations } from './shellOperations.js'
 import type { ReplContext } from '../../interactive/context.js'
 
+test('Windows setup borrows raw input and returns the same reader after a failed handoff', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  const events: string[] = []
+  const cleanup = Object.assign(() => events.push('dispose'), {
+    suspend: () => {
+      events.push('suspend')
+      return () => events.push('resume')
+    },
+  })
+  const repl = Object.assign(Object.create(BabelRepl.prototype), {
+    shellKeyCleanup: cleanup,
+    shellExclusiveKeyDepth: 0,
+    rl: { suspendInput: () => () => events.push('restore editor') },
+    shellHost: { withExclusiveTerminal: async () => { throw new Error('mount failed') } },
+  })
+  await assert.rejects(repl.withExclusiveTerminal('provider-setup', async () => {}), /mount failed/)
+  assert.deepEqual(events, ['suspend', 'restore editor', 'resume'])
+  assert.equal(repl.shellKeyCleanup, cleanup)
+  assert.equal(repl.shellExclusiveKeyDepth, 0)
+})
+
 function key(name: string): KeyEvent {
   return { name, ctrl: false, meta: false, shift: false, sequence: name }
 }

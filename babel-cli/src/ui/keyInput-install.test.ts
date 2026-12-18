@@ -2,6 +2,29 @@ import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { installKeyHandler, type KeyEvent } from './keyInput.js';
 
+test('temporary handoff keeps raw mode, discards stale sequences and cannot revive a disposed reader', () => {
+  const stream = createMockStream()
+  const events: string[] = []
+  const dispose = installKeyHandler(stream, key => events.push(key.name))
+  sendBytes(stream, '\x1b[200~partial')
+  const resume = dispose.suspend()
+  assert.equal(stream.isRaw, true)
+  sendBytes(stream, 'fixture\r')
+  assert.deepEqual(events, [])
+  stream.setRawMode(false) // residual drain after the borrowed prompt
+  resume()
+  resume()
+  assert.equal(stream.isRaw, true)
+  sendBytes(stream, '\r')
+  assert.deepEqual(events, ['enter'])
+  const stale = dispose.suspend()
+  dispose()
+  stale()
+  sendBytes(stream, '\r')
+  assert.deepEqual(events, ['enter'])
+  assert.equal(stream.isRaw, false)
+})
+
 // ─── Mock ReadStream factory ─────────────────────────────────────────────────
 
 function createMockStream() {
