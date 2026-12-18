@@ -260,6 +260,45 @@ test('credential repair cannot change process control variables', async () => {
   assert.equal(terminal.getRawOutput(), '')
 })
 
+test('masked bracketed paste waits for deliberate Enter and keeps edits private', async () => {
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const read = readMaskedLine(terminal.stdin, terminal.stderr)
+  const send = (text: string) => terminal.stdin.emit('data', Buffer.from(text))
+  for (const char of 'demo-\x1b[200~fixtureX\r\n\x1b[201~') send(char)
+  await delay(60)
+  assert.equal(terminal.isRaw, true)
+  assert.match(terminal.getRawOutput(), /\*{13}$/)
+  send('\x7f!\r')
+  assert.ok(await requireSettlement(read) === 'demo-fixture!')
+  assert.equal(terminal.getRawOutput().includes('fixture'), false)
+  assert.equal(terminal.isRaw, false)
+  assert.equal(terminal.stdin.listenerCount('data'), 0)
+})
+
+test('an interrupted bracketed paste remains cancellable without a closing marker', async () => {
+  const terminal = new VirtualTerminal({ isTTY: true })
+  const read = readMaskedLine(terminal.stdin, terminal.stderr)
+  terminal.stdin.emit('data', Buffer.from('\x1b[200~fixture-interrupted'))
+  terminal.sendCtrlC()
+  await assert.rejects(requireSettlement(read), /cancelled/)
+  assert.equal(terminal.getRawOutput().includes('fixture'), false)
+  assert.equal(terminal.isRaw, false)
+  assert.equal(terminal.stdin.listenerCount('data'), 0)
+})
+
+test('pasted controls cannot submit a partial key or edit it as keystrokes', async () => {
+  for (const paste of ['fixture-one\nfixture-two', 'fixture-\x7fextra', 'x'.repeat(4097)]) {
+    const terminal = new VirtualTerminal({ isTTY: true })
+    const read = readMaskedLine(terminal.stdin, terminal.stderr)
+    terminal.stdin.emit('data', Buffer.from('\x1b[200~' + paste))
+    assert.equal(terminal.isRaw, true)
+    terminal.stdin.emit('data', Buffer.from('\x1b[201~\r'))
+    assert.equal(await requireSettlement(read), '')
+    assert.equal(terminal.getRawOutput().includes('fixture'), false)
+    assert.equal(terminal.isRaw, false)
+  }
+})
+
 test('masked key input ignores complete and split terminal focus reports', async () => {
   const terminal = new VirtualTerminal({ isTTY: true })
   const read = readMaskedLine(terminal.stdin, terminal.stderr)

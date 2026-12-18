@@ -38,6 +38,9 @@ function isMachineOutput(argv: string[]): boolean {
 
 class CredentialEntryCancelledError extends Error {}
 
+const pasteStart = '\x1b[200~'
+const pasteEnd = '\x1b[201~'
+
 function safeApiKey(key: string): boolean {
   return key.length >= 8 && key.length <= 4096 && /^[A-Za-z0-9_./:+==-]+$/.test(key);
 }
@@ -60,6 +63,8 @@ export async function readMaskedLine(
   try {
     return await new Promise<string>((resolve, reject) => {
       let value = ''
+      let paste: string | undefined
+      let invalidPaste = false
       let settled = false
       const fail = (error: Error): void => {
         if (settled) return
@@ -81,12 +86,38 @@ export async function readMaskedLine(
       const onData = (chunk: Buffer | string): void => {
         if (settled) return
         for (const char of chunk.toString()) {
+          if (char === '\x03' || char === '\x04') {
+            display('\n')
+            cancel()
+            return
+          }
+          // Keep ownership through the closing marker, even for a malformed
+          // paste. A copied newline must never submit the key or the next form.
+          if (paste !== undefined) {
+            paste += char
+            if (paste.endsWith(pasteEnd)) {
+              const text = paste.slice(0, -pasteEnd.length).replace(/\r?\n$|\r$/, '')
+              paste = undefined
+              if (value.length + text.length > 4096 || /[^ -~]/.test(text)) invalidPaste = true
+              if (!invalidPaste) {
+                const before = Math.min(value.length, limit)
+                value += text
+                const added = Math.min(value.length, limit) - before
+                if (added && !display('*'.repeat(added))) return
+              }
+            } else if (paste.length > 4096 + 2 + pasteEnd.length) {
+              invalidPaste = true
+              paste = paste.slice(-pasteEnd.length)
+            }
+            continue
+          }
           if (escapeSequence) {
             escapeSequence += char
-            if (escapeSequence === FOCUS_IN_SEQUENCE || escapeSequence === FOCUS_OUT_SEQUENCE) {
+            if (escapeSequence === pasteStart || escapeSequence === FOCUS_IN_SEQUENCE || escapeSequence === FOCUS_OUT_SEQUENCE) {
+              if (escapeSequence === pasteStart) paste = ''
               clearTimeout(escapeTimer)
               escapeSequence = ''
-            } else if (!FOCUS_IN_SEQUENCE.startsWith(escapeSequence) && !FOCUS_OUT_SEQUENCE.startsWith(escapeSequence)) {
+            } else if (![FOCUS_IN_SEQUENCE, FOCUS_OUT_SEQUENCE, pasteStart].some(seq => seq.startsWith(escapeSequence))) {
               display('\n')
               cancel()
               return
@@ -104,12 +135,7 @@ export async function readMaskedLine(
           if (char === '\r' || char === '\n') {
             if (!display('\n')) return
             settled = true
-            resolve(value)
-            return
-          }
-          if (char === '\x03' || char === '\x04') {
-            display('\n')
-            cancel()
+            resolve(invalidPaste ? '' : value)
             return
           }
           const before = Math.min(value.length, limit)
