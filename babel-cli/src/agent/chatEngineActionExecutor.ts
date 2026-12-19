@@ -1,3 +1,4 @@
+import { isSocialTurn } from './chatEngineTaskIntent.js'
 import { taskEditDenial } from './task-edit-constraints.js'
 import { VerificationAssetScope } from './verificationAssetScope.js'
 import { chatProcessRestrictions, matchesForegroundCommandLimit } from './chatForegroundCommitment.js';
@@ -198,6 +199,10 @@ export class ChatEngineActionExecutor {
       meta.ownerGeneration ?? this.host.activeSubmissionGeneration;
     const ownerRunDir = this.host.engineRunDir;
     const turnRuntime = this.host.getTurnRuntimeSnapshot();
+    if (isSocialTurn(turnRuntime)) return denyConversationAction(
+      this.host, action, callbacks, meta.index, ownerGeneration,
+      'This message only requested a reply. No project tool was run.',
+    )
     const acceptedOperation = turnRuntime?.effectiveOperation;
     const taskContract = this.host.parity.liveAuthority?.taskContract;
     const taskContractHash = taskContract?.contract_hash;

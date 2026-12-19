@@ -83,10 +83,10 @@ export function denyConversationAction(
   callbacks: ChatCallbacks,
   index: number,
   ownerGeneration=host.activeSubmissionGeneration,
+  message: string = PROJECT_REQUIRED_MESSAGE,
 ): {index:number;observation:string;stop:true} {
   const tool=chatActionToolName(action)
   const target=chatActionTarget(action)
-  const message=PROJECT_REQUIRED_MESSAGE
   const stale=()=>({...host.settleStaleActionResult(tool,target,index,'parent submission superseded before scope denial settled'),stop:true as const})
   if(!host.isSubmissionCurrent(ownerGeneration))return stale()
   const toolId=callbacks.onToolStart?.(tool,target)??-1

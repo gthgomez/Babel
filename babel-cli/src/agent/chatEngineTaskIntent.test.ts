@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { classifyChatTaskIntent } from './chatEngineTaskIntent.js'
+import { classifyChatTaskIntent, isStandaloneSalutation } from './chatEngineTaskIntent.js'
 import { beginUserSubmission } from './turnRuntime.js'
 import { analyzeTaskShape, hasExplicitEditDenial, requestsImplementation, resolveTaskShape } from '../config/chatTaskClass.js'
+
+test('only standalone greetings can omit optional project preparation', () => {
+  for (const text of ['hello?', '你好！', 'こんにちは', 'مرحبا', 'Thanks.']) {
+    assert.equal(isStandaloneSalutation(text), true, text)
+  }
+  for (const text of ['ok', '?', 'continue', 'yes', 'hello, fix login', 'thanks, rerun the tests', '你好，请修复登录']) {
+    assert.equal(isStandaloneSalutation(text), false, text)
+  }
+})
 
 test('keeps evidence and read-only directives from granting execution authority', () => {
   for (const task of [

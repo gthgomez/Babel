@@ -1,3 +1,4 @@
+import { isStandaloneSalutation } from '../../agent/chatEngineTaskIntent.js'
 import { chatInspectionCoverage } from '../../agent/chatInspectionCoverage.js';
 // ─── Chat Task Execution ────────────────────────────────────────────────────
 // Extracted from interactive.ts — direct chat execution via ChatEngine.
@@ -162,7 +163,7 @@ export async function executeChatTask(
     if (!fs.existsSync(target.targetRoot)) {
       throw new Error(`Resolved target root does not exist: ${target.targetRoot}`);
     }
-    const preflightContext = await gatherPreflight(target.targetRoot);
+    const preflightContext = isStandaloneSalutation(task) ? '' : await gatherPreflight(target.targetRoot) ?? '';
     const engineFactory = deps?.engineFactory ?? ((options) => new ChatEngine(options));
 
     const limits = resolveChatEngineLimits({}, ctx.state.model, {
@@ -201,7 +202,7 @@ export async function executeChatTask(
         projectRoot: target.targetRoot,
         ...(systemContext ? { systemContext } : {}),
         ...(appendSystemPrompt ? { appendSystemPrompt } : {}),
-        ...(preflightContext ? { preflightContext } : {}),
+        preflightContext,
         ...(ctx.state.model !== undefined ? { model: ctx.state.model } : {}),
         maxTurns: limits.maxTurns,
         maxConversationMessages: limits.maxConversationMessages,
@@ -232,7 +233,7 @@ export async function executeChatTask(
       convRenderer,
       runtimeMode: useConversational ? 'tui' : 'headless',
 
-      ...(preflightContext ? { preflightContext } : {}),
+      preflightContext,
       onCancel: () => ctx.chatEngine!.abortTurn(),
       onChatEvent: (event) => {
         if (event.type === 'answer_chunk' && event.text.trim()) receivedText = true;

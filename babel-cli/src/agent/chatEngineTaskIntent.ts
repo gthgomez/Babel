@@ -11,14 +11,30 @@ const PUNCTUATION_ONLY_TURN_RE = /^[\s\p{P}\p{S}\p{C}]*$/u
 // re-query trivial turns until the turn budget is exhausted. Whole-input
 // match keeps action-bearing requests ('hi — fix the bug') on execute via
 // the verb checks in classifyChatTaskIntent.
-const CONVERSATIONAL_TURN_RE =
-  /^(?:(?:hi+|hello+|hey+|yo|sup|howdy|greetings|good\s*(?:morning|afternoon|evening|day)|hi\s+there|hello\s+there|thanks|thank\s*you|thankyou|thx|ty|ok(?:ay)?|cool|nice|great|awesome|perfect|got\s*it|sounds\s+good|bye|goodbye|see\s*ya)(?:[!,.?;:\s]+|$))+$/i
+const SALUTATION = String.raw`你好|您好|こんにちは|مرحبا|hola|bonjour|hi+|hello+|hey+|yo|sup|howdy|greetings|good\s*(?:morning|afternoon|evening|day)|hi\s+there|hello\s+there|thanks|thank\s*you|thx`
+const SEPARATOR = String.raw`[！。？!,.?;:\s]`
+const STANDALONE = new RegExp('^(?:' + SALUTATION + ')' + SEPARATOR + '*$', 'iu')
+const CONVERSATIONAL_TURN_RE = new RegExp(
+  '^(?:(?:' + SALUTATION + String.raw`|ty|ok(?:ay)?|cool|nice|great|awesome|perfect|got\s*it|sounds\s+good|bye|goodbye|see\s*ya)(?:` +
+  SEPARATOR + '+|$))+$', 'iu')
 
 /** Pure greetings/acknowledgements: no repository inspection can be expected. */
 export function isConversationalTurnText(task: string): boolean {
   const t = task.trim()
   if (!t || t.length > 32) return false
   return PUNCTUATION_ONLY_TURN_RE.test(t) || CONVERSATIONAL_TURN_RE.test(t)
+}
+
+/** Acknowledgements and punctuation may refer to a pending decision. */
+export function isStandaloneSalutation(text: string): boolean {
+  const input = text.trim()
+  return input.length <= 32 && STANDALONE.test(input)
+}
+
+/** Narrow only a newly admitted read-only turn. Project binding stays intact. */
+export function isSocialTurn(turn?: import('./turnRuntime.js').TurnRuntimeSnapshot | null): boolean {
+  return turn?.effectiveOperation === 'READ_ONLY' && !turn.continuedTask &&
+    !turn.presentationOnly && isStandaloneSalutation(turn.taskText)
 }
 
 /**

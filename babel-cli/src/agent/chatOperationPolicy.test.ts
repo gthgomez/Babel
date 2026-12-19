@@ -475,6 +475,10 @@ describe('D01/D02 effective-operation policy', () => {
       false,
       'display text alone is not semantic progress',
     );
+    assert.equal(anyEngine.computeVerifierChanged([run]), false, 'cycling back to a seen failure is not progress');
+    assert.equal(anyEngine.computeVerifierChanged([run, { ...run, verifierSemanticSignature: green }]), false,
+      'regrouping known results is not progress');
+    assert.equal(anyEngine.computeVerifierChanged([{ ...run, verifierSemanticSignature: 'changed-input' }]), true);
     assert.equal(anyEngine.computeVerifierChanged([]), false, 'no verifier tool is not progress');
   });
 

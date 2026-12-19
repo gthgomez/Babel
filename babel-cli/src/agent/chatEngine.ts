@@ -63,7 +63,7 @@ import {
   formatTextToolResults,
   parseChatTurnLenient,
 } from "./chatEngineHelpers.js";
-import { classifyChatTaskIntent, isConversationalTurnText } from "./chatEngineTaskIntent.js";
+import { classifyChatTaskIntent, isConversationalTurnText, isSocialTurn } from "./chatEngineTaskIntent.js";
 import { isolateEngineForFreshUserSubmission } from "./chatEngineFreshTaskIsolation.js";
 import { resolveChatInstructionContext } from "./chatInstructionContext.js";
 import { resetCircuitBreakerForRun, retireLiveCertificationForRun } from "./toolExecutor.js";
@@ -526,7 +526,7 @@ export class ChatEngine {
    * M1: fingerprint (tool + exit code + output hash) of the last verifier run
    * this task. A repeated identical shell loop is not "verifier progress".
    */
-  private lastVerifierSignalSignature: string | null = null;
+  private readonly seenVerifierSignals = new Set<string>();
   /** Index into toolCallLog at the start of the current turn's actions.
    *  Used to correctly slice per-turn entries even as the log grows across turns. */
   private _turnToolCallLogStart = 0;
@@ -2752,7 +2752,7 @@ export class ChatEngine {
     // Restoring observations/receipts must not erase admitted input custody.
     // Fresh objectives and acceptance changes still clear and reseed it.
     if (!options.preserveCustody) this.verifierDependencyHashes.clear();
-    this.lastVerifierSignalSignature = null;
+    this.seenVerifierSignals.clear();
   }
 
   /**
@@ -2771,11 +2771,14 @@ export class ChatEngine {
     preDispatchNoEffect?: true;
     }>,
   ): boolean {
-    const signature = executedVerifierProgressSignature(results);
-    if (signature === null) return false;
-    const changed = signature !== this.lastVerifierSignalSignature;
-    this.lastVerifierSignalSignature = signature;
-    return changed;
+    // Count individual observations, so reordering or regrouping a batch
+    // cannot reset the stall counter. Signatures include the candidate revision.
+    const prior = this.seenVerifierSignals.size
+    for (const result of results) {
+      const signature = executedVerifierProgressSignature([result])
+      if (signature !== null) this.seenVerifierSignals.add(signature)
+    }
+    return this.seenVerifierSignals.size > prior
   }
 
   private restorePersistedVerifierEvidence(log: SessionEventLog): void {
@@ -2928,6 +2931,7 @@ export class ChatEngine {
       }
     }
     return {
+      ...(isSocialTurn(this.lastTurnRuntime) ? { executionScope: { kind: 'conversation' as const } } : {}),
       processRestrictions: { ...chatProcessRestrictions(this.getForegroundRestrictionProse()),
         ...(!this.lastTurnRuntime?.presentationOnly && this.lastTurnRuntime?.taskShape?.verification
           ? { verification: this.lastTurnRuntime.taskShape.verification } : {}) },
@@ -4752,12 +4756,13 @@ export class ChatEngine {
     if (mode === "text" && this.cachedSystemPromptText !== null) {
       return this.cachedSystemPromptText;
     }
+    const replyOnly = isSocialTurn(this.lastTurnRuntime)
     const nativeTools = mode === "native";
     const textTools = mode === "text";
     const operation = this.lastTurnRuntime?.effectiveOperation
       ?? resolveTaskShape(this.options.task, this.options.operation).operation;
     const foregroundPolicy = this.getForegroundToolPolicy();
-    const availableToolNames = availableChatToolNames(
+    const availableToolNames = replyOnly ? [] : availableChatToolNames(
       [...this.services.tools.buildDefinitions().map(tool => tool.function.name), ...TEXT_TOOL_NAMES],
       { executionScope:this.options.executionScope, operation, ...foregroundPolicy,
         requiredVerifiers: operation === "READ_ONLY" ? this.getResolvedRequiredVerifiers() : [],
@@ -4770,7 +4775,8 @@ export class ChatEngine {
       nativeTools,
       textTools,
       availableToolNames,
-      availableToolDefinitions: availableChatTools(this.services.tools.buildDefinitions(), {
+      replyOnly,
+      availableToolDefinitions: replyOnly ? [] : availableChatTools(this.services.tools.buildDefinitions(), {
         executionScope:this.options.executionScope, operation, ...foregroundPolicy, requiredVerifiers: this.getResolvedRequiredVerifiers(),
         hostFallbackAllowed: this.isolationBrokerFlags().hostFallbackAllowed,
       }),
@@ -4781,7 +4787,7 @@ export class ChatEngine {
       runtimeMode: this.options.runtimeMode ?? "unknown",
       ...(systemCtx ? { systemContext: systemCtx } : {}),
     });
-    if (isReadOnlyChat()) {
+    if (!replyOnly && isReadOnlyChat()) {
       systemContent +=
         "\n\nRead-only capability boundary: only read_file, read_range, list_dir, grep and glob are available. Do not request shell commands, writes, subagents or shared memory. If a read/search fails, use another available reading tool or report the missing evidence; unavailable tools cannot work around this boundary.";
     }
@@ -4813,14 +4819,14 @@ export class ChatEngine {
       }
     }
 
-    if (this.options.projectRoot) {
+    if (!replyOnly && this.options.projectRoot) {
       const checks = discoverProjectTestCommands(this.options.projectRoot, { includeUnittestHints: true })
       systemContent += '\n\n' + formatTestDiscoveryGuidance(checks)
     }
 
     // Packet D2: the active edit format is visible in the preamble — format
     // selection is deterministic given model + telemetry state, never silent.
-    if (this.editFormatSession) {
+    if (!replyOnly && this.editFormatSession) {
       systemContent +=
         "\n\n" + formatEditFormatTelemetryLine(this.editFormatSession.snapshot());
     }
@@ -4832,7 +4838,7 @@ export class ChatEngine {
     }
     const verifierCmd = extractVerifierCommandFn(this.options.task);
     if (verifierCmd && verifierCmd !== this.implicitForegroundCommand()) systemContent += `\n\nTask verifier command: \`${verifierCmd}\`.`;
-    if (!textTools) {
+    if (!textTools && !replyOnly) {
       if (this.options.preflightContext) {
         systemContent += "\n\n" + this.options.preflightContext;
       }
