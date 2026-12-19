@@ -1,3 +1,4 @@
+import { isStandaloneSalutation } from '../../agent/chatEngineTaskIntent.js'
 import { isReadOnlyChat } from '../../agent/chatReadOnly.js';
 import { currentInvocationSettings } from '../../config/invocationSettings.js';
 import { getActiveExecutionPolicyChoice, getScopedExecutionProfile, resolveExecutionPolicyChoice, withExecutionPolicyChoice, type ExecutionPolicyChoice } from '../../config/executionPolicySelection.js';
@@ -766,7 +767,9 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
   if(scope.kind==='conversation'&&(input.instructionRoot||input.systemContext||input.preflightContext))throw new Error('Conflicting project context in conversation scope');
   const factory = input.engineFactory ?? defaultEngineFactory;
   const preflightContext =
-    projectRoot ? input.preflightContext ?? (await gatherChatPreflightContext(projectRoot)) : undefined;
+    projectRoot && !isStandaloneSalutation(input.task)
+      ? input.preflightContext ?? (await gatherChatPreflightContext(projectRoot)) ?? ''
+      : '';
   assertExternalTurnActive();
 
   // S01/#211: resolve the effective contract ONCE from the existing TaskShape
@@ -815,7 +818,7 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
       executionScope:scope,
       ...(input.systemContext ? { systemContext: input.systemContext } : {}),
       ...(input.appendSystemPrompt ? { appendSystemPrompt: input.appendSystemPrompt } : {}),
-      ...(preflightContext ? { preflightContext } : {}),
+      preflightContext,
       ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.modelTier !== undefined ? { modelTier: input.modelTier } : {}),
       ...(input.allowExpensive === true ? { allowExpensive: true } : {}),
@@ -852,7 +855,7 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
       instructionRoot: input.instructionRoot,
       ...(input.systemContext ? { systemContext: input.systemContext } : {}),
       ...(input.appendSystemPrompt ? { appendSystemPrompt: input.appendSystemPrompt } : {}),
-      ...(preflightContext ? { preflightContext } : {}),
+      preflightContext,
       ...(input.model !== undefined ? { model: input.model } : {}),
       limits,
       ...(intentPlanUserMessage ? { intentPlanUserMessage } : {}),

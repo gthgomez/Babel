@@ -1,3 +1,4 @@
+import { isSocialTurn } from './chatEngineTaskIntent.js'
 import type {
   ChatEvent,
   ChatEngineStreamingLoopHost,
@@ -15,10 +16,17 @@ import { readOnlyExecutionConflictReport } from './chatToolScopeAdmission.js';
 // newest refresh for this engine may publish repository context.
 const repositoryRefreshes = new WeakMap<ChatEngineStreamingLoopHost, number>();
 
+function promptMode(host: ChatEngineStreamingLoopHost): 'native' | 'text' | 'legacy' {
+  return host.shouldUseNativeTools(host.resolveDeliberationRunner())
+    ? 'native' : host.shouldUseTextTools() ? 'text' : 'legacy'
+}
+
 /** Revalidate repository context for each submission without publishing stale work. */
 export async function ensureRepositoryContext(
   host: ChatEngineStreamingLoopHost,
   submissionGeneration: number,
+  runtime: import('./turnRuntime.js').TurnRuntimeSnapshot,
+  mode = promptMode(host),
 ): Promise<void> {
   if(host.options.executionScope?.kind==='conversation')return;
   const signal = host.abortController.signal;
@@ -27,6 +35,10 @@ export async function ensureRepositoryContext(
   repositoryRefreshes.set(host, refresh);
   // Clear before the scan so a write during generation re-arms a refresh.
   host.repoMapInvalidated = false;
+  if (mode === 'text' || isSocialTurn(runtime)) {
+    host.repoMapCache = null
+    return
+  }
   const canInstall = () => repositoryRefreshes.get(host) === refresh &&
     !signal.aborted && !host.repoMapInvalidated && host.isSubmissionCurrent(submissionGeneration);
   try {
@@ -161,39 +173,25 @@ export async function prepareStreamingSubmission(
   // Refresh optional repository context before either system-prompt path.
   // A retained system message must not populate the prompt cache before the
   // refreshed map is ready. Waiting later in the loop cannot repair that cache.
+  const mode = promptMode(host)
   const repositorySpan = host.currentTurnTelemetry.startPreparationSpan('repositoryContext');
-  try { await ensureRepositoryContext(host, submissionGeneration); }
+  try {
+    await ensureRepositoryContext(host, submissionGeneration, runtime, mode)
+  }
   finally { repositorySpan.end(); }
   // A superseded preparation must not install context or begin execution.
   if (!host.isSubmissionCurrent(submissionGeneration))
     return { halted: true, haltEvent: null } as const;
 
   const systemPromptSpan = host.currentTurnTelemetry.startPreparationSpan('systemPrompt');
-  try { if (
-    host.conversation.length === 1 ||
-    host.conversation[0]?.role !== "system"
-  ) {
-    const useNativeInit = host.shouldUseNativeTools(
-      host.resolveDeliberationRunner(),
-    );
-    const useTextInit = !useNativeInit && host.shouldUseTextTools();
-    // P3: native preferred; legacy Markdown flatten only when no native tools
-    const systemContent = host.getOrBuildSystemPrompt(
-      useNativeInit ? "native" : useTextInit ? "text" : "legacy",
-    );
-    host.conversation.unshift({ role: "system", content: systemContent });
-  } else if (
-    host.conversation[0]?.role === "system" &&
-    host.conversation[0].name !== "compaction_capsule"
-  ) {
-    const useNativeInit = host.shouldUseNativeTools(
-      host.resolveDeliberationRunner(),
-    );
-    const useTextInit = !useNativeInit && host.shouldUseTextTools();
-    host.conversation[0].content = host.getOrBuildSystemPrompt(
-      useNativeInit ? "native" : useTextInit ? "text" : "legacy",
-    );
-  } } finally { systemPromptSpan.end(); }
+  try {
+    const first = host.conversation[0]
+    if (host.conversation.length === 1 || first?.role !== 'system') {
+      host.conversation.unshift({ role: 'system', content: host.getOrBuildSystemPrompt(mode) })
+    } else if (first.name !== 'compaction_capsule') {
+      first.content = host.getOrBuildSystemPrompt(mode)
+    }
+  } finally { systemPromptSpan.end() }
 
   const maxTurns = Math.max(
     0,

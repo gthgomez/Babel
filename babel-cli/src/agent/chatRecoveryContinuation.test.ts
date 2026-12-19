@@ -67,6 +67,17 @@ for (const removeBudget of [false, true]) test(`exhausted task remains exhausted
   assert.equal(primary, 2)
   assert.equal(auxiliary, 0)
   assert.equal(originalTurns, 2)
+  if (!removeBudget) {
+    for (let count = 0; count < 2; count++) {
+      const events = await collect(engine, 'Continue.')
+      const terminals = events.filter(event => event.type === 'failed' || event.type === 'done')
+      assert.equal(terminals.length, 1)
+      const terminal = terminals[0]!
+      assert.ok(terminal.type === 'done' && terminal.budgetExceeded, 'warm continuation reports exhausted budget')
+      assert.equal(primary, 2)
+      assert.equal(auxiliary, 0)
+    }
+  }
   engine.closeAdmissionStore()
   if (removeBudget) rmSync(join(chatSessionDir(sessionId), 'task-budget.json'))
   for (let count = 0; count < 2; count++) {
@@ -74,6 +85,8 @@ for (const removeBudget of [false, true]) test(`exhausted task remains exhausted
     try {
       const events = await collect(resumed, 'Continue.')
       assert.ok(events.some(event => event.type === 'failed' || event.type === 'done'))
+      if (!removeBudget) assert.ok(events.some(event => event.type === 'done' && event.budgetExceeded),
+        'cold continuation reports exhausted budget')
       assert.equal(primary, 2, 'Continue cannot issue another primary request after the durable cap')
       assert.equal(auxiliary, 0, 'Continue cannot mint an auxiliary request after the durable cap')
       if (removeBudget) assert.match(JSON.stringify(events), /OBJECTIVE_BUDGET_UNAVAILABLE/)

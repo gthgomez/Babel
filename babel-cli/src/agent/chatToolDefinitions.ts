@@ -305,6 +305,8 @@ export function mapChatActionToAgentAction(action: ChatToolAction): AgentAction 
 export interface ChatSystemPromptOptions {
   projectRoot: string | null;
   systemContext?: string;
+  /** The admitted turn permits only a conversational reply. */
+  replyOnly?: boolean;
   /** When true, instruct the model to use native function calling (no JSON envelope). */
   nativeTools?: boolean;
   /** When true, use the simplified text-tool format for small local models. */
@@ -323,6 +325,13 @@ export type ChatRuntimeMode = 'tui' | 'headless' | 'direct' | 'unknown';
 
 export function buildChatSystemPrompt(options: ChatSystemPromptOptions): string {
   const runtimeMode = options.runtimeMode ?? 'unknown';
+  if (options.replyOnly) {
+    return [
+      'You are Babel. Respond naturally and briefly in the user’s language. Follow applicable instructions and existing restrictions. No tools or project actions are available this turn. Do not imply progress, permission, verification or completion.',
+      ...(!options.nativeTools && !options.textTools ? ['Return one JSON object with type "completion" and an answer string.'] : []),
+      options.systemContext,
+    ].filter(Boolean).join('\n\n')
+  }
   const sections = [CHAT_BEHAVIORAL_CONTRACT, `Runtime mode: ${runtimeMode}.`];
   if (options.textTools) {
     sections.push(

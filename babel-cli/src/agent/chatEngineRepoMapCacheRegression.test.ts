@@ -19,7 +19,7 @@ import {
   summarizeSyntheticProviderOutput,
 } from '../testinfra/synthetic-provider-fixture.mjs'
 
-const childTestCount = 15
+const childTestCount = 17
 
 if (!isSyntheticProviderFixtureReady()) {
   const isolationTimeoutMs = process.platform === 'win32' ? 120_000 : 60_000
@@ -70,7 +70,7 @@ if (!isSyntheticProviderFixtureReady()) {
   const { prepareStreamingSubmission } = await import('./chatEngineStreamingPreparation.js')
   const { repoMapWorkerState, shutdownRepoMapWorker } = await import('../services/repoMap/graphWorkerClient.js')
   type Mode = 'native' | 'legacy' | 'text'
-  type Dispatch = { system: string; conversation: string }
+  type Dispatch = { system: string; conversation: string; toolCount?: number }
   type Internals = {
     generateRepoMap: () => Promise<string>
     runPostEditStaticCheck: (path: string) => Promise<string | null>
@@ -117,7 +117,7 @@ if (!isSyntheticProviderFixtureReady()) {
     const runner = mode === 'native' ? {
       ...rawRunner,
       executeWithToolsStream: async function* (messages: unknown[], _tools: unknown, system: string) {
-        dispatches.push({ system, conversation: JSON.stringify(messages) })
+        dispatches.push({ system, conversation: JSON.stringify(messages), toolCount: Array.isArray(_tools) ? _tools.length : 0 })
         yield { type: 'text_delta' as const, text: 'Fixture inspection complete.' }
         yield { type: 'done' as const, finishReason: 'stop' as const }
       },
@@ -345,11 +345,49 @@ if (!isSyntheticProviderFixtureReady()) {
     assertMap(dispatches[1], 'FIXTURE_MAP_AFTER_EDIT', ['FIXTURE_MAP_INITIAL'])
   })
 
+  test('native: project greetings defer tools and maps until inspection', { timeout: 10_000 }, async t => {
+    const { engine, internals, dispatches } = makeFixture(t, 'native')
+    let scans = 0
+    internals.generateRepoMap = async () => { scans++; return 'FIXTURE_MAP_PROJECT' }
+    await drain(engine.submitMessageStream('Hello?', 'explain'))
+    assert.equal(dispatches.length, 1)
+    assert.equal(dispatches[0]?.toolCount, 0)
+    assert.equal(dispatches[0]?.system.includes('request_user_decision'), false)
+    assert.ok(dispatches[0]!.system.length < 2000)
+    assert.equal(scans, 0)
+    await drain(engine.submitMessageStream('Inspect the target source.', 'explain'))
+    assert.equal(scans, 1)
+    assert.ok((dispatches[1]?.toolCount ?? 0) > 0)
+    assertMap(dispatches[1], 'FIXTURE_MAP_PROJECT', [])
+    await drain(engine.submitMessageStream('Thanks.', 'explain'))
+    assert.equal(scans, 1)
+    assert.equal(dispatches[2]?.toolCount, 0)
+    assert.equal(dispatches[2]?.system.includes('FIXTURE_MAP_PROJECT'), false)
+  })
+
+  test('text tools skip optional scans on mid-submission invalidation', { timeout: 10_000 }, async t => {
+    const { engine, internals, dispatches, runner, edit } = makeFixture(t, 'text')
+    let scans = 0
+    internals.generateRepoMap = async () => { scans++; return 'FIXTURE_MAP_OPTIONAL' }
+    runner.executeRawStream = async function* (prompt: string, system: string) {
+      dispatches.push({ system, conversation: prompt })
+      if (dispatches.length === 1) {
+        await edit()
+        yield '[TOOL:read_file]\npath: src/target.js'
+      } else yield 'Fixture inspection complete.'
+    }
+    await drain(engine.submitMessageStream('Inspect the target source.', 'explain'))
+    assert.equal(dispatches.length, 2)
+    assert.equal(scans, 0)
+  })
+
   test('text tools retain deliberate omission of optional repository context', { timeout: 10_000 }, async t => {
     const { engine, internals, dispatches } = makeFixture(t, 'text')
-    internals.generateRepoMap = async () => 'FIXTURE_MAP_OPTIONAL'
+    let scans = 0
+    internals.generateRepoMap = async () => { scans++; return 'FIXTURE_MAP_OPTIONAL' }
     await drain(engine.submitMessageStream('Inspect the target source.', 'explain'))
     assert.equal(dispatches.length, 1)
     assert.equal(dispatches[0]!.system.includes('FIXTURE_MAP_OPTIONAL'), false)
+    assert.equal(scans, 0)
   })
 }

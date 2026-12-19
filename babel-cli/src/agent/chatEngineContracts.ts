@@ -820,6 +820,7 @@ export interface ChatEngineStreamingLoopHost {
   tamperedThisTurn: boolean
   readonly taskAllowance: ChatTaskAllowanceSnapshot | null
   readonly taskClass: ChatTaskClass
+  budgetExceeded: boolean
   terminalLimiterReason: string | null
   terminatingLimiter: ChatRunLimiter | null
   readonly toolCallLog: {

@@ -105,6 +105,9 @@ export async function* finalizeStreamingTurnLimit(input: {
     }
   }
   if (!host.isSubmissionCurrent(submissionGeneration)) return;
+  // The last allowed step may have been consumed on a previous submission.
+  // In that case the loop body never gets a chance to mark exhaustion.
+  if (host.terminatingLimiter === 'turns') host.budgetExceeded = true
   yield host.streamDone(maxTurnAnswer, {
     ...(host.lastCriticReceipt
       ? { criticReceipt: host.lastCriticReceipt }

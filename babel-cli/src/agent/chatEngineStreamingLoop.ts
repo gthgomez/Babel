@@ -196,7 +196,7 @@ export class ChatEngineStreamingLoop {
       // provider request so a prompt rebuilt after the edit is not map-less.
       // A failed attempt stays best-effort until the next invalidation or submission.
       if (this.host.repoMapInvalidated) {
-        await ensureRepositoryContext(this.host, submissionGeneration);
+        await ensureRepositoryContext(this.host, submissionGeneration, runtime);
       }
       // R0-8: the repo-map await is a suspension point; re-check ownership.
       if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
