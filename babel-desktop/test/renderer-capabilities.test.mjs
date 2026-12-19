@@ -617,3 +617,46 @@ test('refreshing diagnostics after connection revokes renderer execution admissi
     await blockedSubmissions(page);
   });
 });
+
+test('quick commands preserve user drafts when idle, busy and reopened', async () => {
+  const text = '  My unsent task\nwith exact spacing  '
+  let saved
+  await renderer({ ready: true }, async page => {
+    await connect(page)
+    const input = page.locator('#composer-input')
+    await input.fill(text)
+    await page.locator('[data-action="draft"]').click()
+    assert.equal(await input.inputValue(), text)
+    const commands = [
+      ['run-tests', 'Run the project tests and summarize the results.'],
+      ['git-status', 'Inspect the Git status and summarize the current changes.']
+    ]
+    for (const [action] of commands) {
+      await page.locator(`[data-action="${action}"]`).click()
+      assert.equal(await input.inputValue(), text)
+    }
+    // The default double declines admission. Now admit one turn and try both buttons again.
+    await page.evaluate(() => {
+      window.babelDesktop.run = async request => { window.__runs.push(request); return { started: true } }
+    })
+    await page.locator('[data-action="git-status"]').click()
+    assert.equal(await input.inputValue(), text)
+    await input.fill(text + 'continued')
+    for (const [action] of commands) {
+      await page.locator(`[data-action="${action}"]`).click()
+      assert.equal(await input.inputValue(), text + 'continued')
+      assert.match(await page.locator('#toast').textContent(), /active run/)
+    }
+    assert.deepEqual(await page.evaluate(() => window.__runs.map(run => run.task)),
+      [commands[0][1], commands[1][1], commands[1][1]])
+    await page.evaluate(() => window.__prepareDraftClose('quick-command'))
+    saved = await page.evaluate(() => window.__draftStore.drafts)
+    assert.deepEqual(saved.map(entry => entry.text), [text + 'continued'])
+  }, 'ready', null, [], projectInfo(true))
+  await renderer({ ready: true }, async page => {
+    await connect(page)
+    await page.locator(`#sessions [data-id="${saved[0].id}"]`).click()
+    assert.equal(await page.locator('#composer-input').inputValue(), text + 'continued')
+    assert.deepEqual(await page.evaluate(() => window.__runs), [])
+  }, 'ready', null, saved)
+})

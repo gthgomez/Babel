@@ -363,7 +363,16 @@ function refreshEmptyState(){
   const markup=emptyStateBody();
   if(emptyStateMarkup.get(body)!==markup){body.innerHTML=markup;emptyStateMarkup.set(body,markup);}
 }
-function draft(text) { if(projectSwitching)return;closeDialog(); $('#composer-input').value = text; resizeComposer();persist(); $('#composer-input').focus(); }
+function draft(text) {
+  const input = $('#composer-input')
+  if (projectSwitching || activeRun) return
+  if (input.value) return toast('Clear or send your draft before inserting a starter.')
+  closeDialog()
+  input.value = text
+  resizeComposer()
+  persist()
+  input.focus()
+}
 function resizeComposer() {
   const input = $('#composer-input');
   input.style.height = 'auto';
@@ -788,10 +797,14 @@ function upsertLiveTool(message, tool) {
   message.tools.push(tool);
   message.blocks.push({kind:'tool', tool});
 }
-async function sendMessage() {
+async function sendMessage(quickTask = null) {
+  if (projectSwitching) return
+  if (quickTask !== null && activeRun) return toast('Wait for the active run to finish before starting another command.')
   const unavailableMode=modeBlockReason(state.mode,configuredRoute?.provider);
   if(unavailableMode){toast(unavailableMode);return;}
-  const input=$('#composer-input');const text=input.value.trim();
+  const input = $('#composer-input')
+  const originalDraft = input.value
+  const text = quickTask ?? originalDraft.trim()
   if(!text||activeRun)return;
   if(executionBlocked()){const blocked=composerSendBlockMessage({platform:nativeInfo?.platform,providerConfigured:Boolean(configuredRoute)});if(blocked)toast(blocked);connectionDialog();return;}
   if(text.length>24000){toast('Please keep a single message under 24,000 characters.');return;}
@@ -805,7 +818,7 @@ async function sendMessage() {
     finally{session.loadingLatestForSend=false;}
     if(activeSession()!==session||activeRun)return;
     renderConversation();
-    if(input.value.trim()!==text||selection.mode!==state.mode||selection.model!==state.model||selection.provider!==configuredRoute?.provider){toast('The draft or route changed while history loaded. Send again when ready.');return;}
+    if(input.value!==originalDraft||selection.mode!==state.mode||selection.model!==state.model||selection.provider!==configuredRoute?.provider){toast('The draft or route changed while history loaded. Send again when ready.');return;}
     if(executionBlocked()||modeBlockReason(state.mode,configuredRoute?.provider)){const blocked=composerSendBlockMessage({platform:nativeInfo?.platform,providerConfigured:Boolean(configuredRoute)});if(blocked)toast(blocked);renderControls();connectionDialog();return;}
   }
   session.messages.push({role:'user',text});
@@ -818,7 +831,11 @@ async function sendMessage() {
     session.history={...session.history,hasOlder:true,olderOffset:0,messageLimit:150,
       totalMessages:(session.history?.totalMessages??150)+2};
   }
-  session.pendingDraft=text;input.value='';resizeComposer();
+  if (quickTask === null) {
+    session.pendingDraft = text
+    input.value = ''
+    resizeComposer()
+  }
   session.historyLoadGeneration=(session.historyLoadGeneration??0)+1;
   const runId=id();activeRun={runId,sessionId:session.id,mode:state.mode,message,timer:null};
   renderSessions();renderConversation(true);renderControls();announce('Babel run requested.');
@@ -826,8 +843,8 @@ async function sendMessage() {
     try {
       const result=await native.run({runId,task:text,mode:state.mode,...((state.model||configuredRoute?.model)?{model:state.model||configuredRoute.model}:{}),...(state.mode==='chat'&&session.babelSessionId?{sessionId:session.babelSessionId}:{})});
       if(result.started&&activeRun?.runId===runId){activeRun.admitted=true;activeRun.executionProfile=result.executionProfile;if(nativeInfo?.engine)nativeInfo.engine.executionProfile=result.executionProfile;}
-      if(!result.started && activeRun?.runId===runId){message.status='cancelled';message.text=result.reason==='run_already_admitted'?'This submission was already admitted. Review its session before sending a new task.':'Run was not started. No model call was made.';if(!input.value)input.value=text;resizeComposer();activeRun=null;renderConversation();renderControls();}
-    } catch(err){if(activeRun?.runId===runId){message.status='failed';message.text=err.message;if(!input.value)input.value=text;resizeComposer();activeRun=null;renderConversation();renderControls();}}
+      if(!result.started && activeRun?.runId===runId){message.status='cancelled';message.text=result.reason==='run_already_admitted'?'This submission was already admitted. Review its session before sending a new task.':'Run was not started. No model call was made.';if(quickTask===null&&!input.value)input.value=text;resizeComposer();activeRun=null;renderConversation();renderControls();}
+    } catch(err){if(activeRun?.runId===runId){message.status='failed';message.text=err.message;if(quickTask===null&&!input.value)input.value=text;resizeComposer();activeRun=null;renderConversation();renderControls();}}
     finally{delete session.pendingDraft;persist();renderControls();}
     return;
   }
@@ -1111,8 +1128,8 @@ document.addEventListener('click',async event=>{
   else if(a==='diff')await openDiff(button.dataset.path);
   else if(a==='open-file'||a==='search')searchDialog();
   else if(a==='expand-tool'){const key=button.dataset.id;const top=$('#conversation').scrollTop;if(expandedTools.has(key))expandedTools.delete(key);else expandedTools.add(key);renderConversation();$('#conversation').scrollTop=top;document.querySelector(`[data-action="expand-tool"][data-id="${CSS.escape(key)}"]`)?.focus({preventScroll:true});}
-  else if(a==='run-tests'){draft('Run the project tests and summarize the results.');await sendMessage();}
-  else if(a==='git-status'){draft('Inspect the Git status and summarize the current changes.');await sendMessage();}
+  else if(a==='run-tests')await sendMessage('Run the project tests and summarize the results.')
+  else if(a==='git-status')await sendMessage('Inspect the Git status and summarize the current changes.')
   else if(a==='draft')draft(button.dataset.text);
   else if(a==='settings')settingsDialog();
   else if(a==='connection')connectionDialog();
