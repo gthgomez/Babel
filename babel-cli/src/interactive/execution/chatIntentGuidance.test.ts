@@ -154,8 +154,8 @@ function assertNoEditMandate(capture: Capture, label: string): void {
 }
 
 /** Informational submissions: all TaskShape READ_ONLY. */
-const READ_ONLY_PROBES: ReadonlyArray<{ label: string; task: string }> = [
-  { label: 'greeting', task: 'hello' },
+const READ_ONLY_PROBES: ReadonlyArray<{ label: string; task: string; replyOnly?: boolean }> = [
+  { label: 'greeting', task: 'hello', replyOnly: true },
   { label: 'explanation', task: 'What does this function do?' },
   {
     label: 'read-only investigation',
@@ -213,7 +213,11 @@ describe('S01/#211 informational Chat requests receive no generated edit mandate
       assert.equal(captures.length, 1, 'expected exactly one provider request');
       assertNoEditMandate(captures[0]!, `fresh/${probe.label}`);
       assert.equal(engine!.getTurnRuntimeSnapshot()?.effectiveOperation, 'READ_ONLY');
-      assertReadOnlyProjection(captures[0]!, `fresh/${probe.label}`);
+      if (probe.replyOnly) {
+        assert.deepEqual(toolNames(captures[0]!), [], 'a greeting needs no tools, including delegation')
+      } else {
+        assertReadOnlyProjection(captures[0]!, `fresh/${probe.label}`)
+      }
       assert.equal(
         enginePlan(engine!),
         undefined,
