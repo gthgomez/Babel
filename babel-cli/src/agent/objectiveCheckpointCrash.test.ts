@@ -151,7 +151,12 @@ throw new Error('Fixture boundary was not reached');
           authority.taskContract.user_request,
           phase === 'commit' && change === 'replace' ? nextRequest : initialRequest,
         )
-        if (change === 'amend') assert.deepEqual(authority.taskContract.acceptance_criteria, phase === 'commit' ? ['Preserve its public API.', 'Survive restart.'] : ['Preserve its public API.'])
+        if (change === 'amend') {
+          // Preserve both the opening request and its explicit constraints.
+          const expected = ['Explain fixture A.', 'Preserve its public API.']
+          if (phase === 'commit') expected.push('Survive restart.')
+          assert.deepEqual(authority.taskContract.acceptance_criteria, expected)
+        }
         assert.equal(budget.acceptedTaskId, authority.taskContract.task_id)
         if (change === 'replace') {
           assert.equal(budget.accountingFaults?.length, 1)

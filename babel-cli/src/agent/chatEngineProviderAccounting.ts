@@ -395,7 +395,7 @@ export function buildProviderRetryCallbacks(host: ChatProviderRetryHost, context
               : {}),
           });
         }
-        checkpointParityEventLog(host.parity, host.engineRunDir);
+        checkpointParityEventLog(host.parity, host.engineRunDir, 'provider');
       },
       onInvocationCompleted: (event) => {
         if (event.status === 'failed' && context.usageScope?.chargeId === event.inference_id) {
@@ -614,7 +614,7 @@ export function buildProviderRetryCallbacks(host: ChatProviderRetryHost, context
             : {}),
           ...(observedRouteReceipt ? { route_receipt: observedRouteReceipt } : {}),
         });
-        checkpointParityEventLog(host.parity, host.engineRunDir);
+        checkpointParityEventLog(host.parity, host.engineRunDir, 'provider');
       },
       onInvocationPhase: (event) => {
         if (isOwnerCurrent() && (context.executionStage ?? 'chat') === 'chat') host.recordProviderPhase?.(event.phase);
@@ -666,7 +666,7 @@ export function buildProviderRetryCallbacks(host: ChatProviderRetryHost, context
           ...(event.status_code !== undefined ? { status_code: event.status_code } : {}),
           ...(event.detail !== undefined ? { detail: event.detail } : {}),
         });
-        checkpointParityEventLog(host.parity, host.engineRunDir);
+        checkpointParityEventLog(host.parity, host.engineRunDir, 'provider');
       },
       onRetry: (event) => {
         // A retry schedules the next transport attempt only after the prior

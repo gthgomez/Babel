@@ -205,19 +205,20 @@ export function admitObjectiveSubmission(
         host.engineRunDir)
     }
   } else if (!initialSeed) staged.authorizedObservationIds = new Set()
-  const delivered = prepareEngineInstructionAuthority(context)
-  if (
-    (preserve || initialSeed) &&
-    delivered.taskContract.mode !== authority.taskContract.mode
-  ) {
-    throw new Error('MODE_TRANSITION_REQUIRED')
-  }
-  let candidate = {
-    ...authority,
-    instructionManifest: delivered.instructionManifest,
-    ...(delivered.chatStack ? { chatStack: delivered.chatStack } : {}),
-  }
-  if (!preserve && !initialSeed) {
+  let candidate: typeof authority
+  if (preserve || initialSeed) {
+    const delivered = prepareEngineInstructionAuthority(context)
+    if (delivered.taskContract.mode !== authority.taskContract.mode) {
+      throw new Error('MODE_TRANSITION_REQUIRED')
+    }
+    candidate = {
+      ...authority,
+      instructionManifest: delivered.instructionManifest,
+      ...(delivered.chatStack ? { chatStack: delivered.chatStack } : {}),
+    }
+  } else {
+    // A new objective needs a fresh binding. Do not first construct and
+    // discard a second contract from the previous objective's stack.
     delete options.compiledChatStack
     candidate = prepareEngineInstructionAuthority({
       ...context,

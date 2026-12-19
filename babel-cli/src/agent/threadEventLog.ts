@@ -8,7 +8,8 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import {normalizeChatExecutionScope} from './chatExecutionScope.js';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { checkedFileBytes } from '../utils/checkedFileRead.js'
 import { readCheckedJournalText } from './journalRead.js';
 import { join, resolve } from 'node:path';
 import type { ProviderMessage, ProviderToolCall } from '../runners/base.js';
@@ -1159,15 +1160,55 @@ function requireOptionalFiniteNumber(record: Record<string, unknown>, key: strin
   }
 }
 
+// A provider phase changes the session ledger but often leaves the thread
+// unchanged. Only reuse a file this log successfully flushed in this process.
+const lastProviderWrite = new WeakMap<ThreadEventLog, {
+  path: string
+  dev: bigint
+  ino: bigint
+  mtimeNs: bigint
+  ctimeNs: bigint
+}>()
+
+function sameProviderWrite(log: ThreadEventLog, path: string, contents: string): boolean {
+  const prior = lastProviderWrite.get(log)
+  if (!prior || prior.path !== path) return false
+  const matches = (): boolean => {
+    const file = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+    return !!file && file.isFile() && file.dev === prior.dev && file.ino === prior.ino &&
+      file.mtimeNs === prior.mtimeNs && file.ctimeNs === prior.ctimeNs
+  }
+  const bytes = Buffer.from(contents)
+  return matches() && checkedFileBytes(path, bytes.length, matches, undefined, prior)?.equals(bytes) === true && matches()
+}
+
 /** Persist event log next to transcript for kill/restart resume. */
 export async function persistThreadEventLog(
   runDir: string,
   log: ThreadEventLog,
+  source?: 'provider',
 ): Promise<string> {
   const path = join(runDir, THREAD_EVENT_LOG_FILENAME);
   // Complete before returning the Promise: strict multi-artifact checkpoints
   // must never race an outstanding async writer holding this primary open.
-  writeCheckpointFileSync(path, serializeThreadEventLog(log));
+  const contents = serializeThreadEventLog(log)
+  if (source) {
+    try {
+      if (sameProviderWrite(log, path, contents)) return path
+    } catch {
+      // A failed identity probe cannot replace the normal atomic write.
+    }
+  }
+  lastProviderWrite.delete(log)
+  writeCheckpointFileSync(path, contents)
+  if (source) {
+    try {
+      const { dev, ino, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true })
+      lastProviderWrite.set(log, { path, dev, ino, mtimeNs, ctimeNs })
+    } catch {
+      // The write succeeded. Leave reuse disabled if identity is unavailable.
+    }
+  }
   return path;
 }
 
