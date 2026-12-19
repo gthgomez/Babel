@@ -22,7 +22,7 @@ export class RepoMapTagCache {
     return entry;
   }
 
-  set(file: string, hash: string, tags: RepoTag[], sourceBytes = 0): void {
+  set(file: string, hash: string, tags: RepoTag[], sourceBytes = 0, visited?: ReadonlyMap<string, unknown>): void {
     this.delete(file);
     // Conservative accounting for the objects and retained identifier strings.
     // Identifier slices may retain the original source string in V8, so
@@ -31,7 +31,10 @@ export class RepoMapTagCache {
     if (bytes > this.maxBytes || this.maxEntries < 1) return;
     while (this.entries.size >= this.maxEntries || this.bytes + bytes > this.maxBytes) {
       const oldest = this.entries.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
+      // An oversized sequential scan otherwise evicts its own prefix and
+      // misses every entry on the next identical scan. Keep the prefix
+      // already visited in this pass. Older scans remain evictable.
+      if (oldest === undefined || visited?.has(oldest)) return;
       this.delete(oldest);
     }
     this.entries.set(file, { hash, tags, bytes });

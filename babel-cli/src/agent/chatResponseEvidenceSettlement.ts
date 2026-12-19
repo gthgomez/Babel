@@ -13,7 +13,10 @@ export type ResponseEvidenceCorrection =
   | null
 
 /** Refresh and summarize the verifier facts that bound a new submission. */
-export function beginResponseEvidenceSession(host: ChatEngineStreamingLoopHost): ResponseEvidenceRetry {
+export function beginResponseEvidenceSession(host: ChatEngineStreamingLoopHost, replyOnly = false): ResponseEvidenceRetry {
+  // A fresh social reply has no engineering checks to describe. Final
+  // response inspection still runs against any claims the model makes.
+  if (replyOnly && !host.lastVerifierReceipt) return new ResponseEvidenceRetry()
   if (host.options.projectRoot) {
     refreshChatVerifierReceiptStalenessSync(host.options.projectRoot, host.lastVerifierReceipt)
   }

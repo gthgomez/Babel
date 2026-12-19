@@ -1455,11 +1455,11 @@ export function finalizeParityTurnSync(
  * Non-terminal mid-loop checkpoint only — does NOT end the turn.
  * Use after tool batches that continue the loop.
  */
-export function checkpointParityEventLog(rt: ParityRuntime, runDir: string): void {
+export function checkpointParityEventLog(rt: ParityRuntime, runDir: string, source?: 'provider'): void {
   appendParityBudgetSnapshot(rt);
   flushSessionEventsRequired(rt, runDir, 'checkpoint');
   persistParityLiveSessionArtifacts(rt, runDir);
-  persistThreadEventLog(runDir, rt.eventLog).catch((err) => {
+  persistThreadEventLog(runDir, rt.eventLog, source).catch((err) => {
     reportEventLogPersistFailure('checkpoint', err);
   });
 }
