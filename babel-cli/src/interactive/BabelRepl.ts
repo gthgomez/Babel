@@ -342,7 +342,7 @@ export class BabelRepl {
       this.connectionReadiness = new InteractiveConnectionReadiness(
         () => ({ session: connectionSession(this), root: this.resolveCurrentTarget().targetRoot, activeModel: this.state.model }),
         () => this.updateConnectionPresentation(),
-        shouldUsePromptInputV2() ? 'Ctrl+P' : 'F2',
+        this.canMountShell() ? 'F2' : shouldUsePromptInputV2() ? 'Ctrl+P' : 'F2',
       );
       this.connectionReadiness.refresh();
       this.rl.setPrompt(this.connectionReadiness.prompt);
@@ -356,8 +356,11 @@ export class BabelRepl {
   private unsentDraft: string | undefined;
   private restoringDraft = false;
 
+  private needsProject = false;
+
   /** Replace repeated transcript warnings with one recoverable composer hint. */
-  showUnsentDraft(input: string): void {
+  showUnsentDraft(input: string, action?: 'project'): void {
+    this.needsProject = action === 'project';
     this.restoringDraft = true;
     this.unsentDraft = input;
     this.shellHost?.invalidate('unsent-draft');
@@ -481,8 +484,10 @@ export class BabelRepl {
       const work = this.shellRuntime?.activeWork()
       if (this.unsentDraft && adapter.getPromptInput()?.getState().text !== this.unsentDraft) {
         this.unsentDraft = undefined
+        this.needsProject = false
       }
       const composerHint = activity !== 'idle' ? work || 'Working…'
+        : this.needsProject && ready ? 'Not sent  ·  F2  Choose project folder'
         : guideHint(ready, !!this.unsentDraft, !!this.connectionReadiness?.repairCommand)
       return buildShellFrameInput(layout, {
         composerHint,
@@ -628,7 +633,7 @@ export class BabelRepl {
     if (event.name === 'f2' && this.shellInputState.focus === 'composer' &&
         !this.isRunning && !this.preparingRun && !shellInputLeaseActive() &&
         adapter.getPromptInput?.()?.getState().mode === 'insert') {
-      void this.openCommandPalette(true).catch(() => this.shellRuntime?.appendNotice('Could not open guide action.'));
+      void this.openCommandPalette(true, this.needsProject && !!this.connectionReadiness?.canSend).catch(() => this.shellRuntime?.appendNotice('Could not open guide action.'));
       return;
     }
     if (event.name === 'f6' && !shellInputLeaseActive() && layout.left && !this.shellInputState.leftDrawerOpen) {
@@ -740,6 +745,7 @@ export class BabelRepl {
     ) {
       const root = this.targetOverrideRoot ?? this.resolveCurrentTarget().targetRoot;
       this.cachedTargetRoot = root;
+      this.needsProject = false;
       this.shellSources.ensureProjectRoot(root);
       await this.shellSources.refreshSessions().catch(() => {});
     }
@@ -847,6 +853,7 @@ export class BabelRepl {
 
   private async executeTask(input: string): Promise<void> {
     this.unsentDraft = undefined;
+    this.needsProject = false;
     try {
       await executeTask(this, input);
       // The blocked turn has restored the editor and released admission.
@@ -956,6 +963,7 @@ export class BabelRepl {
       this.connectionReadiness?.refresh();
       const proceed = guide ? this.connectionReadiness?.continuation() : undefined
       const command = this.connectionReadiness?.repairCommand;
+      const inspection = this.shellRuntime?.store.inspectionDetails
       const action = command ? { command, description: 'Repair provider key (keeps your draft)', group: 'Connection' } : undefined;
       const adapter = this.rl as unknown as PromptInputAdapter
       const editor = adapter.getPromptInput?.()
@@ -974,10 +982,11 @@ export class BabelRepl {
             this.shellOverlayKey = handler
             return () => { this.shellOverlayKey = undefined }
           }
-          selected = folderOnly ? 'folder' : await this.shellHost.withExclusiveTerminal('command-palette', () => guide
+          const direct = guide && (this.connectionReadiness?.needsSetup ? '/setup' : command)
+          selected = folderOnly ? 'folder' : direct || await this.shellHost.withExclusiveTerminal('command-palette', () => guide
             ? CommandPalette.choose(this,
-              guideChoices(editor?.getState().text ?? '', this.connectionReadiness?.canSend ?? true, command, !!proceed),
-              { prompt: 'Guide · search actions' }, listen)
+              guideChoices(editor?.getState().text ?? '', this.connectionReadiness?.canSend ?? true, command, !!proceed, !!inspection),
+              { prompt: proceed ? 'Connection · sending may use your allowance' : 'Guide · search actions' }, listen)
             : CommandPalette.show(this, action, listen))
           if (guide && selected === 'folder') {
             selected = null
@@ -1042,7 +1051,11 @@ export class BabelRepl {
       } else if (resume) {
         await this.runSelectedOperation(resume, this.shellHost)
       } else if (guide && selected && selected !== 'back' && selected !== command) {
-        if (selected === 'continue') {
+        if (selected === 'inspection') {
+          if (inspection && this.shellRuntime?.store.inspectionDetails === inspection) {
+            this.shellRuntime.appendNotice(inspection.body)
+          }
+        } else if (selected === 'continue') {
           if (!proceed?.()) this.shellRuntime?.appendNotice('Connection changed. Open the guide again.')
         } else if (selected.startsWith('/')) {
           await handleCommand(this, selected)
@@ -1054,6 +1067,7 @@ export class BabelRepl {
         // Run the normal masked credential command outside the palette lease.
         // Neither surface replaces or submits the composer draft.
         await handleCommand(this, selected);
+        this.connectionReadiness?.refresh();
       }
       if (this.shellHost) this.shellHost.invalidate('command-palette-return');
       else if (borrowEditor && !selected) editor.repaint()

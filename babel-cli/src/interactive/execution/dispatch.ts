@@ -3,6 +3,9 @@
 // engine based on lane classification and session mode.
 
 import type { ReplContext } from '../context.js';
+import { isConversationalTurnText } from '../../agent/chatEngineTaskIntent.js';
+import { assertGovernanceAncestors } from '../../authority/gitGovernance.js';
+import { GOVERNANCE_PATHS } from '../../authority/integrity.js';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { assertInteractiveRunAvailable } from '../context.js';
@@ -92,13 +95,31 @@ export async function executeTask(
             source: 'current_repo' as const,
           }
         : currentTarget;
+    // Mirror only the non-following parent check. Never read governance files,
+    // capture a replacement baseline, or authorize anything from this hint.
+    if (ctx.shellRuntime && ctx.showUnsentDraft && !(chatOwnsConversation && isConversationalTurnText(input))) {
+      for (const parent of new Set(GOVERNANCE_PATHS.map(dirname))) {
+        if (parent === '.' || parent === '.git' || parent.startsWith('.git/')) continue;
+        try {
+          assertGovernanceAncestors(join(target.targetRoot, parent, 'entry'));
+        } catch {
+          (ctx.rl as { setInputText?: (text: string) => void }).setInputText?.(input);
+          ctx.showUnsentDraft(input, 'project');
+          const problem = parent === '.agents'
+            ? 'I can’t safely check this folder’s .agents rules. The parent may be linked or inaccessible.'
+            : 'I can’t safely check this folder’s project rules.';
+          ctx.shellRuntime.appendNotice(problem + ' Your request was not sent. Press F2 to choose a project folder.');
+          return;
+        }
+      }
+    }
     // An interrupted user turn alone supplies no repository context. An explicit
     // repository, URL, identifier or prior conversation can supply context.
     if (ctx.shellRuntime && ctx.showUnsentDraft && !ctx.chatEngine && !ctx.turns.some(turn => turn.role === 'assistant') &&
         /^(?:(?:can|could|would) you )?(?:please )?(?:review|list|check|show|inspect)(?: me)? (?:(?:a|my|the|all|our|current|open|pending) )*(?:pr(?:['’]?s)?|pull requests?)[?!.]*$/i.test(input.trim().replace(/\s+/g, ' ')) &&
         !hasRepositoryContext(target.targetRoot)) {
       (ctx.rl as { setInputText?: (text: string) => void }).setInputText?.(input);
-      ctx.showUnsentDraft(input);
+      ctx.showUnsentDraft(input, 'project');
       ctx.shellRuntime.appendNotice('Which repository should I check? Press F2 and choose a project folder, or add the repository name or pull request link to your request.');
       return;
     }

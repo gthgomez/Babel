@@ -120,11 +120,21 @@ test('guide continuation only applies to the unverified selection shown to the u
   assert.equal(readiness.label, 'Authentication unverified')
   reply(receipt)
   readiness.recordCheck({ ...catalog, models: [...catalog.models] })
-  assert.equal(readiness.label, 'Reply received · Auth unverified')
+  assert.equal(readiness.label, 'Connected this session')
+  const restarted = () => {
+    const fresh = new InteractiveConnectionReadiness(() => ({
+      session: {}, root, activeModel: 'connection/primary/vendor/cc-model',
+    }), () => {})
+    fresh.refresh()
+    return fresh
+  }
+  assert.match(restarted().label, /^Last reply .*Key unchecked/)
+  assert.equal(restarted().canSend, false)
   assert.equal(readiness.canSend, true)
   assert.equal(readiness.continuation(), undefined)
   readiness.captureRejection()({ connection: 'primary', provider: 'command-code' })
   reply(receipt)
+  assert.equal(restarted().label, 'Authentication unverified')
   assert.equal(readiness.label, 'Authentication rejected')
   readiness.recordCheck({ ...catalog, models: [...catalog.models] })
   assert.equal(readiness.continuation(), undefined)

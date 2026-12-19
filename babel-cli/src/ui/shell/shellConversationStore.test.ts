@@ -4,6 +4,23 @@ import { ShellConversationStore } from './shellConversationStore.js';
 import { ShellRuntimeBinding } from './shellRuntimeBinding.js';
 
 describe('ShellConversationStore settlement', () => {
+  it('drops inspection details on resume, clear and new turns and ignores delayed results', () => {
+    const store = new ShellConversationStore();
+    const first = store.startSession('first');
+    store.rememberInspection('old', first);
+    assert.equal(store.inspectionDetails?.body, 'old');
+    const second = store.startSession('second');
+    assert.equal(store.inspectionDetails, undefined);
+    store.rememberInspection('late', first);
+    assert.equal(store.inspectionDetails, undefined);
+    store.rememberInspection('current', second);
+    store.beginTurn(2);
+    assert.equal(store.inspectionDetails, undefined);
+    store.rememberInspection('latest', second);
+    store.startSession();
+    assert.equal(store.inspectionDetails, undefined);
+  });
+
   it('clears activeTurnId when settling while retaining final records', () => {
     const store = new ShellConversationStore({ threadId: 'thread-a' });
     store.beginTurn(4);

@@ -6,11 +6,14 @@ import { guideChoices, guideHint, welcomeRows } from './taskGuide.js'
 
 test('the guide offers editable starters only without a draft and never defaults to enabling sends', () => {
   const ready = guideChoices('', true)
-  assert.deepEqual(ready.slice(0, 3).map(c => c.command), ['Build', 'Fix', 'Understand'])
+  assert.deepEqual(ready.slice(1, 4).map(c => c.command), ['Build', 'Fix', 'Understand'])
   assert.ok(ready.some(c => c.value === 'resume'))
-  assert.ok(ready.slice(0, 3).every(c => c.value?.endsWith(' ') && !c.value.startsWith('/')))
+  assert.ok(ready.slice(1, 4).every(c => c.value?.endsWith(' ') && !c.value.startsWith('/')))
+  assert.equal(ready[0]?.value, '/setup')
+  assert.equal(guideChoices('draft', true, undefined, false, true)[1]?.value, 'inspection')
+  assert.deepEqual(guideChoices('', false, undefined, true).map(c => c.value), ['back', 'continue', '/setup'])
   const uncertain = guideChoices('draft', false, undefined, true)
-  assert.deepEqual(uncertain.map(c => c.value), ['back', 'continue', '/setup', 'folder', '/diff'])
+  assert.deepEqual(uncertain.map(c => c.value), ['back', 'continue', '/setup'])
   const rejected = guideChoices('draft', false, '/provider key')
   assert.equal(rejected[0]?.value, '/provider key')
   assert.ok(!rejected.some(c => c.value === 'continue'))
@@ -23,7 +26,7 @@ test('guide keeps the action visible and fits without wrapping on resize', () =>
         const rows = welcomeRows(width, height, ready, '界'.repeat(100)).map(stripVTControlCharacters)
         assert.ok(rows.length <= height)
         assert.ok(rows.every(row => measureDisplayWidth(row) <= width))
-        if (height && width >= 24) assert.match(rows.join(' '), /F2  (Choose a starter|Connection options)/)
+        if (height && width >= 24) assert.match(rows.join(' '), /F2  (Account and model|Connection options)/)
       }
     }
   }
