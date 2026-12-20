@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { resolveProjectRoot } from '../cli/helpers.js';
@@ -15,6 +16,9 @@ export interface ResolveAgentTargetOptions {
   project?: string;
   projectRoot?: string;
   namedProjectRoot?: string;
+  /** Only for recovery lookups with an explicitly supplied project label.
+   * Ordinary project labels can be inferred from an unrelated ancestor. */
+  recoveryByName?: boolean;
   cwd?: string;
 }
 
@@ -47,6 +51,10 @@ export function isPathInside(parent: string, child: string): boolean {
 }
 
 export function findNearestAgentTargetRoot(cwd = process.cwd()): string {
+  return discoverTargetRoot(cwd, null);
+}
+
+function discoverTargetRoot(cwd: string, namedRoot: string | null, project?: string): string {
   let current = resolve(cwd);
   try {
     if (existsSync(current) && !statSync(current).isDirectory()) {
@@ -56,13 +64,24 @@ export function findNearestAgentTargetRoot(cwd = process.cwd()): string {
     current = resolve(cwd);
   }
 
+  // Loose markers can belong to an unrelated ancestor (for example a
+  // package.json in a user profile). Only infer an enclosing package when
+  // a repository anchors it. Never search out of a temporary or home root.
+  const boundaries = [homedir(), tmpdir()];
+  let nearest: string | undefined;
   let cursor = current;
   while (true) {
     // Drive-wide instructions are not an implicit project selection.
     // An explicit root (including a launch at the root itself) still wins.
+    if (namedRoot && relative(namedRoot, cursor) === '') return nearest ?? cursor;
     if (parentOf(cursor) === cursor) return current;
-    if (hasTargetMarker(cursor)) {
-      return cursor;
+    if (boundaries.some(root => relative(root, cursor) === '')) return current;
+    if (existsSync(join(cursor, '.git'))) return nearest ?? cursor;
+    if (!nearest && hasTargetMarker(cursor)) {
+      // Recovery can name a project that has no catalog entry. Accept only
+      // its exact name on the nearest marked folder, never a lossy alias.
+      if (cursor === current || (!namedRoot && project === basename(cursor))) return cursor;
+      nearest = cursor;
     }
     cursor = parentOf(cursor);
   }
@@ -86,12 +105,12 @@ export function resolveAgentTarget(options: ResolveAgentTargetOptions = {}): Age
     };
   }
 
-  const currentRoot = findNearestAgentTargetRoot(cwd);
   const namedRoot = options.namedProjectRoot
     ? resolve(options.namedProjectRoot)
     : options.project
       ? resolveProjectRoot(options.project)
       : null;
+  const currentRoot = discoverTargetRoot(cwd, namedRoot, options.recoveryByName ? options.project : undefined);
   if (namedRoot) {
     if (isPathInside(namedRoot, currentRoot) && resolve(currentRoot) !== resolve(namedRoot)) {
       return {

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { traceSubmission } from '../../utils/turnDiagnostics.js';
 import type * as readline from 'node:readline/promises';
 
@@ -275,7 +276,7 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
     }
   };
 
-  ctx.rl.on('line', process.stdin.isTTY ? onLine : orderedPipeInput(onLine, {
+  const listener = process.stdin.isTTY ? onLine : orderedPipeInput(onLine, {
     active: () => ctx.isRunning || ctx.preparingRun === true,
     cancel: () => handleCancelTurn(ctx),
     overflow: () => {
@@ -283,7 +284,11 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
       process.exitCode = 1;
       ctx.rl.close();
     },
-  }));
+  });
+  // stdin can emit from outside the CLI invocation. Keep the registering
+  // session's context, never the emitter's. Each task still checks current
+  // workspace trust and its own permissions at dispatch.
+  ctx.rl.on('line', AsyncLocalStorage.bind(listener));
 
   ctx.rl.on('SIGINT', () => {
     handleInteractiveInterrupt({

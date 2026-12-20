@@ -156,7 +156,7 @@ export type ToolCallLogEntry = {
 // Process facts follow the in-memory call through object spreads, never the JSON wire.
 // A deserialized call has no such provenance and falls back to the aggregate evidence.
 const verifierProcess = Symbol('verifierProcess')
-type VerifierProcessStatus = 'blocked' | 'started' | 'unsettled' | NonNullable<ToolCallLogEntry['processTermination']>
+type VerifierProcessStatus = 'simulated' | 'blocked' | 'started' | 'unsettled' | NonNullable<ToolCallLogEntry['processTermination']>
 type VerifierProcess = { status: VerifierProcessStatus, exitCode?: number }
 
 /** Read a host observation without parsing user-controlled output or a synthetic tool exit. */
@@ -308,8 +308,10 @@ export function exportToolCallsWithTurns(
     const awaitedBackgroundCommand = entry.tool === 'await_command'
     if (entry.tool === 'test_run' || entry.tool === 'run_command' || awaitedBackgroundCommand) {
       if (entry.preDispatchNoEffect) out[verifierProcess] = { status: 'blocked' }
-      else if (entry.processUnsettled && !entry.simulated) out[verifierProcess] = { status: 'unsettled' }
-      else if ((entry.verifierExecuted || awaitedBackgroundCommand) && entry.processExecuted && !entry.simulated) {
+      else if (entry.simulated) out[verifierProcess] = { status: 'simulated' }
+      else if (entry.processUnsettled) out[verifierProcess] = { status: 'unsettled' }
+      else if ((entry.verifierExecuted || awaitedBackgroundCommand || entry.tool === 'run_command') &&
+          entry.processExecuted) {
         const termination = entry.processTermination === 'exited' ? undefined : entry.processTermination
         const exitCode = awaitedBackgroundCommand ? entry.processExitCode : entry.exit_code
         if (termination && (!awaitedBackgroundCommand || entry.processCompleted)) {
