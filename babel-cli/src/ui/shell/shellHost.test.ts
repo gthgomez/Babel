@@ -3,6 +3,7 @@ import test from 'node:test'
 import { PromptInput } from '../promptInput.js'
 import { FrameScheduler } from '../frameScheduler.js'
 import { createShellFrameRenderer } from './shellFrameRenderer.js'
+import { ShellRuntimeBinding } from './shellRuntimeBinding.js'
 import { createShellHost } from './shellHost.js'
 import { onShellSurfaceRelease, shellInputLeaseActive } from './shellInputRouter.js'
 import type { ShellFrameInput, ShellOutputPort } from './shellTypes.js'
@@ -68,6 +69,45 @@ test('a failed idle paint schedules one retry and never spins on repeated failur
     assert.equal(requests, 4)
     paint()
     assert.equal(requests, 4)
+  } finally {
+    host.dispose()
+  }
+})
+
+test('painting conversation rows settles until new content or a resize', () => {
+  const requests: string[] = []
+  let paint = () => {}
+  let width = 40
+  let text = ''
+  const runtime = new ShellRuntimeBinding({ width, onChange: () => host.invalidate('runtime-event') })
+  const host = createShellHost({
+    output: makeOutput(),
+    frameSource() {
+      text = runtime.getVisibleRows(width, 8).join('\n')
+      return makeFrame()
+    },
+    scheduler: {
+      register: (_, callback) => { paint = callback; return () => {} },
+      request: id => { requests.push(id) },
+    },
+  })
+  try {
+    host.mount()
+    paint()
+    assert.equal(requests.length, 1)
+    runtime.appendNotice('first notice')
+    assert.equal(requests.length, 2)
+    paint()
+    assert.match(text, /first notice/)
+    width = 25
+    host.invalidate('resize')
+    paint()
+    assert.equal(runtime.viewport.terminalWidth, width)
+    assert.equal(requests.length, 3)
+    runtime.appendNotice('second notice')
+    paint()
+    assert.match(text, /second notice/)
+    assert.equal(requests.length, 4)
   } finally {
     host.dispose()
   }

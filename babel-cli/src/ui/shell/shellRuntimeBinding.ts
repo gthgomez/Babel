@@ -348,7 +348,9 @@ export class ShellRuntimeBinding {
   }
 
   getVisibleRows(width: number, height: number): string[] {
-    this.setWidth(width);
+    // Store mutations already sync the cells. Reflow for this paint without
+    // emitting an onChange event that would schedule the next paint.
+    this.viewport.setWidth(width);
     return this.viewport.getVisibleRows(height);
   }
 
