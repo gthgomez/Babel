@@ -38,6 +38,41 @@ test('idle hosted cursor lets the terminal blink while clock and active work sti
   }
 })
 
+test('a failed idle paint schedules one retry and never spins on repeated failure', () => {
+  let paint = () => {}
+  let requests = 0
+  let broken = true
+  const output = makeOutput()
+  const host = createShellHost({
+    output,
+    frameSource() {
+      if (broken) throw new Error('frame unavailable')
+      return makeFrame()
+    },
+    scheduler: {
+      register: (_, callback) => { paint = callback; return () => {} },
+      request: () => { requests++ },
+    },
+  })
+  try {
+    host.mount()
+    assert.throws(paint, /frame render failed/)
+    assert.equal(requests, 2)
+    broken = false
+    paint()
+    assert.ok(output.events.includes('end'))
+    broken = true
+    host.invalidate('resize')
+    assert.throws(paint, /frame render failed/)
+    assert.throws(paint, /frame render failed/)
+    assert.equal(requests, 4)
+    paint()
+    assert.equal(requests, 4)
+  } finally {
+    host.dispose()
+  }
+})
+
 function makeOutput(): ShellOutputPort & { events: string[] } {
   const events: string[] = []
   return {
