@@ -195,7 +195,7 @@ function resolveLatestByMtime(runsDir: string, projectRoot?: string): LatestRunC
 /** Resolve the current workspace target for project-scoped recovery. */
 export function resolveRecoveryProjectRoot(project?: string, projectRoot?: string): string | undefined {
   const root = projectRoot ?? process.env['BABEL_PROJECT_ROOT'];
-  return root !== undefined ? resolve(root) : project ? resolveAgentTarget({ project }).targetRoot : undefined;
+  return root !== undefined ? resolve(root) : project ? resolveAgentTarget({ project, recoveryByName: true }).targetRoot : undefined;
 }
 
 /** Select the canonical evidence run and its durable activity time. */

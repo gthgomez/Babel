@@ -16,6 +16,9 @@ export interface ResolveAgentTargetOptions {
   project?: string;
   projectRoot?: string;
   namedProjectRoot?: string;
+  /** Only for recovery lookups with an explicitly supplied project label.
+   * Ordinary project labels can be inferred from an unrelated ancestor. */
+  recoveryByName?: boolean;
   cwd?: string;
 }
 
@@ -107,7 +110,7 @@ export function resolveAgentTarget(options: ResolveAgentTargetOptions = {}): Age
     : options.project
       ? resolveProjectRoot(options.project)
       : null;
-  const currentRoot = discoverTargetRoot(cwd, namedRoot, options.project);
+  const currentRoot = discoverTargetRoot(cwd, namedRoot, options.recoveryByName ? options.project : undefined);
   if (namedRoot) {
     if (isPathInside(namedRoot, currentRoot) && resolve(currentRoot) !== resolve(namedRoot)) {
       return {
