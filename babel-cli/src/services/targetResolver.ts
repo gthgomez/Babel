@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { resolveProjectRoot } from '../cli/helpers.js';
@@ -56,13 +57,21 @@ export function findNearestAgentTargetRoot(cwd = process.cwd()): string {
     current = resolve(cwd);
   }
 
+  // Loose markers can belong to an unrelated ancestor (for example a
+  // package.json in a user profile). Only infer an enclosing package when
+  // a repository anchors it. Never search out of a temporary or home root.
+  const boundaries = [homedir(), tmpdir()];
+  let nearest: string | undefined;
   let cursor = current;
   while (true) {
     // Drive-wide instructions are not an implicit project selection.
     // An explicit root (including a launch at the root itself) still wins.
     if (parentOf(cursor) === cursor) return current;
-    if (hasTargetMarker(cursor)) {
-      return cursor;
+    if (boundaries.some(root => relative(root, cursor) === '')) return current;
+    if (existsSync(join(cursor, '.git'))) return nearest ?? cursor;
+    if (!nearest && hasTargetMarker(cursor)) {
+      if (cursor === current) return current;
+      nearest = cursor;
     }
     cursor = parentOf(cursor);
   }

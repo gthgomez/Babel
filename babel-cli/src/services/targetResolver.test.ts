@@ -30,6 +30,31 @@ function makeWorkspaceFixture(): {
   return { root, workspace, child, outside };
 }
 
+test('loose parent markers do not retarget a standalone folder', t => {
+  const { root, child } = makeWorkspaceFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(child, 'standalone');
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'TASK.md'), 'Fix a local file');
+  const target = resolveAgentTarget({ cwd });
+  assert.equal(target.targetRoot, cwd);
+  assert.equal(target.source, 'cwd');
+  assert.equal(resolveAgentTarget({ cwd, projectRoot: child }).targetRoot, child);
+});
+
+test('repository discovery retains the nearest package and Git worktree roots', t => {
+  const { root, workspace, child } = makeWorkspaceFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(workspace, '.git'));
+  const cwd = join(child, 'src');
+  mkdirSync(cwd);
+  assert.equal(resolveAgentTarget({ cwd }).targetRoot, child);
+  const nested = join(cwd, 'nested');
+  mkdirSync(nested);
+  writeFileSync(join(cwd, '.git'), 'gitdir: ../.git/worktrees/sample');
+  assert.equal(resolveAgentTarget({ cwd: nested }).targetRoot, cwd);
+});
+
 test('target resolver prefers active child repo over named parent workspace', () => {
   const fixture = makeWorkspaceFixture();
   try {
