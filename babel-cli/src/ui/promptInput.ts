@@ -431,12 +431,20 @@ export class PromptInput {
     );
     scheduler.setComponentPermanentDirty("paste-flush", true);
 
-    // Start cursor blink via FrameScheduler (per-component scheduling)
+    // Hosted frames position a real terminal cursor. Let the terminal blink it
+    // without recomposing every row. Keep the minute clock and busy UI fresh.
+    let lastMinute = Math.floor(Date.now() / 60_000);
     this.blinkKeepAlive = scheduler.keepAlive();
     this.unregisterCursorBlink = scheduler.scheduleComponent(
       "cursor-blink",
       () => {
-        this.cursorVisible = !this.cursorVisible;
+        if (this.presentationTarget) {
+          const minute = Math.floor(scheduler.tickTime / 60_000);
+          if (minute === lastMinute && !this.config.isTaskRunning?.()) return;
+          lastMinute = minute;
+        } else {
+          this.cursorVisible = !this.cursorVisible;
+        }
         this.renderCursor();
       },
       {
@@ -647,6 +655,7 @@ export class PromptInput {
     }
 
     this.presentationTarget = target;
+    if (target) this.cursorVisible = true;
 
     if (!target && this.active) this.installKeyHandlerIfNeeded();
     if (this.active) this.render();

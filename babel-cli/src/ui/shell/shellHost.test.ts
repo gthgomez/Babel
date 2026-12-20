@@ -1,10 +1,42 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { PromptInput } from '../promptInput.js'
 import { FrameScheduler } from '../frameScheduler.js'
 import { createShellFrameRenderer } from './shellFrameRenderer.js'
 import { createShellHost } from './shellHost.js'
 import { onShellSurfaceRelease, shellInputLeaseActive } from './shellInputRouter.js'
 import type { ShellFrameInput, ShellOutputPort } from './shellTypes.js'
+
+test('idle hosted cursor lets the terminal blink while clock and active work still repaint', t => {
+  const scheduler = FrameScheduler.getInstance()
+  scheduler.resetForTest()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 120_000 })
+  let busy = false
+  const reasons: string[] = []
+  const prompt = new PromptInput({ onSubmit() {}, isTaskRunning: () => busy })
+  prompt.setPresentationTarget({
+    getRect: () => ({ x: 0, y: 0, width: 40, height: 4 }),
+    invalidate: reason => reasons.push(reason),
+  })
+  try {
+    prompt.activate()
+    reasons.length = 0
+    t.mock.timers.tick(600)
+    assert.equal(prompt.getView().cursor.visible, true)
+    t.mock.timers.tick(600)
+    assert.equal(reasons.length, 0)
+    t.mock.timers.setTime(180_000)
+    t.mock.timers.tick(600)
+    assert.deepEqual(reasons, ['prompt-cursor'])
+    busy = true
+    t.mock.timers.tick(600)
+    assert.equal(reasons.length, 2)
+    assert.equal(prompt.getView().cursor.visible, true)
+  } finally {
+    prompt.deactivate()
+    scheduler.resetForTest()
+  }
+})
 
 function makeOutput(): ShellOutputPort & { events: string[] } {
   const events: string[] = []
