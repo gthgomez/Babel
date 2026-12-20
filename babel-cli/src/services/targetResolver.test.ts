@@ -68,6 +68,18 @@ test('a named workspace anchors package discovery without requiring Git', t => {
   assert.equal(resolveAgentTarget({ cwd }).targetRoot, cwd);
 });
 
+test('an exact project label recovers its marked ancestor without conflating aliases', t => {
+  const { root } = makeWorkspaceFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = join(root, 'docs.v2');
+  const cwd = join(folder, 'nested');
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(folder, 'README.md'), '# Example');
+  assert.equal(resolveAgentTarget({ cwd, project: 'docs.v2' }).targetRoot, folder);
+  assert.equal(resolveAgentTarget({ cwd, project: 'docs_v2' }).targetRoot, cwd);
+  assert.equal(resolveAgentTarget({ cwd }).targetRoot, cwd);
+});
+
 test('target resolver prefers active child repo over named parent workspace', () => {
   const fixture = makeWorkspaceFixture();
   try {

@@ -51,7 +51,7 @@ export function findNearestAgentTargetRoot(cwd = process.cwd()): string {
   return discoverTargetRoot(cwd, null);
 }
 
-function discoverTargetRoot(cwd: string, namedRoot: string | null): string {
+function discoverTargetRoot(cwd: string, namedRoot: string | null, project?: string): string {
   let current = resolve(cwd);
   try {
     if (existsSync(current) && !statSync(current).isDirectory()) {
@@ -75,7 +75,9 @@ function discoverTargetRoot(cwd: string, namedRoot: string | null): string {
     if (boundaries.some(root => relative(root, cursor) === '')) return current;
     if (existsSync(join(cursor, '.git'))) return nearest ?? cursor;
     if (!nearest && hasTargetMarker(cursor)) {
-      if (cursor === current) return current;
+      // Recovery can name a project that has no catalog entry. Accept only
+      // its exact name on the nearest marked folder, never a lossy alias.
+      if (cursor === current || (!namedRoot && project === basename(cursor))) return cursor;
       nearest = cursor;
     }
     cursor = parentOf(cursor);
@@ -105,7 +107,7 @@ export function resolveAgentTarget(options: ResolveAgentTargetOptions = {}): Age
     : options.project
       ? resolveProjectRoot(options.project)
       : null;
-  const currentRoot = discoverTargetRoot(cwd, namedRoot);
+  const currentRoot = discoverTargetRoot(cwd, namedRoot, options.project);
   if (namedRoot) {
     if (isPathInside(namedRoot, currentRoot) && resolve(currentRoot) !== resolve(namedRoot)) {
       return {
