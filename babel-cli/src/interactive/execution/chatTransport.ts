@@ -1,3 +1,4 @@
+import { markTurn } from '../../utils/turnDiagnostics.js';
 /**
  * Chat session transport — direct ChatEngine vs protocol client (D2).
  */
@@ -187,14 +188,17 @@ export async function prepareRendererTurn(
 ): Promise<RendererTurnContext> {
   const threadId = getEngineThreadId(engine);
   const session = protocolSession ?? (threadId ? await beginProtocolTurn(engine, task) : null);
+  markTurn(session ? 'protocolOpened' : 'protocolAbsent');
   const turnId =
     session?.turnId ?? (threadId ? resolveNextTurnId(threadId) : 0);
+  markTurn('turnIdResolved');
   const turnPersistence =
     threadId && turnId > 0 ? new TurnPersistence(threadId, turnId) : null;
 
   convRenderer.setTaskLabel(task);
   convRenderer.start();
   turnPersistence?.persistUserMessage(task);
+  if (turnPersistence && task.trim()) markTurn('userCellAppended');
 
   return { protocolSession: session, turnPersistence };
 }
@@ -205,11 +209,14 @@ export async function prepareHeadlessTurn(
 ): Promise<RendererTurnContext> {
   const threadId = getEngineThreadId(engine);
   const session = threadId ? await beginProtocolTurn(engine, task) : null;
+  markTurn(session ? 'protocolOpened' : 'protocolAbsent');
   const turnId =
     session?.turnId ?? (threadId ? resolveNextTurnId(threadId) : 0);
+  markTurn('turnIdResolved');
   const turnPersistence =
     threadId && turnId > 0 ? new TurnPersistence(threadId, turnId) : null;
   turnPersistence?.persistUserMessage(task);
+  if (turnPersistence && task.trim()) markTurn('userCellAppended');
   return { protocolSession: session, turnPersistence };
 }
 

@@ -349,7 +349,22 @@ if (!isSyntheticProviderFixtureReady()) {
     const { engine, internals, dispatches } = makeFixture(t, 'native')
     let scans = 0
     internals.generateRepoMap = async () => { scans++; return 'FIXTURE_MAP_PROJECT' }
-    await drain(engine.submitMessageStream('Hello?', 'explain'))
+    const { channel } = await import('node:diagnostics_channel')
+    const { traceSubmission } = await import('../utils/turnDiagnostics.js')
+    const bus = channel('babel.interactive.turn')
+    const stages: string[] = []
+    const observe = (value: unknown) => { stages.push((value as { stage: string }).stage) }
+    bus.subscribe(observe)
+    try {
+      await traceSubmission(performance.now(), 'line', async () => {
+        await drain(engine.submitMessageStream('Hello?', 'explain'))
+      })
+    } finally {
+      bus.unsubscribe(observe)
+    }
+    const expected = ['streamEntered', 'objectivePrepared', 'admissionClaimed', 'engineTurn',
+      'objectiveAdmission', 'repositoryContext', 'systemPrompt', 'firstTextDelta', 'settled']
+    assert.deepEqual(stages.filter(stage => expected.includes(stage)), expected)
     assert.equal(dispatches.length, 1)
     assert.equal(dispatches[0]?.toolCount, 0)
     assert.equal(dispatches[0]?.conversation.includes('Verification evidence at submission start'), false)

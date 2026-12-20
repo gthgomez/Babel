@@ -1,3 +1,4 @@
+import { markTurn } from '../../utils/turnDiagnostics.js';
 import { isStandaloneSalutation } from '../../agent/chatEngineTaskIntent.js'
 import { isReadOnlyChat } from '../../agent/chatReadOnly.js';
 import { currentInvocationSettings } from '../../config/invocationSettings.js';
@@ -270,6 +271,7 @@ export async function gatherChatPreflightContext(
         parts.push(`- Changes:\n${statLines.join('\n')}`);
       }
     }
+    markTurn(branchResult.status === 0 && statusResult.status === 0 ? 'gitReady' : 'gitFailed');
     // Append build/test commands from package.json
     const pkgCmds = collectPackageJsonCommands(targetRoot);
     if (pkgCmds) {
@@ -277,6 +279,7 @@ export async function gatherChatPreflightContext(
     }
     // C2 product honesty: probe-only (no auto-install). Nudge mutate→one verify→ENV_BLOCKED.
     const depNote = collectWorkspaceDepReadinessNote(targetRoot);
+    markTurn('dependencies');
     if (depNote) {
       parts.push(depNote);
     }
@@ -284,6 +287,7 @@ export async function gatherChatPreflightContext(
       return '## Pre-flight Context\n' + parts.join('\n');
     }
   } catch (err) {
+    markTurn('preflightFailed');
     console.error(
       '  [chat] Pre-flight git info collection failed:',
       err instanceof Error ? err.message : String(err),
@@ -786,6 +790,7 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
   );
 
   // Smallest compiled chat stack (identity / project / safety / provider / verifier)
+  markTurn('compileStart');
   const chatStack = compileChatStackForRun({
     projectRoot: scope.kind === 'project' ? (input.instructionRoot ?? scope.projectRoot) : null,
     executionScope: scope,
@@ -793,6 +798,7 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
     taskClass: resolvedTaskClass,
     ...(input.model !== undefined ? { model: input.model } : {}),
   });
+  markTurn('compileDone');
   // The heuristic plan is still recorded at intent_plan.json. It is not a
   // user-channel message unless BABEL_CHAT_PRELOOP_PLAN is explicitly on.
   // READ_ONLY operations never receive that message.
@@ -863,6 +869,7 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
       ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}),
     });
   }
+  markTurn('turnPrepared');
   // Acceptance V0 is an opt-in recording lane. Build the patch-blind snapshot
   // before the first model turn; the kernel and TerminalOutcome stay untouched.
   let acceptanceBundle: AcceptanceRecordingBundleV0 | null = null;
@@ -903,6 +910,7 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
     turnPersistence = turnCtx.turnPersistence;
   }
 
+  markTurn('protocolReady');
   const threadId = getEngineThreadId(engine);
   const cancelViaProtocol = () => {
     void cancelChatEngineTurn(engine, protocolSession);
@@ -973,6 +981,7 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
       // reference, and a throw before this point never opened a handle.
       attachSessionAdmissionStore(engine);
     }
+    markTurn('coordinatorReady');
     if (useStreaming) {
       const stream =
         execution !== null

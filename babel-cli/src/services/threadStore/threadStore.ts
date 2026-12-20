@@ -251,44 +251,45 @@ export function threadStoreExists(threadId: string): boolean {
 }
 
 export function ensureThread(threadId: string, meta?: Partial<ThreadMeta>): void {
-  const dir = getThreadDir(threadId);
-  mkdirSync(dir, { recursive: true });
-
   const db = openMetaDb(threadId);
   try {
-    const now = Date.now();
-    const existing = db
-      .prepare('SELECT thread_id FROM thread_meta WHERE thread_id = ?')
-      .get(threadId) as Record<string, unknown> | undefined;
-
-    if (!existing) {
-      db.prepare(
-        `
-        INSERT INTO thread_meta (
-          thread_id, created_at, updated_at, turn_count, cell_count,
-          project_root, preview, resume_line_offset
-        ) VALUES (?, ?, ?, 0, 0, ?, ?, 0)
-      `,
-      ).run(
-        threadId,
-        meta?.created_at ?? now,
-        meta?.updated_at ?? now,
-        meta?.project_root ?? null,
-        meta?.preview ?? null,
-      );
-    } else if (meta) {
-      db.prepare(
-        `
-        UPDATE thread_meta
-           SET updated_at = ?,
-               project_root = COALESCE(?, project_root),
-               preview = COALESCE(?, preview)
-         WHERE thread_id = ?
-      `,
-      ).run(meta.updated_at ?? now, meta.project_root ?? null, meta.preview ?? null, threadId);
-    }
+    ensureThreadRow(db, threadId, meta);
   } finally {
     db.close();
+  }
+}
+
+function ensureThreadRow(db: DatabaseSync, threadId: string, meta?: Partial<ThreadMeta>): void {
+  const now = Date.now();
+  const existing = db
+    .prepare('SELECT thread_id FROM thread_meta WHERE thread_id = ?')
+    .get(threadId) as Record<string, unknown> | undefined;
+
+  if (!existing) {
+    db.prepare(
+      `
+      INSERT INTO thread_meta (
+        thread_id, created_at, updated_at, turn_count, cell_count,
+        project_root, preview, resume_line_offset
+      ) VALUES (?, ?, ?, 0, 0, ?, ?, 0)
+    `,
+    ).run(
+      threadId,
+      meta?.created_at ?? now,
+      meta?.updated_at ?? now,
+      meta?.project_root ?? null,
+      meta?.preview ?? null,
+    );
+  } else if (meta) {
+    db.prepare(
+      `
+      UPDATE thread_meta
+         SET updated_at = ?,
+             project_root = COALESCE(?, project_root),
+             preview = COALESCE(?, preview)
+       WHERE thread_id = ?
+    `,
+    ).run(meta.updated_at ?? now, meta.project_root ?? null, meta.preview ?? null, threadId);
   }
 }
 
@@ -385,19 +386,21 @@ export function appendTurnCells(
 ): void {
   if (records.length === 0) return;
 
-  ensureThread(threadId);
-  const cellsPath = getCellsPath(threadId);
-  const startLineOffset = countJsonlLines(cellsPath);
   const lines: string[] = [];
 
   for (const record of records) {
     lines.push(JSON.stringify(normalizeCommittedRecord(threadId, record, turnId)));
   }
 
-  appendFileSync(cellsPath, `${lines.join('\n')}\n`, 'utf8');
-
   const db = openMetaDb(threadId);
   try {
+    // Serialize cooperating appenders before computing the JSONL offset.
+    // JSONL remains the recoverable history if the SQLite index fails.
+    db.exec('BEGIN IMMEDIATE');
+    ensureThreadRow(db, threadId);
+    const cellsPath = getCellsPath(threadId);
+    const startLineOffset = countJsonlLines(cellsPath);
+    appendFileSync(cellsPath, `${lines.join('\n')}\n`, 'utf8');
     const now = Date.now();
     const insertCell = db.prepare(
       `
@@ -469,6 +472,11 @@ export function appendTurnCells(
        WHERE thread_id = ?
     `,
     ).run(now, turnId, records.length, lastLineOffset, preview, threadId);
+    db.exec('COMMIT');
+  } catch (error) {
+    // Some SQLite errors already rolled the transaction back.
+    try { db.exec('ROLLBACK'); } catch { /* Preserve the original failure. */ }
+    throw error;
   } finally {
     db.close();
   }

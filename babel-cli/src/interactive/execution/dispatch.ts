@@ -1,3 +1,4 @@
+import { markTurn } from '../../utils/turnDiagnostics.js';
 // ─── Task Execution Dispatch ───────────────────────────────────────────────
 // Extracted from interactive.ts — routes a user input to the correct execution
 // engine based on lane classification and session mode.
@@ -52,6 +53,7 @@ export async function executeTask(
   deps?: ExecuteTaskDeps,
 ): Promise<void> {
   assertInteractiveRunAvailable(ctx);
+  markTurn('dispatch');
   ctx.preparingRun = true;
   let preparationCancelled = false;
   const cancelPreparation = () => { preparationCancelled = true; };
@@ -86,6 +88,7 @@ export async function executeTask(
       ? explicitDailyCommand.task
       : Turn.resolveInteractiveTask(ctx, input, chatOwnsConversation);
     const currentTarget = ctx.resolveCurrentTarget();
+    markTurn('target');
     const target =
       Turn.isFollowUpInput(ctx, input) && !ctx.targetOverrideRoot && ctx.lastTargetRoot
         ? {
@@ -126,6 +129,7 @@ export async function executeTask(
     // Session identity no longer pastes instruction files. The chat stack
     // delivers AGENTS.md, ENGINEERING.md, and the user-wide context.md.
     const systemContext = await resolveIdentity(ctx, target.targetRoot);
+    markTurn('identity');
     if (preparationCancelled) throw new Error('Task preparation was cancelled before execution.');
 
     // An interrupted preparation must not count as prior conversation for scope checks.
@@ -164,6 +168,7 @@ export async function executeTask(
       // Show the accepted turn while the selected engine loads. Cancellation
       // still belongs to preparation until control passes to that engine.
       ctx.shellHost?.renderNow();
+      markTurn('accepted');
       const finishPreparation = () => {
         if (preparationCancelled) throw new Error('Task preparation was cancelled before execution.');
         ctx.preparingRun = false;
@@ -180,6 +185,7 @@ export async function executeTask(
         await execute(ctx, input, effectiveTask, target);
       } else {
         const execute = deps?.executeChatTask ?? (await import('./chat.js')).executeChatTask;
+        markTurn('chatLoaded');
         finishPreparation();
         if (ctx.state.mode === 'chat-headless') process.env['BABEL_HEADLESS'] = '1';
         await Turn.trackInteractiveChatTurn(ctx, () => execute(ctx, input, effectiveTask, target, systemContext));

@@ -1,3 +1,5 @@
+import { DatabaseSync } from 'node:sqlite';
+import { getThreadDir } from './threadStore.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -61,6 +63,34 @@ function makeRecord(
 }
 
 test('threadStore', { concurrency: false }, async (t) => {
+  await t.test('a failed metadata update cannot partially commit the cell index', () => {
+    const fixture = withTempRunsDir();
+    try {
+      const id = 'index-rollback';
+      appendTurnCells(id, 1, [makeRecord('initial', 'user_message', 1, id)]);
+      const path = join(getThreadDir(id), 'meta.sqlite');
+      const db = new DatabaseSync(path);
+      try {
+        db.exec("CREATE TRIGGER stop_update BEFORE UPDATE ON thread_meta BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+      } finally {
+        db.close();
+      }
+      assert.throws(() => appendTurnCells(id, 2, [makeRecord('pending', 'user_message', 2, id)]), /injected failure/);
+      // The append-only history remains available to recovery even if indexing fails.
+      assert.deepEqual(loadThreadCells(id).map(record => record.cell_id), ['initial', 'pending']);
+      assert.equal(getThreadMeta(id)?.turn_count, 1);
+      const check = new DatabaseSync(path);
+      try {
+        assert.equal(check.prepare('SELECT * FROM cells WHERE turn_id = 2').get(), undefined);
+        assert.equal(check.prepare('SELECT * FROM turn_bounds WHERE turn_id = 2').get(), undefined);
+      } finally {
+        check.close();
+      }
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   await t.test('round-trips cells across turns', () => {
     const fixture = withTempRunsDir();
     try {
