@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -299,6 +300,41 @@ describe('repoMap isolation and budgets', () => {
       await shutdownRepoMapWorker();
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('worker accounts for queued deadlines, cold and cached scans, and releases shutdown timers', async () => {
+    await shutdownRepoMapWorker();
+    const timers = () => process.getActiveResourcesInfo().filter(name => name === 'Timeout').length;
+    const before = timers();
+    const root = writeFixture();
+    const records: Array<Record<string, unknown>> = [];
+    const observe = (value: unknown) => { records.push(value as Record<string, unknown>); };
+    const events = channel('babel.repoMap.worker');
+    events.subscribe(observe);
+    try {
+      const [cold, queued] = await Promise.all([
+        buildRepoMapGraphDetailed(root, { maxDurationMs: 10_000 }),
+        buildRepoMapGraphDetailed(root, { maxDurationMs: 1 }),
+      ]);
+      assert.equal(cold.status, 'ok');
+      assert.deepEqual(queued, { status: 'cancelled', reason: 'deadline' });
+      assert.equal((await buildRepoMapGraphDetailed(root, { maxDurationMs: 10_000 })).status, 'ok');
+      assert.equal(records.length, 3);
+      const expired = records.find(item => item.reason === 'deadline');
+      assert.equal(expired?.startupAndIpcMs, null);
+      assert.equal(expired?.processingAndIpcMs, null);
+      const first = records.find(item => item.cold === true);
+      const second = records.find(item => item.cold === false);
+      assert.ok(Number(first?.cacheMisses) > 0);
+      assert.equal(second?.cacheHits, first?.cacheMisses);
+      assert.equal(second?.cacheMisses, 0);
+      assert.ok(records.every(item => !Object.hasOwn(item, 'root') && !Object.hasOwn(item, 'result')));
+    } finally {
+      events.unsubscribe(observe);
+      await shutdownRepoMapWorker();
+      rmSync(root, { recursive: true, force: true });
+    }
+    assert.ok(timers() <= before, 'worker shutdown must clear the exit watchdog');
   });
 
   test('healthy sequential scans reuse the same worker', async () => {

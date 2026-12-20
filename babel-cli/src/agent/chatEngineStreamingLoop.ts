@@ -28,6 +28,7 @@ import { writeFileSync } from "node:fs";
 import { join } from 'node:path';
 import { describeNativeToolRejection, nativeSchemaRepairFeedback } from './nativeToolRejection.js';
 import { buildProgressTerminalStreamDoneExtra } from './chatEngineProgressTerminal.js'
+import { isSocialTurn } from './chatEngineTaskIntent.js'
 import {
   beginResponseEvidenceSession,
   inspectResponseEvidence,
@@ -171,7 +172,7 @@ export class ChatEngineStreamingLoop {
     let sameRouteTransportRetryUsed = false;
     // Bounded once-per-submission repair for an unrecognized text tool call.
     let textToolProtocolRepairUsed = false;
-    const responseEvidenceRetry = beginResponseEvidenceSession(this.host);
+    const responseEvidenceRetry = beginResponseEvidenceSession(this.host, isSocialTurn(runtime));
     let nativeProtocolRepairUsed = false;
     const bufferContractAnswer = requestedChatJsonKind(userInput) !== null;
     try {

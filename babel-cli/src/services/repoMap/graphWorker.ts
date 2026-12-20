@@ -30,9 +30,10 @@ process.on('message', (value: unknown) => {
   }
   process.send?.({ id: request.id, started: true });
   void (async () => {
+    const cache = { hits: 0, misses: 0 };
     let outcome: RepoMapGraphOutcome;
     try {
-      const result = await buildRepoMapGraphInWorker(request.root, request.options);
+      const result = await buildRepoMapGraphInWorker(request.root, request.options, cache);
       outcome = result ? { status: 'ok', result } : { status: 'empty' };
     } catch (error) {
       outcome = error instanceof RepoMapLimitError
@@ -43,6 +44,6 @@ process.on('message', (value: unknown) => {
       const fallback = await buildLegacyRepoMapPreamble(request.root);
       outcome = { ...outcome, fallback };
     }
-    process.send?.({ id: request.id, outcome });
+    process.send?.({ id: request.id, outcome, cache });
   })();
 });

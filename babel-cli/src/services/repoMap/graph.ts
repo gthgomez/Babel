@@ -105,6 +105,7 @@ function boundedLimit(value: number | undefined, ceiling: number): number {
 }
 
 interface WorkBudget {
+  cache?: { hits: number; misses: number };
   maxSourceBytes: number;
   maxFileBytes: number;
   sourceBytes: number;
@@ -370,10 +371,12 @@ async function loadTags(file: string, budget?: WorkBudget): Promise<RepoTag[] | 
     const cached = tagCache.get(file);
     const hash = createHash('sha256').update(bytes).digest('hex');
     if (cached && cached.hash === hash) {
+      if (budget?.cache) budget.cache.hits++;
       return cached.tags;
     }
+    if (budget?.cache) budget.cache.misses++;
     const tags = await extractFileTags(file, bytes.toString('utf-8'));
-    tagCache.set(file, hash, tags, bytes.length);
+    tagCache.set(file, hash, tags, bytes.length, budget?.versions);
     return tags;
   } catch (error) {
     if (error instanceof RepoMapLimitError) throw error;
@@ -748,10 +751,12 @@ export async function buildRepoMapGraphDetailed(
 export async function buildRepoMapGraphInWorker(
   projectRoot: string,
   options: Omit<RepoMapGraphOptions, 'signal' | 'maxDurationMs'> = {},
+  cache?: { hits: number; misses: number },
 ): Promise<RepoMapResult | null> {
   const budgetTokens = options.budgetTokens ?? 1_000;
   const maxFiles = boundedLimit(options.maxFiles, DEFAULT_MAX_FILES);
   const workBudget: WorkBudget = {
+    ...(cache ? { cache } : {}),
     maxSourceBytes: boundedLimit(options.maxSourceBytes, DEFAULT_MAX_SOURCE_BYTES),
     maxFileBytes: boundedLimit(options.maxFileBytes, DEFAULT_MAX_FILE_BYTES),
     sourceBytes: 0,
