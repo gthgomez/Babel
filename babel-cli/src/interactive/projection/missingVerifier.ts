@@ -79,6 +79,10 @@ export function missingVerifierDiagnostic(
     : name
   const evidence = prior ? 'This attempt has no settled receipt.' : missing
   switch (process?.status) {
+    case 'simulated': return {
+      reason: `${attempt} was simulated. It did not run. ${evidence}`,
+      next: 'Review the dry-run setting and the check’s effects before considering execution.',
+    }
     case 'blocked': return {
       reason: `${attempt} was blocked before dispatch. ${evidence}`,
       next: 'Review the task restrictions and workspace permissions. Keep prohibited commands blocked.',
@@ -111,6 +115,26 @@ export function missingVerifierDiagnostic(
   if (restrictions.commands || restrictions.tests) return {
     reason: `The task prohibits running ${restrictions.commands ? 'commands' : 'tests'}. ${missing}`,
     next: 'Keep the restriction in place and review the changes by inspection.',
+  }
+  // A command can have a real process result without being a completion
+  // check. Only describe the final recorded action, never its arguments.
+  const last = result.toolCalls?.at(-1)
+  if (!additional && last?.tool === 'run_command') {
+    const observed = observedVerifierProcess(last)
+    if (observed?.status === 'exited' && Number.isInteger(observed.exitCode)) return {
+      reason: `The last recorded command exited with code ${observed.exitCode}. Babel could not verify the requested behavior.`,
+      next: observed.exitCode === 0
+        ? 'Review what the command checked and identify a test for the outstanding requirement.'
+        : 'Inspect the command failure before deciding how to continue.',
+    }
+    if (observed?.status === 'simulated') return {
+      reason: 'The last recorded command was simulated. It did not run. The changes remain unverified.',
+      next: 'Review the dry-run setting and the command’s effects before considering execution.',
+    }
+    if (observed?.status === 'blocked') return {
+      reason: 'The last recorded command was blocked before it ran. The requested behavior remains unverified.',
+      next: 'Review task restrictions and project permissions before continuing.',
+    }
   }
   return {
     reason: result.toolCallAggregates?.verifier_attempt_count === 0 ? `No verifier tool call was recorded. ${missing}` : missing,

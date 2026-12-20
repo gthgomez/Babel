@@ -959,6 +959,43 @@ describe('completion_verification in buildChatRunPayload', () => {
       undefined)
   })
 
+  it('reports an observed command independently of whether it verifies a requirement', async () => {
+    const { missingVerifierDiagnostic } = await import('../projection/missingVerifier.js')
+    const task = 'Fix the project and run its check.'
+    for (const exit_code of [0, 1]) {
+      const entry = { tool: 'run_command', target: 'node private.mjs', index: 1,
+        processExecuted: true, processCompleted: true, processTermination: 'exited' as const, exit_code }
+      const toolCalls = exportToolCallsWithTurns([entry])
+      const result = { ...completedResult('done'), gatePolicy: 'required' as const,
+        outcome: 'BLOCKED_POLICY' as const, reason_code: 'recovery_exhausted' as const, toolCalls,
+        toolCallAggregates: computeToolCallAggregates([entry]) }
+      const payload = buildChatRunPayload(result, { task, projectRoot: '/tmp/project' })
+      const cv = payload['completion_verification'] as Record<string, unknown>
+      assert.match(String(cv['reason']), new RegExp('command exited with code ' + exit_code))
+      assert.doesNotMatch(String(cv['reason']), /private|passed|succeeded/i)
+      assert.equal(cv['status'], 'not_run')
+      assert.equal(cv['verification'], null)
+      assert.deepEqual(payload['checks'], [])
+      for (const target of ['node private.mjs', 'npm test']) {
+        const simulated = exportToolCallsWithTurns([{ ...entry, target, simulated: true }])
+        const preview = missingVerifierDiagnostic({ ...result, toolCalls: simulated }, task, undefined, [])
+        assert.match(String(preview?.reason), /simulated.*did not run/i)
+        assert.doesNotMatch(String(preview?.reason), /private|exited|passed/i)
+      }
+      const blocked = exportToolCallsWithTurns([{ ...entry, preDispatchNoEffect: true }])
+      const denied = missingVerifierDiagnostic({ ...result, toolCalls: blocked }, task, undefined, [])
+      assert.match(String(denied?.reason), /blocked before it ran/)
+      assert.doesNotMatch(String(denied?.reason), /private|exited/i)
+      for (const calls of [JSON.parse(JSON.stringify(toolCalls)),
+        exportToolCallsWithTurns([{ ...entry, simulated: true }]),
+        exportToolCallsWithTurns([{ ...entry, processCompleted: false }]),
+        exportToolCallsWithTurns([entry, { tool: 'write_file', target: 'after', index: 2 }])]) {
+        const text = missingVerifierDiagnostic({ ...result, toolCalls: calls }, task, undefined, [])?.reason
+        assert.doesNotMatch(String(text), /command exited/i)
+      }
+    }
+  })
+
   it('distinguishes withheld tests from absent calls and preserves cancellation and tamper safety', () => {
     for (const [task, change, reason, next] of [
       ['Let users download CSV. Do not run tests.', {}, /task prohibits/i, /restriction/],
