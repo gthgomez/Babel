@@ -310,6 +310,20 @@ describe('executeTask dispatch routing', { concurrency: 1 }, () => {
     await loadDispatch();
   });
 
+  test('a submitted line correlates acceptance and chat loading before settlement', async t => {
+    const { channel } = await import('node:diagnostics_channel');
+    const { executeTaskAndDrainQueue } = await import('../repl/replLoop.js');
+    const bus = channel('babel.interactive.turn');
+    const stages: string[] = [];
+    const observe = (value: unknown) => { stages.push((value as { stage: string }).stage); };
+    bus.subscribe(observe);
+    t.after(() => { bus.unsubscribe(observe); });
+    const ctx = makeContext({ mode: 'chat' });
+    await executeTaskAndDrainQueue(ctx, { executeTask: input => executeTask(ctx, input, testDeps) }, 'hello?');
+    assert.equal(calls.length, 1);
+    assert.deepEqual(stages, ['line', 'dispatch', 'target', 'identity', 'accepted', 'chatLoaded', 'settled']);
+  });
+
   // ── Chat mode ─────────────────────────────────────────────────────────────
 
   test('a successor cannot enter while the first task is preparing', async () => {
