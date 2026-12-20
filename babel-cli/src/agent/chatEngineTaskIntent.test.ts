@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { classifyChatTaskIntent, isStandaloneSalutation } from './chatEngineTaskIntent.js'
+import { classifyChatTaskIntent, isIndependentReplyRequest, isStandaloneSalutation } from './chatEngineTaskIntent.js'
 import { beginUserSubmission } from './turnRuntime.js'
 import { analyzeTaskShape, hasExplicitEditDenial, requestsImplementation, resolveTaskShape } from '../config/chatTaskClass.js'
+
+test('general capability questions are distinct from requests for project evidence', () => {
+  for (const text of ['How can you help me?', 'What can Babel do?', 'What are your capabilities?', 'Who are you?'])
+    assert.equal(isIndependentReplyRequest(text), true, text)
+  for (const text of ['Who are you fixing this for?', 'What can you do here?', 'How can you help me debug?',
+    'What can you do? Run tests.', 'What can you help me with in this project?', 'Can you help me with it?', 'OK'])
+    assert.equal(isIndependentReplyRequest(text), false, text)
+})
 
 test('only standalone greetings can omit optional project preparation', () => {
   for (const text of ['hello?', '你好！', 'こんにちは', 'مرحبا', 'Thanks.']) {

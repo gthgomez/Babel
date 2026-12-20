@@ -1,3 +1,4 @@
+import { terminateChildTree } from '../processTree.js';
 import { isUtf8 } from 'node:buffer';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -158,14 +159,19 @@ export function runGitCommandAsync(
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      proc.kill();
+      // Git for Windows normally starts through cmd/git.exe. Killing just
+      // that launcher lets its child outlive the inspection deadline.
+      if (proc.exitCode === null && proc.signalCode === null) {
+        if (process.platform === 'win32') terminateChildTree(proc);
+        else proc.kill();
+      }
     }, timeout);
 
     proc.on('close', (code) => {
       clearTimeout(timer);
       resolve({
-        status: code,
-        stdout,
+        status: timedOut ? null : code,
+        stdout: timedOut ? '' : stdout,
         stderr: timedOut ? `Timeout after ${timeout}ms` : stderr,
       });
     });

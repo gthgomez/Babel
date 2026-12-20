@@ -31,10 +31,20 @@ export function isStandaloneSalutation(text: string): boolean {
   return input.length <= 32 && STANDALONE.test(input)
 }
 
+// A self-contained question about the assistant needs no project evidence.
+// Require the whole question. Qualifiers such as "in this repo", objects,
+// references to a prior task and requests for actions stay on the normal path.
+const ABOUT_ASSISTANT = /^(?:what can (?:you|babel) (?:do(?: for me)?|help(?: me)? with)|how can (?:you|babel) help(?: me)?|what are (?:your|babel['’]s) capabilities|who are you)[?!.]*$/i
+
+export function isIndependentReplyRequest(text: string): boolean {
+  return isStandaloneSalutation(text) ||
+    (text.length <= 96 && ABOUT_ASSISTANT.test(text.trim().replace(/\s+/g, ' ')))
+}
+
 /** Narrow only a newly admitted read-only turn. Project binding stays intact. */
 export function isSocialTurn(turn?: import('./turnRuntime.js').TurnRuntimeSnapshot | null): boolean {
   return turn?.effectiveOperation === 'READ_ONLY' && !turn.continuedTask &&
-    !turn.presentationOnly && isStandaloneSalutation(turn.taskText)
+    !turn.presentationOnly && isIndependentReplyRequest(turn.taskText)
 }
 
 /**
