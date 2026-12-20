@@ -55,6 +55,19 @@ test('repository discovery retains the nearest package and Git worktree roots', 
   assert.equal(resolveAgentTarget({ cwd: nested }).targetRoot, cwd);
 });
 
+test('a named workspace anchors package discovery without requiring Git', t => {
+  const { root, workspace, child } = makeWorkspaceFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(child, 'src');
+  mkdirSync(cwd);
+  for (const namedProjectRoot of [workspace, child]) {
+    const target = resolveAgentTarget({ cwd, namedProjectRoot, project: 'example' });
+    assert.equal(target.targetRoot, child);
+    assert.equal(target.workspaceRoot, namedProjectRoot);
+  }
+  assert.equal(resolveAgentTarget({ cwd }).targetRoot, cwd);
+});
+
 test('target resolver prefers active child repo over named parent workspace', () => {
   const fixture = makeWorkspaceFixture();
   try {

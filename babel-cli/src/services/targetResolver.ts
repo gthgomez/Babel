@@ -48,6 +48,10 @@ export function isPathInside(parent: string, child: string): boolean {
 }
 
 export function findNearestAgentTargetRoot(cwd = process.cwd()): string {
+  return discoverTargetRoot(cwd, null);
+}
+
+function discoverTargetRoot(cwd: string, namedRoot: string | null): string {
   let current = resolve(cwd);
   try {
     if (existsSync(current) && !statSync(current).isDirectory()) {
@@ -66,6 +70,7 @@ export function findNearestAgentTargetRoot(cwd = process.cwd()): string {
   while (true) {
     // Drive-wide instructions are not an implicit project selection.
     // An explicit root (including a launch at the root itself) still wins.
+    if (namedRoot && relative(namedRoot, cursor) === '') return nearest ?? cursor;
     if (parentOf(cursor) === cursor) return current;
     if (boundaries.some(root => relative(root, cursor) === '')) return current;
     if (existsSync(join(cursor, '.git'))) return nearest ?? cursor;
@@ -95,12 +100,12 @@ export function resolveAgentTarget(options: ResolveAgentTargetOptions = {}): Age
     };
   }
 
-  const currentRoot = findNearestAgentTargetRoot(cwd);
   const namedRoot = options.namedProjectRoot
     ? resolve(options.namedProjectRoot)
     : options.project
       ? resolveProjectRoot(options.project)
       : null;
+  const currentRoot = discoverTargetRoot(cwd, namedRoot);
   if (namedRoot) {
     if (isPathInside(namedRoot, currentRoot) && resolve(currentRoot) !== resolve(namedRoot)) {
       return {
