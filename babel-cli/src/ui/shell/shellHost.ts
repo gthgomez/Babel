@@ -76,6 +76,7 @@ export function createShellHost(options: ShellHostOptions): ShellHost {
   let disposed = false
   let exclusiveDepth = 0
   let dirty = false
+  let retryPending = false
   let repaintHeld = false
   let unregister: (() => void) | null = null
 
@@ -93,7 +94,19 @@ export function createShellHost(options: ShellHostOptions): ShellHost {
       unregister = scheduler.register(componentId, () => {
         if (!mounted || disposed || exclusiveDepth > 0 || repaintHeld || !dirty) return
         dirty = false
-        host.renderNow()
+        const retry = retryPending
+        retryPending = false
+        try {
+          host.renderNow()
+        } catch (error) {
+          // A quiet composer no longer repaints on each blink. Request one
+          // fresh frame through the normal scheduler, then wait for input.
+          if (!retry && !dirty) {
+            retryPending = true
+            host.invalidate('render-retry')
+          }
+          throw error
+        }
       })
       host.invalidate('mount')
     },
@@ -109,6 +122,7 @@ export function createShellHost(options: ShellHostOptions): ShellHost {
     invalidate(reason) {
       if (repaintHeld) return
       if (!mounted || disposed || exclusiveDepth > 0) return
+      if (reason !== 'render-retry') retryPending = false
       const interactive = reason === 'prompt-render'
       if (dirty && !interactive) return
       dirty = true

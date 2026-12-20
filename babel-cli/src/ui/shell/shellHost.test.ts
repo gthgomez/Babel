@@ -1,10 +1,117 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { PromptInput } from '../promptInput.js'
 import { FrameScheduler } from '../frameScheduler.js'
 import { createShellFrameRenderer } from './shellFrameRenderer.js'
+import { ShellRuntimeBinding } from './shellRuntimeBinding.js'
 import { createShellHost } from './shellHost.js'
 import { onShellSurfaceRelease, shellInputLeaseActive } from './shellInputRouter.js'
 import type { ShellFrameInput, ShellOutputPort } from './shellTypes.js'
+
+test('idle hosted cursor lets the terminal blink while clock and active work still repaint', t => {
+  const scheduler = FrameScheduler.getInstance()
+  scheduler.resetForTest()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 120_000 })
+  let busy = false
+  const reasons: string[] = []
+  const prompt = new PromptInput({ onSubmit() {}, isTaskRunning: () => busy })
+  prompt.setPresentationTarget({
+    getRect: () => ({ x: 0, y: 0, width: 40, height: 4 }),
+    invalidate: reason => reasons.push(reason),
+  })
+  try {
+    prompt.activate()
+    reasons.length = 0
+    t.mock.timers.tick(600)
+    assert.equal(prompt.getView().cursor.visible, true)
+    t.mock.timers.tick(600)
+    assert.equal(reasons.length, 0)
+    t.mock.timers.setTime(180_000)
+    t.mock.timers.tick(600)
+    assert.deepEqual(reasons, ['prompt-cursor'])
+    busy = true
+    t.mock.timers.tick(600)
+    assert.equal(reasons.length, 2)
+    assert.equal(prompt.getView().cursor.visible, true)
+  } finally {
+    prompt.deactivate()
+    scheduler.resetForTest()
+  }
+})
+
+test('a failed idle paint schedules one retry and never spins on repeated failure', () => {
+  let paint = () => {}
+  let requests = 0
+  let broken = true
+  const output = makeOutput()
+  const host = createShellHost({
+    output,
+    frameSource() {
+      if (broken) throw new Error('frame unavailable')
+      return makeFrame()
+    },
+    scheduler: {
+      register: (_, callback) => { paint = callback; return () => {} },
+      request: () => { requests++ },
+    },
+  })
+  try {
+    host.mount()
+    assert.throws(paint, /frame render failed/)
+    assert.equal(requests, 2)
+    broken = false
+    paint()
+    assert.ok(output.events.includes('end'))
+    broken = true
+    host.invalidate('resize')
+    assert.throws(paint, /frame render failed/)
+    assert.throws(paint, /frame render failed/)
+    assert.equal(requests, 4)
+    paint()
+    assert.equal(requests, 4)
+  } finally {
+    host.dispose()
+  }
+})
+
+test('painting conversation rows settles until new content or a resize', () => {
+  const requests: string[] = []
+  let paint = () => {}
+  let width = 40
+  let text = ''
+  const runtime = new ShellRuntimeBinding({ width, onChange: () => host.invalidate('runtime-event') })
+  const host = createShellHost({
+    output: makeOutput(),
+    frameSource() {
+      text = runtime.getVisibleRows(width, 8).join('\n')
+      return makeFrame()
+    },
+    scheduler: {
+      register: (_, callback) => { paint = callback; return () => {} },
+      request: id => { requests.push(id) },
+    },
+  })
+  try {
+    host.mount()
+    paint()
+    assert.equal(requests.length, 1)
+    runtime.appendNotice('first notice')
+    assert.equal(requests.length, 2)
+    paint()
+    assert.match(text, /first notice/)
+    width = 25
+    host.invalidate('resize')
+    paint()
+    assert.equal(runtime.viewport.terminalWidth, width)
+    assert.equal(requests.length, 3)
+    runtime.appendNotice('second notice')
+    paint()
+    assert.match(text, /second notice/)
+    assert.equal(requests.length, 4)
+  } finally {
+    host.dispose()
+  }
+})
 
 function makeOutput(): ShellOutputPort & { events: string[] } {
   const events: string[] = []

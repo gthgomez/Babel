@@ -436,12 +436,6 @@ export class BabelRepl {
         height: 3,
       };
       const prompt = adapter.getView(promptRect);
-      const presentation = projectShellPresentation(
-        layout,
-        this.shellInputState,
-        this.shellNavigator.getSelection(),
-      );
-      this.shellInputState = presentation.inputState;
       const conversation = this.shellRuntime
         ? this.shellRuntime.getVisibleRows(
             Math.max(1, layout.conversationText?.width ?? layout.center?.width ?? 1),
@@ -467,6 +461,13 @@ export class BabelRepl {
         command: { kind: 'model.set' as const, model: choice.id },
       }));
       this.shellNavigator.setRows('inspector', [...modeRows, ...modelRows]);
+      // Row replacement clamps selection. Paint the same item Enter will use.
+      const presentation = projectShellPresentation(
+        layout,
+        this.shellInputState,
+        this.shellNavigator.getSelection(),
+      );
+      this.shellInputState = presentation.inputState;
       const inspector = this.shellInspector.build({
         selectedModel: this.state.resolvedModelId ?? this.state.model ?? 'auto',
         sessionTokens: this.activeContext
