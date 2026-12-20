@@ -19,7 +19,11 @@ export function guideChoices(draft: string, ready: boolean, repair?: string, pro
   }
   const setup = { group, command: 'Provider and model', description: 'Open setup', value: '/setup' }
   choices.push(setup)
-  if (!ready) return choices
+  const resume = { group, command: 'Resume', description: 'Open a saved conversation without sending', value: 'resume' }
+  if (!ready) {
+    if (proceed && !draft) choices.push(resume)
+    return choices
+  }
   if (details) choices.push({ group, command: 'Task details', description: 'Evidence and usage', value: 'inspection' })
   if (!draft) {
     for (const [command, description, value] of starters) {
@@ -27,7 +31,7 @@ export function guideChoices(draft: string, ready: boolean, repair?: string, pro
     }
   }
   choices.push({ group, command: 'Choose project folder', description: 'Keep your draft', value: 'folder' })
-  if (!draft) choices.push({ group, command: 'Resume', description: 'Find a saved conversation', value: 'resume' })
+  if (!draft) choices.push(resume)
   choices.push({ group, command: 'Review changes', description: 'Open workspace diff', value: '/diff' })
   return choices
 }

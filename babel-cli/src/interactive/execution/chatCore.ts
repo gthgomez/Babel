@@ -1,5 +1,5 @@
 import { markTurn } from '../../utils/turnDiagnostics.js';
-import { isStandaloneSalutation } from '../../agent/chatEngineTaskIntent.js'
+import { isIndependentReplyRequest } from '../../agent/chatEngineTaskIntent.js'
 import { isReadOnlyChat } from '../../agent/chatReadOnly.js';
 import { currentInvocationSettings } from '../../config/invocationSettings.js';
 import { getActiveExecutionPolicyChoice, getScopedExecutionProfile, resolveExecutionPolicyChoice, withExecutionPolicyChoice, type ExecutionPolicyChoice } from '../../config/executionPolicySelection.js';
@@ -771,7 +771,7 @@ async function runChatEngineOnceScoped(input: RunChatEngineOnceInput): Promise<C
   if(scope.kind==='conversation'&&(input.instructionRoot||input.systemContext||input.preflightContext))throw new Error('Conflicting project context in conversation scope');
   const factory = input.engineFactory ?? defaultEngineFactory;
   const preflightContext =
-    projectRoot && !isStandaloneSalutation(input.task)
+    projectRoot && !isIndependentReplyRequest(input.task)
       ? input.preflightContext ?? (await gatherChatPreflightContext(projectRoot)) ?? ''
       : '';
   assertExternalTurnActive();

@@ -19,7 +19,7 @@ import {
   summarizeSyntheticProviderOutput,
 } from '../testinfra/synthetic-provider-fixture.mjs'
 
-const childTestCount = 17
+const childTestCount = 18
 
 if (!isSyntheticProviderFixtureReady()) {
   const isolationTimeoutMs = process.platform === 'win32' ? 120_000 : 60_000
@@ -343,6 +343,20 @@ if (!isSyntheticProviderFixtureReady()) {
     assert.equal(dispatches.length, 2)
     assert.equal(providers, 2, 'native runner handled both provider requests')
     assertMap(dispatches[1], 'FIXTURE_MAP_AFTER_EDIT', ['FIXTURE_MAP_INITIAL'])
+  })
+
+  test('native: general help stays conversational but project capability questions inspect normally', { timeout: 15_000 }, async t => {
+    const { engine, internals, dispatches } = makeFixture(t, 'native')
+    let scans = 0
+    internals.generateRepoMap = async () => { scans++; return 'FIXTURE_MAP_PROJECT' }
+    await drain(engine.submitMessageStream('What can you help me with?', 'explain'))
+    assert.equal(dispatches.length, 1)
+    assert.equal(dispatches[0]?.toolCount, 0)
+    assert.equal(scans, 0)
+    await drain(engine.submitMessageStream('What can you tell me about this project?', 'explain'))
+    assert.equal(scans, 1)
+    assert.ok((dispatches[1]?.toolCount ?? 0) > 0)
+    assertMap(dispatches[1], 'FIXTURE_MAP_PROJECT', [])
   })
 
   test('native: project greetings defer tools and maps until inspection', { timeout: 10_000 }, async t => {

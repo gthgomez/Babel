@@ -1,5 +1,5 @@
 import { markTurn } from '../../utils/turnDiagnostics.js';
-import { isStandaloneSalutation } from '../../agent/chatEngineTaskIntent.js'
+import { isIndependentReplyRequest } from '../../agent/chatEngineTaskIntent.js'
 import { chatInspectionCoverage } from '../../agent/chatInspectionCoverage.js';
 // ─── Chat Task Execution ────────────────────────────────────────────────────
 // Extracted from interactive.ts — direct chat execution via ChatEngine.
@@ -164,7 +164,7 @@ export async function executeChatTask(
     if (!fs.existsSync(target.targetRoot)) {
       throw new Error(`Resolved target root does not exist: ${target.targetRoot}`);
     }
-    const skipPreflight = isStandaloneSalutation(task);
+    const skipPreflight = isIndependentReplyRequest(task);
     markTurn(skipPreflight ? 'preflightSkipped' : 'preflightStart');
     const gathered = skipPreflight ? undefined : await gatherPreflight(target.targetRoot);
     if (!skipPreflight) markTurn(gathered ? 'preflightDone' : 'preflightEmpty');
