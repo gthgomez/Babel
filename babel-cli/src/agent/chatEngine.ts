@@ -1,3 +1,4 @@
+import { markTurn } from '../utils/turnDiagnostics.js';
 import { withSessionRecoveryGuidance } from './chatRecoveryGuidance.js';
 import { computeCriticRepairCostBudget, computePostWriteRepairBudget } from './chatEngineBudgetPolicy.js';
 import { durableAdmissionState, reconcileChatSubmissions } from './chatEngineAdmissionState.js';
@@ -2271,6 +2272,7 @@ export class ChatEngine {
     taskIntent?: TaskIntent,
     submitOpts?: SubmitMessageOptions,
   ): AsyncGenerator<ChatEvent, void, undefined> {
+    markTurn('streamEntered');
     if (this.admissionStoreClosed) {
       yield { type: 'failed', error: 'The session admission store is closed. Reopen the session before continuing.' };
       return;
@@ -2318,6 +2320,7 @@ export class ChatEngine {
       ...(taskIntent !== undefined ? {taskIntent} : {}),
       ...(submitOpts?.continueTask !== undefined ? {continueTask:submitOpts.continueTask} : {}),
     });
+    markTurn('objectivePrepared');
     const custodyWarning = this.getVerifierCustodyWarning();
     const requestsRetainedObjective = objective.taskId === this.unrestoredVerifierCustodyTaskId ||
       submitOpts?.continueTask === true || isContinuationPrompt(userInput);
@@ -2331,6 +2334,7 @@ export class ChatEngine {
     const claim = this.admitCurrentSubmission(submissionGeneration, userInput, {
       taskId: objective.taskId, taskClass: objective.submission.runtime.taskClass, attemptId: objective.attemptId,
     });
+    markTurn('admissionClaimed');
     let loopFinished = false;
     let terminalObserved = false;
     // A provider delta can be part of a rejected claim, even before a tool.

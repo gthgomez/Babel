@@ -1,3 +1,4 @@
+import { markTurn } from '../utils/turnDiagnostics.js';
 /**
  * Structured Per-Turn Performance Telemetry for Chat & Interactive repl.
  *
@@ -163,6 +164,7 @@ export class ChatTurnTelemetryCollector {
 
   public markStarted(): void {
     this.startedAt = this.nowFn();
+    markTurn('engineTurn');
   }
 
   public markFirstToken(): void {
@@ -174,12 +176,14 @@ export class ChatTurnTelemetryCollector {
   public startPreparationSpan(stage: 'objectiveAdmission' | 'repositoryContext' | 'systemPrompt'): { end: () => void } {
     const start = this.nowFn();
     return { end: () => {
+      markTurn(stage);
       if (this.preparationMs[stage] === null) this.preparationMs[stage] = Math.max(0, this.nowFn() - start);
     } };
   }
 
   /** Record the first event of each phase; retries do not rewrite the first attempt. */
   public markProviderPhase(phase: string): void {
+    if (phase === 'request_created' || phase === 'request_dispatched' || phase === 'response_started' || phase === 'first_byte') markTurn(phase);
     if ((phase === 'request_created' || phase === 'request_dispatched' || phase === 'response_started') &&
         this.providerPhases[phase] === null) this.providerPhases[phase] = this.nowFn();
   }
@@ -192,7 +196,10 @@ export class ChatTurnTelemetryCollector {
       (USEFUL_MUTATION_ACTIONS.has(evidence.action) && evidence.mutationConfirmed === true) ||
       ((evidence.action === 'run_command' || evidence.action === 'test_run') &&
         evidence.processExecuted === true && evidence.processCompleted === true);
-    if (useful) this.firstUsefulToolCompletedAt = completedAt;
+    if (useful) {
+      this.firstUsefulToolCompletedAt = completedAt;
+      markTurn('firstUsefulTool');
+    }
   }
 
   public startProviderSpan(): { end: () => void } {

@@ -1,3 +1,4 @@
+import { markTurn } from '../../utils/turnDiagnostics.js';
 import { isStandaloneSalutation } from '../../agent/chatEngineTaskIntent.js'
 import { chatInspectionCoverage } from '../../agent/chatInspectionCoverage.js';
 // ─── Chat Task Execution ────────────────────────────────────────────────────
@@ -163,7 +164,11 @@ export async function executeChatTask(
     if (!fs.existsSync(target.targetRoot)) {
       throw new Error(`Resolved target root does not exist: ${target.targetRoot}`);
     }
-    const preflightContext = isStandaloneSalutation(task) ? '' : await gatherPreflight(target.targetRoot) ?? '';
+    const skipPreflight = isStandaloneSalutation(task);
+    markTurn(skipPreflight ? 'preflightSkipped' : 'preflightStart');
+    const gathered = skipPreflight ? undefined : await gatherPreflight(target.targetRoot);
+    if (!skipPreflight) markTurn(gathered ? 'preflightDone' : 'preflightEmpty');
+    const preflightContext = gathered ?? '';
     const engineFactory = deps?.engineFactory ?? ((options) => new ChatEngine(options));
 
     const limits = resolveChatEngineLimits({}, ctx.state.model, {
@@ -213,7 +218,9 @@ export async function executeChatTask(
         ...(intentPlanUserMessage ? { intentPlanUserMessage } : {}),
         runtimeMode: useConversational ? 'tui' : 'headless',
       };
+      markTurn('engineStart');
       ctx.chatEngine = await createChatEngineForSession(engineOptions, engineFactory);
+      markTurn('engineReady');
     }
 
     const shellEpoch = ctx.shellRuntime?.store.epoch;
@@ -241,9 +248,11 @@ export async function executeChatTask(
           currentSuccessfulTools.push({ tool: event.tool, exit_code: event.exitCode });
         }
         ctx.shellRuntime?.onChatEvent(event, shellEpoch);
+        if (receivedText) markTurn('answerDelivered');
       },
     });
 
+    markTurn('engineReturned');
     // U1.3: Surface last routing receipt label on status bar (model tier + phase)
     if (result.turnRouting && result.turnRouting.length > 0) {
       const lastReceipt = result.turnRouting[result.turnRouting.length - 1];
@@ -563,6 +572,7 @@ export async function executeChatTask(
       next: ctx.lastAssistantNext,
       ...(result.turnTelemetry !== undefined ? { turn_telemetry: result.turnTelemetry } : {}),
     }, result.outcome ?? result.status);
+    markTurn('memoryUpdated');
     // updateConversationMemory remaps TerminalOutcome onto legacy AskAnswer
     // statuses (CANCELLED → NEEDS_MORE_CONTEXT). Restore the operator-facing
     // status so cancel cannot masquerade as a generic failure.

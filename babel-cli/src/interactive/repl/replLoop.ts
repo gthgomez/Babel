@@ -1,3 +1,4 @@
+import { traceSubmission } from '../../utils/turnDiagnostics.js';
 import type * as readline from 'node:readline/promises';
 
 import { dim, muted } from '../../ui/theme.js';
@@ -43,12 +44,13 @@ export async function executeTaskAndDrainQueue(
   ctx: ReplContext,
   deps: ReplLoopDeps,
   input: string,
+  submittedAt = performance.now(),
 ): Promise<void> {
   // Ordinary Chat/Plan/Deep work stays hosted in the root shell. Exclusive
   // terminal ownership is reserved for intentional foreign surfaces such as
   // the pager or external editor; wrapping the whole task would hide the
   // very activity the shell is responsible for presenting.
-  await deps.executeTask(input);
+  await traceSubmission(submittedAt, 'line', () => deps.executeTask(input));
   await drainQueuedTasks(ctx, deps);
 }
 
@@ -56,7 +58,7 @@ export async function drainQueuedTasks(ctx: ReplContext, deps: ReplLoopDeps): Pr
   while (!ctx.isRunning && !ctx.preparingRun) {
     const next = dequeueComposerMessage();
     if (!next) break;
-    await deps.executeTask(next);
+    await traceSubmission(performance.now(), 'dequeued', () => deps.executeTask(next));
   }
 }
 
@@ -154,6 +156,7 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
   let lineInFlight = false;
 
   const onLine = async (line: string): Promise<void> => {
+    const submittedAt = performance.now();
     consumeRelease();
     ctx.currentStageIdx = 0;
     const input = line.trim();
@@ -264,7 +267,7 @@ export async function runReplLoop(ctx: ReplContext, deps: ReplLoopDeps): Promise
     } else {
       lineInFlight = true;
       try {
-        await executeTaskAndDrainQueue(ctx, deps, line);
+        await executeTaskAndDrainQueue(ctx, deps, line, submittedAt);
       } finally {
         lineInFlight = false;
       }

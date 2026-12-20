@@ -1,3 +1,4 @@
+import { markTurn } from '../utils/turnDiagnostics.js';
 import { prepareMissingLocalCheck } from './missing-local-check.js'
 import { withHostCheck } from '../sandboxHostCheck.js'
 import { streamReadOnlyTerminal } from './chatReadOnlyTerminal.js';
@@ -715,6 +716,7 @@ export class ChatEngineStreamingLoop {
             }
             switch (event.type) {
               case "text_delta":
+                if (event.text.trim()) markTurn('firstTextDelta');
                 this.host.currentTurnTelemetry?.markFirstToken();
                 answerText += event.text;
                 if (!bufferContractAnswer && !withholdNativeControllerText(answerText)) {
@@ -723,6 +725,7 @@ export class ChatEngineStreamingLoop {
                 }
                 break;
               case "thought_delta":
+                if (event.text.trim()) markTurn('firstReasoning');
                 this.host.currentTurnTelemetry?.markFirstToken();
                 yield { type: "thought", text: displayProviderThought(this.host.executionProfile, event.text) };
                 break;
@@ -958,6 +961,7 @@ export class ChatEngineStreamingLoop {
               }
               switch (event.type) {
                 case "text_delta":
+                  if (event.text.trim()) markTurn('firstTextDelta');
                   this.host.currentTurnTelemetry?.markFirstToken();
                   answerText += event.text;
                   if (!bufferContractAnswer && !withholdNativeControllerText(answerText)) {
@@ -966,6 +970,7 @@ export class ChatEngineStreamingLoop {
                   }
                   break;
                 case "thought_delta":
+                  if (event.text.trim()) markTurn('firstReasoning');
                   this.host.currentTurnTelemetry?.markFirstToken();
                   yield { type: "thought", text: displayProviderThought(this.host.executionProfile, event.text) };
                   break;
