@@ -77,4 +77,66 @@ describe('claudeCodePermissionBridge', () => {
     assert.equal(decision.behavior, 'deny');
     void pending;
   });
+
+  it('denies a native input changed during approval and returns a snapshot for unchanged input', async () => {
+    const broker = new RemoteApprovalBroker();
+    const req = { toolName: 'Write', input: { file_path: '/tmp/a', content: 'hello' } };
+    const request = () => bridgeClaudeCanUseTool({
+      req,
+      cwd: '/tmp',
+      threadId: 't1',
+      turnId: 'turn-1',
+      broker,
+      generation: 1,
+      activeGeneration: () => 1,
+    });
+    const first = request();
+    const pending = broker.listPending('t1')[0];
+    assert.ok(pending);
+    req.input.content = 'changed';
+    assert.equal(broker.decide({
+      approval_id: pending.approval_id,
+      decision: 'allow_once',
+      thread_id: 't1',
+      turn_id: 'turn-1',
+      operation_digest: pending.digest,
+    }).ok, true);
+    const denied = await first;
+    assert.equal(denied.behavior, 'deny');
+    assert.equal(denied.message, 'stale_tool_input_after_approval');
+
+    const second = request();
+    const current = broker.listPending('t1')[0];
+    assert.ok(current);
+    assert.equal(broker.decide({
+      approval_id: current.approval_id,
+      decision: 'allow_once',
+      thread_id: 't1',
+      turn_id: 'turn-1',
+      operation_digest: current.digest,
+    }).ok, true);
+    const allowed = await second;
+    assert.equal(allowed.behavior, 'allow');
+    if (allowed.behavior === 'allow') {
+      assert.deepEqual(allowed.updatedInput, req.input);
+      assert.notEqual(allowed.updatedInput, req.input);
+    }
+  });
+
+  it('denies a cyclic native input before creating an approval', async () => {
+    const broker = new RemoteApprovalBroker();
+    const input: Record<string, unknown> = { file_path: '/tmp/a', content: 'hello' };
+    input.self = input;
+    const decision = await bridgeClaudeCanUseTool({
+      req: { toolName: 'Write', input },
+      cwd: '/tmp',
+      threadId: 't1',
+      turnId: 'turn-1',
+      broker,
+      generation: 1,
+      activeGeneration: () => 1,
+    });
+    assert.equal(decision.behavior, 'deny');
+    assert.equal(broker.listPending('t1').length, 0);
+  });
 });

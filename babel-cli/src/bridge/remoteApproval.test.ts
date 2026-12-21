@@ -201,6 +201,68 @@ describe('RemoteApprovalBroker', () => {
     assert.equal(await allowed, false);
   });
 
+  it('rejects a changed nested write while native approval is pending', async () => {
+    const broker = new RemoteApprovalBroker();
+    const action = {
+      type: 'ask_approval' as const,
+      reason: 'Native write request',
+      requested_action: { type: 'write_file' as const, path: 'a.ts', content: 'hello' },
+    };
+    let notification: unknown;
+    const allowed = broker.requestAllowOnce({
+      action,
+      thread_id: 'thr-a',
+      turn_id: '1',
+      cwd: '/proj',
+      notify: (frame) => {
+        notification = frame;
+      },
+    });
+    const pending = broker.listPending('thr-a')[0];
+    assert.ok(pending);
+    assert.equal(
+      (notification as { params?: { target_path?: string } }).params?.target_path,
+      'a.ts',
+    );
+
+    action.requested_action.content = 'changed';
+    const decided = broker.decide({
+      approval_id: pending.approval_id,
+      decision: 'allow_once',
+      thread_id: 'thr-a',
+      turn_id: '1',
+      operation_digest: pending.digest,
+    });
+    assert.equal(decided.ok, false);
+    if (!decided.ok) assert.equal(decided.error, 'digest_mismatch');
+    assert.equal(await allowed, false);
+  });
+
+  it('allows the unchanged nested native write once', async () => {
+    const broker = new RemoteApprovalBroker();
+    const allowed = broker.requestAllowOnce({
+      action: {
+        type: 'ask_approval',
+        reason: 'Native write request',
+        requested_action: { type: 'write_file', path: 'a.ts', content: 'hello' },
+      },
+      thread_id: 'thr-a',
+      turn_id: '1',
+      cwd: '/proj',
+    });
+    const pending = broker.listPending('thr-a')[0];
+    assert.ok(pending);
+    const decided = broker.decide({
+      approval_id: pending.approval_id,
+      decision: 'allow_once',
+      thread_id: 'thr-a',
+      turn_id: '1',
+      operation_digest: pending.digest,
+    });
+    assert.equal(decided.ok, true);
+    assert.equal(await allowed, true);
+  });
+
   it('remote MCP is fail-closed on the remote surface', async () => {
     const broker = new RemoteApprovalBroker();
     const allowed = await runOnRemoteSurface(

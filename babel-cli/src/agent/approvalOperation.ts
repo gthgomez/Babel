@@ -17,6 +17,7 @@ export interface ApprovalOperation {
   command?: string;
   target_path?: string;
   payload_sha256?: string;
+  requested_action_sha256?: string;
   mcp_server?: string;
   mcp_tool?: string;
   mcp_arguments_sha256?: string;
@@ -48,6 +49,9 @@ export function canonicalizeApprovalOperation(op: ApprovalOperation): string {
     ...(op.command !== undefined ? { command: op.command } : {}),
     ...(op.target_path !== undefined ? { target_path: op.target_path } : {}),
     ...(op.payload_sha256 !== undefined ? { payload_sha256: op.payload_sha256 } : {}),
+    ...(op.requested_action_sha256 !== undefined
+      ? { requested_action_sha256: op.requested_action_sha256 }
+      : {}),
     ...(op.mcp_server !== undefined ? { mcp_server: op.mcp_server } : {}),
     ...(op.mcp_tool !== undefined ? { mcp_tool: op.mcp_tool } : {}),
     ...(op.mcp_arguments_sha256 !== undefined
@@ -90,6 +94,16 @@ export function approvalOperationFromAgentAction(
       ...base,
       command: 'apply_patch',
       payload_sha256: sha256Utf8(action.patch),
+    };
+  }
+  if (action.type === 'ask_approval') {
+    const requested = approvalOperationFromAgentAction(action.requested_action, ctx);
+    return {
+      ...base,
+      ...(requested.command !== undefined ? { command: requested.command } : {}),
+      ...(requested.target_path !== undefined ? { target_path: requested.target_path } : {}),
+      ...(requested.payload_sha256 !== undefined ? { payload_sha256: requested.payload_sha256 } : {}),
+      requested_action_sha256: sha256Utf8(stableJson(action.requested_action)),
     };
   }
   return base;
