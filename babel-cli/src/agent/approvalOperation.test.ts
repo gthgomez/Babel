@@ -43,6 +43,25 @@ describe('approval operation digest', () => {
     assert.notEqual(digestApprovalOperation(a), digestApprovalOperation(b));
   });
 
+  it('binds the nested operation in an ask_approval action', () => {
+    const action = {
+      type: 'ask_approval' as const,
+      reason: 'Approve this write',
+      requested_action: { type: 'write_file' as const, path: 'a.ts', content: 'hello' },
+    };
+    const context = { thread_id: 't', turn_id: '1', cwd: '/proj' };
+    const operation = approvalOperationFromAgentAction(action, context);
+    assert.equal(operation.target_path, 'a.ts');
+    assert.ok(operation.payload_sha256);
+    const digest = digestApprovalOperation(operation);
+    assert.equal(operationDigestMatches(digest, approvalOperationFromAgentAction(action, context)), true);
+    action.requested_action.content = 'changed';
+    assert.equal(operationDigestMatches(digest, approvalOperationFromAgentAction(action, context)), false);
+    action.requested_action.content = 'hello';
+    action.requested_action.path = 'b.ts';
+    assert.equal(operationDigestMatches(digest, approvalOperationFromAgentAction(action, context)), false);
+  });
+
   it('allow_session does not grant the entire capability', () => {
     const state = createApprovalSession('t1');
     const writeA = buildApprovalRequest({
