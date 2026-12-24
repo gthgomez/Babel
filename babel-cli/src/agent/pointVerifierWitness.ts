@@ -6,7 +6,7 @@ import { discoverVerifierInputClosure } from '../evidence/revisionBoundReceipt.j
 import type { BoundChatVerifierReceipt } from '../evidence/chatRevisionBinding.js'
 import { verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import { parseStructuredVerifierCommand } from './completionGatePolicy.js'
-import type { TaskBehaviorPoint } from './taskBehaviorPoint.js'
+import type { BehaviorLiteral, TaskBehaviorPoint } from './taskBehaviorPoint.js'
 import { readVerifierCommandInput, verifierCommandInputFiles, type VerifierCommandInputOverrides } from './verifierCommandInputs.js'
 
 function strictTestCommand(projectRoot: string, command: string, fs: VerifierCommandInputOverrides): string | undefined {
@@ -47,16 +47,22 @@ export function pointVerifierInputRefPrefix(command: string): string {
 type PointVerifierInput = { entry: string; testPath: string; checkDigest: string }
 export type PointVerifierCase = PointVerifierInput & { test: string }
 export type ExecutedPointClaim = Pick<PointVerifierWitness, 'target' | 'case' | 'modulePath' | 'point'>
-type PointValue = number | '-0'
+type PointValue = BehaviorLiteral | '-0'
 type JournalPoint = Omit<TaskBehaviorPoint, 'args' | 'expected'> & {
   modulePath?: string
   args: PointValue[]
   expected: PointValue
 }
 
+function journalValue(value: BehaviorLiteral): PointValue {
+  if (Object.is(value, -0)) return '-0'
+  // A literal string "-0" must not collide with the negative-zero sentinel.
+  if (value === '-0') return '-0:string'
+  return value
+}
+
 function journalPoint(point: JournalPoint): JournalPoint {
-  const retainSign = (value: PointValue) => Object.is(value, -0) ? '-0' : value
-  return { ...point, args: point.args.map(retainSign), expected: retainSign(point.expected) }
+  return { ...point, args: point.args.map(journalValue), expected: journalValue(point.expected) }
 }
 
 function nodeTestPaths(entry: string): string[] | undefined {
@@ -149,13 +155,19 @@ export function snapshotPointVerifierInputs(
     `${pointVerifierInputRefPrefix(command)}${pointVerifierCaseInputDigest(testCase)}:${inputsDigest}`
   const caseRefs = new Set<string>()
   for (const file of suite.files) {
-    for (const { actual: call, expected } of file.cases) {
-      if (call?.type !== 'CallExpression' || call.callee.type !== 'Identifier') continue
-      const { name } = call.callee
-      const imported = file.localImports.find(item => item.binding === name)
-      const args = call.arguments.map(numericLiteral)
-      if (!imported || expected === undefined || !args.every((arg): arg is number => arg !== undefined)) continue
-      const witness = witnessForSuite(root, command, suite, { modulePath: imported.path, symbol: imported.symbol, args, expected }, fs)
+    for (const { actual, expected } of file.cases) {
+      if (expected === undefined) continue
+      const property = actual?.type === 'Identifier' ? actual : undefined
+      const call = actual?.type === 'CallExpression' ? actual : undefined
+      const binding = property ? property.name : call?.callee.type === 'Identifier' ? call.callee.name : undefined
+      if (!binding) continue
+      const imported = file.localImports.find(item => item.binding === binding)
+      const args = call ? call.arguments.map(numericLiteral) : []
+      if (!imported || !args.every((arg): arg is number => arg !== undefined)) continue
+      const witness = witnessForSuite(root, command, suite, {
+        modulePath: imported.path, symbol: imported.symbol, args, expected,
+        ...(property ? { property: true as const } : {}),
+      }, fs)
       if (witness) caseRefs.add(pointVerifierCaseRef(inputRef(witness.case), witness.target))
     }
   }
@@ -211,6 +223,15 @@ function numericLiteral(node: AnyNode | undefined): number | undefined {
   const literal = negative ? node.argument : node
   if (literal?.type !== 'Literal' || typeof literal.value !== 'number' || !Number.isFinite(literal.value)) return
   return negative ? -literal.value : literal.value
+}
+
+/** Literal value admitted as an expected operand of a point assertion. */
+function literalOperand(node: AnyNode | undefined): BehaviorLiteral | undefined {
+  const numeric = numericLiteral(node)
+  if (numeric !== undefined) return numeric
+  if (node?.type !== 'Literal') return undefined
+  if (typeof node.value === 'string' || typeof node.value === 'boolean' || node.value === null) return node.value
+  return undefined
 }
 
 // Fold only bounded, pure arithmetic on finite Numbers. Preserve JS rounding
@@ -281,7 +302,7 @@ type PointTestFile = {
   cases: {
     name: string
     actual: AnyNode | undefined
-    expected: number | undefined
+    expected: BehaviorLiteral | undefined
     viaConst: boolean
     arithmetic: boolean
   }[]
@@ -364,7 +385,7 @@ function readPointSuite(
         cases.push({
           name: name.value,
           actual: assertion.arguments.length === 2 ? initializer ?? actual : undefined,
-          expected: numericExpectation(expected),
+          expected: expected?.type === 'BinaryExpression' ? numericExpectation(expected) : literalOperand(expected),
           viaConst: !!initializer,
           arithmetic: expected?.type === 'BinaryExpression',
         })
@@ -386,10 +407,15 @@ function supportedPointSuiteFile(file: PointTestFile, modulePath: string): boole
     (item.specifiers.length > 0 && item.specifiers.every(specifier => file.localImports.some(imported =>
       imported.binding === specifier.local.name && imported.path === modulePath,
     )))) && file.cases.every(({ actual, expected }) => {
-    return expected !== undefined &&
-      (numericExpectation(actual) !== undefined || (actual?.type === 'CallExpression' &&
-        file.localImports.some(imported => calledName(actual) === imported.binding) &&
-        actual.arguments.every(arg => numericLiteral(arg) !== undefined)))
+    if (expected === undefined) return false
+    if (numericExpectation(actual) !== undefined) return true
+    const bindingReference = actual?.type === 'Identifier'
+      ? actual.name
+      : actual?.type === 'CallExpression' && actual.arguments.every(arg => numericLiteral(arg) !== undefined)
+        ? calledName(actual)
+        : undefined
+    return bindingReference !== undefined &&
+      file.localImports.some(imported => imported.binding === bindingReference)
   })
 }
 
@@ -408,10 +434,13 @@ function witnessForSuite(
       const importedTarget = file.localImports.find(item => item.symbol === point.symbol)
       if (!importedTarget) return []
       return file.cases.filter(({ actual, expected }) => {
+        if (expected === undefined || !Object.is(point.expected, expected)) return false
+        if (point.property) {
+          return actual?.type === 'Identifier' && actual.name === importedTarget.binding
+        }
         return actual?.type === 'CallExpression' &&
           calledName(actual) === importedTarget.binding && actual.arguments.length === point.args.length &&
-          point.args.every((value, index) => Object.is(value, numericLiteral(actual.arguments[index]))) &&
-          Object.is(point.expected, expected)
+          point.args.every((value, index) => Object.is(value, numericLiteral(actual.arguments[index])))
       }).map(({ name, arithmetic }) => ({ file, name, arithmetic, modulePath: importedTarget.path }))
     })
     // The literal-only resolver could freeze one direct case beside arithmetic
