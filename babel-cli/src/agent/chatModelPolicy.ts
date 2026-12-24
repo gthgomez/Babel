@@ -60,14 +60,16 @@ export function resolveChatModelPolicy(options: ChatModelPolicyOptions): {
   const desktopProvider = process.env['BABEL_DESKTOP_PROVIDER'];
   const desktopModel = process.env['BABEL_DESKTOP_MODEL_ROUTE'];
   const explicitModel = options.model ?? desktopModel;
-  // Exact legacy backend keys already identify direct DeepSeek. Do not bind
-  // them to whichever connection happens to be selected now.
-  const explicitEntry = explicitModel && Object.hasOwn(configuredModels, explicitModel)
-    ? configuredModels[explicitModel] : undefined;
+  // Exact configured policy keys name their own provider. Never bind one to a
+  // different selected connection: doing so would send a policy key or another
+  // provider's model ID through that account instead of resolving its route.
+  const explicitEntry = explicitModel && !explicitModel.startsWith('connection/') &&
+    Object.hasOwn(configuredModels, explicitModel) ? configuredModels[explicitModel] : undefined;
+  const explicitConnection = explicitEntry && !desktopProvider
+    ? resolveEffectiveSettings({ session: { model: explicitModel } }).connection.value : null;
   const directLegacyKey = !desktopProvider && explicitEntry?.provider === 'deepseek'
     && explicitEntry.model_id === explicitModel ? explicitModel : undefined;
-  const directConnection = directLegacyKey ? resolveEffectiveSettings({ session: { model: directLegacyKey } }).connection.value : null;
-  const canBindConnection = !directLegacyKey || directConnection?.provider === 'deepseek';
+  const canBindConnection = !explicitEntry || explicitConnection?.provider === explicitEntry.provider;
   const connectionSelector = explicitModel && !explicitModel.startsWith('connection/') && !desktopProvider && canBindConnection
     ? selectedConnectionModel({ model: explicitModel }) ?? explicitModel : explicitModel;
   const connectionPolicy = resolveConnectionModelPolicy(connectionSelector, { models: configuredModels });
