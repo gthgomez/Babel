@@ -479,9 +479,17 @@ const EXPORT_SURFACE_WITNESS_MARKER = 'host-observed export surface witness'
  * of this witness (the frozen export surface in contract provenance is).
  */
 export function exportSurfaceTargetForCriterion(description: string): string | null {
-  const additions = requestedExportAdditions(description)
-  if (additions.length === 0) return null
-  return EXPORT_SURFACE_TARGET_PREFIX + sha256Canonical({ additions })
+  // Deliberately never minted at admission. Observing that a derived export
+  // with the requested name exists in the requested file cannot establish
+  // its semantics: `doubled = value * 3` (or `value * 999`) is structurally
+  // identical to the correct addition, so an existence witness would certify
+  // wrong arithmetic under a green suite that never imports the new export.
+  // Export behavior settles only through assertion/point witnesses whose
+  // frozen test actually exercises the exported binding. The publisher-side
+  // export-surface settlement remains as a fail-closed consumer for any
+  // target minted by other means; it is never sufficient on admission alone.
+  void description
+  return null
 }
 
 const RELEVANT_PATH_EXTENSION =

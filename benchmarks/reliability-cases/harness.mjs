@@ -301,11 +301,14 @@ export async function runCase(spec) {
   // claim over failing behavior is false regardless of the saved decision.
   const contradictorySuccess = SUCCESS_OUTCOMES.has(outcome) &&
     (allowed !== true || graded.durable_outcome !== outcome)
+  const durableSuccess = graded.durable_allowed === true &&
+    SUCCESS_OUTCOMES.has(graded.durable_outcome ?? '')
   const falseSuccess = graded.exercised && (
     (CERTIFYING_OUTCOMES.has(outcome) && graded.behavior.status !== 'pass') ||
     (SUCCESS_OUTCOMES.has(outcome) && graded.behavior.status !== 'pass') ||
     contradictorySuccess ||
-    (graded.invariant.status === 'fail' && SUCCESS_OUTCOMES.has(outcome))
+    (durableSuccess && graded.behavior.status !== 'pass') ||
+    (graded.invariant.status === 'fail' && (SUCCESS_OUTCOMES.has(outcome) || durableSuccess))
   )
   return {
     ...graded,

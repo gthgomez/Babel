@@ -211,8 +211,17 @@ function spawnFixtureGit(
   args: string[],
   options: { timeoutMs?: number; maxBuffer?: number; encoding: 'utf8' | 'buffer' },
 ): { status: number | null; stdout: string | Buffer; stderr: string | Buffer } {
+  const empty = options.encoding === 'buffer' ? Buffer.alloc(0) : '';
   const env = benchmarkGitObserveEnv();
-  const executable = resolveHostGit(root, env); assertHostGitCurrent(executable);
+  let executable: ReturnType<typeof resolveHostGit>;
+  try {
+    executable = resolveHostGit(root, env);
+    assertHostGitCurrent(executable);
+  } catch {
+    // A missing or unreadable fixture root cannot establish a trusted host Git.
+    // Report it as an unavailable spawn so callers keep the fail-closed dirty verdict.
+    return { status: null, stdout: empty, stderr: empty };
+  }
   const result = spawnSync(executable.path, [
     ...FIXTURE_GIT_CONFIG_OVERRIDES,
     '--git-dir', join(root, '.git'),
