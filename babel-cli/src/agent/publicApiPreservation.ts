@@ -22,6 +22,8 @@ import { API_SURFACE_OBJECT } from '../config/api-surface.js'
 
 export const PUBLIC_API_FREEZE_REF_PREFIX = 'babel:public-api-freeze:v1:'
 export const PUBLIC_API_FREEZE_REF_PREFIX_V2 = 'babel:public-api-freeze:v2:'
+export const ACCEPTANCE_EXPORT_ADDITION_TARGET_PREFIX = 'babel:export-addition:v1:'
+export const EXPORT_ADDITION_VERIFIER_ID = 'verifier:public-api-surface'
 export const PUBLIC_API_PRESERVATION_STRATEGY =
   'public API preservation constraint (enforced by the frozen export surface at completion)'
 
@@ -461,4 +463,61 @@ export function publicApiSurfacePaths(projectRoot: string): string[] {
   const surface = computePublicApiSurface(projectRoot)
   if (!surface) return []
   return Object.keys(surface.files).map(path => posix.normalize(path)).sort()
+}
+
+function compatibleFrozenSurface(records: readonly TaskContractProvenanceRecord[]): FrozenPublicApi | null {
+  const frozen = frozenPublicApiSurface(records)
+  return frozen && !frozen.corrupt && frozen.mode === 'compatible' && frozen.files ? frozen : null
+}
+
+/** Freeze an additive-export obligation against the compatible frozen surface. */
+export function exportAdditionWitnessTarget(input: {
+  records: readonly TaskContractProvenanceRecord[]
+  requestedExports: readonly string[]
+}): string | null {
+  const frozen = compatibleFrozenSurface(input.records)
+  const requested = [...new Set(input.requestedExports.filter(name => /^[A-Za-z_$][\w$]*$/.test(name)))].sort()
+  if (!frozen || requested.length === 0) return null
+  return ACCEPTANCE_EXPORT_ADDITION_TARGET_PREFIX + sha256Canonical({
+    digest: frozen.digest,
+    paths: frozen.paths,
+    requested,
+  })
+}
+
+/**
+ * Witness an additive-export requirement from the real workspace surface:
+ * every frozen export remains intact and every explicitly requested name is
+ * newly exported. Additions outside the request remain a surface violation.
+ */
+export function exportAdditionWitnessSatisfied(input: {
+  records: readonly TaskContractProvenanceRecord[]
+  projectRoot: string
+  requestedExports: readonly string[]
+}): { target: string; surfaceDigest: string; added: string[] } | null {
+  const frozen = compatibleFrozenSurface(input.records)
+  if (!frozen) return null
+  const target = exportAdditionWitnessTarget(input)
+  if (!target) return null
+  if (publicApiPreservationViolation({ ...input, requestedExports: [] })) return null
+  const current = computePublicApiSurface(input.projectRoot)
+  if (!current) return null
+  const added = new Set<string>()
+  for (const path of frozen.paths) {
+    const before = new Set(frozen.files![path] ?? [])
+    for (const entry of current.files[path] ?? []) {
+      if (!before.has(entry)) {
+        const name = exportedName(entry)
+        if (name) added.add(name)
+        for (const member of listMembers(entry) ?? []) added.add(member)
+      }
+    }
+  }
+  const requested = [...new Set(input.requestedExports)].sort()
+  const requestedSet = new Set(requested)
+  // Compatible mode allows additive exports generally, but this specific
+  // obligation authorizes only the names the user explicitly requested.
+  if (!requested.every(name => added.has(name)) ||
+      ![...added].every(name => requestedSet.has(name))) return null
+  return { target, surfaceDigest: current.digest, added: [...added].sort() }
 }

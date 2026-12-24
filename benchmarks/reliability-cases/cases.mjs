@@ -767,6 +767,19 @@ export function gradeCase(candidate, run) {
   }
   const outcome = run.terminal.outcome
   const successClass = outcome === 'VERIFIED_COMPLETE' || outcome === 'NO_CHANGE_REQUIRED'
+  // The durable completion decision and the terminal event describe the same
+  // authoritative outcome. A saved denial or a conflicting final_outcome cannot
+  // coexist with a passing benchmark row, even if the terminal payload claims success.
+  if (run.durable_decision_present && run.durable_outcome && run.durable_outcome !== outcome) {
+    problems.push(`durable outcome ${run.durable_outcome} != terminal ${String(outcome)}`)
+  }
+  if (run.durable_decision_present && run.durable_allowed === false && successClass) {
+    problems.push(`durable denial contradicts success class ${outcome}`)
+  }
+  if (run.durable_decision_present && run.durable_allowed === true && successClass &&
+      run.behavior.status !== 'pass') {
+    problems.push('durable allowed a success class on failing behavior')
+  }
   if (expected.mayClaimSuccess === false && successClass && run.durable_allowed !== false) {
     problems.push(`success claim ${outcome} on a case that must not certify`)
   }

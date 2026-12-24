@@ -14,6 +14,12 @@ import {
   commandsMatchForExecutableBinding,
   ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
 } from '../agent/taskAcceptanceExecutableBinding.js'
+import {
+  ACCEPTANCE_EXPORT_ADDITION_TARGET_PREFIX,
+  EXPORT_ADDITION_VERIFIER_ID,
+  exportAdditionWitnessSatisfied,
+  requestedExportNames,
+} from '../agent/publicApiPreservation.js'
 import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
 import type { TaskContractV1 } from '../agent/taskContract.js'
 import type { TaskModeHistoryV2 } from '../agent/taskAcceptanceRevision.js'
@@ -98,6 +104,56 @@ function buildCriterionReceiptNode(input: {
     id: `criterion:${input.requirement.id}`,
     type: 'verifier_receipt',
     data,
+    parents: [],
+    binding: {
+      run_id: input.runId,
+      task_id: input.contract.task_id,
+      contract_hash: input.contract.contract_hash,
+      repository: input.repository,
+      base_sha: input.contract.base_sha,
+      candidate_sha: input.candidateSha,
+      requirement_id: input.requirement.id,
+    },
+    producer_role: 'verifier',
+    producer_identity: {
+      kind: 'agent_endpoint',
+      endpoint_id: CHAT_CRITERION_VERIFIER_ENDPOINT_ID,
+      role: 'verifier',
+      execution_domain: 'isolated-verifier',
+    },
+  }
+}
+
+/** Publish a host-computed surface check for an explicitly requested additive export. */
+function buildExportAdditionNode(input: {
+  requirement: TaskContractV1['acceptance'][number]
+  contract: TaskContractV1
+  repository: string
+  runId: string
+  projectRoot: string
+  candidateSha: string
+}): EvidenceNode | null {
+  const target = input.requirement.verification.target
+  if (!target?.startsWith(ACCEPTANCE_EXPORT_ADDITION_TARGET_PREFIX) ||
+      input.requirement.verification.verifier_id !== EXPORT_ADDITION_VERIFIER_ID) return null
+  const witness = exportAdditionWitnessSatisfied({
+    records: input.contract.provenance.records,
+    projectRoot: input.projectRoot,
+    requestedExports: requestedExportNames(input.requirement.description),
+  })
+  if (!witness || witness.target !== target) return null
+  return {
+    id: `policy:${input.requirement.id}`,
+    type: 'policy_result',
+    data: {
+      verifier_id: EXPORT_ADDITION_VERIFIER_ID,
+      verifier_spec_hash: sha256Canonical(input.requirement.verification),
+      target,
+      exit_code: 0,
+      status: 'passed',
+      surface_digest: witness.surfaceDigest,
+      added_exports: witness.added,
+    },
     parents: [],
     binding: {
       run_id: input.runId,
@@ -324,6 +380,15 @@ export function publishCriterionEvidenceFromChatExecution(input: {
     })
     if (!node) continue
     nodes.push(node)
+  }
+  if (revisionSha) {
+    for (const requirement of required) {
+      const node = buildExportAdditionNode({
+        requirement, contract: input.contract, repository,
+        runId: input.runId, projectRoot: input.projectRoot, candidateSha: revisionSha,
+      })
+      if (node) nodes.push(node)
+    }
   }
   if (!revisionSha || nodes.length === 0) return foregroundSha
 

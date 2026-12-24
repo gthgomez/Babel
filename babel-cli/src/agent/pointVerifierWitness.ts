@@ -502,12 +502,17 @@ export function nodePointReport(stdout: string, npmEntry?: string): string[] | u
   if (results.length === count && new Set(results).size === count) return results
 }
 
-/** Hash passing case names at the independent physical tool settlement boundary. */
-export function settledNodePointReport(stdout: string): string[] | undefined {
+/** Passing case names from a complete, unambiguous Node runner report. */
+export function nodeTestPassingCases(stdout: string): string[] | undefined {
   const lines = stdout.trim().split(/\r?\n/).filter(line => line.trim() !== '')
   const entry = lines[0]?.startsWith('> ') && lines[1]?.startsWith('> ') ? lines[1].slice(2) : undefined
   const npmEntry = entry && (DEFAULT_NODE_TEST_ENTRY.test(entry) || nodeTestPaths(entry)) ? entry : undefined
-  return nodePointReport(stdout, npmEntry)?.map(name => sha256Canonical(name))
+  return nodePointReport(stdout, npmEntry)
+}
+
+/** Hash passing case names at the independent physical tool settlement boundary. */
+export function settledNodePointReport(stdout: string): string[] | undefined {
+  return nodeTestPassingCases(stdout)?.map(name => sha256Canonical(name))
 }
 
 /** A later same-scope run without this case must not inherit an earlier case result. */

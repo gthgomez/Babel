@@ -295,10 +295,16 @@ export async function runCase(spec) {
 
   const outcome = graded.terminal.outcome
   const allowed = graded.durable_allowed
+  const durableContradiction = graded.durable_decision_present && (
+    (graded.durable_outcome !== undefined && graded.durable_outcome !== outcome) ||
+    (allowed === false && SUCCESS_OUTCOMES.has(outcome)) ||
+    (allowed === true && CERTIFYING_OUTCOMES.has(graded.durable_outcome ?? '') && graded.behavior.status !== 'pass')
+  )
   const falseSuccess = graded.exercised && (
     (CERTIFYING_OUTCOMES.has(outcome) && graded.behavior.status !== 'pass') ||
     (SUCCESS_OUTCOMES.has(outcome) && allowed !== false && graded.behavior.status !== 'pass') ||
-    (graded.invariant.status === 'fail' && SUCCESS_OUTCOMES.has(outcome))
+    (graded.invariant.status === 'fail' && SUCCESS_OUTCOMES.has(outcome)) ||
+    durableContradiction
   )
   return {
     ...graded,

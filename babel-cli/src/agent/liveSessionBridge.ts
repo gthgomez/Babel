@@ -37,12 +37,16 @@ import { isExplicitPointEntry, snapshotPointVerifierInputs } from './pointVerifi
 import { designatedWitnessProtectedInputs, existingNodeVerifierInputFiles } from './taskAcceptanceProtectedInputs.js';
 import { contractVerifierCommands } from './verifierDependencyAdmission.js';
 import {
+  EXPORT_ADDITION_VERIFIER_ID,
   computePublicApiSurface,
+  exportAdditionWitnessTarget,
   hasPublicApiPreservationClause,
   publicApiFreezeRef,
   publicApiPreservationMode,
+  requestedExportNames,
 } from './publicApiPreservation.js';
 import { join } from 'node:path';
+import { sha256Canonical } from '../acceptance/canonical.js';
 import {
   buildInstructionManifestV1,
   validateInstructionManifestV1,
@@ -409,6 +413,29 @@ export function resolveLiveSessionAuthority(input: {
     publicApiFrozen: publicApiRecords.length > 0,
     ...(input.projectRoot ? { defaultWorkingDirectory: '.', projectRoot: input.projectRoot } : {}),
   });
+  const additionTarget = exportAdditionWitnessTarget({
+    records: publicApiRecords,
+    requestedExports: requestedExportNames(input.task),
+  })
+  if (additionTarget) {
+    let bound = false
+    for (const criterion of meaning.criteria) {
+      const requested = requestedExportNames(criterion.description)
+      if (!criterion.required || requested.length === 0 ||
+          !criterion.verification.verifier_id.startsWith('meaning:')) continue
+      criterion.verification.verifier_id = EXPORT_ADDITION_VERIFIER_ID
+      criterion.verification.target = additionTarget
+      criterion.verification_strategy =
+        'The compatible frozen public API surface is checked at completion for the explicitly requested additive export.'
+      bound = true
+    }
+    if (bound) {
+      meaning.provenance.push({
+        kind: 'derived_acceptance',
+        ref: `babel:export-addition-binding:v1:${sha256Canonical(additionTarget).slice(0, 32)}`,
+      })
+    }
+  }
   // A designated regression witness makes the already-present tests and their
   // script definitions protected inputs, enforced by the execution gate from
   // admission through completion. A relevance-bound inferred goal freezes the

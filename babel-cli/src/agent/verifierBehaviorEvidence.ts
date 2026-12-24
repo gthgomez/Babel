@@ -61,7 +61,7 @@ export function stripJsComments(source: string): string {
   return out
 }
 
-function closingParen(source: string, openIndex: number): number | null {
+export function closingParen(source: string, openIndex: number): number | null {
   let depth = 0
   let quote = ''
   for (let index = openIndex; index < source.length; index += 1) {
@@ -84,7 +84,7 @@ function closingParen(source: string, openIndex: number): number | null {
   return null
 }
 
-function closingBrace(source: string, openIndex: number): number | null {
+export function closingBrace(source: string, openIndex: number): number | null {
   let depth = 0
   let quote = ''
   for (let index = openIndex; index < source.length; index += 1) {
@@ -162,6 +162,34 @@ function executableTestSpans(code: string): Array<{ start: number; end: number }
     const open = code.indexOf('(', match.index!)
     const end = open >= 0 ? closingParen(code, open) : null
     if (end !== null) spans.push({ start: match.index!, end })
+  }
+  return spans
+}
+
+/** Named executable test registrations with their exact callback body. */
+export function testCaseSpans(code: string): Array<{ name: string; start: number; end: number; body: string }> {
+  const spans: Array<{ name: string; start: number; end: number; body: string }> = []
+  for (const match of code.matchAll(/\b(?:test|it)(?:\.only)?\s*\(/g)) {
+    const open = code.indexOf('(', match.index!)
+    const argsEnd = open >= 0 ? closingParen(code, open) : null
+    if (argsEnd === null) continue
+    const args = code.slice(open + 1, argsEnd)
+    const parts = splitTopLevel(args, ',')
+    const name = unquote(parts?.[0] ?? '')
+    if (name === null || !parts || parts.length < 2) continue
+    const callback = parts.slice(1).join(',')
+    let body = callback
+    const braceStart = /=>\s*\{/.exec(callback)?.index
+    const openBrace = braceStart !== undefined
+      ? callback.indexOf('{', braceStart)
+      : callback.trimStart().startsWith('{')
+        ? callback.indexOf('{')
+        : -1
+    if (openBrace >= 0) {
+      const closeBrace = closingBrace(callback, openBrace)
+      if (closeBrace !== null) body = callback.slice(openBrace + 1, closeBrace)
+    }
+    spans.push({ name, start: match.index!, end: argsEnd, body })
   }
   return spans
 }

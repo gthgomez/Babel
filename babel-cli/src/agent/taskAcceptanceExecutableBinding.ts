@@ -13,7 +13,8 @@ import { finiteCallConjunction, inlinePointCheck, taskBehaviorPoint, taskBehavio
 import { discoveredPointInputs, POINT_TARGET_PREFIX, pointVerifierWitness } from './pointVerifierWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
-import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
+import { assertionEvidenceMatches, stripDeadLiteralGuards, stripJsComments, stripSkippedRegistrations, testCaseSpans } from './verifierBehaviorEvidence.js'
+import { nodeTestPassingCases } from './pointVerifierWitness.js'
 import { markAdvisoryDocsGoals } from './advisoryDocsGoal.js'
 import {
   isPublicApiPreservationStatement,
@@ -717,6 +718,65 @@ export function assertionWitnessTarget(input: {
     },
     witnesses,
   })
+}
+
+/**
+ * Named test cases whose frozen body contains the relevance-matched assertion
+ * for a frozen assertion-witness target. Returns null when the frozen inputs
+ * changed or the assertion is not in any executable named test case.
+ */
+export function assertionWitnessCaseNames(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  fs: VerifierCommandInputOverrides
+}): string[] | null {
+  const target = input.criterion.verification.target
+  if (!target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) return null
+  if (assertionWitnessTarget(input) !== target) return null
+  const spec = relevanceSpec(input.criterion.description)
+  if (!spec || spec.fragment === null) return null
+  const codeTargets = spec.targetPaths.filter(path => RELEVANT_PATH_EXTENSION.test(path) && /\.(?:[cm]?[jt]sx?)$/i.test(path))
+  const dataTargets = spec.targetPaths.filter(path => !codeTargets.includes(path))
+  const names = new Set<string>()
+  for (const path of verifierCommandInputFiles(input.projectRoot, input.command, input.fs)) {
+    if (path === 'package.json') continue
+    const content = readVerifierCommandInput(input.projectRoot, path, input.fs)
+    if (content === null || !specMatchesContent({
+      projectRoot: input.projectRoot, inputFile: path, content, spec, fs: input.fs,
+    })) continue
+    const code = stripDeadLiteralGuards(stripSkippedRegistrations(stripJsComments(content)))
+    const symbols = spec.callPattern
+      ? []
+      : [...importedSymbolsForTarget(code, path, codeTargets), ...dataTargets]
+    for (const span of testCaseSpans(code)) {
+      if (assertionEvidenceMatches(span.body, spec.callPattern, spec.fragment, { requiredSymbols: symbols })) {
+        names.add(span.name)
+      }
+    }
+  }
+  return names.size > 0 ? [...names].sort() : null
+}
+
+/**
+ * Reconcile a frozen assertion witness with a complete passing Node runner
+ * report. A green aggregate footer alone never publishes the witness target.
+ */
+export function assertionWitnessExecuted(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  stdout: string
+  fs: VerifierCommandInputOverrides
+}): { target: string; cases: string[] } | null {
+  const target = input.criterion.verification.target
+  if (!target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) return null
+  if (!frozenVerificationMatchesTrustedCommand(input.criterion.verification, input.command)) return null
+  const cases = assertionWitnessCaseNames(input)
+  if (!cases || cases.length === 0) return null
+  const report = nodeTestPassingCases(input.stdout)
+  if (!report || !cases.every(name => report.includes(name))) return null
+  return { target, cases }
 }
 
 function relevantTrustedCommands(input: {

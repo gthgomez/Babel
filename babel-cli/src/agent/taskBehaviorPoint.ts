@@ -18,7 +18,7 @@ const PROSE_POINT = new RegExp(
 const CALL_POINT = new RegExp(
   '^' + POINT_FRAME + String.raw`(?<quote>\x60?)(?<symbol>${SYMBOL})` +
   String.raw`\(\s*(?<input>${NUMBER}(?:\s*,\s*${NUMBER})*)\s*\)\k<quote>` +
-  String.raw`\s+(?:to\s+return|returns|equals)\s+(?<expected>${NUMBER})[.!]?$`,
+  String.raw`\s+(?:to\s+return|returns|equals?)\s+(?<expected>${NUMBER})[.!]?$`,
   'i',
 )
 const DIRECT_CALL_EXPECTATION = new RegExp(
@@ -37,15 +37,33 @@ export function taskBehaviorPoint(text: string): TaskBehaviorPoint | undefined {
   return { symbol: point.symbol!, args, expected }
 }
 
+const INLINE_CHECK_SUFFIX = /\s+(?:and|then)\s+(?:please\s+)?(?:ensure|make sure)\s+`?npm\s+(?:run\s+)?test`?\s+pass(?:es)?[.!]?\s*$/i
+const LEADING_CONTEXT = /^.{1,160}?(?:[—–:;,-]\s*|\.\s+)(?=(?:please\s+)?(?:fix|repair|change|update|make|ensure)\b)/i
+const PROHIBITION_CONTEXT = /\b(?:do\s+not|don['’]?t|never|without|must\s+not|should\s+not|preserve|keep)\b/i
+
 /** A verifier-only path qualifier does not change the frozen meaning of historical submissions. */
 export function taskBehaviorPointForVerification(text: string): (TaskBehaviorPoint & { modulePath?: string }) | undefined {
   const normalized = text.trim()
     .replace(DIRECT_CALL_EXPECTATION, '$<call> returns')
     .replace(/\b(returns|to return|equals)\s+the value\s+(?=-?\d)/i, '$1 ')
+    .replace(INLINE_CHECK_SUFFIX, '')
   const qualifier = /^(?<verb>(?:please\s+)?(?:fix|repair|change|update|make|ensure))\s+(?<quote>`?)(?<path>(?:[\w.-]+\/)*[\w.-]+\.[cm]?js)\k<quote>\s+so\s+(?<call>.+)$/i
     .exec(normalized)?.groups
-  if (!qualifier) return taskBehaviorPoint(withoutPointImplementationFraming(normalized)) ??
-    taskBehaviorPoint(`Ensure ${normalized}`)
+  if (!qualifier) {
+    const direct = taskBehaviorPoint(withoutPointImplementationFraming(normalized)) ??
+      taskBehaviorPoint(`Ensure ${normalized}`)
+    if (direct) return direct
+    // Ordinary contextual phrasing ("In src/calc.mjs the helper is wrong — make
+    // add(2, 3) equal 5") carries one complete point after a leading clause.
+    // Never discard leading text that states a preservation or prohibition.
+    const leading = LEADING_CONTEXT.exec(normalized)
+    if (!leading || PROHIBITION_CONTEXT.test(leading[0])) return undefined
+    const remainder = normalized.slice(leading[0].length)
+    const modulePath = /^(?:in\s+)?(?:the\s+)?`?((?:[\w.-]+\/)*[\w.-]+\.[cm]?js)`?\b/i.exec(leading[0])?.[1]?.replace(/^\.\//, '')
+    const point = taskBehaviorPoint(withoutPointImplementationFraming(remainder)) ??
+      taskBehaviorPoint(`Ensure ${remainder}`)
+    return point && { ...(modulePath ? { modulePath } : {}), ...point }
+  }
   const point = taskBehaviorPoint(withoutPointImplementationFraming(`${qualifier.verb} ${qualifier.call}`))
   return point && { ...point, modulePath: qualifier.path!.replace(/^\.\//, '') }
 }
