@@ -336,8 +336,16 @@ export function parseBenchmarkPorcelainBytes(
 }
 
 export function observeBenchmarkPorcelain(projectRoot: string): BenchmarkPorcelainObserveResult {
-  const status = runBenchmarkGitCommandBytes(projectRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
-  return parseBenchmarkPorcelainBytes(status.status, status.stdout);
+  try {
+    const status = runBenchmarkGitCommandBytes(projectRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+    return parseBenchmarkPorcelainBytes(status.status, status.stdout);
+  } catch {
+    // Host-tool resolution (e.g. a missing cwd) is a spawn failure for this
+    // observer's contract: unverifiable observation stays conservatively
+    // dirty instead of escaping as an exception. Other callers of
+    // runBenchmarkGitCommandBytes keep the fail-closed throw.
+    return { ok: false, reason: 'spawn_failed' };
+  }
 }
 
 /**

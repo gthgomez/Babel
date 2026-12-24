@@ -189,6 +189,115 @@ export function requestedExportNames(rawTaskText: string): string[] {
   return [...names].sort()
 }
 
+export interface RequestedExportAddition {
+  name: string
+  file: string
+}
+
+const EXPORT_ADDITION_FILE = String.raw`([\w./-]+\.[cm]?[jt]sx?)`
+const EXPORT_ADDITION_NAME = String.raw`([A-Za-z_$][\w$]*)`
+const EXPORT_ADDITION_QUOTE = String.raw`[` + '"' + String.raw`'` + '`]?'
+
+/**
+ * Export additions stated with both the export name and its target file,
+ * e.g. "Add a doubled export to src/value.mjs." or "Add an export named
+ * sum to src/math.js." Only this fully located form can be settled by host
+ * observation of the final export surface.
+ */
+export function requestedExportAdditions(rawTaskText: string): RequestedExportAddition[] {
+  const text = stripFencedCodeBodies(rawTaskText)
+  const additions = new Map<string, RequestedExportAddition>()
+  const patterns = [
+    new RegExp(String.raw`\badd\s+(?:an|a|the)\s+${EXPORT_ADDITION_QUOTE}\b${EXPORT_ADDITION_NAME}\b${EXPORT_ADDITION_QUOTE}\s+export\s+(?:to|in|from)\s+${EXPORT_ADDITION_QUOTE}${EXPORT_ADDITION_FILE}\b`, 'gi'),
+    new RegExp(String.raw`\badd\s+(?:an|a|the)\s+export\s+(?:named|called)\s+${EXPORT_ADDITION_QUOTE}\b${EXPORT_ADDITION_NAME}\b${EXPORT_ADDITION_QUOTE}\s+(?:to|in|from)\s+${EXPORT_ADDITION_QUOTE}${EXPORT_ADDITION_FILE}\b`, 'gi'),
+  ]
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      const name = match[1]!
+      if (/^(?:a|an|the|new|export|exports|for|to|of|in|with|on|by|from|as|at|and|or)$/i.test(name)) continue
+      const file = normalizeAdditionPath(match[2]!)
+      if (!file) continue
+      additions.set(`${file}\0${name}`, { name, file })
+    }
+  }
+  return [...additions.values()].sort((left, right) =>
+    left.file.localeCompare(right.file) || left.name.localeCompare(right.name))
+}
+
+function normalizeAdditionPath(value: string): string | null {
+  const normalized = posix.normalize(value.replace(/\\/g, '/').replace(/^\.\//, ''))
+  if (!normalized || normalized.startsWith('../') || normalized.includes('/../') || posix.isAbsolute(normalized)) return null
+  return normalized
+}
+
+/**
+ * Host observation for a stated export addition: the frozen surface did not
+ * contain the named export in the named file, the candidate surface does,
+ * the addition is a declaration derived from the frozen surface (see
+ * addedExportIsDerived), and the frozen preservation constraint (with
+ * explicitly requested exports allowed) is otherwise intact. This proves the
+ * stated addition exists in the named file in derived form; it does not
+ * evaluate arbitrary initializer semantics.
+ */
+export function exportSurfaceAdditionObserved(input: {
+  records: readonly TaskContractProvenanceRecord[]
+  projectRoot: string
+  additions: readonly RequestedExportAddition[]
+  requestedExports?: readonly string[]
+}): boolean {
+  if (input.additions.length === 0) return false
+  const frozen = frozenPublicApiSurface(input.records)
+  if (!frozen || frozen.corrupt || !frozen.files) return false
+  const root = (() => { try { return realpathSync.native(input.projectRoot) } catch { return null } })()
+  if (!root) return false
+  if (publicApiPreservationViolation({
+    records: input.records,
+    projectRoot: input.projectRoot,
+    ...(input.requestedExports !== undefined ? { requestedExports: input.requestedExports } : {}),
+  }) !== null) return false
+  for (const addition of input.additions) {
+    const file = normalizeAdditionPath(addition.file)
+    if (!file) return false
+    const frozenNames = frozen.files[file]
+    if (frozenNames === undefined) return false
+    const hasName = (names: readonly string[]): boolean =>
+      names.some(entry => exportedName(entry) === addition.name ||
+        (listMembers(entry)?.includes(addition.name) ?? false))
+    if (hasName(frozenNames)) return false
+    let content: string
+    try { content = readFileSync(join(root, file), 'utf8') } catch { return false }
+    if (!hasName(exportNames(content))) return false
+    if (!addedExportIsDerived(content, addition.name, frozenNames)) return false
+  }
+  return true
+}
+
+/**
+ * Existence alone is not enough when the addition is a bare value invented
+ * at completion time (a green suite that never imports the new export cannot
+ * distinguish `value * 2` from a wrong literal). Certify only declarations
+ * that are structurally tied to the frozen surface: a function/class
+ * declaration, or a variable/list export whose initializer references a
+ * frozen export of the same file. Everything else stays unverified.
+ */
+function addedExportIsDerived(content: string, name: string, frozenNames: readonly string[]): boolean {
+  const code = stripJsComments(content)
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (new RegExp(String.raw`^\s*export\s+(?:default\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class)\s+${escaped}\b`, 'm').test(code)) return true
+  const frozenExports = new Set<string>()
+  for (const entry of frozenNames) {
+    const exported = exportedName(entry)
+    if (exported) frozenExports.add(exported)
+    for (const member of listMembers(entry) ?? []) frozenExports.add(member)
+  }
+  const referencesFrozen = (initializer: string): boolean =>
+    [...initializer.matchAll(/[A-Za-z_$][\w$]*/g)].some(match => frozenExports.has(match[0]))
+  const declaration = new RegExp(String.raw`^\s*(?:export\s+)?(?:const|let|var)\s+${escaped}\s*=\s*([^;\n]+)`, 'm').exec(code)
+  if (declaration && referencesFrozen(declaration[1]!)) return true
+  if (new RegExp(String.raw`^\s*(?:async\s+)?(?:function\*?|class)\s+${escaped}\b`, 'm').test(code)) return true
+  return false
+}
+
 /**
  * Split a criterion that states a behavior and one or more preservation
  * clauses. The behavioral remainder stays mandatory; each preservation clause

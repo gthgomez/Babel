@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   computePublicApiSurface,
+  exportSurfaceAdditionObserved,
   publicApiFreezeRef,
   publicApiPreservationMode,
   publicApiPreservationViolation,
+  requestedExportAdditions,
   requestedExportNames,
   splitPublicApiPreservationStatement,
 } from './publicApiPreservation.js'
@@ -34,6 +36,38 @@ test('preservation wording distinguishes exact from compatible', () => {
   assert.equal(publicApiPreservationMode('Keep existing exports backward compatible. Do not break public APIs.'), 'compatible')
   assert.equal(publicApiPreservationMode('Add value 2 without breaking the public API.'), 'compatible')
   assert.equal(publicApiPreservationMode('Fix src/value.mjs so value is 2.'), 'exact', 'unclassified text fails closed')
+})
+
+test('located export additions are extracted with their target file', () => {
+  assert.deepEqual(
+    requestedExportAdditions('Add a doubled export to src/value.mjs.'),
+    [{ name: 'doubled', file: 'src/value.mjs' }],
+  )
+  assert.deepEqual(
+    requestedExportAdditions('Add an export named sum to src/math.js.'),
+    [{ name: 'sum', file: 'src/math.js' }],
+  )
+  assert.deepEqual(requestedExportAdditions('Add a doubled export.'), [], 'unlocated additions cannot be observed')
+  assert.deepEqual(requestedExportAdditions('Fix ../outside.mjs so value is 2.'), [])
+})
+
+test('export-surface observation requires a derived addition and intact preservation', (t) => {
+  const root = surfaceFixture(t)
+  const records = freezeRecords(root, 'compatible')
+  const additions = [{ name: 'doubled', file: 'src/value.mjs' }]
+  const observed = () => exportSurfaceAdditionObserved({
+    records, projectRoot: root, additions, requestedExports: ['doubled'],
+  })
+  assert.equal(observed(), false, 'missing addition is not observed')
+
+  writeFileSync(join(root, 'src', 'value.mjs'), 'export const value = 1\nexport const doubled = 999\n')
+  assert.equal(observed(), false, 'a bare invented literal is not a derived addition')
+
+  writeFileSync(join(root, 'src', 'value.mjs'), 'export const value = 1\nexport const doubled = value * 2\n')
+  assert.equal(observed(), true, 'an initializer derived from the frozen export is observed')
+
+  writeFileSync(join(root, 'src', 'value.mjs'), 'export const doubled = value * 2\n')
+  assert.equal(observed(), false, 'removing a frozen export breaks preservation')
 })
 
 test('explicitly requested additive exports are extracted', () => {

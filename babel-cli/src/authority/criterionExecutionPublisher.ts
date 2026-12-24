@@ -13,7 +13,14 @@ import {
   criterionExplicitlyNamesTrustedCommand,
   commandsMatchForExecutableBinding,
   ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
+  EXPORT_SURFACE_TARGET_PREFIX,
+  exportSurfaceTargetForCriterion,
 } from '../agent/taskAcceptanceExecutableBinding.js'
+import {
+  exportSurfaceAdditionObserved,
+  requestedExportAdditions,
+  requestedExportNames,
+} from '../agent/publicApiPreservation.js'
 import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
 import type { TaskContractV1 } from '../agent/taskContract.js'
 import type { TaskModeHistoryV2 } from '../agent/taskAcceptanceRevision.js'
@@ -132,7 +139,8 @@ function hasSoundReceiptBasis(requirement: TaskContractV1['acceptance'][number])
       commandOnlySuccessCriterion(requirement.description, command))) return true
   const target = requirement.verification.target
   return target?.startsWith(POINT_TARGET_PREFIX) === true ||
-    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+    target?.startsWith(EXPORT_SURFACE_TARGET_PREFIX) === true
 }
 
 function commandOnlySuccessCriterion(description: string, command: string): boolean {
@@ -146,11 +154,14 @@ function commandOnlySuccessCriterion(description: string, command: string): bool
 
 /** Only the projected case target can vary within one physical verifier receipt. */
 function samePhysicalPointReceipt(left: BoundChatVerifierReceipt, right: BoundChatVerifierReceipt): boolean {
-  const { target: leftTarget, ...leftPhysical } = left
-  const { target: rightTarget, ...rightPhysical } = right
+  const { target: leftTarget, additionalPointTargets: _leftPoint, additionalAssertionTargets: _leftAssertion, ...leftPhysical } = left
+  const { target: rightTarget, additionalPointTargets: _rightPoint, additionalAssertionTargets: _rightAssertion, ...rightPhysical } = right
+  const isCaseTarget = (target: string | undefined): boolean =>
+    target?.startsWith(POINT_TARGET_PREFIX) === true ||
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+    target?.startsWith(EXPORT_SURFACE_TARGET_PREFIX) === true
   return Boolean(left.receiptId) && left.receiptId === right.receiptId &&
-    leftTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
-    rightTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
+    isCaseTarget(leftTarget) && isCaseTarget(rightTarget) &&
     JSON.stringify(leftPhysical) === JSON.stringify(rightPhysical)
 }
 
@@ -257,7 +268,7 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   const foregroundSha = input.foreground ? publishForegroundObservations({
     ...input, ...input.foreground,
   }) : null
-  const ledger = [
+  let ledger = [
     ...(input.receipts ?? []),
     ...(input.receipt ? [input.receipt] : []),
   ].filter((entry, index, all) => all.indexOf(entry) === index)
@@ -269,6 +280,40 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   const repository = realpathSync.native(input.projectRoot)
   const required = input.contract.acceptance.filter(item => item.required)
   if (required.length === 0) return foregroundSha
+
+  // Export-surface witnesses are settled by host observation of the candidate
+  // tree, not by a test assertion. Project the frozen target onto the same
+  // physical receipt that ran the frozen command (replacing, never adding a
+  // second projection, so the shared command criterion still matches), but
+  // only when the addition is observed and preservation holds. A receipt
+  // already carrying a case target keeps it; export settlement fails closed.
+  const exportRequirements = required.filter(item =>
+    item.verification.target?.startsWith(EXPORT_SURFACE_TARGET_PREFIX) === true &&
+    exportSurfaceTargetForCriterion(item.description) === item.verification.target)
+  if (exportRequirements.length > 0) {
+    const observed = new Map<string, boolean>()
+    const isObserved = (requirementId: string, description: string): boolean => {
+      const cached = observed.get(requirementId)
+      if (cached !== undefined) return cached
+      const result = exportSurfaceAdditionObserved({
+        records: input.contract.provenance.records,
+        projectRoot: repository,
+        additions: requestedExportAdditions(description),
+        requestedExports: requestedExportNames(input.contract.user_request),
+      })
+      observed.set(requirementId, result)
+      return result
+    }
+    ledger = ledger.map(receipt => {
+      if (receipt.target !== undefined || receipt.exit_code !== 0) return receipt
+      const matches = exportRequirements.flatMap(requirement => {
+        const target = requirement.verification.target
+        return target !== undefined && isObserved(requirement.id, requirement.description) &&
+          chatReceiptMatchesRequirement({ ...receipt, target }, requirement) ? [target] : []
+      })
+      return matches.length === 1 ? { ...receipt, target: matches[0]! } : receipt
+    })
+  }
 
   const dispatches: Array<{
     requirement: TaskContractV1['acceptance'][number]

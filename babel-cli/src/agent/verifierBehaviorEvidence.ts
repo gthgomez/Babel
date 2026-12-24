@@ -537,6 +537,78 @@ function liveNestingAllowed(prefix: string, emptyArrays: ReadonlySet<string>): b
   return extraArrows + extraFunctions <= allowed && extraArrows + extraFunctions <= 1
 }
 
+/** Registered case name at a test span, when the title is a plain literal. */
+function registeredTestName(code: string, spanStart: number): string | undefined {
+  const header = code.slice(spanStart, spanStart + 320)
+  const match = /^(?:test|it)(?:\.\w+)?\s*\(\s*(['"`])((?:\\.|(?!\1)[\s\S])*?)\1/.exec(header)
+  if (!match || match[2]!.includes('${')) return undefined
+  const name = match[2]!.replace(/\\(.)/g, (_whole, char: string) =>
+    char === 'n' ? '\n' : char === 't' ? '\t' : char === 'r' ? '\r' : char)
+  return name.length > 0 ? name : undefined
+}
+
+interface MatchingAssertion {
+  index: number
+  testName?: string
+}
+
+/**
+ * Live assertions whose operands satisfy the goal, with the registered case
+ * that contains each one. Comments, skipped registrations, dead literal
+ * guards, unconditionally terminated or swallowed assertions, discarded
+ * sequence values, unrelated arithmetic and negated assertions never match.
+ */
+function matchingAssertions(
+  content: string,
+  callPattern: RegExp | null,
+  fragment: string,
+  options: { requiredSymbols?: readonly string[] } = {},
+): MatchingAssertion[] {
+  if (fragment.length === 0) return []
+  const code = stripDeadLiteralGuards(stripSkippedRegistrations(stripJsComments(content)))
+  const spans = executableTestSpans(code)
+  const hasRegistrations = spans.length > 0
+  const emptyArrays = new Set([...code.matchAll(/\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*\[\s*\]/g)].map(match => match[1]!))
+  const matches: MatchingAssertion[] = []
+  for (const candidate of assertionCandidates(code)) {
+    if (hasRegistrations && !spans.some(span => candidate.index >= span.start && candidate.index <= span.end)) continue
+    const span = spans.find(item => candidate.index >= item.start && candidate.index <= item.end)
+    const constants = localConstants(code, candidate.index, span, spans)
+    if (span && !liveNestingAllowed(code.slice(span.start, candidate.index), emptyArrays)) continue
+    // An assertion that cannot execute (unconditional return) or whose failure
+    // is swallowed (a catch without rethrow/fail) never observes the behavior.
+    if (unconditionallyTerminatedBefore(code, candidate.index)) continue
+    if (insideSwallowingTry(code, candidate.index)) continue
+    const testName = span ? registeredTestName(code, span.start) : undefined
+    if (callPattern) {
+      const leftCall = callPattern.test(candidate.left)
+      const rightCall = callPattern.test(candidate.right)
+      if (!leftCall && !rightCall) continue
+      const callOperand = leftCall ? candidate.left : candidate.right
+      if (discardsSequenceValue(callOperand)) continue
+      const expected = leftCall ? candidate.right : candidate.left
+      if (valuesEqual(evaluateOperand(expected, constants), fragment)) {
+        matches.push(testName !== undefined ? { index: candidate.index, testName } : { index: candidate.index })
+      }
+      continue
+    }
+    const symbols = options.requiredSymbols ?? []
+    if (symbols.length === 0) continue
+    if (discardsSequenceValue(candidate.left) || discardsSequenceValue(candidate.right)) continue
+    const resolveOperand = (operand: string) => operand.replace(/\b[A-Za-z_$][\w$]*\b/g,
+      token => constants.get(token) ?? token)
+    const referencesSymbol = (operand: string) => {
+      const resolved = resolveOperand(operand)
+      return symbols.some(symbol =>
+        new RegExp(`\\b${symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(resolved))
+    }
+    const matched = (referencesSymbol(candidate.left) && valuesEqual(evaluateOperand(candidate.right, constants), fragment)) ||
+      (referencesSymbol(candidate.right) && valuesEqual(evaluateOperand(candidate.left, constants), fragment))
+    if (matched) matches.push(testName !== undefined ? { index: candidate.index, testName } : { index: candidate.index })
+  }
+  return matches
+}
+
 /**
  * The goal's expected result must be an operand of a real assertion in a live
  * test (or a top-level executable script), and a call goal must put its exact
@@ -551,42 +623,22 @@ export function assertionEvidenceMatches(
   fragment: string,
   options: { requiredSymbols?: readonly string[] } = {},
 ): boolean {
-  if (fragment.length === 0) return false
-  const code = stripDeadLiteralGuards(stripSkippedRegistrations(stripJsComments(content)))
-  const spans = executableTestSpans(code)
-  const hasRegistrations = spans.length > 0
-  const emptyArrays = new Set([...code.matchAll(/\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*\[\s*\]/g)].map(match => match[1]!))
-  for (const candidate of assertionCandidates(code)) {
-    if (hasRegistrations && !spans.some(span => candidate.index >= span.start && candidate.index <= span.end)) continue
-    const span = spans.find(item => candidate.index >= item.start && candidate.index <= item.end)
-    const constants = localConstants(code, candidate.index, span, spans)
-    if (span && !liveNestingAllowed(code.slice(span.start, candidate.index), emptyArrays)) continue
-    // An assertion that cannot execute (unconditional return) or whose failure
-    // is swallowed (a catch without rethrow/fail) never observes the behavior.
-    if (unconditionallyTerminatedBefore(code, candidate.index)) continue
-    if (insideSwallowingTry(code, candidate.index)) continue
-    if (callPattern) {
-      const leftCall = callPattern.test(candidate.left)
-      const rightCall = callPattern.test(candidate.right)
-      if (!leftCall && !rightCall) continue
-      const callOperand = leftCall ? candidate.left : candidate.right
-      if (discardsSequenceValue(callOperand)) continue
-      const expected = leftCall ? candidate.right : candidate.left
-      if (valuesEqual(evaluateOperand(expected, constants), fragment)) return true
-      continue
-    }
-    const symbols = options.requiredSymbols ?? []
-    if (symbols.length === 0) continue
-    if (discardsSequenceValue(candidate.left) || discardsSequenceValue(candidate.right)) continue
-    const resolveOperand = (operand: string) => operand.replace(/\b[A-Za-z_$][\w$]*\b/g,
-      token => constants.get(token) ?? token)
-    const referencesSymbol = (operand: string) => {
-      const resolved = resolveOperand(operand)
-      return symbols.some(symbol =>
-        new RegExp(`\\b${symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(resolved))
-    }
-    if (referencesSymbol(candidate.left) && valuesEqual(evaluateOperand(candidate.right, constants), fragment)) return true
-    if (referencesSymbol(candidate.right) && valuesEqual(evaluateOperand(candidate.left, constants), fragment)) return true
-  }
-  return false
+  return matchingAssertions(content, callPattern, fragment, options).length > 0
+}
+
+/**
+ * Registered case names containing a live matching assertion. Settlement uses
+ * these names against the runner's passed-case report, so an aggregate green
+ * exit alone never settles a generic assertion witness. Top-level script
+ * assertions have no case name and therefore yield no names.
+ */
+export function matchingAssertionTestNames(
+  content: string,
+  callPattern: RegExp | null,
+  fragment: string,
+  options: { requiredSymbols?: readonly string[] } = {},
+): string[] {
+  const names = matchingAssertions(content, callPattern, fragment, options)
+    .flatMap(match => match.testName !== undefined ? [match.testName] : [])
+  return [...new Set(names)].sort()
 }
