@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { sha256Canonical } from '../acceptance/canonical.js';
-import { nodePointExecuted, POINT_TARGET_PREFIX, pointTargetForCase,
+import { nodePointExecuted, POINT_TARGET_PREFIX, pointTargetForCase, settledNodePointReport,
   type ExecutedPointClaim, type PointVerifierWitness } from './pointVerifierWitness.js';
 import { canonicalizeContained } from '../bridge/workspaceBound.js';
 import { shouldUseDockerSandbox } from '../config/benchmarkContainer.js';
@@ -418,6 +418,8 @@ export async function captureAndRecordVerifierReceipt(input: {
   executionBackend?: 'docker-container' | 'host-process';
   /** Frozen witnesses to reconcile with this attempt's actual runner report. */
   pointWitnesses?: readonly PointVerifierWitness[];
+  /** Frozen assertion witnesses (target + registered case names) to reconcile with the passed-case report. */
+  assertionWitnesses?: readonly { target: string; testNames: readonly string[] }[];
   /** Host failure history for the same started invocation, even with a bound receipt. */
   failedExecution?: import('./codingLoop/failedVerifierExecution.js').SettledFailedVerifierExecution
   /** The command was not started. A synthetic exit must not enter the ledger. */
@@ -440,6 +442,22 @@ export async function captureAndRecordVerifierReceipt(input: {
       .map(({ target, case: testCase, modulePath, point }) => [target, { target, case: testCase, modulePath, point }] as const)).values()]
     : [];
   const pointTarget = cases[0]?.target;
+  // Generic assertion witnesses settle only through executed cases: every
+  // registered case containing the frozen matching assertion must appear in
+  // this attempt's passed-case report. An aggregate green exit alone (or a
+  // report that omits the case, e.g. it was skipped) never settles.
+  const settledAssertionTargets = input.toolCallId && input.exitCode === 0 &&
+      input.executionBackend === 'host-process' && relativeCwd === '.'
+    ? (() => {
+      const passed = settledNodePointReport(input.stdout ?? '');
+      if (!passed) return [];
+      return [...new Map((input.assertionWitnesses ?? [])
+        .filter(witness => witness.testNames.length > 0 &&
+          witness.testNames.every(name => passed.includes(sha256Canonical(name))))
+        .map(witness => [witness.target, witness.target] as const)).values()];
+    })()
+    : [];
+  const assertionTarget = pointTarget ? undefined : settledAssertionTargets[0];
   const receipt = await captureChatVerifierReceipt({
     projectRoot: input.projectRoot,
     command: input.command,
@@ -468,6 +486,8 @@ export async function captureAndRecordVerifierReceipt(input: {
       ...(input.executionBackend ? { environment_policy: input.executionBackend } : {}),
       ...(pointTarget
         ? { target: pointTarget }
+        : assertionTarget
+        ? { target: assertionTarget }
         : commandIdentity?.scope === 'targeted' && commandIdentity.targetSelectors.length > 0
         ? { target: commandIdentity.targetSelectors.join(',') }
         : {}),
@@ -488,6 +508,16 @@ export async function captureAndRecordVerifierReceipt(input: {
     };
   }
   if (pointTarget && cases.length > (receipt.tests_total ?? 0)) delete receipt.target;
+  const additionalAssertionTargets = settledAssertionTargets.filter(target => target !== receipt.target);
+  if (assertionTarget && settledAssertionTargets.length > 0 &&
+      (input.assertionWitnesses ?? [])
+        .filter(witness => settledAssertionTargets.includes(witness.target))
+        .some(witness => witness.testNames.length > (receipt.tests_total ?? 0))) {
+    delete receipt.target;
+    delete receipt.additionalAssertionTargets;
+  } else if (additionalAssertionTargets.length > 0) {
+    receipt.additionalAssertionTargets = additionalAssertionTargets;
+  }
   const caveats = verifierEvidenceCaveats(receipt);
   if (caveats.length > 0 && !receipt.summary.includes(caveats[0]!)) {
     receipt.summary = [receipt.summary, ...caveats].join('\n');

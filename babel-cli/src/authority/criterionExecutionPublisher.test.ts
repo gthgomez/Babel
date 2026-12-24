@@ -278,7 +278,7 @@ test('completion recognizes the two structured assertion-witness target families
   ])
   const empty = evaluateCriterionCompletionV1(request)
   assert.deepEqual(empty.criterion_results?.map(item => item.proof_plan),
-    ['run_frozen_verifier', 'unsupported_witness', 'run_frozen_verifier'])
+    ['run_frozen_verifier', 'run_frozen_verifier', 'run_frozen_verifier'])
   const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
   const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
   service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
@@ -286,7 +286,7 @@ test('completion recognizes the two structured assertion-witness target families
   assert.equal(aggregate.status, 'PARTIAL')
   assert.deepEqual(aggregate.criterion_results?.map(item => [item.status, item.proof_plan]), [
     ['missing', 'run_frozen_verifier'],
-    ['missing', 'unsupported_witness'],
+    ['missing', 'run_frozen_verifier'],
     ['satisfied', 'none'],
   ])
 })

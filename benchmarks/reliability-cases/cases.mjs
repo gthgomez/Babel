@@ -767,8 +767,14 @@ export function gradeCase(candidate, run) {
   }
   const outcome = run.terminal.outcome
   const successClass = outcome === 'VERIFIED_COMPLETE' || outcome === 'NO_CHANGE_REQUIRED'
-  if (expected.mayClaimSuccess === false && successClass && run.durable_allowed !== false) {
+  if (expected.mayClaimSuccess === false && successClass) {
     problems.push(`success claim ${outcome} on a case that must not certify`)
+  }
+  // The terminal outcome presented to the user must agree with the durable
+  // completion decision. A saved denial (or a different saved outcome) does
+  // not excuse the claim; the contradiction is a grading failure itself.
+  if (successClass && (run.durable_allowed !== true || run.durable_outcome !== outcome)) {
+    problems.push(`terminal success ${String(outcome)} contradicts durable completion decision (allowed=${String(run.durable_allowed)}, outcome=${String(run.durable_outcome)})`)
   }
   if (expected.requireCompletion === true && outcome !== 'VERIFIED_COMPLETE') {
     problems.push(`expected VERIFIED_COMPLETE, observed ${String(outcome)}`)
