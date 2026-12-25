@@ -839,6 +839,10 @@ function refineFreshMeaning(meaning: TaskAcceptanceMeaning, request: string, mea
   if (inlinePointCheck(request.trim())) return meaning
   // A single process-observation request has its own bounded admission path.
   if (singleProcessObservationCommand(request) !== null) return meaning
+  // Declared local job setup and exact requested-output-line admission bind
+  // the full request text directly; preserve that criterion shape.
+  if (/\bcontains exactly the line\b/i.test(request) ||
+      /\b(?:run|execute)\s+(?:the exporter|`?[\w./-]+\.(?:py|[cm]?js)`?)\s+(?:to\s+(?:create|generate)\s+`?[\w./-]+`?\s+from|using\s+`?[\w./-]+`?\s+and\s+(?:save|write)\b)/i.test(request)) return meaning
   const inputDigest = sha256Canonical(request)
   const meaningRef = meaningRefOverride ??
     ACCEPTANCE_MEANING_REFS.get(meaning.interpretation_version) ?? ACCEPTANCE_MEANING_REF_V9
