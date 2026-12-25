@@ -1041,9 +1041,9 @@ test('green verifier guidance distinguishes explicit executable checks from infe
   }).taskContract
   const mixedReview = formatWorkingStateBlock(verifierResult, mixed)
   const behavior = mixedReview.split('    - criterion_id:').find(block => block.includes("add() returns 'RED'"))!
-  assert.match(behavior, /verifier_binding: unsupported_witness/)
-  assert.match(behavior, /frozen_command_cannot_produce_this_assertion_witness/)
-  assert.doesNotMatch(behavior, /run_or_review_the_exact_frozen_verifier|proof_plan_next: review_current_check_cases/)
+  assert.match(behavior, /verifier_binding: exact_executable/)
+  assert.match(behavior, /proof_plan: run_or_review_the_exact_frozen_verifier/)
+  assert.doesNotMatch(behavior, /unsupported_witness|frozen_command_cannot_produce_this_assertion_witness/)
   assert.match(mixedReview, /run_or_review_the_exact_frozen_verifier/, 'the command-only criterion is still runnable')
 
   const semanticTask = 'Normalize decimal separators and preserve the original scale.'
@@ -1521,4 +1521,83 @@ test('complete finite conjunctions require an exact test case for every point', 
   const missing = admit(prefix + a + ' and ' + b + '.')
   assert.ok(missing.acceptance[0]?.verification.target?.startsWith(POINT_TARGET_PREFIX))
   assert.ok(missing.acceptance[1]?.required && missing.acceptance[1].verification.verifier_id.startsWith('meaning:'))
+})
+
+test('a located export requirement binds only an exact named import and assertion from that module', t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-export-requirement-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'), { recursive: true })
+  mkdirSync(join(root, 'test'), { recursive: true })
+  writeFileSync(join(root, 'package.json'), JSON.stringify({
+    name: 'export-requirement-fixture', private: true, type: 'module',
+    scripts: { test: 'node --test test/api.test.mjs' },
+  }))
+  writeFileSync(join(root, 'src/math.mjs'), 'export function add(a, b) { return a + b }\nexport function multiply(a, b) { return a * b }\n')
+  writeFileSync(join(root, 'src/index.mjs'), "export { add } from './math.mjs'\nexport { multiply } from './math.mjs'\n")
+  writeFileSync(join(root, 'src/other.mjs'), "export { add } from './math.mjs'\n")
+  const testSource = (importer: string, expected = '12') => [
+    "import test from 'node:test'",
+    "import assert from 'node:assert/strict'",
+    `import { add, multiply } from '${importer}'`,
+    '',
+    "test('multiply', () => { assert.equal(multiply(3, 4), " + expected + ') })',
+    "test('add', () => { assert.equal(add(2, 3), 5) })",
+    '',
+  ].join('\n')
+  const task = [
+    'Fix src/math.mjs so multiply(3, 4) returns 12. Also export multiply from src/index.mjs.',
+    'Requirements:',
+    '- `npm test` must pass.',
+  ].join('\n')
+  writeFileSync(join(root, 'test/api.test.mjs'), testSource('../src/index.mjs', '12'))
+  const contract = resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'] }).taskContract
+  const exported = contract.acceptance.find(item => item.description.startsWith('Also export multiply'))
+  const goal = contract.acceptance.find(item => item.description.startsWith('Fix src/math.mjs'))
+  assert.ok(exported && goal)
+  assert.equal(goal.verification.verifier_id.startsWith('meaning:'), true)
+  assert.equal(exported.verification.verifier_id, 'verifier:npm')
+  assert.ok(exported.verification.target?.startsWith(POINT_TARGET_PREFIX))
+  assert.ok(contract.protected_paths.includes('test/api.test.mjs'))
+
+  const contractFor = (source: string, destination = 'src/index.mjs') => {
+    writeFileSync(join(root, 'test/api.test.mjs'), source)
+    return resolveLiveSessionAuthority({
+      mode: 'chat', task: task.replace('src/index.mjs', destination), projectRoot: root, projectTestCommands: ['npm test'],
+    }).taskContract
+  }
+  const exportOf = (next: ReturnType<typeof contractFor>) =>
+    next.acceptance.find(item => item.description.startsWith('Also export multiply'))!
+  const goalOf = (next: ReturnType<typeof contractFor>) =>
+    next.acceptance.find(item => item.description.startsWith('Fix src/math.mjs'))!
+
+  const mathOnly = contractFor(testSource('../src/math.mjs'))
+  assert.match(exportOf(mathOnly).verification.verifier_id, /^meaning:/)
+  assert.equal(goalOf(mathOnly).verification.verifier_id, 'verifier:npm')
+
+  // The export obligation observes only that the located binding is exercised;
+  // it must not absorb the separate value goal or certify a wrong result.
+  const wrongValue = contractFor(testSource('../src/index.mjs', '9'))
+  assert.equal(exportOf(wrongValue).verification.verifier_id, 'verifier:npm')
+  assert.match(goalOf(wrongValue).verification.verifier_id, /^meaning:/)
+
+  assert.match(exportOf(contractFor(testSource('../src/index.mjs'), 'src/other.mjs')).verification.verifier_id, /^meaning:/)
+  assert.match(exportOf(contractFor(testSource('../src/index.mjs').replace('assert.equal(multiply(3, 4), 12)', 'assert.equal(12, 12)'))).verification.verifier_id, /^meaning:/)
+  assert.match(exportOf(contractFor(testSource('../src/index.mjs').replace('assert.equal(multiply(3, 4), 12)', 'test.skip(\'skip\', () => assert.equal(multiply(3, 4), 12))'))).verification.verifier_id, /^meaning:/)
+
+  const linkedTask = [
+    'Fix src/math.mjs so multiply(3, 4) returns 12.',
+    'Requirements:',
+    '- Also export multiply from src/index.mjs; verified by: `npm test` must pass.',
+    '- `npm test` must pass.',
+  ].join('\n')
+  const linked = (source: string) => {
+    writeFileSync(join(root, 'test/api.test.mjs'), source)
+    return resolveLiveSessionAuthority({ mode: 'chat', task: linkedTask, projectRoot: root, projectTestCommands: ['npm test'] })
+      .taskContract
+  }
+  const linkedExport = linked(testSource('../src/index.mjs')).acceptance.find(item => item.description.startsWith('Also export multiply'))!
+  assert.equal(linkedExport.verification.verifier_id, 'verifier:npm')
+  assert.ok(linkedExport.verification.target?.startsWith(POINT_TARGET_PREFIX))
+  const linkedMissing = linked(testSource('../src/math.mjs')).acceptance.find(item => item.description.startsWith('Also export multiply'))!
+  assert.match(linkedMissing.verification.verifier_id, /^meaning:/)
 })

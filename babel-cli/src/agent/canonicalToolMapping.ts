@@ -67,22 +67,22 @@ export interface CanonicalToolMapping {
 }
 
 const MAPPINGS: readonly CanonicalToolMapping[] = [
-  { model: 'read_file', executor: 'file_read', aliases: ['read', 'file_read'] },
-  { model: 'list_dir', executor: 'directory_list', aliases: ['list_directory', 'directory_list'] },
+  { model: 'read_file', executor: 'file_read', aliases: ['read', 'file_read', 'view', 'view_file'] },
+  { model: 'list_dir', executor: 'directory_list', aliases: ['list_directory', 'directory_list', 'ls', 'list_files'] },
   { model: 'semantic_search', executor: 'semantic_search', aliases: ['search'] },
-  { model: 'grep', executor: 'grep', aliases: ['ripgrep', 'file_grep'] },
-  { model: 'glob', executor: 'glob', aliases: ['glob_file', 'glob_paths'] },
-  { model: 'write_file', executor: 'file_write', aliases: ['write', 'file_write'] },
-  { model: 'str_replace', executor: null, aliases: ['replace', 'string_replace'] },
+  { model: 'grep', executor: 'grep', aliases: ['ripgrep', 'rg', 'file_grep', 'search_files'] },
+  { model: 'glob', executor: 'glob', aliases: ['glob_file', 'glob_paths', 'find_files', 'file_glob'] },
+  { model: 'write_file', executor: 'file_write', aliases: ['write', 'file_write', 'create_file', 'write_to_file'] },
+  { model: 'str_replace', executor: null, aliases: ['replace', 'string_replace', 'edit', 'edit_file', 'replace_in_file'] },
   { model: 'read_range', executor: null, aliases: ['range_read'] },
   { model: 'read_artifact', executor: null, aliases: [] },
-  { model: 'apply_patch', executor: null, aliases: ['patch'] },
-  { model: 'run_command', executor: 'shell_exec', aliases: ['shell', 'shell_exec', 'exec'] },
-  { model: 'await_command', executor: 'shell_exec', aliases: ['wait_for_command'] },
-  { model: 'test_run', executor: 'test_run', aliases: ['test', 'run_tests'] },
+  { model: 'apply_patch', executor: null, aliases: ['patch', 'apply_diff', 'patch_file'] },
+  { model: 'run_command', executor: 'shell_exec', aliases: ['shell', 'shell_exec', 'exec', 'bash', 'terminal', 'shell_command', 'execute_command'] },
+  { model: 'await_command', executor: 'shell_exec', aliases: ['wait_for_command', 'wait_command'] },
+  { model: 'test_run', executor: 'test_run', aliases: ['test', 'run_tests', 'run_test', 'execute_tests'] },
   { model: 'git_context', executor: 'git_context', aliases: ['git_status', 'git_diff'] },
   { model: 'todo_write', executor: null, aliases: ['todo', 'todos'] },
-  { model: 'request_user_decision', executor: null, aliases: ['ask_user', 'request_decision'] },
+  { model: 'request_user_decision', executor: null, aliases: ['ask_user', 'request_decision', 'ask_question'] },
   { model: 'workspace_map', executor: 'workspace_map', aliases: ['map_workspace'] },
   { model: 'mcp_tool_search', executor: 'mcp_tool_search', aliases: [] },
   { model: 'mcp_request', executor: 'mcp_request', aliases: [] },
@@ -92,6 +92,87 @@ const MAPPINGS: readonly CanonicalToolMapping[] = [
   { model: 'sub_agent', executor: null, aliases: ['subagent'] },
   { model: 'finish', executor: null, aliases: ['done', 'complete'] },
 ]
+
+function assignAlias(
+  output: Record<string, unknown>,
+  target: string,
+  input: Record<string, unknown>,
+  keys: readonly string[],
+): void {
+  if (Object.hasOwn(input, target) && input[target] !== undefined) return
+  for (const key of keys) {
+    if (input[key] !== undefined) {
+      output[target] = input[key]
+      return
+    }
+  }
+}
+
+/**
+ * Normalize common provider argument spellings before strict schema validation.
+ * Only field aliases are translated; missing required values are never invented.
+ */
+export function normalizeNativeToolArguments(
+  tool: string,
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  const output = { ...input }
+  switch (normalizeModelToolName(tool)) {
+    case 'read_file':
+      assignAlias(output, 'path', input, ['file_path', 'file', 'filename', 'filepath']);
+      break
+    case 'list_dir':
+      assignAlias(output, 'path', input, ['file_path', 'dir', 'directory', 'filepath']);
+      break
+    case 'grep':
+      assignAlias(output, 'pattern', input, ['regex', 'query', 'q']);
+      assignAlias(output, 'path', input, ['file_path', 'dir', 'directory', 'filepath']);
+      break
+    case 'glob':
+      assignAlias(output, 'pattern', input, ['glob', 'query', 'file_pattern']);
+      break
+    case 'semantic_search':
+      assignAlias(output, 'query', input, ['q', 'text']);
+      break
+    case 'write_file':
+      assignAlias(output, 'path', input, ['file_path', 'file', 'filename', 'filepath']);
+      assignAlias(output, 'content', input, ['contents', 'text', 'body']);
+      break
+    case 'str_replace':
+      assignAlias(output, 'file_path', input, ['path', 'file', 'filename', 'filepath']);
+      assignAlias(output, 'old_str', input, ['old_string', 'old_text', 'search', 'original_text']);
+      assignAlias(output, 'new_str', input, ['new_string', 'new_text', 'replacement']);
+      break
+    case 'apply_patch':
+      assignAlias(output, 'patch', input, ['input', 'diff', 'patch_text']);
+      break
+    case 'read_range':
+      assignAlias(output, 'file_path', input, ['path', 'file', 'filename', 'filepath']);
+      assignAlias(output, 'start_line', input, ['start', 'startLine']);
+      assignAlias(output, 'end_line', input, ['end', 'endLine']);
+      break
+    case 'run_command':
+    case 'test_run':
+      assignAlias(output, 'command', input, ['cmd', 'script']);
+      assignAlias(output, 'cwd', input, ['working_directory', 'workdir']);
+      break
+    case 'web_search':
+      assignAlias(output, 'query', input, ['q']);
+      break
+    case 'web_fetch':
+      assignAlias(output, 'url', input, ['uri']);
+      break
+    case 'lsp':
+      assignAlias(output, 'filePath', input, ['file_path', 'path']);
+      break
+    case 'sub_agent':
+      assignAlias(output, 'task', input, ['prompt', 'description']);
+      break
+    default:
+      break
+  }
+  return output
+}
 
 const modelByName = new Map<string, CanonicalToolMapping>()
 const executorByName = new Map<string, CanonicalToolMapping>()

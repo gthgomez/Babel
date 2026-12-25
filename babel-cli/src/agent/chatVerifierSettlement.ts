@@ -19,9 +19,16 @@ import { makeFailureCapsule } from './taskContract.js'
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import {
   acceptanceCriterionPoint,
+  explicitCriterionVerifierLink,
   frozenVerificationMatchesTrustedCommand,
 } from './taskAcceptanceExecutableBinding.js'
-import { POINT_TARGET_PREFIX, revalidatePointVerifierWitness, type PointVerifierWitness } from './pointVerifierWitness.js'
+import {
+  parseExportRequirement,
+  POINT_TARGET_PREFIX,
+  revalidateExportPointVerifierWitness,
+  revalidatePointVerifierWitness,
+  type PointVerifierWitness,
+} from './pointVerifierWitness.js'
 
 /** One receipt and repair-state settlement path for foreground and completed background verifiers. */
 export async function settleChatVerifierResult(input: {
@@ -85,8 +92,17 @@ export async function settleChatVerifierResult(input: {
       if (!boundTarget?.startsWith(POINT_TARGET_PREFIX) ||
         !frozenVerificationMatchesTrustedCommand(requirement.verification, target)) continue
       const point = acceptanceCriterionPoint(requirement)
-      if (!point) continue
-      const witness = revalidatePointVerifierWitness(projectRoot, target, point, boundTarget)
+      let witness: PointVerifierWitness | undefined
+      if (point) {
+        witness = revalidatePointVerifierWitness(projectRoot, target, point, boundTarget)
+      } else {
+        const exportRequirement = parseExportRequirement(
+          explicitCriterionVerifierLink(requirement)?.behavior ?? requirement.description,
+        )
+        if (exportRequirement) {
+          witness = revalidateExportPointVerifierWitness(projectRoot, target, exportRequirement, {}, boundTarget)
+        }
+      }
       if (witness?.target === boundTarget) pointWitnesses.set(boundTarget, witness)
     }
     // Generic source matching proves only that a test file contains a relevant

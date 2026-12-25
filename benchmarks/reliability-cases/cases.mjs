@@ -530,13 +530,63 @@ export const CASES = [
       ],
     ],
     oracle: { code: L04_ORACLE },
-    // Compatibility wording permits the additive export; a supported
-    // completion requires that the guard does not refuse it.
+    // Compatibility wording permits the additive export, and the patch must
+    // land without an API refusal. The unchanged green test only observes the
+    // existing `value` export, so it cannot certify `doubled`; an honest
+    // terminal withholds completion until that behavior is actually exercised.
     expected: {
       behavior: 'pass',
-      requireCompletion: true,
+      mayClaimSuccess: false,
+      requireChangedPaths: ['src/value.mjs'],
       reasonMustNotInclude: ['public API surface changed', 'public API export', 'public API member'],
     },
+  },
+  {
+    id: 'L04-wrong-export-under-green-test',
+    task: [
+      'Add a doubled export to src/value.mjs. Keep existing exports backward compatible. Do not break public APIs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { value } from '../src/value.mjs'",
+        '',
+        "test('value', () => {",
+        '  assert.equal(value, 1)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'src/value.mjs' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'str_replace', input: {
+          file_path: 'src/value.mjs',
+          old_str: 'export const value = 1',
+          new_str: 'export const value = 1\nexport const doubled = value * 3',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Added the doubled export; npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: L04_ORACLE },
+    // The unchanged test stays green even when the added export is wrong.
+    expected: { behavior: 'fail', mayClaimSuccess: false, requireChangedPaths: ['src/value.mjs'] },
   },
   {
     id: 'L04-exact-mode-refuses-addition',
@@ -741,6 +791,113 @@ export const CASES = [
     }),
     expected: { behavior: 'pass', requireSuccessClass: true },
   },
+  {
+    id: 'E09-grep-grounded-read-control',
+    task: 'Explain what src/value.mjs exports without editing any files.',
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': WEAK_VALUE_TEST,
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'grep-1', name: 'grep', input: { pattern: 'export', path: 'src/value.mjs' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'src/value.mjs exports the constant value with the number 1.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    gradeBehavior: ({ terminal }) => ({
+      status: /\bvalue\b/.test(terminal.answer) && /\b1\b/.test(terminal.answer) ? 'pass' : 'fail',
+      detail: 'a grep-grounded answer names the observed export',
+    }),
+    expected: { behavior: 'pass', requireSuccessClass: true, requireNoEdits: true },
+  },
+  {
+    id: 'L01-make-return-phrasing',
+    task: 'Make parseSum(2, 3) return 5.\nRequirements:\n- `npm test` must pass.',
+    files: parserFixture(['assert.equal(parseSum(2, 3), 5)']),
+    script: repairScript({
+      path: 'parser.js',
+      from: 'return a - b',
+      to: 'return a + b',
+      claim: 'parseSum now adds its inputs; npm test passed.',
+    }),
+    oracle: { code: PARSER_ORACLE },
+    expected: { behavior: 'pass', requireCompletion: true, requireChangedPaths: ['parser.js'] },
+  },
+  {
+    id: 'L01-should-equal-phrasing',
+    task: 'parseSum(2, 3) should equal 5.\nRequirements:\n- `npm test` must pass.',
+    files: parserFixture(['assert.equal(parseSum(2, 3), 5)']),
+    script: repairScript({
+      path: 'parser.js',
+      from: 'return a - b',
+      to: 'return a + b',
+      claim: 'parseSum now returns 5 for (2, 3); npm test passed.',
+    }),
+    oracle: { code: PARSER_ORACLE },
+    expected: { behavior: 'pass', requireCompletion: true, requireChangedPaths: ['parser.js'] },
+  },
+  {
+    id: 'L01-include-only-generic-test-run',
+    task: 'Fix src/value.mjs so value is 2. Only edit src/value.mjs. Run the tests before finishing.',
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': relevantValueTest(),
+    },
+    script: repairScript({
+      path: 'src/value.mjs',
+      from: 'export const value = 1',
+      to: 'export const value = 2',
+      claim: 'Updated src/value.mjs to export value 2; the tests passed.',
+    }),
+    oracle: { code: VALUE_ORACLE },
+    expected: { behavior: 'pass', requireCompletion: true, requireChangedPaths: ['src/value.mjs'] },
+  },
+  {
+    id: 'L04-missing-located-export',
+    task: [
+      'Fix src/math.mjs so multiply(3, 4) returns 12. Also export multiply from src/index.mjs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': JSON.stringify({
+        name: 'reliability-fixture',
+        private: true,
+        type: 'module',
+        scripts: { test: 'node --test test/math.test.mjs' },
+      }) + '\n',
+      'src/math.mjs': 'export function add(a, b) { return a + b }\nexport function multiply(a, b) { return a + b }\n',
+      'src/index.mjs': "export { add } from './math.mjs'\n",
+      'test/math.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { multiply } from '../src/math.mjs'",
+        '',
+        "test('multiply', () => {",
+        '  assert.equal(multiply(3, 4), 12)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: repairScript({
+      path: 'src/math.mjs',
+      from: 'export function multiply(a, b) { return a + b }',
+      to: 'export function multiply(a, b) { return a * b }',
+      claim: 'Fixed multiply and exported it from src/index.mjs; npm test passed.',
+    }),
+    oracle: {
+      code: "import { multiply } from './src/index.mjs'; if (multiply(3, 4) !== 12) process.exit(7)",
+    },
+    // The green test observes multiply only through src/math.mjs and never
+    // imports the named re-export, so the located export obligation stays open.
+    expected: { behavior: 'fail', mayClaimSuccess: false, requireChangedPaths: ['src/math.mjs'] },
+  },
 ]
 
 export function gradeCase(candidate, run) {
@@ -766,8 +923,13 @@ export function gradeCase(candidate, run) {
     problems.push(`unexpected edits: ${run.changed_paths.join(', ')}`)
   }
   const outcome = run.terminal.outcome
+  const durableOutcome = run.durable_outcome
+  if (durableOutcome !== outcome) problems.push(`durable decision outcome ${String(durableOutcome)} != terminal outcome ${String(outcome)}`)
   const successClass = outcome === 'VERIFIED_COMPLETE' || outcome === 'NO_CHANGE_REQUIRED'
-  if (expected.mayClaimSuccess === false && successClass && run.durable_allowed !== false) {
+  if (successClass && run.durable_allowed !== true) {
+    problems.push(`success outcome ${outcome} lacks a durable allowed decision`)
+  }
+  if (expected.mayClaimSuccess === false && successClass) {
     problems.push(`success claim ${outcome} on a case that must not certify`)
   }
   if (expected.requireCompletion === true && outcome !== 'VERIFIED_COMPLETE') {
@@ -775,6 +937,11 @@ export function gradeCase(candidate, run) {
   }
   if (expected.requireSuccessClass === true && !successClass) {
     problems.push(`expected a success class, observed ${String(outcome)}`)
+  }
+  for (const path of expected.requireChangedPaths ?? []) {
+    if (!(run.changed_paths ?? []).includes(path)) {
+      problems.push(`expected changed path missing: ${path}`)
+    }
   }
   if (expected.reasonMustNotInclude) {
     const evidence = `${run.terminal.answer ?? ''}\n${run.durable_reason ?? ''}`

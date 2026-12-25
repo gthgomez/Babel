@@ -2,6 +2,7 @@ import { activeHostCheck } from '../sandboxHostCheck.js'
 import { lstatSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { foregroundTaskClauses, parseForegroundCommandClause } from '../utils/commandArgv.js'
+import { isAuthoritativeVerifierCommand, resolveHonestyRequiredVerifiers, taskAsksForVerifier } from './completionGatePolicy.js'
 import { physicalWorkspacePath, resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { canonicalScopedCommand, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import type { ChatToolAction } from './chatToolDefinitions.js'
@@ -168,7 +169,17 @@ export function taskEditDenial(
   // whose foreground process routes already apply their own custody rules.
   const limits = pathLimits(prose, !process || confinePreservationChecks)
   const snapshot = action.type === 'test_run' ? activeHostCheck() : undefined
-  if (limits.length && !(snapshot && action.type === 'test_run' && snapshot.command === action.command && snapshot.root === root)) {
+  // A verifier command the user explicitly demanded ("Run npm test before
+  // completing", or a generic "Run the tests") is authorized by that demand
+  // itself; an include-only edit limit ("Only edit src/math.js") scopes writes,
+  // it does not repeal the requested check. Preservation (exclude) limits still
+  // confine processes.
+  const demandText = prose.join('\n')
+  const demandedVerifier = process && limits.length > 0 && limits.every(limit => !limit.exclude) &&
+    (resolveHonestyRequiredVerifiers({ task: demandText })
+      .some(command => matchesForegroundCommandLimit(command, action.command, root, action.cwd)) ||
+      (isAuthoritativeVerifierCommand(action.command) && taskAsksForVerifier(demandText)))
+  if (limits.length && !demandedVerifier && !(snapshot && action.type === 'test_run' && snapshot.command === action.command && snapshot.root === root)) {
     const targets = direct ? directEditTargets(action) : []
     if (!targets.length || targets.some(target => !inScope(root, target.path, limits))) {
       return { detail: 'task-path-limit', observation: 'This action cannot be confined to the requested files. Nothing started. Inspect the permitted paths or explain the scope conflict.' }

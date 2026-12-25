@@ -10,7 +10,13 @@ import {
 import type { AcceptanceRequirementV1, AcceptanceRequirementType, VerificationSpecV1 } from './taskContract.js'
 import { MAX_CRITERIA, MAX_CRITERION_CHARS, POSITIVE_SUCCESS_SUFFIX, isQuantifiedArithmeticBehavior, labeledBehavioralGoalText, type AcceptanceMeaningSource, type TaskAcceptanceMeaning } from './taskAcceptanceMeaning.js'
 import { finiteCallConjunction, inlinePointCheck, taskBehaviorPoint, taskBehaviorPointForVerification } from './taskBehaviorPoint.js'
-import { discoveredPointInputs, POINT_TARGET_PREFIX, pointVerifierWitness } from './pointVerifierWitness.js'
+import {
+  discoveredPointInputs,
+  exportPointVerifierWitness,
+  parseExportRequirement,
+  POINT_TARGET_PREFIX,
+  pointVerifierWitness,
+} from './pointVerifierWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
 import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
@@ -729,6 +735,17 @@ function relevantTrustedCommands(input: {
 }): { command: string; target?: string; modulePath?: string }[] {
   if (isUnresolvedCriterion(input.criterion)) return []
   if (!input.criterion.verification.verifier_id.startsWith('meaning:')) return []
+  const exportRequirement = input.meaningVersion >= 6
+    ? parseExportRequirement(explicitCriterionVerifierLink(input.criterion)?.behavior ?? input.criterion.description)
+    : undefined
+  if (exportRequirement) {
+    const requested = input.preferredPointVerifiers
+    return input.trusted.flatMap(command => {
+      if (!requested.every(preferred => commandsMatchForExecutableBinding(preferred, command))) return []
+      const witness = exportPointVerifierWitness(input.projectRoot, command, exportRequirement, input.fs)
+      return witness ? [{ command, target: witness.target, modulePath: witness.modulePath }] : []
+    })
+  }
   const point = input.meaningVersion >= 6 ? acceptanceCriterionPoint(input.criterion) : undefined
   // Explicit point links already went through the per-behavior conflict
   // check. Retrying them one at a time would bypass that decision.
@@ -965,11 +982,14 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
         const point = !input.replayBinding && currentBinding
           ? taskBehaviorPointForVerification(behavior)
           : undefined
-        const pointWitness = point && input.projectRoot
-          ? pointVerifierWitness(input.projectRoot, command, point, input.relevanceFs ?? {})
+        const exportRequirement = !input.replayBinding && currentBinding && !point &&
+          input.meaning.interpretation_version >= 6 ? parseExportRequirement(behavior) : undefined
+        const pointWitness = !input.projectRoot ? undefined
+          : point ? pointVerifierWitness(input.projectRoot, command, point, input.relevanceFs ?? {})
+          : exportRequirement ? exportPointVerifierWitness(input.projectRoot, command, exportRequirement, input.relevanceFs ?? {})
           : undefined
         if (!pointWitness && !input.replayBinding && currentBinding &&
-            (point || isNumericCallRelevance(relevanceSpec(behavior)) ||
+            (point || exportRequirement || isNumericCallRelevance(relevanceSpec(behavior)) ||
               (input.projectRoot && requiresPointEvidence(behavior)))) continue
         const explicitObservation = !pointWitness ? explicitVerifierObservesStatedResult({
           criterion,

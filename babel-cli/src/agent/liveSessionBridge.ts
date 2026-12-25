@@ -357,7 +357,12 @@ export function resolveLiveSessionAuthority(input: {
   const inferred = inferFreshTaskAcceptance(input.task)
   const inferredMeaning = input.projectRoot ? projectFreshPointRequirements(inferred, input.task) : inferred
   const declaredVerifiers = explicitCriterionVerifierCommands(inferredMeaning)
-  const resolvedTaskVerifiers = resolveHonestyRequiredVerifiers({ task: input.task });
+  const resolvedTaskVerifiers = resolveHonestyRequiredVerifiers({
+    task: input.task,
+    ...(input.projectTestCommands && input.projectTestCommands.length > 0
+      ? { projectTestCommands: input.projectTestCommands }
+      : {}),
+  });
   const foregroundVerifiers = foregroundTaskClauses(inferredMeaning.activeProse).flatMap(clause => {
     const argv = parseForegroundCommandClause(clause);
     return argv ? [formatArgvAsCommand(argv)] : [];
@@ -384,9 +389,10 @@ export function resolveLiveSessionAuthority(input: {
     inferredMeaning.criteria.length === 1 ? singleProcessObservationCommand(input.task) : null;
   const observedVerifier = observation === null ? undefined : resolvedTaskVerifiers.find(command =>
     isBareBuiltInVerifier(command) && commandsMatchForExecutableBinding(command, observation));
+  const taskResolvedTrusted = input.verifierRequirements?.length ? [] : resolvedTaskVerifiers
   const trustedVerifierCommands = mergeTrustedVerifierCommands({
-    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...resolvedPointVerifiers,
-      ...(observedVerifier ? [observedVerifier] : [])],
+    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...taskResolvedTrusted,
+      ...resolvedPointVerifiers, ...(observedVerifier ? [observedVerifier] : [])],
     projectTestCommands: input.projectTestCommands ?? [],
   }).filter(command => !taskProhibitsRequestedCommand(inferredMeaning.activeProse, command, input.projectRoot))
   const existingVerifierInputFiles = input.projectRoot

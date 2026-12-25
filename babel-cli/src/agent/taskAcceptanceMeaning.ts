@@ -2,7 +2,7 @@ import { splitProse } from '../utils/commandDenialProse.js'
 import { isNamedOutputRequest } from '../utils/named-output-request.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import type { AcceptanceRequirementV1, TaskContractProvenanceRecord, TaskContractV1 } from './taskContract.js'
-import { taskBehaviorPoint, withoutPointImplementationFraming } from './taskBehaviorPoint.js'
+import { inlinePointCheck, taskBehaviorPoint, taskBehaviorPointForVerification, withoutPointImplementationFraming } from './taskBehaviorPoint.js'
 
 /** Frozen replay / amendments recorded under v1 provenance. */
 export const ACCEPTANCE_MEANING_REF_V1 = 'task-acceptance-meaning:v1'
@@ -468,6 +468,184 @@ function preserveBehavioralGoal(
   }
 }
 
+const OPERATIONAL_PUBLIC_SURFACE =
+  /\b(?:public\s+apis?|api\s+surface|apis?|exports?|export\s+surface|interfaces?|signatures?)\b/i
+const OPERATIONAL_SCOPE_WORD =
+  /\b(?:files?|tests?|suites?|directories?|folders?|anything\s+else|nothing\s+else|other\s+(?:files?|things?)|project\s+files?|source\s+files?|test\s+files?|codebase|implementation(?:\s+code)?|production\s+code|source\s+code|existing\s+code|code)\b/i
+const OPERATIONAL_PATH_SHAPE =
+  /[\\/`]|\b[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,11}\b|\b(?:README|CHANGELOG|LICENSE|Makefile|Dockerfile)\b/i
+
+function hasOperationalScope(text: string): boolean {
+  return OPERATIONAL_SCOPE_WORD.test(text) || OPERATIONAL_PATH_SHAPE.test(text)
+}
+
+function isOperationalEditDirective(sentence: string): boolean {
+  const text = sentence.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, '')
+  if (!text || OPERATIONAL_PUBLIC_SURFACE.test(text)) return false
+  const only =
+    /^(?:please\s+)?(?:only\s+(?:edit|change|modify|touch|alter|adjust|update|patch|amend|correct|fix)|(?:edit|change|modify|touch|alter|adjust|update|patch|amend|correct|fix)\s+only|(?:edit|change|modify|touch|alter|adjust|update|patch|amend|correct|fix)\s+.+?\s+only)\b/i
+  if (only.test(text) && hasOperationalScope(text)) return true
+  const prohibition =
+    /^(?:please\s+)?(?:do\s+not|don['’]t|never|must\s+not|should\s+not)\s+(?:change|edit|modify|touch|alter|adjust|update|remove|delete|rename|create|add|write|overwrite|replace)\b/i
+  if (prohibition.test(text) && (hasOperationalScope(text) || OPERATIONAL_SCOPE_WORD.test(text))) return true
+  if (/^(?:please\s+)?(?:leave|keep)\b.+?\b(?:unchanged|untouched|intact|as\s+is|alone)[.!]?$/i.test(text) &&
+      hasOperationalScope(text)) return true
+  if (/^(?:please\s+)?no\s+(?:changes?|edits?|modifications?)\s+(?:to|in)\b/i.test(text) &&
+      hasOperationalScope(text)) return true
+  if (/^no\s+(?:[\w-]+\s+){0,4}files?\s+(?:may|can|should|must|will)\s+be\s+(?:changed|edited|modified|touched|removed|deleted|created)\b/i.test(text)) return true
+  if (/^tests?(?:\s+files?)?\s+(?:must|should|may)\s+not\s+be\s+(?:edited|changed|modified|touched|removed|deleted|created)\b/i.test(text)) return true
+  return false
+}
+
+function isOperationalCommandDirective(sentence: string): boolean {
+  const text = sentence.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, '')
+  if (!text) return false
+  if (/^(?:please\s+)?(?:do\s+not|don['’]t|never|must\s+not|should\s+not)\s+(?:run|execute|invoke)\b/i.test(text)) {
+    // A denial combined with a pass demand is contradictory and must remain
+    // a required criterion instead of being silently discarded.
+    if (/\b(?:make\s+sure|ensure|must\s+pass|should\s+pass|passes?)\b/i.test(text)) return false
+    return !OPERATIONAL_PUBLIC_SURFACE.test(text)
+  }
+  const masked = text.replace(/`([^`]*)`/g, '$1')
+  const qualifiedOrCompound = /\b(?:if|when|unless)\s+(?:possible|available|feasible)\b/i.test(masked) ||
+    /(?:&&|\|\||[|;&<>])/.test(masked) || /(?:^|[\s/])\.\.(?:[/\s]|$)/.test(masked)
+  if (/^(?:please\s+)?(?:run|execute|invoke)\b/i.test(text)) {
+    if (qualifiedOrCompound) return false
+    return /\b(?:tests?|test\s+suite|testing|test\s+runner|npm\s+(?:run\s+)?test|node\s+--test|pytest|jest|vitest|mocha|go\s+test|cargo\s+test|make\s+test|deno\s+test|bun\s+test|rspec|ctest|dotnet\s+test)\b/i.test(masked)
+  }
+  if (/^(?:please\s+)?(?:make\s+sure|ensure)\b/i.test(text)) {
+    if (qualifiedOrCompound) return false
+    return /\b(?:tests?|test\s+suite|testing|npm\s+(?:run\s+)?test|node\s+--test|pytest|jest|vitest|mocha|pass(?:es)?)\b/i.test(masked)
+  }
+  return false
+}
+
+function isOperationalDirectiveSentence(sentence: string): boolean {
+  return isOperationalEditDirective(sentence) || isOperationalCommandDirective(sentence)
+}
+
+function splitOperationalProseSpans(line: string, baseOffset: number): { text: string; start: number; end: number }[] {
+  const spans: { text: string; start: number; end: number }[] = []
+  let segmentStart = 0
+  const push = (end: number): void => {
+    let start = segmentStart
+    let stop = end
+    while (start < stop && /\s/.test(line[start]!)) start += 1
+    while (stop > start && /\s/.test(line[stop - 1]!)) stop -= 1
+    if (stop > start) spans.push({ text: line.slice(start, stop), start: baseOffset + start, end: baseOffset + stop })
+  }
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index]!
+    if (char === '`') {
+      let width = 1
+      while (line[index + width] === '`') width += 1
+      const marker = '`'.repeat(width)
+      const close = line.indexOf(marker, index + width)
+      if (close >= 0) {
+        index = close + width - 1
+        continue
+      }
+    }
+    const sentenceEnd =
+      char === ';' ||
+      ((char === '.' || char === '!' || char === '?') && (index + 1 === line.length || /\s/.test(line[index + 1]!)))
+    if (!sentenceEnd) continue
+    if (char === '.') {
+      const previous = line.slice(Math.max(segmentStart, index - 8), index)
+      if (/(?:^|\s)[A-Za-z]$/.test(previous)) continue
+      const token = line.slice(segmentStart, index).split(/\s/).at(-1) ?? ''
+      if (/^(?:e\.g|i\.e|etc|vs|cf|fig|no)$/i.test(token)) continue
+    }
+    push(index + 1)
+    segmentStart = index + 1
+  }
+  push(line.length)
+  return spans
+}
+
+/**
+ * Drop operational policy clauses (edit limits, test-run directives, command
+ * prohibitions) from provisional behavioral criteria. They remain in
+ * activeProse for enforcement; keeping them as required meaning criteria would
+ * make a correct, verified patch permanently unsatisfiable.
+ */
+function normalizeOperationalCriteria(
+  meaning: TaskAcceptanceMeaning,
+  request: string,
+  meaningRef: string,
+): TaskAcceptanceMeaning {
+  // The inline point-check projection owns its exact goal + command split.
+  if (inlinePointCheck(request.trim())) return meaning
+  let changed = false
+  const criteria: AcceptanceRequirementV1[] = []
+  const sources: AcceptanceMeaningSource[] = []
+  const provenance: TaskContractProvenanceRecord[] = []
+  const descriptionSeen = new Set<string>()
+  for (const criterion of meaning.criteria) {
+    const source = meaning.sources.find(item => item.criterion_id === criterion.id)
+    const prov = meaning.provenance.find(item => item.kind === 'derived_acceptance' && item.ref.endsWith(`:${criterion.id}`))
+    const keep = (): void => {
+      criteria.push(criterion)
+      if (!descriptionSeen.has(criterion.description)) descriptionSeen.add(criterion.description)
+      if (source) sources.push(source)
+      if (prov) provenance.push(prov)
+    }
+    if (!source || source.status !== 'inferred') {
+      keep()
+      continue
+    }
+    const spanText = request.slice(source.start, source.end)
+    // A designated preservation witness and an explicit verifier link are
+    // read as one criterion by their owning binders.
+    if (/tests?\s+are\s+already\s+present/i.test(spanText) || /[.;]\s*verified\s+by\s*:/i.test(spanText)) {
+      keep()
+      continue
+    }
+    if (taskBehaviorPointForVerification(spanText.trim()) !== undefined) {
+      keep()
+      continue
+    }
+    const spans = splitOperationalProseSpans(spanText, source.start)
+    const independent = spans.filter(span => !isOperationalDirectiveSentence(span.text))
+    const hasPointGoal = spans.some(span => taskBehaviorPointForVerification(span.text) !== undefined)
+    if (spans.length > 1 && hasPointGoal && independent.length > 0) {
+      changed = true
+      for (const span of independent) {
+        const description = span.text.trim()
+        if (!description || descriptionSeen.has(description)) continue
+        descriptionSeen.add(description)
+        const id = `acceptance:${sha256Canonical({ description, status: 'inferred' }).slice(0, 32)}`
+        criteria.push({ ...criterion, id, description })
+        sources.push({
+          criterion_id: id,
+          status: 'inferred',
+          input_digest: source.input_digest,
+          start: span.start,
+          end: span.end,
+        })
+        provenance.push({
+          kind: 'derived_acceptance',
+          ref: `${meaningRef}:inferred:${source.input_digest}:${span.start}:${span.end}:${id}`,
+        })
+      }
+      continue
+    }
+    if (isOperationalDirectiveSentence(criterion.description) || (spans.length === 1 && isOperationalDirectiveSentence(spanText))) {
+      changed = true
+      continue
+    }
+    keep()
+  }
+  if (!changed || criteria.length === 0) return meaning
+  return {
+    ...meaning,
+    criteria,
+    sources,
+    provenance,
+    unresolved: sources.some(source => source.status === 'unresolved'),
+  }
+}
+
 type InterpretOptions = {
   version: TaskAcceptanceMeaningVersion
   meaningRef: string
@@ -731,9 +909,10 @@ function inferTaskAcceptanceWithBehavioralGoals(request: string, version: 3 | 4 
       ref: record.ref.startsWith(v2Prefix) ? record.ref.replace(v2Prefix, `${meaningRef}:`) : record.ref,
     })),
   }
-  return features.includeDeclarative && request.length > MAX_INPUT_CHARS
+  const preserved = features.includeDeclarative && request.length > MAX_INPUT_CHARS
     ? versioned
     : preserveBehavioralGoal(versioned, request, meaningRef, features, v4?.opening)
+  return version === 8 ? normalizeOperationalCriteria(preserved, request, meaningRef) : preserved
 }
 
 /** Frozen v3 replay preserves the original behavioral-goal interpretation. */
@@ -780,11 +959,12 @@ function inferCompleteActiveProse(request: string): TaskAcceptanceMeaning {
     const section = sections.at(-1)?.[1]?.toLowerCase()
     return !section || /requirements?|acceptance criteria/.test(section)
   }).map(source => source.criterion_id))
-  return { ...projection, interpretation_version: 9,
+  const filtered: TaskAcceptanceMeaning = { ...projection, interpretation_version: 9,
     criteria: projection.criteria.filter(item => allowed.has(item.id)),
     sources: projection.sources.filter(source => allowed.has(source.criterion_id)),
     provenance: projection.provenance.filter(record => projection.sources.some(source => allowed.has(source.criterion_id) && record.ref.endsWith(`:${source.criterion_id}`))),
   }
+  return normalizeOperationalCriteria(filtered, request, ACCEPTANCE_MEANING_REF_V9)
 }
 
 /** Default export path preserves v1 outputs for existing callers and replay tests. */
