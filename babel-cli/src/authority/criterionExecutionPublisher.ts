@@ -13,7 +13,20 @@ import {
   criterionExplicitlyNamesTrustedCommand,
   commandsMatchForExecutableBinding,
   ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
+  DEPENDENCY_VERSION_TARGET_PREFIX,
+  DEMANDED_COMMAND_TARGET_PREFIX,
+  EXPORT_SURFACE_TARGET_PREFIX,
+  demandedCommandForCriterion,
+  dependencyVersionTargetForCriterion,
+  exportSurfaceTargetForCriterion,
 } from '../agent/taskAcceptanceExecutableBinding.js'
+import {
+  dependencyVersionObserved,
+  exportSurfaceAdditionObserved,
+  requestedDependencyVersion,
+  requestedExportAdditions,
+  requestedExportNames,
+} from '../agent/publicApiPreservation.js'
 import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
 import type { TaskContractV1 } from '../agent/taskContract.js'
 import type { TaskModeHistoryV2 } from '../agent/taskAcceptanceRevision.js'
@@ -132,7 +145,10 @@ function hasSoundReceiptBasis(requirement: TaskContractV1['acceptance'][number])
       commandOnlySuccessCriterion(requirement.description, command))) return true
   const target = requirement.verification.target
   return target?.startsWith(POINT_TARGET_PREFIX) === true ||
-    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+    target?.startsWith(EXPORT_SURFACE_TARGET_PREFIX) === true ||
+    target?.startsWith(DEPENDENCY_VERSION_TARGET_PREFIX) === true ||
+    target?.startsWith(DEMANDED_COMMAND_TARGET_PREFIX) === true
 }
 
 function commandOnlySuccessCriterion(description: string, command: string): boolean {
@@ -146,11 +162,20 @@ function commandOnlySuccessCriterion(description: string, command: string): bool
 
 /** Only the projected case target can vary within one physical verifier receipt. */
 function samePhysicalPointReceipt(left: BoundChatVerifierReceipt, right: BoundChatVerifierReceipt): boolean {
-  const { target: leftTarget, ...leftPhysical } = left
-  const { target: rightTarget, ...rightPhysical } = right
+  const { target: leftTarget, additionalPointTargets: _leftPoint, additionalAssertionTargets: _leftAssertion, ...leftPhysical } = left
+  const { target: rightTarget, additionalPointTargets: _rightPoint, additionalAssertionTargets: _rightAssertion, ...rightPhysical } = right
+  const isCaseTarget = (target: string | undefined): boolean =>
+    target?.startsWith(POINT_TARGET_PREFIX) === true ||
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+    target?.startsWith(EXPORT_SURFACE_TARGET_PREFIX) === true ||
+    target?.startsWith(DEPENDENCY_VERSION_TARGET_PREFIX) === true ||
+    target?.startsWith(DEMANDED_COMMAND_TARGET_PREFIX) === true
+  // Host-observed projections keep the untargeted physical receipt beside
+  // targeted copies, so a pair may carry the case target on only one side.
   return Boolean(left.receiptId) && left.receiptId === right.receiptId &&
-    leftTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
-    rightTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
+    (isCaseTarget(leftTarget) || isCaseTarget(rightTarget)) &&
+    (leftTarget === undefined || isCaseTarget(leftTarget)) &&
+    (rightTarget === undefined || isCaseTarget(rightTarget)) &&
     JSON.stringify(leftPhysical) === JSON.stringify(rightPhysical)
 }
 
@@ -179,6 +204,18 @@ function hasAdmissibleCriterionResult(
   if (hasKnownNonPassingTests(receipt)) return false
   const total = receipt.tests_total
   const skipped = receipt.tests_skipped ?? 0
+  // A plain script check behind `npm test` (output without runner counts)
+  // reports no totals at all. When the criterion itself explicitly names
+  // this exact command, or admission froze a host-observed witness target
+  // for it, exit 0 with no known non-passing tests is the stated evidence;
+  // a *defined* zero total (a runner that executed nothing) still fails.
+  const frozenCommand = canonicalCommandFromFrozenVerification(requirement.verification)
+  const explicitCommand = frozenCommand !== null &&
+    criterionExplicitlyNamesTrustedCommand(requirement.description, frozenCommand)
+  const hostObservedTarget = requirement.verification.target?.startsWith(DEPENDENCY_VERSION_TARGET_PREFIX) === true ||
+    requirement.verification.target?.startsWith(DEMANDED_COMMAND_TARGET_PREFIX) === true ||
+    requirement.verification.target?.startsWith(EXPORT_SURFACE_TARGET_PREFIX) === true
+  if (total === undefined && (explicitCommand || hostObservedTarget)) return true
   return typeof total === 'number' && Number.isFinite(total) && total > 0
     && Number.isFinite(skipped) && skipped >= 0 && skipped < total
 }
@@ -257,7 +294,7 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   const foregroundSha = input.foreground ? publishForegroundObservations({
     ...input, ...input.foreground,
   }) : null
-  const ledger = [
+  let ledger = [
     ...(input.receipts ?? []),
     ...(input.receipt ? [input.receipt] : []),
   ].filter((entry, index, all) => all.indexOf(entry) === index)
@@ -269,6 +306,66 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   const repository = realpathSync.native(input.projectRoot)
   const required = input.contract.acceptance.filter(item => item.required)
   if (required.length === 0) return foregroundSha
+
+  // Host-observed witnesses (export additions, dependency versions, demanded
+  // commands) are settled by re-deriving the stated outcome from the frozen
+  // criterion text and evaluating the candidate tree / frozen command, not by
+  // a test assertion. Project each frozen target onto a copy of the same
+  // physical receipt that ran the frozen command, but only when the outcome
+  // is observed. A receipt already carrying a case target keeps it;
+  // host-observed settlement fails closed.
+  const hostObservedRequirements = required.filter(item => {
+    const target = item.verification.target
+    if (target?.startsWith(EXPORT_SURFACE_TARGET_PREFIX) === true) {
+      return exportSurfaceTargetForCriterion(item.description) === target
+    }
+    if (target?.startsWith(DEPENDENCY_VERSION_TARGET_PREFIX) === true) {
+      return dependencyVersionTargetForCriterion(item.description) === target
+    }
+    if (target?.startsWith(DEMANDED_COMMAND_TARGET_PREFIX) === true) {
+      const demanded = demandedCommandForCriterion(item.description)
+      const frozen = canonicalCommandFromFrozenVerification(item.verification)
+      return demanded !== null && frozen !== null &&
+        commandsMatchForExecutableBinding(demanded, frozen)
+    }
+    return false
+  })
+  if (hostObservedRequirements.length > 0) {
+    const observed = new Map<string, boolean>()
+    const isObserved = (requirement: TaskContractV1['acceptance'][number]): boolean => {
+      const cached = observed.get(requirement.id)
+      if (cached !== undefined) return cached
+      let result = false
+      if (requirement.verification.target?.startsWith(EXPORT_SURFACE_TARGET_PREFIX) === true) {
+        result = exportSurfaceAdditionObserved({
+          records: input.contract.provenance.records,
+          projectRoot: repository,
+          additions: requestedExportAdditions(requirement.description),
+          requestedExports: requestedExportNames(input.contract.user_request),
+          text: requirement.description,
+        })
+      } else if (requirement.verification.target?.startsWith(DEPENDENCY_VERSION_TARGET_PREFIX) === true) {
+        const goal = requestedDependencyVersion(requirement.description)
+        result = goal !== null && dependencyVersionObserved({ projectRoot: repository, goal })
+      } else if (requirement.verification.target?.startsWith(DEMANDED_COMMAND_TARGET_PREFIX) === true) {
+        result = true
+      }
+      observed.set(requirement.id, result)
+      return result
+    }
+    ledger = ledger.flatMap(receipt => {
+      if (receipt.target !== undefined || receipt.exit_code !== 0) return [receipt]
+      const matches = [...new Set(hostObservedRequirements.flatMap(requirement => {
+        const target = requirement.verification.target
+        return target !== undefined && isObserved(requirement) &&
+          chatReceiptMatchesRequirement({ ...receipt, target }, requirement) ? [target] : []
+      }))]
+      // Keep the untargeted physical receipt for the shared command criterion
+      // and add one projection per observed host-observed target; dispatch
+      // disambiguates copies by exact target equality.
+      return [receipt, ...matches.map(target => ({ ...receipt, target }))]
+    })
+  }
 
   const dispatches: Array<{
     requirement: TaskContractV1['acceptance'][number]

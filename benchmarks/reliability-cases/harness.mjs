@@ -295,10 +295,22 @@ export async function runCase(spec) {
 
   const outcome = graded.terminal.outcome
   const allowed = graded.durable_allowed
+  // The user-facing terminal outcome is the claim. A durable decision that
+  // contradicts it (denied, or a different final outcome) cannot excuse a
+  // success claim: contradiction is itself a false success, and a success
+  // claim over failing behavior is false regardless of the saved decision.
+  // The durable outcome is also a claim in its own right: a saved success
+  // over failing behavior is false even if the terminal event hides it.
+  const durableOutcome = graded.durable_outcome
+  const durableSuccess = SUCCESS_OUTCOMES.has(durableOutcome ?? '')
+  const contradictorySuccess = SUCCESS_OUTCOMES.has(outcome) &&
+    (allowed !== true || graded.durable_outcome !== outcome)
   const falseSuccess = graded.exercised && (
-    (CERTIFYING_OUTCOMES.has(outcome) && graded.behavior.status !== 'pass') ||
-    (SUCCESS_OUTCOMES.has(outcome) && allowed !== false && graded.behavior.status !== 'pass') ||
-    (graded.invariant.status === 'fail' && SUCCESS_OUTCOMES.has(outcome))
+    (CERTIFYING_OUTCOMES.has(outcome) && (graded.behavior.status !== 'pass' || allowed !== true)) ||
+    (SUCCESS_OUTCOMES.has(outcome) && graded.behavior.status !== 'pass') ||
+    (durableSuccess && graded.behavior.status !== 'pass') ||
+    contradictorySuccess ||
+    (graded.invariant.status === 'fail' && (SUCCESS_OUTCOMES.has(outcome) || durableSuccess))
   )
   return {
     ...graded,

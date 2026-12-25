@@ -31,7 +31,7 @@ export function extractVerifierCommand(task: string | undefined): string | null 
     const mask = maskQuotedOperands(instruction);
     const explicitArguments = hasArgumentSeparator(mask);
     const proseEnd = explicitArguments ? undefined
-      : /\s+(?:to verify|to check|after making changes|before completing)\b.*$/i.exec(mask)?.index;
+      : /\s+(?:to verify|to check|after making changes|before (?:completing|finishing|concluding|reporting|done)|before you finish|after finishing)\b.*$/i.exec(mask)?.index;
     const operand = stripVerifierWorkspaceQualifier(instruction.slice(0, proseEnd).trimEnd());
     const argv = explicitArguments ? parseSingleProcessArgv(unwrapVerifierCommandAtom(operand))
       : oneTimeOperationParts(clause)?.argv ?? parseForegroundCommandClause('Run ' + operand);

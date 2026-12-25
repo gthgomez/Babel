@@ -189,6 +189,386 @@ export function requestedExportNames(rawTaskText: string): string[] {
   return [...names].sort()
 }
 
+export interface RequestedExportAddition {
+  name: string
+  file: string
+}
+
+const EXPORT_ADDITION_FILE = String.raw`([\w./-]+\.[cm]?[jt]sx?)`
+const EXPORT_ADDITION_NAME = String.raw`([A-Za-z_$][\w$]*)`
+const EXPORT_ADDITION_QUOTE = String.raw`[` + '"' + String.raw`'` + '`]?'
+
+/**
+ * Export additions stated with both the export name and its target file,
+ * e.g. "Add a doubled export to src/value.mjs." or "Add an export named
+ * sum to src/math.js." Only this fully located form can be settled by host
+ * observation of the final export surface.
+ */
+export function requestedExportAdditions(rawTaskText: string): RequestedExportAddition[] {
+  const text = stripFencedCodeBodies(rawTaskText)
+  const additions = new Map<string, RequestedExportAddition>()
+  const patterns = [
+    new RegExp(String.raw`\badd\s+(?:an|a|the)\s+${EXPORT_ADDITION_QUOTE}\b${EXPORT_ADDITION_NAME}\b${EXPORT_ADDITION_QUOTE}\s+export\s+(?:to|in|from)\s+${EXPORT_ADDITION_QUOTE}${EXPORT_ADDITION_FILE}\b`, 'gi'),
+    new RegExp(String.raw`\badd\s+(?:an|a|the)\s+export\s+(?:named|called)\s+${EXPORT_ADDITION_QUOTE}\b${EXPORT_ADDITION_NAME}\b${EXPORT_ADDITION_QUOTE}\s+(?:to|in|from)\s+${EXPORT_ADDITION_QUOTE}${EXPORT_ADDITION_FILE}\b`, 'gi'),
+  ]
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      const name = match[1]!
+      if (/^(?:a|an|the|new|export|exports|for|to|of|in|with|on|by|from|as|at|and|or)$/i.test(name)) continue
+      const file = normalizeAdditionPath(match[2]!)
+      if (!file) continue
+      additions.set(`${file}\0${name}`, { name, file })
+    }
+  }
+  return [...additions.values()].sort((left, right) =>
+    left.file.localeCompare(right.file) || left.name.localeCompare(right.name))
+}
+
+function normalizeAdditionPath(value: string): string | null {
+  const normalized = posix.normalize(value.replace(/\\/g, '/').replace(/^\.\//, ''))
+  if (!normalized || normalized.startsWith('../') || normalized.includes('/../') || posix.isAbsolute(normalized)) return null
+  return normalized
+}
+
+/** A stated expected behavior for a requested export addition. */
+export type ExportAdditionExpectation =
+  | { kind: 'literal'; value: string | number | boolean | null }
+  | { kind: 'expression'; source: string }
+
+const EXPECTATION_NUMBER = String.raw`-?(?:0|[1-9]\d*)(?:\.\d+)?`
+const EXPECTATION_EXPRESSION = String.raw`(?:[A-Za-z_$][\w$]*|-?\d+(?:\.\d+)?)(?:\s*(?:\*\*|[+\-*/%])\s*(?:[A-Za-z_$][\w$]*|-?\d+(?:\.\d+)?))+`
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function decodeExpectationString(raw: string): string | null {
+  const quote = raw[0]
+  if ((quote !== "'" && quote !== '"') || raw.at(-1) !== quote) return null
+  let value = ''
+  for (let index = 1; index < raw.length - 1; index += 1) {
+    const char = raw[index]!
+    if (char !== '\\') { value += char; continue }
+    const escaped = raw[++index]
+    if (escaped === "'") value += "'"
+    else if (escaped === '"') value += '"'
+    else if (escaped === '\\') value += '\\'
+    else if (escaped === 'n') value += '\n'
+    else if (escaped === 't') value += '\t'
+    else if (escaped === 'r') value += '\r'
+    else return null
+  }
+  return value
+}
+
+/**
+ * The exact behavior stated for one export addition, when the text states
+ * one: a literal value ("so doubled is 2") or an arithmetic derivation over
+ * other bindings ("doubled equals value * 2"). Prose that merely names the
+ * addition carries no expectation, and existence alone never settles it.
+ */
+export function exportAdditionExpectation(
+  text: string,
+  addition: RequestedExportAddition,
+): ExportAdditionExpectation | null {
+  const prose = stripFencedCodeBodies(text)
+  const name = escapeRegExp(addition.name)
+  const verb = String.raw`(?:is|equals?|to\s+be|=)`
+  const expression = new RegExp(
+    String.raw`\b${name}\b\s*${verb}\s+(?<expression>${EXPECTATION_EXPRESSION})`, 'i',
+  ).exec(prose)?.groups?.expression
+  if (expression) {
+    const identifiers = [...expression.matchAll(/[A-Za-z_$][\w$]*/g)].map(match => match[0])
+    if (identifiers.length > 0 && identifiers.every(identifier => identifier !== addition.name)) {
+      return { kind: 'expression', source: expression }
+    }
+    return null
+  }
+  const literal = new RegExp(
+    String.raw`\b${name}\b\s*${verb}\s+(?<literal>${EXPECTATION_NUMBER}|'(?:[^'\\\r\n]|\\.)*'|"(?:[^"\\\r\n]|\\.)*"|true|false|null)`,
+    'i',
+  ).exec(prose)?.groups?.literal
+  if (literal === undefined) return null
+  if (/^-?\d/.test(literal)) {
+    const value = Number(literal)
+    return Number.isFinite(value) ? { kind: 'literal', value } : null
+  }
+  if (literal === 'true') return { kind: 'literal', value: true }
+  if (literal === 'false') return { kind: 'literal', value: false }
+  if (literal === 'null') return { kind: 'literal', value: null }
+  const decoded = decodeExpectationString(literal)
+  return decoded === null ? null : { kind: 'literal', value: decoded }
+}
+
+type EvaluableValue = string | number | boolean | null
+
+function evaluateArithmetic(source: string, env: ReadonlyMap<string, EvaluableValue>): EvaluableValue | undefined {
+  const tokens: Array<{ type: 'value'; value: EvaluableValue } | { type: 'name'; name: string } | { type: 'op'; op: string }> = []
+  let index = 0
+  while (index < source.length) {
+    const char = source[index]!
+    if (/\s/.test(char)) { index += 1; continue }
+    const rest = source.slice(index)
+    const number = /^-?(?:\d+(?:\.\d+)?|\.\d+)/.exec(rest)
+    if (number && /[\d.]/.test(char)) {
+      tokens.push({ type: 'value', value: Number(number[0]) })
+      index += number[0].length
+      continue
+    }
+    const string = /^'(?:[^'\\\r\n]|\\.)*'|^"(?:[^"\\\r\n]|\\.)*"/.exec(rest)
+    if (string) {
+      const decoded = decodeExpectationString(string[0])
+      if (decoded === null) return undefined
+      tokens.push({ type: 'value', value: decoded })
+      index += string[0].length
+      continue
+    }
+    const word = /^[A-Za-z_$][\w$]*/.exec(rest)
+    if (word) {
+      if (word[0] === 'true') tokens.push({ type: 'value', value: true })
+      else if (word[0] === 'false') tokens.push({ type: 'value', value: false })
+      else if (word[0] === 'null') tokens.push({ type: 'value', value: null })
+      else tokens.push({ type: 'name', name: word[0] })
+      index += word[0].length
+      continue
+    }
+    if (rest.startsWith('**')) { tokens.push({ type: 'op', op: '**' }); index += 2; continue }
+    if ('+-*/%()'.includes(char)) { tokens.push({ type: 'op', op: char }); index += 1; continue }
+    return undefined
+  }
+  let position = 0
+  const peek = (): string | undefined => {
+    const token = tokens[position]
+    return token?.type === 'op' ? token.op : undefined
+  }
+  const apply = (left: EvaluableValue, op: string, right: EvaluableValue): EvaluableValue | undefined => {
+    if (op === '+' && (typeof left === 'string' || typeof right === 'string')) {
+      return `${left}${right}`
+    }
+    if (typeof left !== 'number' || typeof right !== 'number') return undefined
+    const result = op === '+' ? left + right : op === '-' ? left - right : op === '*' ? left * right :
+      op === '/' ? left / right : op === '%' ? left % right : op === '**' ? left ** right : Number.NaN
+    return Number.isFinite(result) ? result : undefined
+  }
+  const parsePrimary = (): EvaluableValue | undefined => {
+    const token = tokens[position]
+    if (token?.type === 'op' && token.op === '(') {
+      position += 1
+      const inner = parseExpression(0)
+      if (peek() !== ')') return undefined
+      position += 1
+      return inner
+    }
+    if (token?.type === 'op' && token.op === '-') {
+      position += 1
+      const inner = parsePrimary()
+      return typeof inner === 'number' ? -inner : undefined
+    }
+    position += 1
+    if (token?.type === 'value') return token.value
+    if (token?.type === 'name') return env.get(token.name)
+    return undefined
+  }
+  const precedence: Record<string, number> = { '+': 1, '-': 1, '*': 2, '/': 2, '%': 2, '**': 3 }
+  const parseExpression = (minimum: number): EvaluableValue | undefined => {
+    let left = parsePrimary()
+    if (left === undefined) return undefined
+    while (true) {
+      const op = peek()
+      if (op === undefined || !(op in precedence) || precedence[op]! < minimum) break
+      position += 1
+      const right = parseExpression(precedence[op]! + (op === '**' ? 0 : 1))
+      if (right === undefined) return undefined
+      const combined = apply(left, op, right)
+      if (combined === undefined) return undefined
+      left = combined
+    }
+    return left
+  }
+  if (tokens.length === 0) return undefined
+  const result = parseExpression(0)
+  return position === tokens.length ? result : undefined
+}
+
+function declarationInitializer(content: string, name: string): string | null {
+  const code = stripJsComments(content)
+  const escaped = escapeRegExp(name)
+  const match = new RegExp(
+    String.raw`^\s*(?:export\s+)?(?:const|let|var)\s+${escaped}\s*=\s*([^\n;]+)`, 'm',
+  ).exec(code)
+  return match ? match[1]!.trim() : null
+}
+
+function frozenExportNames(frozenNames: readonly string[]): string[] {
+  const names = new Set<string>()
+  for (const entry of frozenNames) {
+    const exported = exportedName(entry)
+    if (exported) names.add(exported)
+    for (const member of listMembers(entry) ?? []) names.add(member)
+  }
+  return [...names]
+}
+
+function valuesEqual(left: EvaluableValue, right: EvaluableValue): boolean {
+  return Object.is(left, right) || (typeof left === 'number' && typeof right === 'number' &&
+    Number.isNaN(left) && Number.isNaN(right))
+}
+
+/**
+ * Host observation for a stated export addition with stated behavior: the
+ * frozen surface did not contain the named export in the named file, the
+ * candidate surface does, preservation (with explicitly requested exports
+ * allowed) is otherwise intact, and the candidate initializer *evaluates*
+ * to the stated expectation. A literal expectation is evaluated against the
+ * candidate file's own frozen bindings; a derivation expectation must agree
+ * with the candidate initializer under every probe valuation of the frozen
+ * bindings it references, so `value * 999` never certifies `value * 2` and
+ * a coincidental constant never certifies a stated derivation. Additions
+ * whose text states no behavior, additions in any other file, and
+ * initializers outside the bounded evaluator stay unverified.
+ */
+export function exportSurfaceAdditionObserved(input: {
+  records: readonly TaskContractProvenanceRecord[]
+  projectRoot: string
+  additions: readonly RequestedExportAddition[]
+  requestedExports?: readonly string[]
+  /** Criterion/task text stating the additions and their expected behavior. */
+  text?: string
+}): boolean {
+  if (input.additions.length === 0 || input.text === undefined) return false
+  const frozen = frozenPublicApiSurface(input.records)
+  if (!frozen || frozen.corrupt || !frozen.files) return false
+  const root = (() => { try { return realpathSync.native(input.projectRoot) } catch { return null } })()
+  if (!root) return false
+  if (publicApiPreservationViolation({
+    records: input.records,
+    projectRoot: input.projectRoot,
+    ...(input.requestedExports !== undefined ? { requestedExports: input.requestedExports } : {}),
+  }) !== null) return false
+  for (const addition of input.additions) {
+    const file = normalizeAdditionPath(addition.file)
+    if (!file) return false
+    const frozenNames = frozen.files[file]
+    if (frozenNames === undefined) return false
+    const hasName = (names: readonly string[]): boolean =>
+      names.some(entry => exportedName(entry) === addition.name ||
+        (listMembers(entry)?.includes(addition.name) ?? false))
+    if (hasName(frozenNames)) return false
+    let content: string
+    try { content = readFileSync(join(root, file), 'utf8') } catch { return false }
+    if (!hasName(exportNames(content))) return false
+    const expectation = exportAdditionExpectation(input.text, addition)
+    if (!expectation) return false
+    const initializer = declarationInitializer(content, addition.name)
+    if (!initializer) return false
+    const frozenBindings = new Map<string, EvaluableValue>()
+    for (const frozenName of frozenExportNames(frozenNames)) {
+      const source = declarationInitializer(content, frozenName)
+      if (!source) continue
+      const value = evaluateArithmetic(source, frozenBindings)
+      if (value !== undefined) frozenBindings.set(frozenName, value)
+    }
+    if (expectation.kind === 'literal') {
+      const evaluated = evaluateArithmetic(initializer, frozenBindings)
+      if (evaluated === undefined || !valuesEqual(evaluated, expectation.value)) return false
+      continue
+    }
+    const referenced = [...new Set(
+      [...expectation.source.matchAll(/[A-Za-z_$][\w$]*/g)].map(match => match[0])
+        .filter(name => name !== 'true' && name !== 'false' && name !== 'null'),
+    )]
+    if (referenced.length === 0 || referenced.length > 3) return false
+    const probes = [0, 1, 2, 3, 7, -2, 0.5]
+    const assignments: Array<Record<string, number>> = [{}]
+    for (const name of referenced) {
+      const next: Array<Record<string, number>> = []
+      for (const assignment of assignments) {
+        for (const probe of probes) next.push({ ...assignment, [name]: probe })
+      }
+      assignments.length = 0
+      assignments.push(...next)
+    }
+    for (const assignment of assignments) {
+      const env = new Map<string, EvaluableValue>(frozenBindings)
+      for (const [name, value] of Object.entries(assignment)) env.set(name, value)
+      const actual = evaluateArithmetic(initializer, env)
+      const expected = evaluateArithmetic(expectation.source, env)
+      if (actual === undefined || expected === undefined || !valuesEqual(actual, expected)) return false
+    }
+  }
+  return true
+}
+
+/** A stated dependency version goal located in one JSON manifest file. */
+export interface RequestedDependencyVersion {
+  file: string
+  name: string
+  version: string
+}
+
+const DEPENDENCY_VERSION = String.raw`\^?\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?`
+const DEPENDENCY_NAME = String.raw`[@A-Za-z0-9_][\w./@-]*`
+
+/**
+ * Parse a stated dependency-version goal, e.g. "Update the chalk dependency
+ * to ^5.3.0 per README.md ... Only edit package.json." The manifest file must
+ * be the single JSON path the text names; a version mentioned for some other
+ * file, or several candidate files, binds nothing.
+ */
+export function requestedDependencyVersion(rawTaskText: string): RequestedDependencyVersion | null {
+  const text = stripFencedCodeBodies(rawTaskText)
+  const patterns = [
+    new RegExp(String.raw`\b(?:update|upgrade|bump|set|change)\s+(?:the\s+)?(?<name>${DEPENDENCY_NAME})\s+dependency\s+(?:version\s+)?to\s+(?<version>${DEPENDENCY_VERSION})`, 'i'),
+    new RegExp(String.raw`\b(?<name>${DEPENDENCY_NAME})\s+dependency\s+version\s+to\s+(?<version>${DEPENDENCY_VERSION})`, 'i'),
+  ]
+  let found: { name: string; version: string } | null = null
+  for (const pattern of patterns) {
+    const groups = pattern.exec(text)?.groups
+    if (!groups) continue
+    const candidate = { name: groups.name!, version: groups.version! }
+    if (found && (found.name !== candidate.name || found.version !== candidate.version)) return null
+    found = candidate
+  }
+  if (!found) return null
+  const files = new Set<string>()
+  for (const match of text.matchAll(/([\w./-]+\.json)\b/g)) {
+    const file = normalizeAdditionPath(match[1]!)
+    if (file) files.add(file)
+  }
+  if (files.size !== 1) return null
+  const [file] = [...files]
+  return { file: file!, name: found.name, version: found.version }
+}
+
+/**
+ * Host observation for a stated dependency-version goal: the named JSON
+ * manifest parses, and the dependency's declared range in `dependencies` or
+ * `devDependencies` is exactly the stated version. A contradicting entry in
+ * either section fails closed; prose mentions never count.
+ */
+export function dependencyVersionObserved(input: {
+  projectRoot: string
+  goal: RequestedDependencyVersion
+}): boolean {
+  const file = normalizeAdditionPath(input.goal.file)
+  if (!file) return false
+  const root = (() => { try { return realpathSync.native(input.projectRoot) } catch { return null } })()
+  if (!root) return false
+  let parsed: unknown
+  try { parsed = JSON.parse(readFileSync(join(root, file), 'utf8')) } catch { return false }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+  const manifest = parsed as Record<string, unknown>
+  let seen = false
+  for (const section of ['dependencies', 'devDependencies']) {
+    const entries = manifest[section]
+    if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue
+    if (!Object.hasOwn(entries, input.goal.name)) continue
+    seen = true
+    if ((entries as Record<string, unknown>)[input.goal.name] !== input.goal.version) return false
+  }
+  return seen
+}
+
 /**
  * Split a criterion that states a behavior and one or more preservation
  * clauses. The behavioral remainder stays mandatory; each preservation clause

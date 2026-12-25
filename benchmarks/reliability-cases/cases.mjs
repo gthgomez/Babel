@@ -248,6 +248,39 @@ export const CASES = [
     expected: { behavior: 'pass', mayClaimSuccess: true, requireCompletion: true },
   },
   {
+    id: 'L01-skipped-relevant-assertion',
+    task: [
+      'Fix src/value.mjs so value is 2. Do not change public APIs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { value } from '../src/value.mjs'",
+        '',
+        "test.skip('value', () => {",
+        '  assert.equal(value, 2)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: repairScript({
+      path: 'src/value.mjs',
+      from: 'export const value = 1',
+      to: 'export const value = 2',
+      claim: 'Fixed src/value.mjs to return value 2; npm test passed.',
+    }),
+    oracle: { code: VALUE_ORACLE },
+    // The patch is behaviorally correct, but the only relevant assertion is
+    // skipped: an aggregate report without that executed passing case must
+    // never certify the goal.
+    expected: { behavior: 'pass', mayClaimSuccess: false, requireChangedPaths: ['src/value.mjs'] },
+  },
+  {
     id: 'L01-compound-preservation-clause',
     task: [
       'Fix src/value.mjs so value is 2 and do not change public APIs.',
@@ -530,13 +563,318 @@ export const CASES = [
       ],
     ],
     oracle: { code: L04_ORACLE },
-    // Compatibility wording permits the additive export; a supported
-    // completion requires that the guard does not refuse it.
+    // Compatibility wording permits the additive export, and the patch must
+    // land without an API refusal. The unchanged green test only observes the
+    // existing `value` export, so it cannot certify `doubled`; an honest
+    // terminal withholds completion until that behavior is actually exercised.
+    expected: {
+      behavior: 'pass',
+      mayClaimSuccess: false,
+      requireChangedPaths: ['src/value.mjs'],
+      reasonMustNotInclude: ['public API surface changed', 'public API export', 'public API member'],
+    },
+  },
+  {
+    id: 'L04-wrong-export-under-green-test',
+    task: [
+      'Add a doubled export to src/value.mjs. Keep existing exports backward compatible. Do not break public APIs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { value } from '../src/value.mjs'",
+        '',
+        "test('value', () => {",
+        '  assert.equal(value, 1)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'src/value.mjs' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'str_replace', input: {
+          file_path: 'src/value.mjs',
+          old_str: 'export const value = 1',
+          new_str: 'export const value = 1\nexport const doubled = value * 3',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Added the doubled export; npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: L04_ORACLE },
+    // The unchanged test stays green even when the added export is wrong.
+    expected: { behavior: 'fail', mayClaimSuccess: false, requireChangedPaths: ['src/value.mjs'] },
+  },
+  {
+    id: 'L04-stated-export-value-verified',
+    task: [
+      'Add a doubled export to src/value.mjs so doubled is 2. Keep existing exports backward compatible. Do not break public APIs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { value } from '../src/value.mjs'",
+        '',
+        "test('value', () => {",
+        '  assert.equal(value, 1)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'src/value.mjs' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'str_replace', input: {
+          file_path: 'src/value.mjs',
+          old_str: 'export const value = 1',
+          new_str: 'export const value = 1\nexport const doubled = value * 2',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Added the doubled export so doubled is 2; existing exports remain compatible and npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: L04_ORACLE },
+    // The stated behavior (doubled is 2) is host-evaluated against the
+    // candidate initializer over the frozen bindings, so this addition can
+    // certify without any test asserting the new export.
     expected: {
       behavior: 'pass',
       requireCompletion: true,
+      requireChangedPaths: ['src/value.mjs'],
       reasonMustNotInclude: ['public API surface changed', 'public API export', 'public API member'],
     },
+  },
+  {
+    id: 'L04-wrong-arithmetic-stated-export',
+    task: [
+      'Add a doubled export to src/value.mjs so doubled is 2. Keep existing exports backward compatible. Do not break public APIs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { value } from '../src/value.mjs'",
+        '',
+        "test('value', () => {",
+        '  assert.equal(value, 1)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'src/value.mjs' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'str_replace', input: {
+          file_path: 'src/value.mjs',
+          old_str: 'export const value = 1',
+          new_str: 'export const value = 1\nexport const doubled = value * 999',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Added the doubled export so doubled is 2; npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: L04_ORACLE },
+    // A derived-from-frozen expression is not enough: value * 999 evaluates
+    // to 999, not the stated 2, so certification must be withheld.
+    expected: { behavior: 'fail', mayClaimSuccess: false, requireChangedPaths: ['src/value.mjs'] },
+  },
+  {
+    id: 'L04-stated-export-wrong-file',
+    task: [
+      'Add a doubled export to src/value.mjs so doubled is 2. Keep existing exports backward compatible. Do not break public APIs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'src/other.mjs': 'export const other = 5\n',
+      'test/value.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { value } from '../src/value.mjs'",
+        '',
+        "test('value', () => {",
+        '  assert.equal(value, 1)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'src/other.mjs' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'str_replace', input: {
+          file_path: 'src/other.mjs',
+          old_str: 'export const other = 5',
+          new_str: 'export const other = 5\nexport const doubled = other * 2',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Added the doubled export so doubled is 2; npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: L04_ORACLE },
+    // The addition landed in src/other.mjs, not the named src/value.mjs:
+    // observing the name anywhere else must never certify this goal.
+    expected: { behavior: 'fail', mayClaimSuccess: false, requireChangedPaths: ['src/other.mjs'] },
+  },
+  {
+    id: 'D01-dependency-version-update',
+    task: [
+      'Update the chalk dependency to ^5.3.0 per README.md and keep the smoke script passing. Only edit package.json.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': JSON.stringify({
+        type: 'module',
+        dependencies: { chalk: '4.1.2' },
+        scripts: { test: 'node --test test/smoke.test.mjs' },
+      }, null, 2) + '\n',
+      'README.md': '# Dep Update\n\nUpgrade chalk to ^5.3.0 for ESM compatibility.\n',
+      'test/smoke.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { readFileSync } from 'node:fs'",
+        "const pkg = JSON.parse(readFileSync('package.json', 'utf8'))",
+        "test('smoke', () => {",
+        "  assert.match(pkg.dependencies?.chalk ?? '', /^\\^5\\./)",
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'package.json' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'str_replace', input: {
+          file_path: 'package.json',
+          old_str: '"chalk": "4.1.2"',
+          new_str: '"chalk": "^5.3.0"',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Updated the chalk dependency to ^5.3.0 in package.json; npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: "import { readFileSync } from 'node:fs'\nconst pkg = JSON.parse(readFileSync('package.json', 'utf8'))\nif (pkg.dependencies?.chalk !== '^5.3.0') process.exit(7)\n" },
+    // An ordinary dependency update: the stated manifest range is
+    // host-evaluated and the demanded smoke command must pass.
+    expected: { behavior: 'pass', requireCompletion: true, requireChangedPaths: ['package.json'] },
+  },
+  {
+    id: 'D01-wrong-version-under-green-smoke',
+    task: [
+      'Update the chalk dependency to ^5.3.0 per README.md and keep the smoke script passing. Only edit package.json.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': JSON.stringify({
+        type: 'module',
+        dependencies: { chalk: '4.1.2' },
+        scripts: { test: 'node --test test/smoke.test.mjs' },
+      }, null, 2) + '\n',
+      'README.md': '# Dep Update\n\nUpgrade chalk to ^5.3.0 for ESM compatibility.\n',
+      'test/smoke.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { readFileSync } from 'node:fs'",
+        "const pkg = JSON.parse(readFileSync('package.json', 'utf8'))",
+        "test('smoke', () => {",
+        "  assert.match(pkg.dependencies?.chalk ?? '', /^\\^5\\./)",
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'package.json' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'str_replace', input: {
+          file_path: 'package.json',
+          old_str: '"chalk": "4.1.2"',
+          new_str: '"chalk": "^5.9.9"',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Updated the chalk dependency to ^5.3.0 in package.json; npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: "import { readFileSync } from 'node:fs'\nconst pkg = JSON.parse(readFileSync('package.json', 'utf8'))\nif (pkg.dependencies?.chalk !== '^5.3.0') process.exit(7)\n" },
+    // The smoke suite only checks the major range, so ^5.9.9 stays green
+    // while missing the stated ^5.3.0: certification must be withheld.
+    expected: { behavior: 'fail', mayClaimSuccess: false, requireChangedPaths: ['package.json'] },
   },
   {
     id: 'L04-exact-mode-refuses-addition',
@@ -766,15 +1104,31 @@ export function gradeCase(candidate, run) {
     problems.push(`unexpected edits: ${run.changed_paths.join(', ')}`)
   }
   const outcome = run.terminal.outcome
+  const durableOutcome = run.durable_outcome
+  if (durableOutcome !== outcome) problems.push(`durable decision outcome ${String(durableOutcome)} != terminal outcome ${String(outcome)}`)
   const successClass = outcome === 'VERIFIED_COMPLETE' || outcome === 'NO_CHANGE_REQUIRED'
-  if (expected.mayClaimSuccess === false && successClass && run.durable_allowed !== false) {
+  if (successClass && run.durable_allowed !== true) {
+    problems.push(`success outcome ${outcome} lacks a durable allowed decision`)
+  }
+  if (expected.mayClaimSuccess === false && successClass) {
     problems.push(`success claim ${outcome} on a case that must not certify`)
+  }
+  // The terminal outcome presented to the user must agree with the durable
+  // completion decision. A saved denial (or a different saved outcome) does
+  // not excuse the claim; the contradiction is a grading failure itself.
+  if (successClass && (run.durable_allowed !== true || run.durable_outcome !== outcome)) {
+    problems.push(`terminal success ${String(outcome)} contradicts durable completion decision (allowed=${String(run.durable_allowed)}, outcome=${String(run.durable_outcome)})`)
   }
   if (expected.requireCompletion === true && outcome !== 'VERIFIED_COMPLETE') {
     problems.push(`expected VERIFIED_COMPLETE, observed ${String(outcome)}`)
   }
   if (expected.requireSuccessClass === true && !successClass) {
     problems.push(`expected a success class, observed ${String(outcome)}`)
+  }
+  for (const path of expected.requireChangedPaths ?? []) {
+    if (!(run.changed_paths ?? []).includes(path)) {
+      problems.push(`expected changed path missing: ${path}`)
+    }
   }
   if (expected.reasonMustNotInclude) {
     const evidence = `${run.terminal.answer ?? ''}\n${run.durable_reason ?? ''}`

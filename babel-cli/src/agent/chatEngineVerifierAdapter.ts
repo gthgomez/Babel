@@ -7,8 +7,9 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { sha256Canonical } from '../acceptance/canonical.js';
-import { nodePointExecuted, POINT_TARGET_PREFIX, pointTargetForCase,
+import { nodePointExecuted, POINT_TARGET_PREFIX, pointTargetForCase, settledNodePointReport,
   type ExecutedPointClaim, type PointVerifierWitness } from './pointVerifierWitness.js';
+import { ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX } from './taskAcceptanceExecutableBinding.js';
 import { canonicalizeContained } from '../bridge/workspaceBound.js';
 import { shouldUseDockerSandbox } from '../config/benchmarkContainer.js';
 import { getScopedExecutionProfile } from '../config/executionPolicySelection.js';
@@ -286,8 +287,86 @@ function pointExecutionDigest(
   return sha256Canonical({ receipt, cases, stdoutDigest, sessionId, turnId, seq, toolCallId });
 }
 
+function assertionExecutionDigest(input: {
+  receiptId: BoundChatVerifierReceipt['receiptId'];
+  command: BoundChatVerifierReceipt['command'];
+  witnesses: Array<{ target: string; cases: string[] }>;
+  stdoutDigest: string;
+  sessionId: string;
+  turnId: string | null;
+  seq: number;
+  toolCallId: string;
+}): string {
+  return sha256Canonical({
+    receiptId: input.receiptId, command: input.command, witnesses: input.witnesses,
+    stdoutDigest: input.stdoutDigest, sessionId: input.sessionId, turnId: input.turnId,
+    seq: input.seq, toolCallId: input.toolCallId,
+  });
+}
+
+/**
+ * Re-attest an assertion-witness receipt from its durable tool lifecycle: the
+ * same governed command must have started and completed around the verifier
+ * attempt, its stdout digest must match the physical completion, every
+ * proven case name must appear in the passed-case digests, and the proof
+ * digest must bind the receipt identity to this exact attempt. Any mismatch
+ * drops the assertion target (and its projections) instead of trusting the
+ * recorded receipt fields.
+ */
+function attestChatAssertionReceipt(
+  log: SessionEventLog,
+  receipt: BoundChatVerifierReceipt,
+): BoundChatVerifierReceipt {
+  const { additionalPointTargets: _point, additionalAssertionTargets: _assertion, assertionExecution: proof, target, ...withoutWitness } = receipt;
+  if (typeof receipt.command !== 'string' || target === undefined) return withoutWitness;
+  const event = log.events.find(row => row.seq === receipt.order?.seq && row.kind === 'verifier_attempt');
+  if (event?.kind !== 'verifier_attempt' || !event.turn_id || !event.tool_call_id ||
+      event.authoritative !== true || event.exit_code !== 0 || event.session_id !== log.session_id ||
+      event.session_id !== receipt.order?.sessionId || event.receipt?.receiptId !== receipt.receiptId ||
+      event.receipt?.target !== target || event.command_preview !== receipt.command.slice(0, 500) ||
+      receipt.exit_code !== 0 || receipt.environment_policy !== 'host-process') return withoutWitness;
+  if (!proof || !Array.isArray(proof.witnesses) || proof.witnesses.length === 0 ||
+      proof.witnesses[0]?.target !== target ||
+      proof.witnesses.some(witness => !witness.target.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) ||
+        !Array.isArray(witness.cases) || witness.cases.length === 0) ||
+      proof.witnesses.flatMap(witness => witness.cases).length > (receipt.tests_total ?? 0) ||
+      !/^[a-f0-9]{64}$/.test(proof.stdout_digest ?? '')) return withoutWitness;
+  const lifecycle = log.events.filter(row =>
+    (row.kind === 'tool_started' || row.kind === 'tool_completed' || row.kind === 'tool_failed' || row.kind === 'tool_cancelled') &&
+    row.session_id === event.session_id && row.turn_id === event.turn_id && row.tool_call_id === event.tool_call_id);
+  const [started, completed] = lifecycle;
+  if (lifecycle.length !== 2 || started?.kind !== 'tool_started' || completed?.kind !== 'tool_completed' ||
+      !['run_command', 'test_run'].includes(started.tool_name) || started.tool_name !== completed.tool_name ||
+      started.seq >= event.seq || completed.seq <= event.seq || completed.exit_code !== 0 ||
+      completed.preDispatchNoEffect || completed.verifier_stdout_digest !== proof.stdout_digest ||
+      completed.verifier_command_digest !== createHash('sha256').update(receipt.command).digest('hex') ||
+      started.idempotency_key !== completed.idempotency_key ||
+      started.target_summary !== receipt.command.slice(0, 240) ||
+      completed.target_summary !== receipt.command.slice(0, 240)) return withoutWitness;
+  try {
+    const observed = completed.verifier_passed_case_digests;
+    if (!Array.isArray(observed) ||
+        !proof.witnesses.every(witness => witness.cases.every(name => observed.includes(sha256Canonical(name))))) {
+      return withoutWitness;
+    }
+    if (proof.digest !== assertionExecutionDigest({
+      receiptId: event.receipt?.receiptId, command: receipt.command, witnesses: proof.witnesses,
+      stdoutDigest: proof.stdout_digest, sessionId: event.session_id, turnId: event.turn_id,
+      seq: event.seq, toolCallId: event.tool_call_id,
+    })) return withoutWitness;
+  } catch { return withoutWitness; }
+  const additional = proof.witnesses.slice(1).map(witness => witness.target);
+  return {
+    ...withoutWitness, target, assertionExecution: proof,
+    ...(additional.length > 0 ? { additionalAssertionTargets: additional } : {}),
+  };
+}
+
 /** Resolve point claims only after the same governed command has physically settled. */
 export function attestChatPointReceipt(log: SessionEventLog, receipt: BoundChatVerifierReceipt): BoundChatVerifierReceipt {
+  if (typeof receipt.target === 'string' && receipt.target.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) {
+    return attestChatAssertionReceipt(log, receipt);
+  }
   if (typeof receipt.target !== 'string' || !receipt.target.startsWith(POINT_TARGET_PREFIX)) return receipt;
   const { additionalPointTargets: _projection, target, ...withoutPoint } = receipt;
   if (typeof receipt.command !== 'string') return withoutPoint;
@@ -344,7 +423,7 @@ export function restorePersistedVerifierEvidence(
       .every(value => typeof value === 'string' && value.trim().length > 0);
     if (owner && (event.session_id !== owner.sessionId || (knownOwner
       && (context.workspaceRoot !== owner.workspaceRoot || context.taskId !== owner.taskId || context.contractHash !== owner.contractHash)))) continue;
-    const { additionalPointTargets: _untrustedProjection, ...recordedReceipt } = event.receipt;
+    const { additionalPointTargets: _untrustedProjection, additionalAssertionTargets: _untrustedAssertionProjection, ...recordedReceipt } = event.receipt;
     const restored = attestChatPointReceipt(log, {
       ...recordedReceipt, order: { sessionId: event.session_id, seq: event.seq },
     });
@@ -418,6 +497,8 @@ export async function captureAndRecordVerifierReceipt(input: {
   executionBackend?: 'docker-container' | 'host-process';
   /** Frozen witnesses to reconcile with this attempt's actual runner report. */
   pointWitnesses?: readonly PointVerifierWitness[];
+  /** Frozen assertion witnesses (target + registered case names) to reconcile with the passed-case report. */
+  assertionWitnesses?: readonly { target: string; testNames: readonly string[] }[];
   /** Host failure history for the same started invocation, even with a bound receipt. */
   failedExecution?: import('./codingLoop/failedVerifierExecution.js').SettledFailedVerifierExecution
   /** The command was not started. A synthetic exit must not enter the ledger. */
@@ -440,6 +521,22 @@ export async function captureAndRecordVerifierReceipt(input: {
       .map(({ target, case: testCase, modulePath, point }) => [target, { target, case: testCase, modulePath, point }] as const)).values()]
     : [];
   const pointTarget = cases[0]?.target;
+  // Generic assertion witnesses settle only through executed cases: every
+  // registered case containing the frozen matching assertion must appear in
+  // this attempt's passed-case report. An aggregate green exit alone (or a
+  // report that omits the case, e.g. it was skipped) never settles.
+  const settledAssertionTargets = input.toolCallId && input.exitCode === 0 &&
+      input.executionBackend === 'host-process' && relativeCwd === '.'
+    ? (() => {
+      const passed = settledNodePointReport(input.stdout ?? '');
+      if (!passed) return [];
+      return [...new Map((input.assertionWitnesses ?? [])
+        .filter(witness => witness.testNames.length > 0 &&
+          witness.testNames.every(name => passed.includes(sha256Canonical(name))))
+        .map(witness => [witness.target, witness.target] as const)).values()];
+    })()
+    : [];
+  const assertionTarget = pointTarget ? undefined : settledAssertionTargets[0];
   const receipt = await captureChatVerifierReceipt({
     projectRoot: input.projectRoot,
     command: input.command,
@@ -468,6 +565,8 @@ export async function captureAndRecordVerifierReceipt(input: {
       ...(input.executionBackend ? { environment_policy: input.executionBackend } : {}),
       ...(pointTarget
         ? { target: pointTarget }
+        : assertionTarget
+        ? { target: assertionTarget }
         : commandIdentity?.scope === 'targeted' && commandIdentity.targetSelectors.length > 0
         ? { target: commandIdentity.targetSelectors.join(',') }
         : {}),
@@ -488,6 +587,46 @@ export async function captureAndRecordVerifierReceipt(input: {
     };
   }
   if (pointTarget && cases.length > (receipt.tests_total ?? 0)) delete receipt.target;
+  const additionalAssertionTargets = settledAssertionTargets.filter(target => target !== receipt.target);
+  if (assertionTarget && settledAssertionTargets.length > 0 &&
+      (input.assertionWitnesses ?? [])
+        .filter(witness => settledAssertionTargets.includes(witness.target))
+        .some(witness => witness.testNames.length > (receipt.tests_total ?? 0))) {
+    delete receipt.target;
+    delete receipt.additionalAssertionTargets;
+  } else if (additionalAssertionTargets.length > 0) {
+    receipt.additionalAssertionTargets = additionalAssertionTargets;
+  }
+  // Bind the settled assertion witnesses to this physical attempt so restore
+  // can re-attest them against the durable tool lifecycle instead of trusting
+  // recorded target fields alone.
+  const liveAssertionTargets = [...new Set([
+    ...(typeof receipt.target === 'string' && receipt.target.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)
+      ? [receipt.target] : []),
+    ...(receipt.additionalAssertionTargets ?? []),
+  ])];
+  if (input.toolCallId && liveAssertionTargets.length > 0) {
+    const witnesses = liveAssertionTargets.flatMap(witnessTarget => {
+      const witness = (input.assertionWitnesses ?? []).find(item => item.target === witnessTarget);
+      return witness ? [{ target: witnessTarget, cases: [...witness.testNames] }] : [];
+    });
+    if (witnesses.length === liveAssertionTargets.length && witnesses.length > 0) {
+      const assertionStdoutDigest = createHash('sha256').update(input.stdout ?? '').digest('hex');
+      receipt.assertionExecution = {
+        witnesses, stdout_digest: assertionStdoutDigest,
+        digest: assertionExecutionDigest({
+          receiptId: receipt.receiptId, command: receipt.command, witnesses,
+          stdoutDigest: assertionStdoutDigest, sessionId: input.sessionEvents.session_id,
+          turnId: input.turnId, seq: input.sessionEvents.nextSeq, toolCallId: input.toolCallId,
+        }),
+      };
+    } else {
+      if (typeof receipt.target === 'string' && receipt.target.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) {
+        delete receipt.target;
+      }
+      delete receipt.additionalAssertionTargets;
+    }
+  }
   const caveats = verifierEvidenceCaveats(receipt);
   if (caveats.length > 0 && !receipt.summary.includes(caveats[0]!)) {
     receipt.summary = [receipt.summary, ...caveats].join('\n');

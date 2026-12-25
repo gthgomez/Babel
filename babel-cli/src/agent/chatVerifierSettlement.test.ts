@@ -11,10 +11,13 @@ import { chatReceiptMatchesRequirement } from '../authority/criterionVerifierDis
 import { createCriterionCompletionServiceV1, evaluateCriterionCompletionV1 } from '../authority/criterionCompletion.js'
 import { loadLiveSessionAuthorityStrict, persistLiveSessionAuthority, resolveLiveSessionAuthority, type LiveSessionAuthority } from './liveSessionBridge.js'
 import { buildTaskContractV1, freezeTaskContract } from './taskContract.js'
-import { bindRelevanceWitness } from './taskAcceptanceExecutableBinding.js'
+import { createHash } from 'node:crypto'
+import { sha256Canonical } from '../acceptance/canonical.js'
+import { captureAndRecordVerifierReceipt, restorePersistedVerifierEvidence } from './chatEngineVerifierAdapter.js'
+import { ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX, bindRelevanceWitness } from './taskAcceptanceExecutableBinding.js'
 import { settledNodePointReport } from './pointVerifierWitness.js'
 import { contractMeaningCommands, seedChatVerifierDependencyHashes } from './verifierDependencyAdmission.js'
-import { createSessionEventLog, recordToolProposed, recordToolStarted } from './sessionEvents.js'
+import { createSessionEventLog, parseSessionEventLog, recordToolProposed, recordToolStarted, recordToolTerminal, serializeSessionEventLog } from './sessionEvents.js'
 import { settleChatVerifierResult } from './chatVerifierSettlement.js'
 import { createWorkingState } from './codingLoop/workingState.js'
 
@@ -226,7 +229,7 @@ test('a restored direct point survives an arithmetic duplicate only with its ori
   assert.equal(edited.target, undefined)
 })
 
-test('aggregate runner success proves the test command but not a particular semantic assertion', async t => {
+test('executed-case report settles the matching assertion but not an unwitnessed preservation goal', async t => {
   const projectRoot = createAssertionFixtureRoot('babel-assertion-settlement-positive-')
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
   mkdirSync(join(projectRoot, 'src'), { recursive: true })
@@ -243,8 +246,12 @@ test('aggregate runner success proves the test command but not a particular sema
   assert.equal(receipt.exit_code, 0)
   assert.equal(receipt.tests_total, 1)
   assert.equal(receipt.tests_skipped, 0)
-  assert.equal(receipt.target, undefined)
-  assert.equal(chatReceiptMatchesRequirement(receipt, requirement), false)
+  // The passed-case report names the case containing the frozen matching
+  // assertion, so settlement publishes the assertion-witness target. An
+  // aggregate exit without that executed case (see the skipped and
+  // substituted variants below) still earns no semantic credit.
+  assert.equal(receipt.target, requirement.verification.target)
+  assert.equal(chatReceiptMatchesRequirement(receipt, requirement), true)
 
   const runId = 'assertion-settlement-positive-finalization'
   const completion = createCriterionCompletionServiceV1(() => ({ contract, runId, projectRoot }))
@@ -257,10 +264,10 @@ test('aggregate runner success proves the test command but not a particular sema
   const unsupportedPreservation = contract.acceptance.find(item => item.description.includes('parseLegacyName'))
   assert.ok(semantic)
   assert.ok(unsupportedPreservation)
-  assert.equal(finalized.status, 'UNVERIFIED')
+  assert.equal(finalized.status, 'PARTIAL')
   assert.equal(finalized.verified, false)
-  assert.equal(finalized.satisfied_requirements.includes(semantic.id), false)
-  assert.ok(finalized.missing_requirements.includes(semantic.id))
+  assert.equal(finalized.satisfied_requirements.includes(semantic.id), true)
+  assert.equal(finalized.missing_requirements.includes(semantic.id), false)
   assert.ok(finalized.missing_requirements.includes(unsupportedPreservation.id))
 
   writeFileSync(join(projectRoot, 'test/name.test.mjs'), [
@@ -465,4 +472,76 @@ test('an explicitly requested runner alone can settle a frozen const assertion a
     assert.equal(chatReceiptMatchesRequirement(exact, point), true)
     assert.equal(chatReceiptMatchesRequirement(exact, success), true)
   }
+})
+
+test('a restored assertion receipt re-attests its executed cases or drops the target', async t => {
+  const projectRoot = createAssertionFixtureRoot('babel-assertion-restore-')
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  mkdirSync(join(projectRoot, 'src'), { recursive: true })
+  mkdirSync(join(projectRoot, 'test'), { recursive: true })
+  writeFileSync(join(projectRoot, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test test/name.test.mjs' } }))
+  writeFileSync(join(projectRoot, 'src/name.js'), "export function formatName(value) { return value }\n")
+  writeFileSync(join(projectRoot, 'test/name.test.mjs'), ASSERTION_TEST)
+  initializeAssertionFixtureGit(projectRoot)
+  writeFileSync(join(projectRoot, 'src/name.js'), "export function formatName(value) { return value[0].toUpperCase() + value.slice(1) }\n")
+
+  const authority = resolveLiveSessionAuthority({
+    mode: 'chat',
+    task: "Fix formatName(input) so it returns 'Maya'.\nRequirements:\n- `npm test` must pass.",
+    projectRoot, projectTestCommands: ['npm test'],
+  })
+  const requirement = authority.taskContract.acceptance.find(item => item.description.includes('formatName(input)'))
+  assert.ok(requirement)
+  assert.match(requirement.verification.target ?? '', new RegExp(`^${ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX}`))
+
+  const sessionEvents = createSessionEventLog('assertion-restore-session')
+  const tool = { turn_id: 'turn-1', tool_call_id: 'tool-call-1', tool_name: 'test_run', target_summary: 'npm test' }
+  recordToolProposed(sessionEvents, tool)
+  recordToolStarted(sessionEvents, tool)
+  const result = await withExecutionPolicyChoice(
+    { profile: 'host_native', source: 'persisted', expectedBoundary: 'host' },
+    () => new SafeExecutor(projectRoot).shellExecAsync('npm test', '.', 20_000, 'test_run'),
+  )
+  assert.equal(result.exit_code, 0, result.stderr)
+  assert.equal(getTrustedShellExecutionBackend(result), 'host-process')
+  const stdout = result.stdout ?? ''
+  const owner = {
+    workspaceRoot: projectRoot,
+    taskId: authority.taskContract.task_id,
+    contractHash: authority.taskContract.contract_hash,
+    sessionId: sessionEvents.session_id,
+  }
+  const receipt = await captureAndRecordVerifierReceipt({
+    projectRoot, command: 'npm test', exitCode: 0, summary: 'ok', stdout, stderr: result.stderr ?? '',
+    mutationPaths: ['src/name.js'], sessionEvents, turnId: 'turn-1', ledger: [], cache: new Map(),
+    writeCount: 1, verifierOwner: owner, executionBackend: 'host-process', toolCallId: tool.tool_call_id,
+    assertionWitnesses: [{ target: requirement.verification.target!, testNames: ['formats the display name'] }],
+  })
+  assert.ok(receipt)
+  assert.equal(receipt.target, requirement.verification.target)
+  assert.ok(receipt.assertionExecution)
+
+  // Before the physical tool completion lands, restore cannot attest the proof.
+  assert.notEqual(restorePersistedVerifierEvidence(sessionEvents, [], owner)?.target, requirement.verification.target)
+
+  recordToolTerminal(sessionEvents, { ...tool, exit_code: 0, content: stdout,
+    verifier_stdout_digest: createHash('sha256').update(stdout).digest('hex'),
+    verifier_command_digest: createHash('sha256').update('npm test').digest('hex'),
+    verifier_passed_case_digests: settledNodePointReport(stdout)! })
+  const persisted = parseSessionEventLog(serializeSessionEventLog(sessionEvents))
+  assert.equal(restorePersistedVerifierEvidence(persisted, [], owner)?.target, requirement.verification.target)
+
+  const completed = persisted.events.find(row => row.kind === 'tool_completed')
+  assert.ok(completed?.kind === 'tool_completed')
+  const observed = completed.verifier_passed_case_digests
+  completed.verifier_passed_case_digests = [sha256Canonical('neighbor case')]
+  assert.equal(restorePersistedVerifierEvidence(persisted, [], owner)?.target, undefined,
+    'a completion that did not pass the proven case cannot attest the target')
+  if (observed) completed.verifier_passed_case_digests = observed
+
+  const attempt = persisted.events.find(row => row.kind === 'verifier_attempt')
+  assert.ok(attempt?.kind === 'verifier_attempt' && attempt.receipt?.assertionExecution)
+  attempt.receipt.assertionExecution = { ...attempt.receipt.assertionExecution, digest: '0'.repeat(64) }
+  assert.equal(restorePersistedVerifierEvidence(persisted, [], owner)?.target, undefined,
+    'a forged proof digest cannot attest the target')
 })

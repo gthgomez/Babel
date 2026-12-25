@@ -1,9 +1,11 @@
-import { ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX } from './taskAcceptanceExecutableBinding.js'
-
 /**
- * Chat aggregate verifier runs cannot identify the executed case for a generic
- * source assertion. This is a proof-planning hint, never a receipt or a gate.
+ * Chat settlement binds every frozen target family this predicate is asked
+ * about: exact point cases and generic assertion witnesses settle only when
+ * their registered cases appear in the runner's passed-case report, and
+ * export-surface witnesses settle by host observation on a green frozen
+ * command. No current Chat target family is unsettleable, so advisory proof
+ * plans should direct the model to run or review the exact frozen verifier.
  */
-export function chatCannotSettleProofTarget(target: string): boolean {
-  return target.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)
+export function chatCannotSettleProofTarget(_target: string): boolean {
+  return false
 }

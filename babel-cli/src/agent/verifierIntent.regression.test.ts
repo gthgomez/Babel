@@ -66,6 +66,9 @@ test('fresh verifier admission preserves the exact requested command and its pro
 test('verifier declarations and imperative fallback agree on workspace prose and literal arguments', () => {
   for (const [task, command] of [
     ['Run npm test in this folder before completing.', 'npm test'],
+    ['Run npm test before finishing.', 'npm test'],
+    ['Run `npm test -- from this folder` before finishing.', 'npm test -- from this folder'],
+    ['Run npm test before you finish.', 'npm test'],
     ['Run `npm test` from the current working directory before completing.', 'npm test'],
     ['Run `npm test -- from this folder` before completing.', 'npm test -- from this folder'],
     ['Run npm test -- once.', 'npm test -- once'],

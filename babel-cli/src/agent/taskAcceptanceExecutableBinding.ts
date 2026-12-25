@@ -13,10 +13,13 @@ import { finiteCallConjunction, inlinePointCheck, taskBehaviorPoint, taskBehavio
 import { discoveredPointInputs, POINT_TARGET_PREFIX, pointVerifierWitness } from './pointVerifierWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
-import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
+import { assertionEvidenceMatches, matchingAssertionTestNames, stripJsComments } from './verifierBehaviorEvidence.js'
 import { markAdvisoryDocsGoals } from './advisoryDocsGoal.js'
 import {
+  exportAdditionExpectation,
   isPublicApiPreservationStatement,
+  requestedDependencyVersion,
+  requestedExportAdditions,
   splitPublicApiPreservationStatement,
   PUBLIC_API_PRESERVATION_STRATEGY,
 } from './publicApiPreservation.js'
@@ -467,7 +470,71 @@ function bindDesignatedWitnessToCriterion(
 
 export const ACCEPTANCE_RELEVANCE_BINDING_REF = 'babel:acceptance-relevance-bind:v1'
 export const ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX = 'babel:assertion-witness:v1:'
+export const EXPORT_SURFACE_TARGET_PREFIX = 'babel:export-surface:v1:'
 const RELEVANCE_WITNESS_MARKER = 'relevance-matched executable witness'
+const EXPORT_SURFACE_WITNESS_MARKER = 'host-observed export surface witness'
+
+/**
+ * Frozen target for a stated export addition in a named file whose text also
+ * states the expected behavior (a literal value or an arithmetic derivation
+ * over frozen bindings). Settlement re-derives additions and expectations
+ * from the criterion text and requires the same target, so the description
+ * itself is the commitment; test-file bytes are not part of this witness
+ * (the frozen export surface in contract provenance is). An addition with
+ * no stated behavior binds nothing: existence alone never certifies it.
+ */
+export function exportSurfaceTargetForCriterion(description: string): string | null {
+  const additions = requestedExportAdditions(description)
+  if (additions.length === 0) return null
+  const expectations = additions.map(addition => exportAdditionExpectation(description, addition))
+  if (expectations.some(expectation => expectation === null)) return null
+  return EXPORT_SURFACE_TARGET_PREFIX + sha256Canonical({ additions, expectations })
+}
+
+export const DEPENDENCY_VERSION_TARGET_PREFIX = 'babel:dependency-version:v1:'
+const DEPENDENCY_VERSION_WITNESS_MARKER = 'host-observed dependency version witness'
+
+/**
+ * Frozen target for a stated dependency-version goal in a named JSON manifest.
+ * Settlement re-derives the goal from the criterion text and evaluates the
+ * candidate manifest, so the description itself is the commitment.
+ */
+export function dependencyVersionTargetForCriterion(description: string): string | null {
+  const goal = requestedDependencyVersion(description)
+  if (!goal) return null
+  return DEPENDENCY_VERSION_TARGET_PREFIX + sha256Canonical({ goal })
+}
+
+export const DEMANDED_COMMAND_TARGET_PREFIX = 'babel:demanded-command:v1:'
+const DEMANDED_COMMAND_WITNESS_MARKER = 'demanded verifier command witness'
+const DEMANDED_COMMAND_SENTENCE =
+  /^(?<rest>.*?)\s*Run\s+(?<command>.+?)\s+before\s+(?:completing|finishing|concluding|reporting|done)\.?$/is
+
+/**
+ * A fused criterion "<generic boilerplate>. Run <command> before completing."
+ * carries exactly one checkable obligation - the demanded command - when the
+ * remainder states no concrete behavior: no file path, call, quoted literal,
+ * or numeric expectation. Returns the demanded command for that narrow form;
+ * any concrete remainder stays unbound (it needs its own witness).
+ */
+export function demandedCommandForCriterion(description: string): string | null {
+  const groups = DEMANDED_COMMAND_SENTENCE.exec(description.trim())?.groups
+  if (!groups) return null
+  const rest = groups.rest!.trim()
+  const command = groups.command!.trim().replace(/^`|`$/g, '')
+  if (!rest || !command || command.includes('\n')) return null
+  if (!isAuthoritativeVerifierCommand(command)) return null
+  if (/(?:[\w.-]+\/)+[\w.-]+\.[a-z0-9]+|\b[\w.-]+\.(?:[cm]?[jt]sx?|json|md|txt|py|rb|go|rs)\b/i.test(rest)) return null
+  if (/[`'"()]|\b\d+(?:\.\d+)?\b/.test(rest)) return null
+  if (/\b(?:returns?|equals?|is|must|should)\b[^.]*\d/i.test(rest)) return null
+  return command
+}
+
+export function demandedCommandTargetForCriterion(description: string): string | null {
+  const command = demandedCommandForCriterion(description)
+  if (!command) return null
+  return DEMANDED_COMMAND_TARGET_PREFIX + sha256Canonical({ command })
+}
 
 const RELEVANT_PATH_EXTENSION =
   /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|php|cs|txt|csv|tsv|json|ya?ml|toml|ini|cfg|conf|md|sh|sql|html|css)$/i
@@ -663,14 +730,7 @@ function specMatchesContent(input: {
   // assertion must also use a binding imported from the goal's target module;
   // an unrelated value that happens to equal the fragment is not evidence.
   if (input.spec.fragment === null) return false
-  const codeTargets = input.spec.targetPaths.filter(path => RELEVANT_PATH_EXTENSION.test(path) && /\.(?:[cm]?[jt]sx?)$/i.test(path))
-  const dataTargets = input.spec.targetPaths.filter(path => !codeTargets.includes(path))
-  const requiredSymbols = input.spec.callPattern
-    ? []
-    : [
-        ...importedSymbolsForTarget(code, input.inputFile, codeTargets),
-        ...dataTargets,
-      ]
+  const requiredSymbols = requiredSymbolsForSpec(code, input.inputFile, input.spec)
   if (!input.spec.callPattern && requiredSymbols.length === 0) return false
   return assertionEvidenceMatches(
     code,
@@ -680,19 +740,36 @@ function specMatchesContent(input: {
   )
 }
 
+function requiredSymbolsForSpec(code: string, inputFile: string, spec: RelevanceSpec): string[] {
+  if (spec.callPattern) return []
+  const codeTargets = spec.targetPaths.filter(path => RELEVANT_PATH_EXTENSION.test(path) && /\.(?:[cm]?[jt]sx?)$/i.test(path))
+  const dataTargets = spec.targetPaths.filter(path => !codeTargets.includes(path))
+  return [
+    ...importedSymbolsForTarget(code, inputFile, codeTargets),
+    ...dataTargets,
+  ]
+}
+
 /**
  * Freeze a structured reference to the exact pre-existing verifier inputs whose
  * assertions were inspected for this behavioral requirement. The target is
  * emitted only after the same assertion matcher used by admission succeeds.
  */
-export function assertionWitnessTarget(input: {
+interface AssertionWitnessFile {
+  path: string
+  digest: string
+  testNames: string[]
+}
+
+function assertionWitnessFiles(input: {
   projectRoot: string
   command: string
   criterion: AcceptanceRequirementV1
   fs: VerifierCommandInputOverrides
-}): string | null {
+}): { spec: RelevanceSpec; witnesses: AssertionWitnessFile[] } | null {
   const spec = relevanceSpec(input.criterion.description)
   if (!spec || spec.fragment === null) return null
+  const fragment = spec.fragment
   const witnesses = verifierCommandInputFiles(input.projectRoot, input.command, input.fs)
     .filter(file => file !== 'package.json')
     .flatMap(path => {
@@ -704,19 +781,68 @@ export function assertionWitnessTarget(input: {
         spec,
         fs: input.fs,
       })) return []
-      return [{ path, digest: sha256Canonical(content) }]
+      const code = stripJsComments(content)
+      return [{
+        path,
+        digest: sha256Canonical(content),
+        testNames: matchingAssertionTestNames(
+          content,
+          spec.callPattern,
+          fragment,
+          { requiredSymbols: requiredSymbolsForSpec(code, path, spec) },
+        ),
+      }]
     })
     .sort((left, right) => left.path.localeCompare(right.path))
-  if (witnesses.length === 0) return null
+  return witnesses.length === 0 ? null : { spec, witnesses }
+}
+
+function assertionWitnessTargetFrom(input: {
+  command: string
+  spec: RelevanceSpec
+  witnesses: readonly AssertionWitnessFile[]
+}): string {
   return ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX + sha256Canonical({
     command: structuredCommandIdentity(input.command) ?? input.command,
     spec: {
-      targetPaths: [...spec.targetPaths].sort(),
-      callPattern: spec.callPattern?.source ?? null,
-      fragment: spec.fragment,
+      targetPaths: [...input.spec.targetPaths].sort(),
+      callPattern: input.spec.callPattern?.source ?? null,
+      fragment: input.spec.fragment,
     },
-    witnesses,
+    witnesses: input.witnesses.map(({ path, digest }) => ({ path, digest })),
   })
+}
+
+export function assertionWitnessTarget(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  fs: VerifierCommandInputOverrides
+}): string | null {
+  const collected = assertionWitnessFiles(input)
+  return collected ? assertionWitnessTargetFrom({ command: input.command, ...collected }) : null
+}
+
+/**
+ * Revalidate a frozen assertion witness against current verifier inputs and
+ * return the registered case names that contain the matching assertion.
+ * Settlement may publish the frozen target only when every named case is in
+ * the runner's passed-case report for the same execution; an aggregate green
+ * exit without those names never settles. Witnesses whose matching assertion
+ * is not inside a named registration (top-level scripts) stay unsettleable.
+ */
+export function assertionWitnessTestNames(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  fs?: VerifierCommandInputOverrides
+}): { target: string; testNames: string[] } | null {
+  const collected = assertionWitnessFiles({ ...input, fs: input.fs ?? {} })
+  if (!collected || collected.witnesses.some(witness => witness.testNames.length === 0)) return null
+  return {
+    target: assertionWitnessTargetFrom({ command: input.command, ...collected }),
+    testNames: [...new Set(collected.witnesses.flatMap(witness => witness.testNames))].sort(),
+  }
 }
 
 function relevantTrustedCommands(input: {
@@ -825,6 +951,62 @@ export function bindRelevanceWitness(
   }
 }
 
+/** Bind a stated export-addition goal to its frozen command plus the export-surface target. */
+export function bindExportSurfaceWitness(
+  criterion: AcceptanceRequirementV1,
+  command: string,
+  defaultWorkingDirectory?: string,
+  existingVerifierInputFiles?: readonly string[],
+  target?: string,
+): AcceptanceRequirementV1 {
+  const verification = materializeExecutableVerification(
+    command,
+    defaultWorkingDirectory,
+    existingVerifierInputFiles,
+  )
+  if (!verification || !target?.startsWith(EXPORT_SURFACE_TARGET_PREFIX)) return criterion
+  return {
+    ...criterion,
+    type: requirementTypeForCommand(command),
+    verification_strategy: `The task names an export addition in a located file and states its expected behavior; this is the ${EXPORT_SURFACE_WITNESS_MARKER} for the requirement, settled only when the frozen command passes on the candidate, the candidate export surface contains the addition in that file without a preservation violation, and the host evaluates the addition against the stated expectation.`,
+    verification: { ...verification, target },
+  }
+}
+
+function bindHostObservedWitness(
+  criterion: AcceptanceRequirementV1,
+  command: string,
+  defaultWorkingDirectory: string | undefined,
+  existingVerifierInputFiles: readonly string[] | undefined,
+  target: string,
+  marker: string,
+  settledClause: string,
+): AcceptanceRequirementV1 {
+  const verification = materializeExecutableVerification(
+    command,
+    defaultWorkingDirectory,
+    existingVerifierInputFiles,
+  )
+  if (!verification) return criterion
+  return {
+    ...criterion,
+    type: requirementTypeForCommand(command),
+    verification_strategy: `The task states a host-observable outcome for this requirement; this is the ${marker} for the requirement, ${settledClause}.`,
+    verification: { ...verification, target },
+  }
+}
+
+const HOST_OBSERVED_WITNESS_MARKERS = [
+  RELEVANCE_WITNESS_MARKER,
+  EXPORT_SURFACE_WITNESS_MARKER,
+  DEPENDENCY_VERSION_WITNESS_MARKER,
+  DEMANDED_COMMAND_WITNESS_MARKER,
+] as const
+
+function hasHostObservedWitnessMarker(strategy: string): boolean {
+  return HOST_OBSERVED_WITNESS_MARKERS.some(marker => strategy.includes(marker))
+}
+
 /** Meaning-derived (inferred) executable criteria, e.g. relevance or witness bindings. */
 export function contractMeaningVerifierCommands(
   acceptance: readonly AcceptanceRequirementV1[],
@@ -832,7 +1014,7 @@ export function contractMeaningVerifierCommands(
   const commands = new Set<string>()
   for (const requirement of acceptance) {
     const strategy = requirement.verification_strategy
-    if (!strategy.includes(RELEVANCE_WITNESS_MARKER) &&
+    if (!hasHostObservedWitnessMarker(strategy) &&
       !strategy.includes(WITNESS_STRATEGY_MARKER)) continue
     const command = canonicalCommandFromFrozenVerification(requirement.verification)
     if (command) commands.add(command)
@@ -848,7 +1030,7 @@ export function relevanceBoundVerifierInputFiles(
 ): string[] {
   const files = new Set<string>()
   for (const criterion of meaning.criteria) {
-    if (!criterion.verification_strategy.includes(RELEVANCE_WITNESS_MARKER)) continue
+    if (!hasHostObservedWitnessMarker(criterion.verification_strategy)) continue
     const command = canonicalCommandFromFrozenVerification(criterion.verification)
     if (!command) continue
     for (const file of verifierCommandInputFiles(projectRoot, command, fs)) files.add(file)
@@ -1102,6 +1284,123 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
         ref: `${ACCEPTANCE_RELEVANCE_BINDING_REF}:${sha256Canonical({
           criterion_id: criterion.id,
           command,
+        }).slice(0, 32)}`,
+      })
+      return bound
+    })
+  }
+
+  // Export-addition pass: a stated "add <name> export to <file>" goal whose
+  // text no existing assertion observes may still bind the frozen command as
+  // its runner, settled by host observation of the candidate export surface
+  // (see criterionExecutionPublisher). Test-witness binding above wins when
+  // an assertion actually observes the goal.
+  if (trusted.length > 0 && input.projectRoot && input.publicApiFrozen &&
+    input.meaning.interpretation_version >= 3) {
+    const projectRoot = input.projectRoot
+    const fs = input.relevanceFs ?? {}
+    relevanceBound = relevanceBound.map((criterion) => {
+      if (!criterion.required || isUnresolvedCriterion(criterion) ||
+        !criterion.verification.verifier_id.startsWith('meaning:')) return criterion
+      const target = exportSurfaceTargetForCriterion(criterion.description)
+      if (!target) return criterion
+      const additions = requestedExportAdditions(criterion.description)
+      const matches = trusted.filter(command => {
+        const inputFiles = verifierCommandInputFiles(projectRoot, command, fs)
+          .filter(file => file !== 'package.json')
+        return inputFiles.some(file => {
+          if (additions.some(addition => file === addition.file)) return true
+          const content = readVerifierCommandInput(projectRoot, file, fs)
+          return content !== null && additions.some(addition =>
+            referencedExistingPaths(projectRoot, file, stripJsComments(content), fs).includes(addition.file))
+        })
+      })
+      if (matches.length !== 1) return criterion
+      const bound = bindExportSurfaceWitness(
+        criterion, matches[0]!, input.defaultWorkingDirectory, input.existingVerifierInputFiles, target,
+      )
+      if (bound.verification.verifier_id === criterion.verification.verifier_id) return criterion
+      bindingProvenance.push({
+        kind: 'derived_acceptance',
+        ref: `${ACCEPTANCE_RELEVANCE_BINDING_REF}:${sha256Canonical({
+          criterion_id: criterion.id,
+          command: matches[0]!,
+          exportSurface: target,
+        }).slice(0, 32)}`,
+      })
+      return bound
+    })
+  }
+
+  // Dependency-version pass: a stated "update the <name> dependency to
+  // <version>" goal in a named JSON manifest binds its frozen command as the
+  // runner, settled by host evaluation of the candidate manifest (see
+  // criterionExecutionPublisher). Ordinary dependency updates are everyday
+  // engineering; the smoke/test command proves the manifest still works,
+  // while the manifest check proves the stated version actually landed.
+  if (trusted.length > 0 && input.projectRoot && input.meaning.interpretation_version >= 3) {
+    const projectRoot = input.projectRoot
+    const fs = input.relevanceFs ?? {}
+    relevanceBound = relevanceBound.map((criterion) => {
+      if (!criterion.required || isUnresolvedCriterion(criterion) ||
+        !criterion.verification.verifier_id.startsWith('meaning:')) return criterion
+      const target = dependencyVersionTargetForCriterion(criterion.description)
+      if (!target) return criterion
+      const goal = requestedDependencyVersion(criterion.description)
+      if (!goal) return criterion
+      const matches = trusted.filter(command => {
+        if (verifierCommandInputFiles(projectRoot, command, fs).includes(goal.file)) return true
+        return verifierCommandInputFiles(projectRoot, command, fs).filter(file => file !== goal.file).some(file => {
+          const content = readVerifierCommandInput(projectRoot, file, fs)
+          return content !== null &&
+            referencedExistingPaths(projectRoot, file, stripJsComments(content), fs).includes(goal.file)
+        })
+      })
+      if (matches.length !== 1) return criterion
+      const bound = bindHostObservedWitness(
+        criterion, matches[0]!, input.defaultWorkingDirectory, input.existingVerifierInputFiles,
+        target, DEPENDENCY_VERSION_WITNESS_MARKER,
+        'settled only when the frozen command passes on the candidate and the candidate manifest declares exactly the stated dependency version',
+      )
+      if (bound.verification.verifier_id === criterion.verification.verifier_id) return criterion
+      bindingProvenance.push({
+        kind: 'derived_acceptance',
+        ref: `${ACCEPTANCE_RELEVANCE_BINDING_REF}:${sha256Canonical({
+          criterion_id: criterion.id,
+          command: matches[0]!,
+          dependencyVersion: target,
+        }).slice(0, 32)}`,
+      })
+      return bound
+    })
+  }
+
+  // Demanded-command pass: a fused "<generic boilerplate>. Run <command>
+  // before completing." criterion binds that exact trusted command. The
+  // remainder states no concrete behavior (see demandedCommandForCriterion),
+  // so the demanded command is the criterion's whole checkable content.
+  if (trusted.length > 0 && input.meaning.interpretation_version >= 3) {
+    relevanceBound = relevanceBound.map((criterion) => {
+      if (!criterion.required || isUnresolvedCriterion(criterion) ||
+        !criterion.verification.verifier_id.startsWith('meaning:')) return criterion
+      const target = demandedCommandTargetForCriterion(criterion.description)
+      if (!target) return criterion
+      const command = demandedCommandForCriterion(criterion.description)!
+      const matches = trusted.filter(candidate =>
+        commandsMatchForExecutableBinding(command, candidate))
+      if (matches.length !== 1) return criterion
+      const bound = bindHostObservedWitness(
+        criterion, matches[0]!, input.defaultWorkingDirectory, input.existingVerifierInputFiles,
+        target, DEMANDED_COMMAND_WITNESS_MARKER,
+        'settled only when the exact demanded command passes on the candidate revision',
+      )
+      if (bound.verification.verifier_id === criterion.verification.verifier_id) return criterion
+      bindingProvenance.push({
+        kind: 'derived_acceptance',
+        ref: `${ACCEPTANCE_RELEVANCE_BINDING_REF}:${sha256Canonical({
+          criterion_id: criterion.id,
+          command: matches[0]!,
+          demandedCommand: target,
         }).slice(0, 32)}`,
       })
       return bound

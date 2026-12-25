@@ -65,6 +65,20 @@ export type BoundChatVerifierReceipt = {
   target?: string;
   /** Case identities observed together in one host-owned verifier execution. */
   additionalPointTargets?: string[];
+  /** Assertion-witness identities settled by executed cases in the same execution. */
+  additionalAssertionTargets?: string[];
+  /**
+   * Executed-case proof for assertion-witness targets on this receipt: the
+   * registered case names settled per target plus the runner stdout digest,
+   * bound by a digest over the receipt identity, session, turn, sequence and
+   * tool call. Restore re-attests this proof against the durable tool
+   * lifecycle before any assertion target is projected again.
+   */
+  assertionExecution?: {
+    witnesses: Array<{ target: string; cases: string[] }>;
+    stdout_digest: string;
+    digest: string;
+  };
   /**
    * H5: verifier scope. Must be preserved into completion promotion —
    * never silently upgraded from targeted → full_suite.

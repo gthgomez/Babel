@@ -45,6 +45,34 @@ const GOVERNED_EXECUTION = {
   environment_policy: 'host-process',
 } as const
 
+test('an explicit command criterion accepts a count-less script receipt but not a defined zero', async t => {
+  const { root, service, receipt, request } = await fixtureWithAcceptance(t, [
+    npmTestRequirement('acceptance:npm', '`npm test` must pass.'),
+  ])
+  const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
+  const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
+  const countLess = { ...receipt } as Partial<typeof receipt>
+  delete countLess.tests_total
+  delete countLess.tests_passed
+  delete countLess.tests_failed
+  delete countLess.tests_skipped
+  service.refreshPrivateEvidence({
+    proof: { compliant: false }, allowPartialEvidence: true,
+    receipt: countLess as typeof receipt, candidate_sha: candidate, has_mutation: true,
+  })
+  const result = evaluateCriterionCompletionV1(request)
+  assert.deepEqual(result.satisfied_requirements, ['acceptance:npm'],
+    'a plain script check behind the explicit command reports no runner counts')
+
+  const zero = { ...countLess, tests_total: 0, tests_passed: 0, tests_failed: 0, tests_skipped: 0 }
+  service.refreshPrivateEvidence({
+    proof: { compliant: false }, allowPartialEvidence: true,
+    receipt: zero as typeof receipt, candidate_sha: candidate, has_mutation: true,
+  })
+  const zeroResult = evaluateCriterionCompletionV1(service.currentRequest()!)
+  assert.deepEqual(zeroResult.satisfied_requirements, [], 'a runner that executed nothing still fails')
+})
+
 test('command-only fallback compares command case exactly without requiring lowercase prose', async t => {
   const { root, service, receipt, request } = await fixtureWithAcceptance(t, [
     npmTestRequirement('acceptance:wrong-case', '`npm Test` must PASS.'),
@@ -278,7 +306,7 @@ test('completion recognizes the two structured assertion-witness target families
   ])
   const empty = evaluateCriterionCompletionV1(request)
   assert.deepEqual(empty.criterion_results?.map(item => item.proof_plan),
-    ['run_frozen_verifier', 'unsupported_witness', 'run_frozen_verifier'])
+    ['run_frozen_verifier', 'run_frozen_verifier', 'run_frozen_verifier'])
   const { RevisionManager } = await import('../evidence/revisionBoundReceipt.js')
   const candidate = RevisionManager.computeRevisionSync(root, ['parser.ts']).compositeTreeHash
   service.refreshPrivateEvidence({ proof: { compliant: true }, receipt, candidate_sha: candidate, has_mutation: true })
@@ -286,7 +314,7 @@ test('completion recognizes the two structured assertion-witness target families
   assert.equal(aggregate.status, 'PARTIAL')
   assert.deepEqual(aggregate.criterion_results?.map(item => [item.status, item.proof_plan]), [
     ['missing', 'run_frozen_verifier'],
-    ['missing', 'unsupported_witness'],
+    ['missing', 'run_frozen_verifier'],
     ['satisfied', 'none'],
   ])
 })

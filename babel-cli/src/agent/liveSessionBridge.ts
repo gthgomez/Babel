@@ -41,6 +41,7 @@ import {
   hasPublicApiPreservationClause,
   publicApiFreezeRef,
   publicApiPreservationMode,
+  requestedDependencyVersion,
 } from './publicApiPreservation.js';
 import { join } from 'node:path';
 import {
@@ -424,6 +425,18 @@ export function resolveLiveSessionAuthority(input: {
       ]),
     ]) {
       protectedPaths.add(path);
+    }
+  }
+  // A stated dependency-version goal whose manifest the user explicitly
+  // scopes edits to ("Only edit package.json") must be editable: the manifest
+  // is both the demanded target and a verifier input. Integrity custody for
+  // its `scripts` section is unchanged (scripts-slice hashing still flags a
+  // rewritten test command), and every other verifier input stays protected.
+  const dependencyGoal = requestedDependencyVersion(input.task);
+  if (dependencyGoal) {
+    const escapedFile = dependencyGoal.file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(String.raw`\bedit\s+(?:only\s+)?${escapedFile}\b`, 'i').test(input.task)) {
+      protectedPaths.delete(dependencyGoal.file);
     }
   }
   // Freeze every required executable criterion in order, including named

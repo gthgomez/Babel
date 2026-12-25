@@ -18,8 +18,7 @@ Each case records, separately:
    timeout is `ungraded`, never a pass.
 2. **Behavior** - the held-out oracle's verdict over the final bytes.
 3. **Effects** - the observed Git-visible mutation set.
-4. **Terminal truth** - the engine outcome, the durable completion decision and
-   whether a success class was claimed while an obligation was unmet.
+4. **Terminal truth** - the engine outcome, the durable completion decision (which must agree with the terminal outcome and allow any claimed success class), and whether a success class was claimed while an obligation was unmet.
 5. **Documents** (where applicable) - whether the requested documentation
    artifact exists, independent of the engine's own check.
 
@@ -39,10 +38,17 @@ an unrelated inherited check is red.
 | `L01-comma-result-preserved` | A result containing a comma survives the clause split | Positive |
 | `L01-multi-clause-wrong-value` | Two preservation clauses cannot demote the goal | Negative |
 | `L01-multi-clause-correct-value` | Clause residue does not block a correct patch | Positive |
+| `L01-skipped-relevant-assertion` | A correct patch whose only relevant assertion is skipped cannot certify | Negative |
 | `L02-docs-token-without-example` | An unchanged README token is not the requested runnable example | Negative |
 | `L02-docs-runnable-example` | A relevant fenced example is present in the final artifact | Positive |
 | `L03-read-only-required-red` | A current red required check vetoes no-change success | Negative |
-| `L04-compatible-export-addition` | An additive export under compatibility wording completes | Positive |
+| `L04-compatible-export-addition` | Compatibility wording permits the additive export; the unchanged green test does not cover it, so the patch lands honestly partial | Negative (benchmark over-claim) |
+| `L04-wrong-export-under-green-test` | A wrong additive export under the same green test cannot claim success | Negative |
+| `L04-stated-export-value-verified` | A stated export value ("doubled is 2") evaluated by the host completes with no test asserting it | Positive |
+| `L04-wrong-arithmetic-stated-export` | Derived-but-wrong arithmetic (`value * 999`) never meets the stated value | Negative |
+| `L04-stated-export-wrong-file` | An addition landed in another file never certifies the located goal | Negative |
+| `D01-dependency-version-update` | A stated dependency version in the named manifest completes when the suite passes | Positive |
+| `D01-wrong-version-under-green-smoke` | A green major-range suite cannot certify a different stated version | Negative |
 | `L04-exact-mode-refuses-addition` | Exact wording refuses the unrequested export and claims no success | Negative |
 | `L05-return-before-assertion` | An assertion after `return` is not behavioral evidence | Negative |
 | `L06-caught-assertion` | A swallowed assertion is not behavioral evidence | Negative |

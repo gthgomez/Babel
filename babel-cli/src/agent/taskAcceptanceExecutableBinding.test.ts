@@ -11,6 +11,9 @@ import {
   canonicalCommandFromFrozenVerification,
   commandsMatchForExecutableBinding,
   criterionExplicitlyNamesTrustedCommand,
+  demandedCommandForCriterion,
+  demandedCommandTargetForCriterion,
+  dependencyVersionTargetForCriterion,
   frozenVerificationMatchesTrustedCommand,
   explicitCriterionVerifierCommands,
   extractPositiveCommandSuccessCriterion,
@@ -1041,9 +1044,9 @@ test('green verifier guidance distinguishes explicit executable checks from infe
   }).taskContract
   const mixedReview = formatWorkingStateBlock(verifierResult, mixed)
   const behavior = mixedReview.split('    - criterion_id:').find(block => block.includes("add() returns 'RED'"))!
-  assert.match(behavior, /verifier_binding: unsupported_witness/)
-  assert.match(behavior, /frozen_command_cannot_produce_this_assertion_witness/)
-  assert.doesNotMatch(behavior, /run_or_review_the_exact_frozen_verifier|proof_plan_next: review_current_check_cases/)
+  assert.match(behavior, /verifier_binding: exact_executable/)
+  assert.match(behavior, /proof_plan: run_or_review_the_exact_frozen_verifier/)
+  assert.doesNotMatch(behavior, /unsupported_witness|frozen_command_cannot_produce_this_assertion_witness|proof_plan_next: review_current_check_cases/)
   assert.match(mixedReview, /run_or_review_the_exact_frozen_verifier/, 'the command-only criterion is still runnable')
 
   const semanticTask = 'Normalize decimal separators and preserve the original scale.'
@@ -1521,4 +1524,32 @@ test('complete finite conjunctions require an exact test case for every point', 
   const missing = admit(prefix + a + ' and ' + b + '.')
   assert.ok(missing.acceptance[0]?.verification.target?.startsWith(POINT_TARGET_PREFIX))
   assert.ok(missing.acceptance[1]?.required && missing.acceptance[1].verification.verifier_id.startsWith('meaning:'))
+})
+
+test('demanded-command boilerplate binds only when the remainder states no behavior', () => {
+  assert.equal(
+    demandedCommandForCriterion('Fix the issue in this repository. Run npm test before completing.'),
+    'npm test',
+  )
+  assert.ok(demandedCommandTargetForCriterion('Fix the issue in this repository. Run npm test before completing.'))
+  assert.equal(
+    demandedCommandForCriterion('Fix src/value.mjs so value is 2. Run npm test before completing.'),
+    null,
+    'a concrete file/value goal keeps its own witness obligation',
+  )
+  assert.equal(
+    demandedCommandForCriterion('Make add(2, 3) return 5. Run npm test before finishing.'),
+    null,
+    'a concrete call goal is not boilerplate',
+  )
+  assert.equal(
+    demandedCommandForCriterion('Fix the issue in this repository.'),
+    null,
+    'no demanded command, no binding',
+  )
+  assert.equal(
+    dependencyVersionTargetForCriterion('Update the chalk dependency to ^5.3.0 per README.md. Only edit package.json.')?.startsWith('babel:dependency-version:v1:'),
+    true,
+  )
+  assert.equal(dependencyVersionTargetForCriterion('Fix src/value.mjs so value is 2.'), null)
 })
