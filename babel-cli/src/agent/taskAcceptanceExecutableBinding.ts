@@ -1,7 +1,8 @@
 import { existsSync, statSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { canonicalJson, sha256Canonical } from '../acceptance/canonical.js'
-import { formatArgvAsCommand, parseCommandArgv } from '../utils/commandArgv.js'
+import { formatArgvAsCommand, parseCommandArgv, parseForegroundCommandClause } from '../utils/commandArgv.js'
+import { oneTimeOperationParts } from '../utils/oneTimeProcess.js'
 import {
   explicitNodeTestFileArgs,
   isAuthoritativeVerifierCommand,
@@ -232,6 +233,10 @@ export function pureVerifierInstructionCommand(description: string): string | nu
   const commands = resolveHonestyRequiredVerifiers({ task: text })
   if (commands.length !== 1) return null
   const command = commands[0]!
+  // A plain foreground command request (including one-time limits) belongs to
+  // requested-local-execution admission; do not replace its runtime criterion.
+  const cleaned = text.replace(/[.!?]+$/g, '').trim()
+  if (parseForegroundCommandClause(cleaned) !== null || oneTimeOperationParts(cleaned) !== null) return null
   let rest = text.replace(/^(?:please\s+)?(?:run|execute)\s+/i, '')
   const found = [`\`${command}\``, command].find(variant => rest.includes(variant))
   if (!found) return null
