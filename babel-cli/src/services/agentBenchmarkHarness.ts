@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { dirname, join, resolve } from 'node:path';
 
 import { BABEL_ROOT } from '../cli/constants.js';
+import { stripNestedTestContext } from '../utils/childProcessEnv.js';
 import type { AgentBenchmarkSurface, AgentBenchmarkTask } from './agentBenchmark.js';
 import type { ParityToolResult } from './parityBenchmark.js';
 import { isAuthoritativeVerifierCommand } from '../agent/completionGatePolicy.js';
@@ -915,7 +916,7 @@ function runSwebenchDockerEval(input: {
       cwd: input.forkRoot,
       encoding: 'utf8',
       timeout: SWE_EVAL_TIMEOUT_MS,
-      env: process.env,
+      env: stripNestedTestContext(),
       windowsHide: true,
     },
   );
@@ -1372,7 +1373,7 @@ export async function runTerminalBenchAgentCell(
     timeout: TB_AGENT_TIMEOUT_MS + 20 * 60 * 1000,
     maxBuffer: 30 * 1024 * 1024,
     env: deepSeekOnlyLiveEnv({
-      ...process.env,
+      ...stripNestedTestContext(),
       BABEL_HEADLESS: '1',
       BABEL_BENCHMARK_AUTO_APPROVE: '1',
       ...(provider === 'live' ? { BABEL_LITE_OFFLINE: '0' } : {}),

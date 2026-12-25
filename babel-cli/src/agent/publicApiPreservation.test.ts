@@ -219,6 +219,14 @@ test('unqualified and public API protections preserve the same behavioral remain
   }
 })
 
+test('a bare Requirements heading is not a behavioral obligation after a preservation clause', () => {
+  const split = splitPublicApiPreservationStatement(
+    'Add a doubled export to src/value.mjs. Keep existing exports backward compatible. Requirements:',
+  )
+  assert.deepEqual(split?.behaviors, ['Add a doubled export to src/value.mjs.'])
+  assert.equal(split?.preservations.length, 1)
+})
+
 test('a change to API implementation details is not a request to freeze exports', () => {
   for (const task of [
     'Preserve the API key.', 'Preserve the API response format.', 'Update the API.',

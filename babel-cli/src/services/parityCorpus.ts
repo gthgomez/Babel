@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { BABEL_RUNS_DIR } from '../cli/constants.js';
+import { stripNestedTestContext } from '../utils/childProcessEnv.js';
 import { resolveBabelCliEntry, runBabelCli } from './liteTrustDemo.js';
 import type { ParityToolResult } from './parityBenchmark.js';
 import {
@@ -419,7 +420,9 @@ export function runParityCorpusVerifier(root: string, verifierCommand: string): 
   const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh';
   const args =
     process.platform === 'win32' ? ['/d', '/s', '/c', verifierCommand] : ['-c', verifierCommand];
-  const result = spawnSync(shell, args, { cwd: root, encoding: 'utf-8' });
+  // A benchmark invoked from inside node:test must not pass the outer runner's
+  // NODE_TEST_CONTEXT to a nested `node --test` verifier (false-green risk).
+  const result = spawnSync(shell, args, { cwd: root, encoding: 'utf-8', env: stripNestedTestContext() });
   return result.status ?? 1;
 }
 

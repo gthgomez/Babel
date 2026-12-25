@@ -277,7 +277,8 @@ export function splitPublicApiPreservationStatement(
   return {
     behaviors: behaviors
       .map(value => value.replace(/\s+/g, ' ').trim())
-      .filter(value => value.length > 0 && /[A-Za-z0-9]/.test(value)),
+      .filter(value => value.length > 0 && /[A-Za-z0-9]/.test(value) &&
+        !/^(?:requirements?|acceptance(?:\s+criteria)?|verification)\s*:?$/i.test(value)),
     preservations,
   }
 }

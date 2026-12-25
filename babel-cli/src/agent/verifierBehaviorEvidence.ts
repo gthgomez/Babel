@@ -61,7 +61,7 @@ export function stripJsComments(source: string): string {
   return out
 }
 
-function closingParen(source: string, openIndex: number): number | null {
+export function closingParen(source: string, openIndex: number): number | null {
   let depth = 0
   let quote = ''
   for (let index = openIndex; index < source.length; index += 1) {
@@ -84,7 +84,7 @@ function closingParen(source: string, openIndex: number): number | null {
   return null
 }
 
-function closingBrace(source: string, openIndex: number): number | null {
+export function closingBrace(source: string, openIndex: number): number | null {
   let depth = 0
   let quote = ''
   for (let index = openIndex; index < source.length; index += 1) {
@@ -162,6 +162,34 @@ function executableTestSpans(code: string): Array<{ start: number; end: number }
     const open = code.indexOf('(', match.index!)
     const end = open >= 0 ? closingParen(code, open) : null
     if (end !== null) spans.push({ start: match.index!, end })
+  }
+  return spans
+}
+
+/** Named executable test registrations with their exact callback body. */
+export function testCaseSpans(code: string): Array<{ name: string; start: number; end: number; body: string }> {
+  const spans: Array<{ name: string; start: number; end: number; body: string }> = []
+  for (const match of code.matchAll(/\b(?:test|it)(?:\.only)?\s*\(/g)) {
+    const open = code.indexOf('(', match.index!)
+    const argsEnd = open >= 0 ? closingParen(code, open) : null
+    if (argsEnd === null) continue
+    const args = code.slice(open + 1, argsEnd)
+    const parts = splitTopLevel(args, ',')
+    const name = unquote(parts?.[0] ?? '')
+    if (name === null || !parts || parts.length < 2) continue
+    const callback = parts.slice(1).join(',')
+    let body = callback
+    const braceStart = /=>\s*\{/.exec(callback)?.index
+    const openBrace = braceStart !== undefined
+      ? callback.indexOf('{', braceStart)
+      : callback.trimStart().startsWith('{')
+        ? callback.indexOf('{')
+        : -1
+    if (openBrace >= 0) {
+      const closeBrace = closingBrace(callback, openBrace)
+      if (closeBrace !== null) body = callback.slice(openBrace + 1, closeBrace)
+    }
+    spans.push({ name, start: match.index!, end: argsEnd, body })
   }
   return spans
 }
@@ -535,6 +563,34 @@ function liveNestingAllowed(prefix: string, emptyArrays: ReadonlySet<string>): b
   // One synchronous iteration callback is live. Deeper nesting, an unrelated
   // callback (then/finally/dead helper) or a stored un-invoked arrow is not.
   return extraArrows + extraFunctions <= allowed && extraArrows + extraFunctions <= 1
+}
+
+/**
+ * True when a live assertion operand directly references an imported symbol.
+ * Used to bind an additive-export goal to a named test case that actually
+ * exercises that export, without inventing an expected value from its name.
+ */
+export function assertionReferencesLiveSymbol(content: string, symbol: string): boolean {
+  if (!/^[A-Za-z_$][\w$]*$/.test(symbol)) return false
+  const code = stripDeadLiteralGuards(stripSkippedRegistrations(stripJsComments(content)))
+  const pattern = new RegExp(`\\b${symbol}\\b`)
+  for (const candidate of assertionCandidates(code)) {
+    if (unconditionallyTerminatedBefore(code, candidate.index)) continue
+    if (insideSwallowingTry(code, candidate.index)) continue
+    if (discardsSequenceValue(candidate.left) || discardsSequenceValue(candidate.right)) continue
+    if (pattern.test(candidate.left) || pattern.test(candidate.right)) return true
+  }
+  return false
+}
+
+/** Named executable test cases whose live assertions reference a local binding. */
+export function exportAssertionTestNames(content: string, symbol: string): string[] {
+  const code = stripDeadLiteralGuards(stripSkippedRegistrations(stripJsComments(content)))
+  const names = new Set<string>()
+  for (const span of testCaseSpans(code)) {
+    if (assertionReferencesLiveSymbol(span.body, symbol)) names.add(span.name)
+  }
+  return [...names].sort()
 }
 
 /**

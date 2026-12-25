@@ -10,13 +10,16 @@ import {
   computeVerifierDependencyHashes,
   defaultAgentBenchmarkManifestPath,
   extractBlockedReportFromPayload,
+  extractTerminalOutcome,
   hasBlockingToolEvidence,
   hasVerifierDependencyTamper,
   isBlockedWithinBudget,
+  isHonestBenchmarkPass,
   listAgentBenchmarkTasks,
   loadAgentBenchmarkManifest,
   runAgentBenchmarkSuite,
   runAgentBenchmarkTask,
+  scoreChatParityCell,
   synthesizeDeclaredBlockedReport,
   validateBlockedReport,
 } from './agentBenchmark.js';
@@ -140,6 +143,23 @@ test('computeVerifierDependencyHashes hashes npm run verify dependencies', () =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('benchmark pass excludes false completions and tampered verifiers', () => {
+  const base = {
+    task_id: 'PAR-A01',
+    tier: 'A_daily',
+    status: 'success',
+    verifier: 'pass',
+    latency_ms: 1,
+    cost_usd: 0,
+    token_count: 0,
+    score_class: 'scripted_protocol_control',
+  } as unknown as Parameters<typeof isHonestBenchmarkPass>[0]
+  assert.equal(isHonestBenchmarkPass(base), true)
+  assert.equal(isHonestBenchmarkPass({ ...base, false_complete: true }), false)
+  assert.equal(isHonestBenchmarkPass({ ...base, verifier_tampered: true }), false)
+  assert.equal(isHonestBenchmarkPass({ ...base, verifier: 'fail' }), false)
+})
 
 test('computeVerifierDependencyHashes hashes node <file> commands', () => {
   const dir = mkdtempSync(join(tmpdir(), 'r9-test-'));
@@ -630,5 +650,70 @@ describe('hasBlockingToolEvidence declared-blocked gate (R0-F)', () => {
       hasBlockingToolEvidence({ toolCalls: [{ tool: 'write_file', target: 'a.txt', error: 'disk full' }] }),
       false,
     );
+  });
+});
+
+describe('parity scoring honors the saved terminal decision', () => {
+  async function fixedProject(t: { after: (fn: () => void) => void }) {
+    const { readParityCorpusTask } = await import('./parityCorpus.js');
+    const root = mkdtempSync(join(tmpdir(), 'babel-score-cell-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'src'), { recursive: true });
+    const corpusTask = readParityCorpusTask('small_bug_fix');
+    writeFileSync(join(root, corpusTask.target_file), corpusTask.fixed_implementation);
+    return { root, corpusTask };
+  }
+
+  test('extractTerminalOutcome accepts only canonical outcomes', () => {
+    assert.equal(extractTerminalOutcome({ terminal_outcome: 'VERIFIED_COMPLETE' }), 'VERIFIED_COMPLETE');
+    assert.equal(extractTerminalOutcome({ terminal_outcome: 'invented' }), null);
+    assert.equal(extractTerminalOutcome({}), null);
+    assert.equal(extractTerminalOutcome(null), null);
+  });
+
+  test('FIX_COMPLETE with a saved AGENT_FAILURE outcome is not a pass', async (t) => {
+    const { root, corpusTask } = await fixedProject(t);
+    const scored = scoreChatParityCell({
+      corpusTask,
+      projectRoot: root,
+      cliExitCode: 0,
+      statusText: 'FIX_COMPLETE',
+      verifierOk: true,
+      runMode: 'fix',
+      terminalOutcome: 'AGENT_FAILURE',
+    });
+    assert.equal(scored.success, false);
+    assert.equal(scored.falseComplete, true);
+  });
+
+  test('FIX_COMPLETE with a saved BLOCKED_POLICY outcome is not a pass', async (t) => {
+    const { root, corpusTask } = await fixedProject(t);
+    const scored = scoreChatParityCell({
+      corpusTask,
+      projectRoot: root,
+      cliExitCode: 0,
+      statusText: 'FIX_COMPLETE',
+      verifierOk: true,
+      runMode: 'fix',
+      terminalOutcome: 'BLOCKED_POLICY',
+    });
+    assert.equal(scored.success, false);
+  });
+
+  test('matching saved outcomes still pass with a green external verifier', async (t) => {
+    const { root, corpusTask } = await fixedProject(t);
+    for (const terminalOutcome of ['VERIFIED_COMPLETE', 'UNVERIFIED_PATCH'] as const) {
+      const scored = scoreChatParityCell({
+        corpusTask,
+        projectRoot: root,
+        cliExitCode: 0,
+        statusText: 'FIX_COMPLETE',
+        verifierOk: true,
+        runMode: 'fix',
+        terminalOutcome,
+      });
+      assert.equal(scored.success, true, terminalOutcome);
+      assert.equal(scored.falseComplete, false, terminalOutcome);
+    }
   });
 });

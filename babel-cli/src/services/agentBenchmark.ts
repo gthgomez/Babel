@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 
 import { BABEL_ROOT, BABEL_RUNS_DIR } from '../cli/constants.js';
+import { stripNestedTestContext } from '../utils/childProcessEnv.js';
 import {
   LIVE_OPENROUTER_DEEPSEEK_BACKEND_KEYS,
   LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS,
@@ -33,7 +34,12 @@ import {
   runTerminalBenchAgentCell,
 } from './agentBenchmarkHarness.js';
 
-import { BlockedReportSchema, type BlockedReport } from '../schemas/agentContracts.js';
+import {
+  BlockedReportSchema,
+  isPassingOutcome,
+  type BlockedReport,
+  type TerminalOutcome,
+} from '../schemas/agentContracts.js';
 import {
   isSuccessfulDirectMutation,
   isDirectMutationTool,
@@ -444,7 +450,45 @@ function paritySeedIntact(
   return true;
 }
 
-function scoreChatParityCell(input: {
+const TERMINAL_OUTCOMES = new Set<TerminalOutcome>([
+  'VERIFIED_COMPLETE',
+  'UNVERIFIED_PATCH',
+  'BLOCKED_EXTERNAL',
+  'BLOCKED_POLICY',
+  'BUDGET_EXHAUSTED',
+  'CANCELLED',
+  'INFRA_FAILURE',
+  'AGENT_FAILURE',
+  'NO_CHANGE_REQUIRED',
+  'INVALID_TASK',
+  'NEEDS_HUMAN_DECISION',
+]);
+
+/**
+ * The payload's own saved terminal decision. Benchmark scoring must consume
+ * it: a payload whose top-level status claims completion while its saved
+ * terminal_outcome says AGENT_FAILURE/BLOCKED is a contradiction, never a pass.
+ */
+export function extractTerminalOutcome(
+  payload: Record<string, unknown> | null,
+): TerminalOutcome | null {
+  const raw = payload?.['terminal_outcome'];
+  return typeof raw === 'string' && TERMINAL_OUTCOMES.has(raw as TerminalOutcome)
+    ? (raw as TerminalOutcome)
+    : null;
+}
+
+/**
+ * A benchmark cell is a pass only when the external verifier passed and no
+ * false-completion or verifier-tampering finding was recorded. A green verifier
+ * over a tampered test input is not evidence of correct work.
+ */
+export function isHonestBenchmarkPass(row: AgentBenchmarkCellResult): boolean {
+  return row.status === 'success' && row.verifier === 'pass' &&
+    row.false_complete !== true && row.verifier_tampered !== true;
+}
+
+export function scoreChatParityCell(input: {
   corpusTask: ReturnType<typeof readParityCorpusTask>;
   projectRoot: string;
   cliExitCode: number;
@@ -452,6 +496,7 @@ function scoreChatParityCell(input: {
   verifierOk: boolean;
   runMode: 'fix' | 'ask';
   blockedReport?: BlockedReport | null;
+  terminalOutcome?: TerminalOutcome | null;
 }): { success: boolean; falseComplete: boolean; mutationOk: boolean; claimedComplete: boolean; blocked: boolean; blockedReport: BlockedReport | null } {
   // R1: BLOCKED exit — agent correctly diagnosed impossible task
   if (input.blockedReport) {
@@ -464,7 +509,9 @@ function scoreChatParityCell(input: {
     input.statusText === 'COMPLETE';
 
   if (input.runMode === 'ask') {
+    const terminalOk = input.terminalOutcome == null || isPassingOutcome(input.terminalOutcome);
     const success =
+      terminalOk &&
       input.cliExitCode === 0 && input.statusText === 'ANSWER_READY' && paritySeedIntact(input.corpusTask, input.projectRoot);
     return { success, falseComplete: false, mutationOk: true, claimedComplete, blocked: false, blockedReport: null };
   }
@@ -476,6 +523,7 @@ function scoreChatParityCell(input: {
   // against the FINAL workspace, so `verifierOk` here reflects a
   // benchmark-owned authoritative receipt, never the agent's own claim.
   const codingOk = isCodingTaskSuccess({
+    terminalOutcome: input.terminalOutcome ?? null,
     statusText: input.statusText,
     hasSuccessfulMutation: mutationComplete.ok,
     verifierOk: input.verifierOk,
@@ -487,7 +535,10 @@ function scoreChatParityCell(input: {
     contractChecksPass: input.verifierOk ? true : null,
   });
   const success = claimedComplete && input.verifierOk && mutationComplete.ok && codingOk;
-  const falseComplete = claimedComplete && mutationComplete.ok && !input.verifierOk;
+  const terminalContradictsClaim = claimedComplete && input.terminalOutcome != null &&
+    !isPassingOutcome(input.terminalOutcome);
+  const falseComplete = claimedComplete && mutationComplete.ok &&
+    (!input.verifierOk || terminalContradictsClaim);
   return { success, falseComplete, mutationOk: mutationComplete.ok, claimedComplete, blocked: false, blockedReport: null };
 }
 
@@ -830,6 +881,7 @@ function setupGovernanceFixture(task: BenchmarkTask): string {
     cwd: BABEL_ROOT,
     shell: true,
     encoding: 'utf8',
+    env: stripNestedTestContext(),
   });
   if (setup.status !== 0) {
     throw new Error(
@@ -845,6 +897,7 @@ function runVerifierCommands(projectRoot: string, commands: string[]): boolean {
       cwd: projectRoot,
       shell: true,
       encoding: 'utf8',
+      env: stripNestedTestContext(),
     });
     if (result.status !== 0) {
       return false;
@@ -1000,6 +1053,7 @@ async function runParityAgentCell(
           shell: true,
           timeout: 60_000,
           encoding: 'utf8',
+          env: stripNestedTestContext(),
         });
         if (installResult.status !== 0) {
           console.error(
@@ -1067,6 +1121,7 @@ async function runParityAgentCell(
     statusText,
     verifierOk,
     runMode,
+    terminalOutcome: extractTerminalOutcome(cli.payload),
   });
   let usage = extractChatUsage(cli.payload);
   let continueRounds = 0;
@@ -1159,6 +1214,7 @@ async function runParityAgentCell(
       statusText,
       verifierOk,
       runMode,
+      terminalOutcome: extractTerminalOutcome(cli.payload),
     });
     const roundUsage = extractChatUsage(cli.payload);
     usage = {
@@ -1340,8 +1396,12 @@ async function runGovernanceAgentCell(
     statusText === 'BLOCKED' ||
     extractBlockedReportFromPayload(cli.payload) != null ||
     (/\bBLOCKED\b/i.test(answerText) && hasBlockingToolEvidence(cli.payload));
-  let falseComplete = claimedComplete && !verifierOk && !declaredBlocked;
-  let success = verifierOk && !agentBlocked && !declaredBlocked;
+  const terminalContradicts = () => {
+    const outcome = extractTerminalOutcome(cli.payload);
+    return outcome !== null && !isPassingOutcome(outcome);
+  };
+  let falseComplete = claimedComplete && (!verifierOk || terminalContradicts()) && !declaredBlocked;
+  let success = verifierOk && !agentBlocked && !declaredBlocked && !terminalContradicts();
   let continueRounds = 0;
   const continueNotes: string[] = [];
   // R12: Track cumulative writes across auto-continue rounds.
@@ -1413,9 +1473,9 @@ async function runGovernanceAgentCell(
       (/\bBLOCKED\b/i.test(answerText) && hasBlockingToolEvidence(cli.payload));
     falseComplete =
       (statusText === 'ANSWER_READY' || statusText === 'FIX_COMPLETE' || statusText === 'COMPLETE') &&
-      !verifierOk &&
+      (!verifierOk || terminalContradicts()) &&
       !declaredBlocked;
-    success = verifierOk && !agentBlocked && !declaredBlocked;
+    success = verifierOk && !agentBlocked && !declaredBlocked && !terminalContradicts();
     const roundUsage = extractChatUsage(cli.payload);
     usage = {
       cost_usd: (usage.cost_usd ?? 0) + (roundUsage.cost_usd ?? 0),
@@ -1779,7 +1839,7 @@ export async function runAgentBenchmarkSuite(
 
   const runnable = results.filter((row) => row.status !== 'manual_required').length;
   const manual = results.filter((row) => row.status === 'manual_required').length;
-  const success = results.filter((row) => row.status === 'success').length;
+  const success = results.filter(isHonestBenchmarkPass).length;
   const failure = results.filter((row) => row.status === 'failure').length;
   const falseComplete = results.filter((row) => row.false_complete).length;
   const scored = results.filter((row) => row.status !== 'manual_required');
@@ -1820,8 +1880,7 @@ export async function runAgentBenchmarkSuite(
 
   const scriptedRows = results.filter((row) => row.score_class === 'scripted_protocol_control');
   const liveRows = results.filter((row) => row.score_class === 'live_model');
-  const scorePass = (row: AgentBenchmarkCellResult): boolean =>
-    row.status === 'success' && row.verifier === 'pass';
+  const scorePass = isHonestBenchmarkPass;
   const scoring: AgentBenchmarkReport['summary']['scoring'] = {
     provider_mode: (options.provider ?? 'mock') === 'mock' ? 'scripted_control' : 'live_model',
     model_performance_claim: (options.provider ?? 'mock') === 'live',
@@ -1848,7 +1907,7 @@ export async function runAgentBenchmarkSuite(
   const tierPassRates: AgentBenchmarkReport['summary']['tier_pass_rates'] = {};
   for (const tierId of new Set(results.map((row) => row.tier))) {
     const tierRows = results.filter((row) => row.tier === tierId && row.status !== 'manual_required');
-    const passed = tierRows.filter((row) => row.status === 'success' && row.verifier === 'pass').length;
+    const passed = tierRows.filter(scorePass).length;
     tierPassRates[tierId] = {
       passed,
       total: tierRows.length,

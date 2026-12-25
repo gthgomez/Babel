@@ -13,7 +13,16 @@ import { finiteCallConjunction, inlinePointCheck, taskBehaviorPoint, taskBehavio
 import { discoveredPointInputs, POINT_TARGET_PREFIX, pointVerifierWitness } from './pointVerifierWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
-import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
+import {
+  assertionEvidenceMatches,
+  assertionReferencesLiveSymbol,
+  exportAssertionTestNames,
+  stripDeadLiteralGuards,
+  stripJsComments,
+  stripSkippedRegistrations,
+  testCaseSpans,
+} from './verifierBehaviorEvidence.js'
+import { nodeTestPassingCases } from './pointVerifierWitness.js'
 import { markAdvisoryDocsGoals } from './advisoryDocsGoal.js'
 import {
   isPublicApiPreservationStatement,
@@ -490,6 +499,8 @@ interface RelevanceSpec {
   callPattern: RegExp | null
   /** Exact expected result phrase (whitespace-sensitive) from the goal. */
   fragment: string | null
+  /** A located additive export whose behavior must be exercised by a named test. */
+  exportAddition?: { name: string; file: string }
 }
 
 function normalizeProjectPath(value: string): string {
@@ -508,7 +519,64 @@ function pathTokenCandidates(description: string): string[] {
   return [...candidates]
 }
 
+/**
+ * Tokenize literal call arguments for relevance matching. Quoted strings stay
+ * intact (commas and operators inside them are data, not argument separators);
+ * unsupported expressions stay unbound instead of matching a different call.
+ */
+function literalArgumentTokens(args: string): string[] | null {
+  const text = args.trim()
+  if (!text) return []
+  const tokens: string[] = []
+  let cursor = 0
+  while (cursor < text.length) {
+    while (/\s/.test(text[cursor] ?? '')) cursor += 1
+    if (cursor >= text.length) break
+    const char = text[cursor]!
+    let token: string
+    if (char === "'" || char === '"') {
+      let end = cursor + 1
+      while (end < text.length) {
+        if (text[end] === '\\') { end += 2; continue }
+        if (text[end] === char) { end += 1; break }
+        end += 1
+      }
+      if (text[end - 1] !== char) return null
+      token = text.slice(cursor, end)
+      cursor = end
+    } else {
+      const match = /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?|true|false|null|[A-Za-z_$][\w$]*)(?=[\s,]|$)/.exec(text.slice(cursor))
+      if (!match) return null
+      token = match[0]
+      cursor += token.length
+    }
+    tokens.push(escapeRegex(token))
+    while (/\s/.test(text[cursor] ?? '')) cursor += 1
+    if (cursor < text.length) {
+      if (text[cursor] !== ',') return null
+      cursor += 1
+    }
+  }
+  return tokens
+}
+
+const LOCATED_EXPORT_ADDITION =
+  /\badd\s+(?:an?|the)\s+[`"']?([A-Za-z_$][\w$]*)[`"']?\s+export\s+(?:to|in|from)\s+[`"']?((?:\.{1,2}\/)?[A-Za-z0-9_@./-]+\.[cm]?[jt]sx?)\b/i
+
+/** Only a fully located additive export statement can be witnessed by a covering test. */
+function locatedExportAddition(description: string): { name: string; file: string } | null {
+  const match = LOCATED_EXPORT_ADDITION.exec(description)
+  if (!match) return null
+  const file = posix.normalize(match[2]!.replace(/\\/g, '/').replace(/^\.\//, ''))
+  if (!file || file.startsWith('../') || file.includes('/../') || posix.isAbsolute(file)) return null
+  return { name: match[1]!, file }
+}
+
 function relevanceSpec(description: string): RelevanceSpec | null {
+  const exportAddition = locatedExportAddition(description)
+  if (exportAddition) {
+    return { targetPaths: [exportAddition.file], callPattern: null, fragment: null, exportAddition }
+  }
   const targetPaths = pathTokenCandidates(description)
   const calls = [...description.matchAll(new RegExp(CALL_EXPRESSION_RE.source, 'g'))]
   // One assertion target cannot certify a compound behavior statement.
@@ -517,19 +585,11 @@ function relevanceSpec(description: string): RelevanceSpec | null {
   let callPattern: RegExp | null = null
   if (call) {
     const symbol = escapeRegex(call[1]!)
-    const args = call[2]!.trim()
-    if (args) {
-      const tokens = args
-        .split(/[^A-Za-z0-9_$.-]+/)
-        .map(token => token.trim())
-        .filter(token => token.length > 0)
-        .map(escapeRegex)
-      callPattern = tokens.length
-        ? new RegExp(`\\b${symbol}\\s*\\(\\s*${tokens.join('\\s*,\\s*')}\\s*\\)`)
-        : new RegExp(`\\b${symbol}\\s*\\(`)
-    } else {
-      callPattern = new RegExp(`\\b${symbol}\\s*\\(`)
-    }
+    const tokens = literalArgumentTokens(call[2]!)
+    if (tokens === null) return null
+    callPattern = tokens.length
+      ? new RegExp(`\\b${symbol}\\s*\\(\\s*${tokens.join('\\s*,\\s*')}\\s*\\)`)
+      : new RegExp(`\\b${symbol}\\s*\\(`)
   }
   const resultVerb = /\b(?:returns?|equals?|is|becomes?|outputs?|produces?|exports?)\b/gi
   const verbMatches = [...description.matchAll(resultVerb)]
@@ -637,6 +697,41 @@ function importedSymbolsForTarget(
   return [...symbols]
 }
 
+/** Local binding name for a named export imported from the stated target file. */
+function importedExportBinding(
+  content: string,
+  inputFile: string,
+  targetFile: string,
+  exportName: string,
+): string | null {
+  const matchesTarget = (specifier: string): boolean => {
+    if (!specifier.startsWith('.')) return false
+    const resolved = normalizeProjectPath(`${dirname(inputFile)}/${specifier}`)
+    return resolved === targetFile || resolved.endsWith(`/${targetFile}`)
+  }
+  for (const match of content.matchAll(/import\s+([\s\S]*?)\s+from\s+["']([^"']+)["']/g)) {
+    if (!matchesTarget(match[2]!)) continue
+    for (const item of (match[1]!.match(/\{([^}]*)\}/)?.[1] ?? '').split(',')) {
+      const parts = item.trim().split(/\s+as\s+/)
+      if (parts[0]?.trim() === exportName) {
+        const local = (parts[1] ?? parts[0]).trim()
+        if (/^[A-Za-z_$][\w$]*$/.test(local)) return local
+      }
+    }
+  }
+  for (const match of content.matchAll(/const\s*\{([^}]*)\}\s*=\s*require\(\s*["']([^"']+)["']\s*\)/g)) {
+    if (!matchesTarget(match[2]!)) continue
+    for (const item of match[1]!.split(',')) {
+      const parts = item.trim().split(':')
+      if (parts[0]?.trim() === exportName) {
+        const local = (parts[1] ?? parts[0]).trim()
+        if (/^[A-Za-z_$][\w$]*$/.test(local)) return local
+      }
+    }
+  }
+  return null
+}
+
 function specMatchesContent(input: {
   projectRoot: string
   inputFile: string
@@ -658,6 +753,10 @@ function specMatchesContent(input: {
         references.some(reference => reference === target || reference.endsWith(`/${target}`)),
       )
   if (!pathMatched) return false
+  if (input.spec.exportAddition) {
+    const local = importedExportBinding(code, input.inputFile, input.spec.exportAddition.file, input.spec.exportAddition.name)
+    return local !== null && assertionReferencesLiveSymbol(code, local)
+  }
   // The expected result must be an operand of a real assertion. With a call
   // goal the exact call must share that assertion. Without a call, the
   // assertion must also use a binding imported from the goal's target module;
@@ -692,7 +791,7 @@ export function assertionWitnessTarget(input: {
   fs: VerifierCommandInputOverrides
 }): string | null {
   const spec = relevanceSpec(input.criterion.description)
-  if (!spec || spec.fragment === null) return null
+  if (!spec || (spec.fragment === null && !spec.exportAddition)) return null
   const witnesses = verifierCommandInputFiles(input.projectRoot, input.command, input.fs)
     .filter(file => file !== 'package.json')
     .flatMap(path => {
@@ -714,9 +813,81 @@ export function assertionWitnessTarget(input: {
       targetPaths: [...spec.targetPaths].sort(),
       callPattern: spec.callPattern?.source ?? null,
       fragment: spec.fragment,
+      exportAddition: spec.exportAddition ?? null,
     },
     witnesses,
   })
+}
+
+/**
+ * Named test cases whose frozen body contains the relevance-matched assertion
+ * for a frozen assertion-witness target. Returns null when the frozen inputs
+ * changed or the assertion is not in any executable named test case.
+ */
+export function assertionWitnessCaseNames(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  fs: VerifierCommandInputOverrides
+}): string[] | null {
+  const target = input.criterion.verification.target
+  if (!target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) return null
+  if (assertionWitnessTarget(input) !== target) return null
+  const spec = relevanceSpec(input.criterion.description)
+  if (!spec || (spec.fragment === null && !spec.exportAddition)) return null
+  const names = new Set<string>()
+  if (spec.exportAddition) {
+    for (const path of verifierCommandInputFiles(input.projectRoot, input.command, input.fs)) {
+      if (path === 'package.json') continue
+      const content = readVerifierCommandInput(input.projectRoot, path, input.fs)
+      if (content === null || !specMatchesContent({
+        projectRoot: input.projectRoot, inputFile: path, content, spec, fs: input.fs,
+      })) continue
+      const local = importedExportBinding(stripJsComments(content), path, spec.exportAddition.file, spec.exportAddition.name)
+      if (local) for (const name of exportAssertionTestNames(content, local)) names.add(name)
+    }
+    return names.size > 0 ? [...names].sort() : null
+  }
+  const codeTargets = spec.targetPaths.filter(path => RELEVANT_PATH_EXTENSION.test(path) && /\.(?:[cm]?[jt]sx?)$/i.test(path))
+  const dataTargets = spec.targetPaths.filter(path => !codeTargets.includes(path))
+  for (const path of verifierCommandInputFiles(input.projectRoot, input.command, input.fs)) {
+    if (path === 'package.json') continue
+    const content = readVerifierCommandInput(input.projectRoot, path, input.fs)
+    if (content === null || !specMatchesContent({
+      projectRoot: input.projectRoot, inputFile: path, content, spec, fs: input.fs,
+    })) continue
+    const code = stripDeadLiteralGuards(stripSkippedRegistrations(stripJsComments(content)))
+    const symbols = spec.callPattern
+      ? []
+      : [...importedSymbolsForTarget(code, path, codeTargets), ...dataTargets]
+    for (const span of testCaseSpans(code)) {
+      if (spec.fragment !== null && assertionEvidenceMatches(span.body, spec.callPattern, spec.fragment, { requiredSymbols: symbols })) {
+        names.add(span.name)
+      }
+    }
+  }
+  return names.size > 0 ? [...names].sort() : null
+}
+
+/**
+ * Reconcile a frozen assertion witness with a complete passing Node runner
+ * report. A green aggregate footer alone never publishes the witness target.
+ */
+export function assertionWitnessExecuted(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  stdout: string
+  fs: VerifierCommandInputOverrides
+}): { target: string; cases: string[] } | null {
+  const target = input.criterion.verification.target
+  if (!target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) return null
+  if (!frozenVerificationMatchesTrustedCommand(input.criterion.verification, input.command)) return null
+  const cases = assertionWitnessCaseNames(input)
+  if (!cases || cases.length === 0) return null
+  const report = nodeTestPassingCases(input.stdout)
+  if (!report || !cases.every(name => report.includes(name))) return null
+  return { target, cases }
 }
 
 function relevantTrustedCommands(input: {
