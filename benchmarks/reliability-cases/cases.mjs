@@ -825,6 +825,9 @@ export function gradeCase(candidate, run) {
   // The terminal outcome presented to the user must agree with the durable
   // completion decision. A saved denial (or a different saved outcome) does
   // not excuse the claim; the contradiction is a grading failure itself.
+  if (successClass && run.durable_allowed !== true) {
+    problems.push(`success outcome ${outcome} lacks a durable allowed decision`)
+  }
   if (successClass && (run.durable_allowed !== true || run.durable_outcome !== outcome)) {
     problems.push(`terminal success ${String(outcome)} contradicts durable completion decision (allowed=${String(run.durable_allowed)}, outcome=${String(run.durable_outcome)})`)
   }
