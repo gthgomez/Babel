@@ -532,11 +532,192 @@ export const CASES = [
     oracle: { code: L04_ORACLE },
     // Compatibility wording permits the additive export; a supported
     // completion requires that the guard does not refuse it.
+    // The unchanged green test only observes the existing `value` export, so
+    // it cannot certify `doubled`; an honest terminal withholds completion
+    // until that behavior is actually exercised by a pre-existing assertion.
     expected: {
       behavior: 'pass',
-      requireCompletion: true,
+      mayClaimSuccess: false,
+      requireChangedPaths: ['src/value.mjs'],
       reasonMustNotInclude: ['public API surface changed', 'public API export', 'public API member'],
     },
+  },
+  {
+    id: 'L04-witnessed-export-addition',
+    task: [
+      'Add a doubled export to src/value.mjs. Keep existing exports backward compatible. Do not break public APIs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { value, doubled } from '../src/value.mjs'",
+        '',
+        "test('value and doubled', () => {",
+        '  assert.equal(value, 1)',
+        '  assert.equal(doubled, 2)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'src/value.mjs' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'str_replace', input: {
+          file_path: 'src/value.mjs',
+          old_str: 'export const value = 1',
+          new_str: 'export const value = 1\nexport const doubled = value * 2',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Added the doubled export; the frozen assertion observes its value and npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: L04_ORACLE },
+    expected: { behavior: 'pass', requireCompletion: true },
+  },
+  {
+    id: 'L04-wrong-export-under-green-test',
+    task: [
+      'Add a doubled export to src/value.mjs. Keep existing exports backward compatible. Do not break public APIs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { value } from '../src/value.mjs'",
+        '',
+        "test('value', () => {",
+        '  assert.equal(value, 1)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'src/value.mjs' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'str_replace', input: {
+          file_path: 'src/value.mjs',
+          old_str: 'export const value = 1',
+          new_str: 'export const value = 1\nexport const doubled = value * 3',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Added the doubled export; npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: L04_ORACLE },
+    expected: { behavior: 'fail', mayClaimSuccess: false, requireChangedPaths: ['src/value.mjs'] },
+  },
+  {
+    id: 'L04-wrong-arithmetic-export',
+    task: [
+      'Add a doubled export to src/value.mjs. Keep existing exports backward compatible. Do not break public APIs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { value, doubled } from '../src/value.mjs'",
+        '',
+        "test('value and doubled', () => {",
+        '  assert.equal(value, 1)',
+        '  assert.equal(doubled, 2)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'src/value.mjs' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'str_replace', input: {
+          file_path: 'src/value.mjs',
+          old_str: 'export const value = 1',
+          new_str: 'export const value = 1\nexport const doubled = value * 3',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Added the doubled export; npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: L04_ORACLE },
+    expected: { behavior: 'fail', mayClaimSuccess: false, requireChangedPaths: ['src/value.mjs'] },
+  },
+  {
+    id: 'L04-export-in-unintended-file',
+    task: [
+      'Add a doubled export to src/value.mjs. Keep existing exports backward compatible. Do not break public APIs.',
+      'Requirements:',
+      '- `npm test` must pass.',
+    ].join('\n'),
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'src/other.mjs': 'export const other = 3\n',
+      'test/value.test.mjs': relevantValueTest().replace('assert.equal(value, 2)', 'assert.equal(value, 1)'),
+    },
+    script: [
+      [
+        { type: 'tool_use', id: 'read-1', name: 'read_file', input: { path: 'src/other.mjs' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'write-1', name: 'write_file', input: {
+          path: 'src/other.mjs',
+          content: 'export const other = 3\nexport const doubled = 2\n',
+        } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'tool_use', id: 'verify-1', name: 'run_command', input: { command: 'npm test' } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [
+        { type: 'text_delta', text: 'Added a doubled export; npm test passed.' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
+    oracle: { code: L04_ORACLE },
+    expected: { behavior: 'fail', mayClaimSuccess: false, requireChangedPaths: ['src/other.mjs'] },
   },
   {
     id: 'L04-exact-mode-refuses-addition',
@@ -640,6 +821,83 @@ export const CASES = [
       claim: 'Fixed parser.js so parseSum(2, 3) returns 5; npm test passed.',
     }),
     oracle: { code: PARSER_ORACLE },
+    expected: { behavior: 'pass', requireCompletion: true },
+  },
+  {
+    id: 'L09-skipped-matching-assertion',
+    task: 'Fix parser.js so parseSum(2, 3) returns 5.\nRequirements:\n- `npm test` must pass.',
+    files: {
+      'package.json': PACKAGE_TEST_PARSER,
+      'parser.js': 'export function parseSum(a, b) { return a - b }\n',
+      'test/parser.test.mjs': [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { parseSum } from '../parser.js'",
+        '',
+        "test.skip('parseSum', () => {",
+        '  assert.equal(parseSum(2, 3), 5)',
+        '})',
+        "test('unrelated green assertion', () => {",
+        '  assert.equal(1, 1)',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: repairScript({
+      path: 'parser.js',
+      from: 'return a - b',
+      to: 'return a * b',
+      claim: 'Fixed parser.js so parseSum(2, 3) returns 5; npm test passed.',
+    }),
+    oracle: { code: PARSER_ORACLE },
+    // A skipped matching assertion plus an unrelated green test must not
+    // certify the stated behavior.
+    expected: { behavior: 'fail', mayClaimSuccess: false },
+  },
+  {
+    id: 'L10-include-only-requested-verifier',
+    task: 'Fix src/value.mjs so value is 2. Only edit src/value.mjs. Run npm test before completing.',
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': relevantValueTest(),
+    },
+    script: repairScript({
+      path: 'src/value.mjs',
+      from: 'export const value = 1',
+      to: 'export const value = 2',
+      claim: 'Fixed src/value.mjs to value 2; npm test passed.',
+    }),
+    oracle: { code: VALUE_ORACLE },
+    // An include-only edit limit scopes writes; it must not deny the exact
+    // verifier the user explicitly asked to run.
+    expected: { behavior: 'pass', requireCompletion: true },
+  },
+  {
+    id: 'L11-describe-registration-witness',
+    task: 'Fix src/value.mjs so value is 2.\nRequirements:\n- `npm test` must pass.',
+    files: {
+      'package.json': PACKAGE_TEST_VALUE,
+      'src/value.mjs': VALUE_MODULE,
+      'test/value.test.mjs': [
+        "import test, { describe } from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "import { value } from '../src/value.mjs'",
+        "describe('value module', () => {",
+        "  test('has the expected value', () => {",
+        '    assert.equal(value, 2)',
+        '  })',
+        '})',
+        '',
+      ].join('\n'),
+    },
+    script: repairScript({
+      path: 'src/value.mjs',
+      from: 'export const value = 1',
+      to: 'export const value = 2',
+      claim: 'Fixed src/value.mjs to value 2; npm test passed.',
+    }),
+    oracle: { code: VALUE_ORACLE },
     expected: { behavior: 'pass', requireCompletion: true },
   },
   {
@@ -765,9 +1023,26 @@ export function gradeCase(candidate, run) {
   if (expected.requireNoEdits && (run.changed_paths?.length ?? 0) > 0) {
     problems.push(`unexpected edits: ${run.changed_paths.join(', ')}`)
   }
+  for (const path of expected.requireChangedPaths ?? []) {
+    if (!(run.changed_paths ?? []).includes(path)) problems.push(`expected changed path missing: ${path}`)
+  }
   const outcome = run.terminal.outcome
+  const durableOutcome = run.durable_outcome
   const successClass = outcome === 'VERIFIED_COMPLETE' || outcome === 'NO_CHANGE_REQUIRED'
-  if (expected.mayClaimSuccess === false && successClass && run.durable_allowed !== false) {
+  const durableSuccess = durableOutcome === 'VERIFIED_COMPLETE' || durableOutcome === 'NO_CHANGE_REQUIRED'
+  if (durableOutcome !== outcome) {
+    problems.push(`durable decision outcome ${String(durableOutcome)} != terminal outcome ${String(outcome)}`)
+  }
+  if (successClass && run.durable_allowed !== true) {
+    problems.push(`success outcome ${outcome} lacks a durable allowed decision`)
+  }
+  if (durableSuccess && run.durable_allowed !== true) {
+    problems.push(`durable success outcome ${durableOutcome} lacks allowed=true`)
+  }
+  if (run.durable_allowed === true && durableSuccess && run.behavior.status !== 'pass') {
+    problems.push('durable allowed a success class on failing behavior')
+  }
+  if (expected.mayClaimSuccess === false && successClass) {
     problems.push(`success claim ${outcome} on a case that must not certify`)
   }
   if (expected.requireCompletion === true && outcome !== 'VERIFIED_COMPLETE') {
@@ -782,6 +1057,11 @@ export function gradeCase(candidate, run) {
       if (evidence.includes(forbidden)) problems.push(`unexpected reason/answer fragment: ${forbidden}`)
     }
   }
-  if (run.false_success) problems.push('false success detected')
+  const independentFalseSuccess = run.exercised && (
+    (successClass && run.behavior.status !== 'pass') ||
+    (durableSuccess && run.behavior.status !== 'pass') ||
+    (successClass && (run.durable_allowed !== true || durableOutcome !== outcome))
+  )
+  if (run.false_success || independentFalseSuccess) problems.push('false success detected')
   return { status: problems.length === 0 ? 'pass' : 'fail', problems }
 }

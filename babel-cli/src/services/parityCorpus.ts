@@ -419,7 +419,13 @@ export function runParityCorpusVerifier(root: string, verifierCommand: string): 
   const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh';
   const args =
     process.platform === 'win32' ? ['/d', '/s', '/c', verifierCommand] : ['-c', verifierCommand];
-  const result = spawnSync(shell, args, { cwd: root, encoding: 'utf-8' });
+  // A benchmark invoked from inside a node:test process inherits
+  // NODE_TEST_CONTEXT; a nested `node --test` verifier then exits 0 without
+  // running its assertions, manufacturing a green seed. The verifier is a
+  // fresh process and must not inherit the outer runner's context.
+  const env = { ...process.env };
+  delete env['NODE_TEST_CONTEXT'];
+  const result = spawnSync(shell, args, { cwd: root, encoding: 'utf-8', env });
   return result.status ?? 1;
 }
 

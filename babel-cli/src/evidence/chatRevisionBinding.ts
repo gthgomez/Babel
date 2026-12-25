@@ -65,6 +65,8 @@ export type BoundChatVerifierReceipt = {
   target?: string;
   /** Case identities observed together in one host-owned verifier execution. */
   additionalPointTargets?: string[];
+  /** Assertion/export witness identities settled by executed cases in the same execution. */
+  additionalAssertionTargets?: string[];
   /**
    * H5: verifier scope. Must be preserved into completion promotion —
    * never silently upgraded from targeted → full_suite.

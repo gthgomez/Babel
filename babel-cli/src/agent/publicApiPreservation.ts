@@ -189,6 +189,90 @@ export function requestedExportNames(rawTaskText: string): string[] {
   return [...names].sort()
 }
 
+export interface RequestedExportAddition {
+  name: string
+  file: string
+}
+
+const EXPORT_ADDITION_FILE = String.raw`([\w./-]+\.[cm]?[jt]sx?)`
+const EXPORT_ADDITION_NAME = String.raw`([A-Za-z_$][\w$]*)`
+const EXPORT_ADDITION_QUOTE = String.raw`[` + '"' + String.raw`'` + '`]?'
+
+/**
+ * Export additions stated with both the export name and its target file,
+ * e.g. "Add a doubled export to src/value.mjs." or "Add an export named
+ * sum to src/math.js." Only this fully located form can be settled by host
+ * observation of the final export surface.
+ */
+export function requestedExportAdditions(rawTaskText: string): RequestedExportAddition[] {
+  const text = stripFencedCodeBodies(rawTaskText)
+  const additions = new Map<string, RequestedExportAddition>()
+  const patterns = [
+    new RegExp(String.raw`\badd\s+(?:(?:an?|the)\s+)?(?:new\s+)?${EXPORT_ADDITION_QUOTE}\b${EXPORT_ADDITION_NAME}\b${EXPORT_ADDITION_QUOTE}\s+export\s+(?:to|in|from)\s+${EXPORT_ADDITION_QUOTE}${EXPORT_ADDITION_FILE}\b`, 'gi'),
+    new RegExp(String.raw`\badd\s+(?:(?:an?|the)\s+)?(?:new\s+)?export\s+(?:named|called|for)\s+${EXPORT_ADDITION_QUOTE}\b${EXPORT_ADDITION_NAME}\b${EXPORT_ADDITION_QUOTE}\s+(?:to|in|from)\s+${EXPORT_ADDITION_QUOTE}${EXPORT_ADDITION_FILE}\b`, 'gi'),
+    new RegExp(String.raw`\bexport\s+${EXPORT_ADDITION_QUOTE}\b${EXPORT_ADDITION_NAME}\b${EXPORT_ADDITION_QUOTE}\s+from\s+${EXPORT_ADDITION_QUOTE}${EXPORT_ADDITION_FILE}\b`, 'gi'),
+  ]
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      const name = match[1]!
+      if (/^(?:a|an|the|new|export|exports|for|to|of|in|with|on|by|from|as|at|and|or)$/i.test(name)) continue
+      const file = normalizeAdditionPath(match[2]!)
+      if (!file) continue
+      additions.set(`${file}\0${name}`, { name, file })
+    }
+  }
+  return [...additions.values()].sort((left, right) =>
+    left.file.localeCompare(right.file) || left.name.localeCompare(right.name))
+}
+
+function normalizeAdditionPath(value: string): string | null {
+  const normalized = posix.normalize(value.replace(/\\/g, '/').replace(/^\.\//, ''))
+  if (!normalized || normalized.startsWith('../') || normalized.includes('/../') || posix.isAbsolute(normalized)) return null
+  return normalized
+}
+
+/**
+ * Host observation for a stated export addition: the target file existed in
+ * the frozen surface without that export, the candidate file exports the named
+ * symbol, and located preservation is intact (in exact mode only the named
+ * addition in the named file is permitted). Behavior is established
+ * separately by an executed assertion on the import; name presence alone is
+ * never certification.
+ */
+export function exportAdditionObserved(input: {
+  records: readonly TaskContractProvenanceRecord[]
+  projectRoot: string
+  additions: readonly RequestedExportAddition[]
+}): boolean {
+  if (input.additions.length === 0) return false
+  const frozen = frozenPublicApiSurface(input.records)
+  if (!frozen || frozen.corrupt || !frozen.files) return false
+  const root = (() => { try { return realpathSync.native(input.projectRoot) } catch { return null } })()
+  if (!root) return false
+  const located = input.additions.flatMap(addition => {
+    const file = normalizeAdditionPath(addition.file)
+    return file ? [{ name: addition.name, file }] : []
+  })
+  if (located.length !== input.additions.length) return false
+  if (publicApiPreservationViolation({
+    records: input.records,
+    projectRoot: input.projectRoot,
+    requestedAdditions: located,
+  }) !== null) return false
+  for (const addition of located) {
+    const frozenNames = frozen.files[addition.file]
+    if (frozenNames === undefined) return false
+    const hasName = (names: readonly string[]): boolean =>
+      names.some(entry => exportedName(entry) === addition.name ||
+        (listMembers(entry)?.includes(addition.name) ?? false))
+    if (hasName(frozenNames)) return false
+    let content: string
+    try { content = readFileSync(join(root, addition.file), 'utf8') } catch { return false }
+    if (!hasName(exportNames(content))) return false
+  }
+  return true
+}
+
 /**
  * Split a criterion that states a behavior and one or more preservation
  * clauses. The behavioral remainder stays mandatory; each preservation clause
@@ -427,12 +511,20 @@ export function publicApiPreservationViolation(input: {
   records: readonly TaskContractProvenanceRecord[]
   projectRoot: string
   requestedExports?: readonly string[]
+  /** Located additions allowed in exact mode (name and destination file). */
+  requestedAdditions?: readonly RequestedExportAddition[]
 }): string | null {
   const frozen = frozenPublicApiSurface(input.records)
   if (!frozen) return null
   if (frozen.corrupt) return 'public API preservation record is unreadable'
   if (frozen.files) {
-    const requested = new Set(input.requestedExports ?? [])
+    const globalRequested = new Set(input.requestedExports ?? [])
+    const located = new Map<string, Set<string>>()
+    for (const addition of input.requestedAdditions ?? []) {
+      const file = normalizeAdditionPath(addition.file)
+      if (!file) return 'public API preservation could not resolve the requested addition'
+      located.set(file, new Set([...(located.get(file) ?? []), addition.name]))
+    }
     const root = (() => { try { return realpathSync.native(input.projectRoot) } catch { return null } })()
     if (!root) return 'public API preservation could not inspect the candidate tree'
     for (const relative of frozen.paths) {
@@ -440,6 +532,9 @@ export function publicApiPreservationViolation(input: {
       try { content = readFileSync(join(root, relative), 'utf8') } catch {
         return `public API preservation could not inspect ${relative}`
       }
+      // Located requests authorize only their own destination file; callers
+      // that supply only legacy names keep the historical global allowance.
+      const requested = located.size > 0 ? located.get(relative) ?? new Set<string>() : globalRequested
       const violation = surfaceViolation(
         frozen.files[relative] ?? [],
         exportNames(content),

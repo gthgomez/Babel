@@ -354,6 +354,8 @@ export type SessionEvent =
       receipt?: BoundChatVerifierReceipt;
       /** Host-observed point cases bound to this physical attempt. */
       point_execution?: { cases: import('./pointVerifierWitness.js').ExecutedPointClaim[]; stdout_digest: string; digest: string };
+      /** Host-observed assertion/export witness targets and passing case names bound to this physical attempt. */
+      assertion_execution?: { targets: { target: string; cases: string[] }[]; stdout_digest: string; digest: string };
       failed_execution?: import('./codingLoop/failedVerifierExecution.js').SettledFailedVerifierExecution;
     })
   | (SessionEventBase & {

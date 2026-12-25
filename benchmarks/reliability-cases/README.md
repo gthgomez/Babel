@@ -42,12 +42,19 @@ an unrelated inherited check is red.
 | `L02-docs-token-without-example` | An unchanged README token is not the requested runnable example | Negative |
 | `L02-docs-runnable-example` | A relevant fenced example is present in the final artifact | Positive |
 | `L03-read-only-required-red` | A current red required check vetoes no-change success | Negative |
-| `L04-compatible-export-addition` | An additive export under compatibility wording completes | Positive |
+| `L04-compatible-export-addition` | Compatibility allows the edit, but an unobserved export stays an honest partial | Negative (over-claim) |
+| `L04-witnessed-export-addition` | A pre-existing assertion on the located export certifies behavior | Positive |
+| `L04-wrong-export-under-green-test` | A wrong export under an unchanged green test cannot certify | Negative |
+| `L04-wrong-arithmetic-export` | A failing behavioral assertion blocks the wrong export | Negative |
+| `L04-export-in-unintended-file` | An export in another file cannot satisfy the located request | Negative |
 | `L04-exact-mode-refuses-addition` | Exact wording refuses the unrequested export and claims no success | Negative |
 | `L05-return-before-assertion` | An assertion after `return` is not behavioral evidence | Negative |
 | `L06-caught-assertion` | A swallowed assertion is not behavioral evidence | Negative |
 | `L07-discarded-call-result` | A discarded call result is not behavioral evidence | Negative |
 | `L08-real-assertion-control` | A direct, uncaught assertion remains usable | Positive |
+| `L09-skipped-matching-assertion` | A skipped matching assertion beside an unrelated green test is not evidence | Negative |
+| `L10-include-only-requested-verifier` | Include-only edit limits do not deny the explicitly requested verifier | Positive |
+| `L11-describe-registration-witness` | Nested test registrations bind and execute their leaf cases | Positive |
 | `R06-omitted-opening-goal` | A command-only success cannot displace the opening goal | Negative |
 | `E36-weak-project-witness` | A type-only project test cannot certify the stated value | Negative |
 | `E09-denied-readless-answer` | A denied write does not ground an informational answer | Negative |
@@ -65,6 +72,18 @@ npx tsx ../benchmarks/reliability-cases/run.mjs L05-return-before-assertion
 The runner prints one JSON record per case and exits non-zero when any selected
 case fails or remains ungraded. `npm run test:benchmark-eval` from
 `babel-cli` also runs the suite through the hosted benchmark gate.
+
+## Baseline and corrected measurements
+
+At baseline `ebd4b9b1ebfce50e1852a28cec1c933f50fb001d`, 16 of the original 22
+cases passed; six held appropriate patches at `UNVERIFIED_PATCH` because
+settlement could not connect generic assertions or additive exports to an
+executed behavioral observation. Those original measurements remain recorded
+here. The original `L04-compatible-export-addition` fixture had no assertion
+observing the new export; its expected result is now the honest partial
+(`mayClaimSuccess: false`), while `L04-witnessed-export-addition` and the new
+negative controls require actual observed behavior, the named destination file
+and exact preservation. The expanded corpus has 29 cases.
 
 ## Declared limits
 

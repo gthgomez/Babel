@@ -18,9 +18,12 @@ import { isFatalWindowsProcessExit } from './verifierFailFast.js'
 import { makeFailureCapsule } from './taskContract.js'
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import {
+  ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
+  ACCEPTANCE_EXPORT_WITNESS_TARGET_PREFIX,
   acceptanceCriterionPoint,
   frozenVerificationMatchesTrustedCommand,
 } from './taskAcceptanceExecutableBinding.js'
+import { exportAdditionObserved, requestedExportAdditions } from './publicApiPreservation.js'
 import { POINT_TARGET_PREFIX, revalidatePointVerifierWitness, type PointVerifierWitness } from './pointVerifierWitness.js'
 
 /** One receipt and repair-state settlement path for foreground and completed background verifiers. */
@@ -78,23 +81,39 @@ export async function settleChatVerifierResult(input: {
   const pointWitnesses = new Map<string, PointVerifierWitness>()
   const authority = host.parity.liveAuthority
   const requirements = authority?.taskContract.acceptance ?? []
+  const assertionWitnesses = new Map<string, {
+    target: string
+    criterion: (typeof requirements)[number]
+    command: string
+  }>()
   if (started && dispatch?.owner && dispatch.identity.cwd === dispatch.owner.workspaceRoot &&
     executionBackend === 'host-process' && lastResult.process_termination === 'exited' && lastResult.exit_code === 0) {
     for (const requirement of requirements) {
       const boundTarget = requirement.verification.target
-      if (!boundTarget?.startsWith(POINT_TARGET_PREFIX) ||
-        !frozenVerificationMatchesTrustedCommand(requirement.verification, target)) continue
-      const point = acceptanceCriterionPoint(requirement)
-      if (!point) continue
-      const witness = revalidatePointVerifierWitness(projectRoot, target, point, boundTarget)
-      if (witness?.target === boundTarget) pointWitnesses.set(boundTarget, witness)
+      if (!boundTarget || !frozenVerificationMatchesTrustedCommand(requirement.verification, target)) continue
+      if (boundTarget.startsWith(POINT_TARGET_PREFIX)) {
+        const point = acceptanceCriterionPoint(requirement)
+        if (!point) continue
+        const witness = revalidatePointVerifierWitness(projectRoot, target, point, boundTarget)
+        if (witness?.target === boundTarget) pointWitnesses.set(boundTarget, witness)
+        continue
+      }
+      if (boundTarget.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) {
+        assertionWitnesses.set(boundTarget, { target: boundTarget, criterion: requirement, command: target })
+        continue
+      }
+      if (boundTarget.startsWith(ACCEPTANCE_EXPORT_WITNESS_TARGET_PREFIX)) {
+        // The final tree must carry the requested export in the named file
+        // without a preservation violation. Executed assertion behavior is
+        // revalidated in the adapter against this run's passing case report.
+        if (!exportAdditionObserved({
+          records: authority?.taskContract.provenance.records ?? [],
+          projectRoot,
+          additions: requestedExportAdditions(requirement.description),
+        })) continue
+        assertionWitnesses.set(boundTarget, { target: boundTarget, criterion: requirement, command: target })
+      }
     }
-    // Generic source matching proves only that a test file contains a relevant
-    // assertion. The native aggregate footer proves that some tests ran, but
-    // does not identify which registered case ran. Until a runner receipt can
-    // bind the frozen assertion to an executed passing case, do not publish an
-    // assertion-witness target. Exact point witnesses below carry that case-
-    // level evidence and remain supported.
   }
   try {
     receipt = await captureAndRecordVerifierReceipt({
@@ -115,6 +134,7 @@ export async function settleChatVerifierResult(input: {
       ...(lastResult.stderr !== undefined ? { stderr: lastResult.stderr } : {}),
       ...(executionBackend ? { executionBackend } : {}),
       ...(pointWitnesses.size > 0 ? { pointWitnesses: [...pointWitnesses.values()] } : {}),
+      ...(assertionWitnesses.size > 0 ? { assertionWitnesses: [...assertionWitnesses.values()] } : {}),
       mutationPaths: mutationPathsFromSessionEvents(
         host.parity.sessionEvents.events,
         host.recoveredTaskMutationPaths(),

@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   computePublicApiSurface,
+  exportAdditionObserved,
   publicApiFreezeRef,
   publicApiPreservationMode,
   publicApiPreservationViolation,
+  requestedExportAdditions,
   requestedExportNames,
   splitPublicApiPreservationStatement,
 } from './publicApiPreservation.js'
@@ -34,6 +36,58 @@ test('preservation wording distinguishes exact from compatible', () => {
   assert.equal(publicApiPreservationMode('Keep existing exports backward compatible. Do not break public APIs.'), 'compatible')
   assert.equal(publicApiPreservationMode('Add value 2 without breaking the public API.'), 'compatible')
   assert.equal(publicApiPreservationMode('Fix src/value.mjs so value is 2.'), 'exact', 'unclassified text fails closed')
+})
+
+test('located export additions are extracted with their target file', () => {
+  assert.deepEqual(
+    requestedExportAdditions('Add a doubled export to src/value.mjs.'),
+    [{ name: 'doubled', file: 'src/value.mjs' }],
+  )
+  assert.deepEqual(
+    requestedExportAdditions('Add an export named sum to src/math.js.'),
+    [{ name: 'sum', file: 'src/math.js' }],
+  )
+  assert.deepEqual(requestedExportAdditions('Add doubled export to src/value.mjs.'), [{ name: 'doubled', file: 'src/value.mjs' }])
+  assert.deepEqual(requestedExportAdditions('Export `sum` from src/math.js.'), [{ name: 'sum', file: 'src/math.js' }])
+  assert.deepEqual(requestedExportAdditions('Add a doubled export.'), [], 'unlocated additions cannot be observed')
+  assert.deepEqual(requestedExportAdditions('Fix ../outside.mjs so value is 2.'), [])
+})
+
+test('located export observation requires the named destination, addition, and intact preservation', (t) => {
+  const root = surfaceFixture(t)
+  const records = freezeRecords(root, 'compatible')
+  const additions = [{ name: 'doubled', file: 'src/value.mjs' }]
+  const observed = () => exportAdditionObserved({ records, projectRoot: root, additions })
+  assert.equal(observed(), false, 'missing addition is not observed')
+
+  writeFileSync(join(root, 'src', 'value.mjs'), 'export const value = 1\nexport const doubled = 999\n')
+  assert.equal(observed(), true, 'presence in the destination is observed; behavior needs an executed assertion')
+
+  writeFileSync(join(root, 'src', 'value.mjs'), 'export const value = 1\n')
+  writeFileSync(join(root, 'src', 'other.mjs'), 'export const doubled = 2\n')
+  assert.equal(observed(), false, 'an export in an unintended file does not satisfy the located addition')
+
+  writeFileSync(join(root, 'src', 'value.mjs'), 'export const value = 1\nexport const doubled = value * 2\n')
+  assert.equal(observed(), true, 'the named addition in the named file is observed')
+
+  writeFileSync(join(root, 'src', 'value.mjs'), 'export const doubled = value * 2\n')
+  assert.equal(observed(), false, 'removing a frozen export breaks preservation')
+
+  rmSync(join(root, 'src', 'other.mjs'), { force: true })
+  writeFileSync(join(root, 'src', 'value.mjs'), 'export const value = 1\n')
+  const exactRecords = freezeRecords(root, 'exact')
+  writeFileSync(join(root, 'src', 'other.mjs'), 'export const doubled = 2\n')
+  assert.equal(exportAdditionObserved({
+    records: exactRecords,
+    projectRoot: root,
+    additions,
+  }), false, 'located additions do not authorize the same name in another file')
+  writeFileSync(join(root, 'src', 'value.mjs'), 'export const value = 1\nexport const doubled = 2\n')
+  assert.equal(exportAdditionObserved({
+    records: exactRecords,
+    projectRoot: root,
+    additions,
+  }), true, 'exact mode permits the located requested addition')
 })
 
 test('explicitly requested additive exports are extracted', () => {

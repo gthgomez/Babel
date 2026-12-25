@@ -13,7 +13,7 @@ import { verifierCommandInputFiles } from './verifierCommandInputs.js';
 import { discoveredPointInputs } from './pointVerifierWitness.js'
 import type { AcceptanceRequirementV1, TaskContractV1 } from './taskContract.js';
 import { advisoryDocsTargetErrors } from './advisoryDocsGoal.js';
-import { publicApiPreservationViolation, requestedExportNames } from './publicApiPreservation.js';
+import { publicApiPreservationViolation, requestedExportAdditions, requestedExportNames } from './publicApiPreservation.js';
 import { explicitNodeTestFileArgs } from './completionGatePolicy.js';
 import { normalizeVerifierCustodyKey } from './verifierCustodyAdmission.js';
 
@@ -120,6 +120,7 @@ export function contractPreservationErrors(
     records: contract.provenance.records,
     projectRoot,
     requestedExports: requestedExportNames(contract.user_request),
+    requestedAdditions: requestedExportAdditions(contract.user_request),
   });
   if (publicApi) errors.push(publicApi);
   return errors;

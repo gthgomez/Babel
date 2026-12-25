@@ -41,6 +41,7 @@ import {
   hasPublicApiPreservationClause,
   publicApiFreezeRef,
   publicApiPreservationMode,
+  requestedExportAdditions,
 } from './publicApiPreservation.js';
 import { join } from 'node:path';
 import {
@@ -392,11 +393,16 @@ export function resolveLiveSessionAuthority(input: {
   const existingVerifierInputFiles = input.projectRoot
     ? existingNodeVerifierInputFiles(input.projectRoot, inferredMeaning, undefined, trustedVerifierCommands)
     : []
-  const publicApiRecords = input.projectRoot && hasPublicApiPreservationClause(input.task)
+  const hasPreservationClause = hasPublicApiPreservationClause(input.task)
+  const hasRequestedExportAddition = requestedExportAdditions(input.task).length > 0
+  const publicApiRecords = input.projectRoot && (hasPreservationClause || hasRequestedExportAddition)
     ? (() => {
         const surface = computePublicApiSurface(input.projectRoot!)
         return surface ? [{ kind: 'derived_acceptance' as const, ref: publicApiFreezeRef(surface, {
-          mode: publicApiPreservationMode(input.task),
+          // An explicit preservation clause controls mode; a bare additive
+          // request freezes the surface to prove the requested addition is new
+          // without imposing unstated exact-surface restrictions.
+          mode: hasPreservationClause ? publicApiPreservationMode(input.task) : 'compatible',
         }) }] : []
       })()
     : [];

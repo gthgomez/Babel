@@ -1,8 +1,9 @@
 import { splitProse } from '../utils/commandDenialProse.js'
+import { singleProcessObservationCommand } from '../utils/processObservationRequest.js'
 import { isNamedOutputRequest } from '../utils/named-output-request.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import type { AcceptanceRequirementV1, TaskContractProvenanceRecord, TaskContractV1 } from './taskContract.js'
-import { taskBehaviorPoint, withoutPointImplementationFraming } from './taskBehaviorPoint.js'
+import { inlinePointCheck, taskBehaviorPoint, withoutPointImplementationFraming } from './taskBehaviorPoint.js'
 
 /** Frozen replay / amendments recorded under v1 provenance. */
 export const ACCEPTANCE_MEANING_REF_V1 = 'task-acceptance-meaning:v1'
@@ -753,8 +754,49 @@ export function inferFreshTaskAcceptance(request: string): TaskAcceptanceMeaning
   // Keep existing records byte-for-byte when no active instruction was lost.
   const covered = new Set(previous.sources.filter(source => source.status !== 'unresolved')
     .map(source => `${source.start}:${source.end}`))
-  return complete.sources.some(source => source.status !== 'unresolved' && !covered.has(`${source.start}:${source.end}`))
+  const selected = complete.sources.some(source => source.status !== 'unresolved' && !covered.has(`${source.start}:${source.end}`))
     ? complete : previous
+  return refineFreshMeaning(selected, request)
+}
+
+function looksLikeFileOrTestTarget(target: string): boolean {
+  if (/\b(?:files?|tests?|test\s+files?|sources?|scripts?|docs?|readme|package\.json|lockfile|anything\s+else|other\s+files?)\b/i.test(target)) return true
+  if (/(?:^|[\s`'"'(])(?:\.{0,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[a-z0-9]{1,12}(?=$|[\s`'"'),.;:])/i.test(target)) return true
+  return /[\\/]/.test(target)
+}
+
+function isProcessConstraintInstruction(text: string): boolean {
+  const line = text.trim().replace(/^(?:[-*+•]|\d+[.)])\s+/, '')
+  if (!line || /\b(?:public\s+)?apis?\b|\bexports?\b|\bcredentials?\b|\bsecrets?\b/i.test(line)) return false
+  const verb = '(?:edit|modify|change|touch|update|remove|delete|rename|create|write)'
+  const direct = new RegExp(`^(?:please\\s+)?(?:only\\s+${verb}|(?:do\\s+not|don['’]?t|never|must\\s+not)\\s+${verb}(?:(?:\\s*,\\s*(?:(?:or|and)\\s+)?|\\s+(?:or|and)\\s+)${verb})*)\\s+(.+?)[.!]?$`, 'i').exec(line)
+  if (direct && looksLikeFileOrTestTarget(direct[1]!)) return true
+  const preserve = /^(?:please\s+)?(?:leave|keep)\s+(.+?)\s+(?:unchanged|intact|untouched)[.!]?$/i.exec(line)
+  return Boolean(preserve && looksLikeFileOrTestTarget(preserve[1]!))
+}
+
+const VERIFIER_COMMAND_HINT = /^(?:npm\s+(?:test|run\s+[\w:.-]+)|node\s+--test\b|pytest\b|python3?\s+-m\s+(?:pytest|unittest)\b|cargo\s+test\b|go\s+test\b|make\s+test\b|npx\s+(?:jest|vitest|mocha|ava)\b|vitest\b|jest\b|pnpm\s+test\b|yarn\s+test\b)/
+
+function isPureVerifierInstruction(text: string): boolean {
+  const trimmed = text.trim()
+  if (!/^(?:please\s+)?(?:run|execute)\s+/i.test(trimmed)) return false
+  const rest = trimmed.replace(/^(?:please\s+)?(?:run|execute)\s+/i, '')
+  const command = /^`([^`]+)`/.exec(rest)?.[1] ??
+    rest.split(/\s+(?:before|after|to\s+(?:verify|check)|and|in\s+this|from\s+this|now|once|first|then)\b|[.!?]\s*$/i)[0]?.trim()
+  return Boolean(command && VERIFIER_COMMAND_HINT.test(command))
+}
+
+function sentenceSpans(text: string, offset: number): { text: string; start: number; end: number }[] {
+  const parts = splitProse(text, /[.!?](?=\s|$)/)
+  const spans: { text: string; start: number; end: number }[] = []
+  let cursor = 0
+  for (const part of parts) {
+    const at = text.indexOf(part, cursor)
+    if (at < 0) continue
+    spans.push({ text: part, start: offset + at, end: offset + at + part.length })
+    cursor = at + part.length
+  }
+  return spans
 }
 
 function inferCompleteActiveProse(request: string): TaskAcceptanceMeaning {
@@ -772,6 +814,7 @@ function inferCompleteActiveProse(request: string): TaskAcceptanceMeaning {
     // These exclusions affect provisional meaning only, never effect authority.
     if (/^(?:["'“‘`]|(?:the\s+)?(?:readme|source|issue|log|document)\s+(?:says|said|states|contains|is)\b|(?:context|status|background)\s*:)/i.test(line) ||
         NON_OPERATIVE_GOAL_QUALIFIER.test(line) ||
+        isProcessConstraintInstruction(line) ||
         /^(?:run|execute)\s+(?:the\s+)?tests?[.!]?$/i.test(line) ||
         /^make\s+(?:sure\s+)?(?:the\s+)?(?:tests?|`[^`]+`)\s+pass[.!]?$/i.test(line)) return false
     if (GOAL_LABEL.test(line) && !openingGoal(request, features)?.operative) return false
@@ -780,11 +823,99 @@ function inferCompleteActiveProse(request: string): TaskAcceptanceMeaning {
     const section = sections.at(-1)?.[1]?.toLowerCase()
     return !section || /requirements?|acceptance criteria/.test(section)
   }).map(source => source.criterion_id))
-  return { ...projection, interpretation_version: 9,
+  return refineFreshMeaning({
+    ...projection,
+    interpretation_version: 9,
     criteria: projection.criteria.filter(item => allowed.has(item.id)),
     sources: projection.sources.filter(source => allowed.has(source.criterion_id)),
     provenance: projection.provenance.filter(record => projection.sources.some(source => allowed.has(source.criterion_id) && record.ref.endsWith(`:${source.criterion_id}`))),
+  }, request, ACCEPTANCE_MEANING_REF_V9)
+}
+
+function refineFreshMeaning(meaning: TaskAcceptanceMeaning, request: string, meaningRefOverride?: string): TaskAcceptanceMeaning {
+  if (meaning.unresolved) return meaning
+  // Inline "goal. Run `check` and make sure it passes." is projected as two
+  // linked requirements later; preserve its whole-task source shape.
+  if (inlinePointCheck(request.trim())) return meaning
+  // A single process-observation request has its own bounded admission path.
+  if (singleProcessObservationCommand(request) !== null) return meaning
+  const inputDigest = sha256Canonical(request)
+  const meaningRef = meaningRefOverride ??
+    ACCEPTANCE_MEANING_REFS.get(meaning.interpretation_version) ?? ACCEPTANCE_MEANING_REF_V9
+  const sourcesById = new Map(meaning.sources.map(source => [source.criterion_id, source]))
+  const originalProvenance = new Map<string, TaskContractProvenanceRecord>()
+  for (const record of meaning.provenance) {
+    for (const source of meaning.sources) {
+      if (record.ref.endsWith(`:${source.criterion_id}`)) originalProvenance.set(source.criterion_id, record)
+    }
   }
+  const criteria: AcceptanceRequirementV1[] = []
+  const sources: AcceptanceMeaningSource[] = []
+  const provenance: TaskContractProvenanceRecord[] = []
+  const seen = new Set<string>()
+  let changed = false
+  const pushSegment = (criterion: AcceptanceRequirementV1, source: AcceptanceMeaningSource,
+    text: string, start: number, end: number) => {
+    const description = text.trim()
+    if (!description || seen.has(description) || isProcessConstraintInstruction(description)) return
+    seen.add(description)
+    const id = `acceptance:${sha256Canonical({ description, status: source.status }).slice(0, 32)}`
+    criteria.push({
+      ...criterion, id, description,
+      verification: { kind: 'custom', verifier_id: `meaning:${id}:${inputDigest.slice(0, 16)}` },
+      verification_strategy: source.status === 'explicit'
+        ? 'Independent evidence for this requirement bound to the active contract and candidate revision.'
+        : 'Proposed meaning requires confirmation and independent evidence bound to the active contract and candidate revision.',
+    })
+    sources.push({ criterion_id: id, status: source.status, input_digest: inputDigest, start, end })
+    provenance.push({
+      kind: 'derived_acceptance',
+      ref: `${meaningRef}:${source.status}:${inputDigest}:${start}:${end}:${id}`,
+    })
+  }
+  for (const criterion of meaning.criteria) {
+    const source = sourcesById.get(criterion.id)
+    if (!source) { criteria.push(criterion); continue }
+    const sourceSlice = request.slice(source.start, source.end)
+    const line = sourceSlice.trim()
+    const leading = sourceSlice.indexOf(line)
+    const spans = sentenceSpans(line, source.start + Math.max(0, leading))
+    const hasMeta = spans.length > 1 &&
+      spans.some(span => isProcessConstraintInstruction(span.text) || isPureVerifierInstruction(span.text))
+    if (isProcessConstraintInstruction(line) || hasMeta) {
+      changed = true
+      if (hasMeta) {
+        let group: { text: string; start: number; end: number }[] = []
+        const flush = () => {
+          if (group.length === 0) return
+          pushSegment(criterion, source,
+            group.map(span => span.text).join('. '),
+            group[0]!.start, group.at(-1)!.end)
+          group = []
+        }
+        for (const span of spans) {
+          if (isProcessConstraintInstruction(span.text)) { flush(); continue }
+          if (isPureVerifierInstruction(span.text)) {
+            flush()
+            pushSegment(criterion, source, span.text, span.start, span.end)
+            continue
+          }
+          group.push(span)
+        }
+        flush()
+      } else {
+        pushSegment(criterion, source, line, source.start, source.end)
+      }
+    } else {
+      criteria.push(criterion)
+      sources.push(source)
+      const original = originalProvenance.get(criterion.id)
+      if (original) provenance.push(original)
+    }
+  }
+  if (criteria.length === 0) return meaning
+  if (!changed) return meaning
+  return { ...meaning, criteria, sources, provenance }
 }
 
 /** Default export path preserves v1 outputs for existing callers and replay tests. */

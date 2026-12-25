@@ -13,7 +13,13 @@ import {
   criterionExplicitlyNamesTrustedCommand,
   commandsMatchForExecutableBinding,
   ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
+  ACCEPTANCE_EXPORT_WITNESS_TARGET_PREFIX,
+  pureVerifierInstructionCommand,
 } from '../agent/taskAcceptanceExecutableBinding.js'
+import {
+  exportAdditionObserved,
+  requestedExportAdditions,
+} from '../agent/publicApiPreservation.js'
 import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
 import type { TaskContractV1 } from '../agent/taskContract.js'
 import type { TaskModeHistoryV2 } from '../agent/taskAcceptanceRevision.js'
@@ -127,12 +133,15 @@ function buildCriterionReceiptNode(input: {
 function hasSoundReceiptBasis(requirement: TaskContractV1['acceptance'][number]): boolean {
   const command = canonicalCommandFromFrozenVerification(requirement.verification)
   const observation = command && singleProcessObservationCommand(requirement.description)
+  const instruction = pureVerifierInstructionCommand(requirement.description)
   if (command && (criterionExplicitlyNamesTrustedCommand(requirement.description, command) ||
+      (instruction !== null && commandsMatchForExecutableBinding(instruction, command)) ||
       (observation && commandsMatchForExecutableBinding(observation, command)) ||
       commandOnlySuccessCriterion(requirement.description, command))) return true
   const target = requirement.verification.target
   return target?.startsWith(POINT_TARGET_PREFIX) === true ||
-    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+    target?.startsWith(ACCEPTANCE_EXPORT_WITNESS_TARGET_PREFIX) === true
 }
 
 function commandOnlySuccessCriterion(description: string, command: string): boolean {
@@ -146,11 +155,14 @@ function commandOnlySuccessCriterion(description: string, command: string): bool
 
 /** Only the projected case target can vary within one physical verifier receipt. */
 function samePhysicalPointReceipt(left: BoundChatVerifierReceipt, right: BoundChatVerifierReceipt): boolean {
-  const { target: leftTarget, ...leftPhysical } = left
-  const { target: rightTarget, ...rightPhysical } = right
+  const { target: leftTarget, additionalPointTargets: _leftPoint, additionalAssertionTargets: _leftAssertion, ...leftPhysical } = left
+  const { target: rightTarget, additionalPointTargets: _rightPoint, additionalAssertionTargets: _rightAssertion, ...rightPhysical } = right
+  const isCaseTarget = (target: string | undefined): boolean =>
+    target?.startsWith(POINT_TARGET_PREFIX) === true ||
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+    target?.startsWith(ACCEPTANCE_EXPORT_WITNESS_TARGET_PREFIX) === true
   return Boolean(left.receiptId) && left.receiptId === right.receiptId &&
-    leftTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
-    rightTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
+    isCaseTarget(leftTarget) && isCaseTarget(rightTarget) &&
     JSON.stringify(leftPhysical) === JSON.stringify(rightPhysical)
 }
 
@@ -299,7 +311,17 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   for (const requirement of required) {
     if (requirement.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND) continue
     const receipt = latestAttemptFor(requirement)
-    if (receipt && hasAdmissibleCriterionResult(requirement, receipt)) dispatches.push({ requirement, receipt })
+    if (!receipt || !hasAdmissibleCriterionResult(requirement, receipt)) continue
+    // A located export-addition witness must still exist in the candidate
+    // tree at the named destination with preservation intact; name presence in
+    // another file or after a removal never satisfies it.
+    if (requirement.verification.target?.startsWith(ACCEPTANCE_EXPORT_WITNESS_TARGET_PREFIX) === true &&
+        !exportAdditionObserved({
+          records: input.contract.provenance.records,
+          projectRoot: repository,
+          additions: requestedExportAdditions(requirement.description),
+        })) continue
+    dispatches.push({ requirement, receipt })
   }
 
   const nodes: EvidenceNode[] = []
