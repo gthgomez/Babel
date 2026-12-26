@@ -104,6 +104,7 @@ import {
 } from './chatEngineTaskIntent.js'
 import {
   isReadOnlyTaskFrame,
+  withholdsTaskEffects,
   requestsImplementation,
   stripScopedEditProhibitions,
   stripTaskRequestPrefix,
@@ -377,12 +378,27 @@ function describeSelectedVerifierResults(
 // Model prose is not a receipt. When reporting a check result, answer
 // from the same current host evidence used to settle the turn.
 function observedCheckAnswer(input: TerminalAnswerInput): string | undefined {
+  // A requested JSON response is a presentation choice, never a source of
+  // command evidence. Rebuild result fields from the authoritative receipt.
+  const kind = requestedChatJsonKind(input.task)
+  const wantsExit = /\bexit(?:[_ -]?(?:code|status))\b/i.test(input.task)
+  const jsonResult = (exitCode: number): string => {
+    const field = /\bexit_code\b/i.test(input.task) ? 'exit_code' : 'exitCode'
+    const result = wantsExit ? { [field]: exitCode } : { passed: exitCode === 0 }
+    return JSON.stringify(kind === 'array' ? [result] : result)
+  }
+  const checkJson = kind && (wantsExit || /\b(?:passed|pass|failed|fail|test results?|test status)\b/i.test(input.task))
+  if (checkJson && input.outcome === 'AGENT_FAILURE' && input.requiredVerifierFailure) {
+    return jsonResult(input.requiredVerifierFailure.exitCode)
+  }
   if (input.outcome !== 'VERIFIED_COMPLETE' && input.outcome !== 'NO_CHANGE_REQUIRED') return
   const selected = input.selectedVerifierReceipts?.length ? input.selectedVerifierReceipts :
     input.verifierReceipt ? [input.verifierReceipt] : []
   if (!selected.length || selected.some(receipt => receipt.authority !== true || receipt.stale !== false ||
       !receipt.boundRevision || receipt.exit_code !== 0 || receipt.tests_failed || receipt.tests_passed === 0 ||
       receipt.tests_total === 0 || (receipt.tests_total !== undefined && receipt.tests_total === receipt.tests_skipped))) return
+  if (checkJson) return jsonResult(0)
+  if (kind && satisfiesRequestedBareJsonAnswer(input.answer, input.task)) return
   const contradictsCheck = /\b(?:tests?|suite|checks?|verification|npm test) (?:have )?(?:failed|did(?: not|n['’]t) (?:run|pass))\b|\bexit(?:ed)?(?: with)?(?: code| status)?\s*[:=]?\s*-?[1-9]\d*\b|\b(?:could(?: not|n['’]t)|did(?: not|n['’]t)|unable to) (?:run|verify|test|execute)\b/i.test(input.answer)
   const contradictsEdit = input.hasMutation &&
     /\b(?:no (?:edits?|changes?|files?) (?:were |was )?(?:made|modified|changed)|(?:did not|didn['’]t|could not) (?:edit|change|modify|update|fix))\b/i.test(input.answer)
@@ -409,11 +425,11 @@ function formatTerminalAnswerForOutcome(
   if (input.outcome === 'BLOCKED_POLICY' && !input.hasMutation && onlyDeniedCommands(input.toolCallLog)) {
     return 'The requested operation was denied before execution. Babel recorded no workspace changes.'
   }
+  const observed = observedCheckAnswer(input)
+  if (observed) return observed
   if (!input.answer.trim() || satisfiesRequestedBareJsonAnswer(input.answer, input.task)) {
     return input.answer
   }
-  const observed = observedCheckAnswer(input)
-  if (observed) return observed
   if (input.outcome === 'AGENT_FAILURE' && input.requiredVerifierFailure) {
     const { command, exitCode } = input.requiredVerifierFailure
     const display = JSON.stringify(singleLineEvidence(redactSecrets(command), 160))
@@ -823,7 +839,13 @@ export function normalizeInspectedNoChange(
     if (implementation || !isReadOnlyTaskFrame(task)) {
       return hasDeniedEdit(log) ? 'BLOCKED_POLICY' : 'UNVERIFIED_PATCH'
     }
-    if (!projectRoot || !inspectionSupported(log.slice(failedEdit + 1),
+    // A refused, unsolicited write cannot invalidate an otherwise current
+    // source observation for an explicit review. Require the host digest
+    // for earlier reads. Never use them to settle a requested edit or hold.
+    const evidence = log[failedEdit]?.error === 'blocked' && !withholdsTaskEffects(task)
+      ? log.filter((entry, index) => index > failedEdit || Boolean(entry.read_revision_hash))
+      : log.slice(failedEdit + 1)
+    if (!projectRoot || !inspectionSupported(evidence,
         repositoryInspectionTargets(task, false) ?? [], projectRoot, task, answer)) {
       return 'UNVERIFIED_PATCH'
     }

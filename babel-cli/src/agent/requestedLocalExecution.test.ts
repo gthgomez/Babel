@@ -700,6 +700,9 @@ test('an edit restriction or request for results cannot erase an execution limit
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
   for (const task of [
     'Run npm test exactly once. Do not edit any files.',
+    'Run npm test once only. Do not edit.',
+    'Run npm test exactly 1 time. Do not edit files.',
+    'Run npm test exactly once, please.',
     'Do not edit any files. Run npm test at most once.',
     'Run npm test once and explain which test fails. Do not fix anything.',
     'Could you run npm test exactly once?',

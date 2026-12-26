@@ -791,7 +791,7 @@ export function isStandaloneCommandApproval(clause: string): boolean {
 export function approvalForSeparateCheck(clause: string, previous?: string, includeBehavior = false): boolean {
   const action = isStandaloneCommandApproval(clause) ? previous : clause.replace(CHECK_CONDITION, '')
   if (!action || action === clause) return false
-  const request = stripTaskRequestPrefix(action)
+  const request = stripTaskRequestPrefix(action).replace(/^only\s+(?=run\b|execute\b)/i, '')
   const argv = parseForegroundCommandClause(request)
   return (argv !== null && isVerifierCommand(formatArgvAsCommand(argv))) || CHECK_DIRECTIVE.test(request) ||
     (includeBehavior && requestsBehaviorVerification(request))
@@ -861,12 +861,24 @@ export function stripTaskRequestPrefix(taskText: string): string {
   return taskText.replace(new RegExp(`^${TASK_REQUEST_PREFIX_SOURCE}`, 'i'), '');
 }
 
-// Apply the same owner restriction to file edits and foreground processes.
+// A request to wait remains in effect when the owner explains the next
+// step. Only a specifically scoped hold leaves other actions available.
+const OWNER_HOLD = new RegExp(
+  String.raw`^(?:${APPROVAL_REQUEST}|(?:hold(?: off)?|pause) for ${APPROVAL}|` +
+  String.raw`(?:wait|hold(?: off)?|pause) until (?:i|we) (?:approve|confirm|authorize|say so)|` +
+  String.raw`(?:ask|check with) (?:me|us) (?:first|before\b))\b`, 'i',
+)
+const SEPARATE_APPROVAL_SCOPE = /^before (?:deploy(?:ing|ment)?|publish(?:ing)?|push(?:ing)?|releas(?:e|ing)|running|executing|testing)\b/i
+
 // “Show the diff” after an edit is an additional deliverable. “Only show
 // the diff” withholds execution, even when the proposed command is named.
 function previewOrWithdrawal(clause: string): boolean {
   const action = stripTaskRequestPrefix(clause.trim().replace(/\s+/g, ' ').replace(/^(?:#{1,6}|actually|instead)[,\s]+/i, ''))
-  if (/^(?:(?:wait|hold(?: off)?|pause) (?:for (?:my |our )?(?:approval|permission|confirmation|go[- ]ahead)|until (?:i|we) (?:approve|confirm|say so))|(?:ask|check with) me (?:first|before (?:acting|doing anything|proceeding|making (?:any )?changes)))(?: before (?:acting|doing anything|proceeding|making (?:any )?changes|starting(?: work)?))?[.?]?$/i.test(action)) return true
+  const hold = OWNER_HOLD.exec(action)
+  if (hold) {
+    const tail = action.slice(hold[0].length).trim()
+    return !SEPARATE_APPROVAL_SCOPE.test(/before$/i.test(hold[0]) ? 'before ' + tail : tail)
+  }
   if (/^(?:(?:do not|don['’]t) do (?:it|that)(?: yet)?|leave (?:it|that) alone|(?:just|only) tell me how)[.?]?$/i.test(action)) return true
   if (/^(?:preview(?:\s*:|$)|(?:just|only) preview\b|(?:this is )?(?:preview|diff|dry[- ]run)[- ]only\b)|\bfor preview only[.)?]?$/i.test(action)) return true
   return /\b(?:only|just)\b(?! (?:after|if|when|once)\b)/i.test(action) &&
@@ -874,14 +886,14 @@ function previewOrWithdrawal(clause: string): boolean {
 }
 
 export function withholdsTaskEffects(taskText: string): boolean {
-  if (!/\b(?:wait|hold|pause|ask|check|preview|diff|dry|alone|do\s+(?:it|that)|tell\s+me\s+how)\b/i.test(taskText)) return false
+  if (!/\b(?:wait|hold|pause|ask|check|get|obtain|request|preview|diff|dry|alone|do\s+(?:it|that)|tell\s+me\s+how)\b/i.test(taskText)) return false
   const active = inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse
   const clauses = foregroundTaskClauses(active.map(line => stripQuotedTaskEvidence(line)), true, 'keep-prefix')
   // A check with its own approval decision already has a bounded release
   // path. Do not reapply the consumed approval as an unconditional veto.
   return clauses.some((clause, index) => !approvalForSeparateCheck(clause, clauses[index - 1]) &&
     !(isStandaloneCommandApproval(clause) && requestsBehaviorVerification(taskText)) &&
-    clause.split(/[,;:]\s+|\(\s*/).some(previewOrWithdrawal))
+    clause.split(/[,;:]\s+|\(\s*|\b(?:and|but|then)\s+(?=(?:please\s+)?(?:wait|hold|pause|ask|get|obtain|request|check with)\b)/i).some(previewOrWithdrawal))
 }
 
 // A bare artifact name can be the thing being updated. A modifier governed

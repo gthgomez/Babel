@@ -124,7 +124,7 @@ export function requestedLocalExecutionAcceptance(input: {
   // requests and any unparsed prose as separate obligations.
   const literal = input.request.trim().replace(/[.!]$/, '')
   const otherThanEditBan = clauses.filter(line =>
-    !/^(?:please )?(?:do not|don['’]t|never) (?:edit|change|modify|touch) (?:any |the )?files$/i.test(line))
+    !/^(?:please )?(?:do not|don['’]t|never) (?:edit|change|modify|touch)(?: (?:any |the )?files)?$/i.test(line))
   const sole = otherThanEditBan.length === 1 ? otherThanEditBan[0] : undefined
   const once = sole && oneTimeOperationParts(sole)
   const countedCheck = once && !once.purpose && isVerifierCommand(formatArgvAsCommand(once.argv)) &&

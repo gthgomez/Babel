@@ -433,4 +433,53 @@ describe('literal exported values in named file inspections', () => {
     assert.equal(match('export const enabled = true', 'enabled is the number true.', question), false)
     assert.ok(match('export const enabled = true', 'enabled is a boolean, true.', question))
   })
+
+  test('a named question binds its answer to the exported name, including local aliases', () => {
+    const question = 'What is the value of the exported count in src/score.mjs?'
+    for (const source of [
+      'export const value = 2\nexport const count = 6',
+      'const count = 6; export { count }',
+      'export { local as count }; const local = 6',
+      'const local = 6; export const count = local, value = 2',
+      'export const count = 6; export function run() {}',
+    ]) {
+      assert.ok(match(source, 'The count is 6.', question), source)
+      assert.equal(match(source, 'The count is 999.', question), false, source)
+      assert.equal(match(source, 'value = 2.', question), false, source)
+      assert.equal(match(source, 'local = 6.', question), false, source)
+      assert.equal(match(source, 'count = 6 and missing = 6.', question), false, source)
+    }
+    assert.ok(match('export const count = 6', 'count is a number.', 'What is the type of the exported count in src/score.mjs?'))
+    assert.equal(match('export const count = 6', 'count is a string.', 'What is the type of the exported count in src/score.mjs?'), false)
+  })
+
+  test('all exported values and types must match their own names, regardless of answer order', () => {
+    const question = task + ' Give the value and type of each export.'
+    const source = 'export const value = 2, count = 6; const active = true; export { active as enabled }'
+    assert.ok(match(source, 'count = 6 (number), enabled = true (boolean), value = 2 (number).', question))
+    assert.ok(match('export const label = "count", count = 6', 'label = "count" (string), count = 6 (number).', question))
+    for (const answer of [
+      'value = 9 as a string.',
+      'value = 2 (number).',
+      'value = 6 (number), count = 2 (number), enabled = true (boolean).',
+      'value = 2 (number), count = 6, enabled = true (boolean).',
+      'value = 2 (number), count = 6 (boolean), enabled = true (number).',
+      'value = 2 (number), count = 6 (number), enabled = false (boolean).',
+    ]) assert.equal(match(source, answer, question), false, answer)
+  })
+
+  test('unsupported or missing exports do not authorize invented literal answers', () => {
+    const question = 'What is the value of the exported count in src/score.mjs?'
+    for (const source of [
+      'export let count = 6; count = 7',
+      'export const count = readCount()',
+      'const count = 6; export { count } from "./other.mjs"',
+      'const count = 6; export { count as other }',
+      'export * from "./other.mjs"',
+      'export const count =',
+    ]) {
+      assert.equal(match(source, 'count is 6.', question), false, source)
+      assert.equal(match(source, 'count is 6.'), false, source)
+    }
+  })
 })

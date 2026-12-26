@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { parse } from 'acorn'
+import { parse, type Expression } from 'acorn'
 import type { ReadObservationCoverage } from '../../services/readDelivery.js'
 
 // Only literal, ordered identifiers are machine-comparable. Do not attempt to
@@ -44,7 +44,7 @@ function digest(text: string): string {
 
 function exportRequest(task: string): boolean {
   return /\b(?:what|which|find|identify|report|tell|give|show|check)\b/i.test(task) &&
-    /\b(?:exports?|exported|values?|constants?|what(?:'s| is) in)\b/i.test(task) &&
+    /\b(?:exports?|exported|values?|constants?|what(?:'s| is) (?:[`'"]?[\w$]+[`'"]? )?(?:in|from))\b/i.test(task) &&
     /\.[cm]?[jt]sx?\b/i.test(task) && !/\b(?:names? only|only (?:the )?names?)\b/i.test(task)
 }
 
@@ -55,38 +55,127 @@ function scalarDigest(value: string | number | boolean | null): string {
 
 const negativeClaim = /\b(?:(?:does\s+not|doesn['’]t|never)\s+export|(?:is|was)\s+not|(?:is|was)n['’]t)\b/i
 
-// Limit this comparison to one unambiguous, immutable scalar export. Do not
-// execute code, infer values from comments, or evaluate arbitrary expressions.
-function singleExport(source: string): ExportFact | undefined {
+type Scalar = Omit<ExportFact, 'name'>
+type ExportFacts = { named: Map<string, ExportFact | undefined>, wildcard: boolean }
+
+function literal(init: Expression | null | undefined, locals: Map<string, Scalar>): Scalar | undefined {
+  if (init?.type === 'Identifier') return locals.get(init.name)
+  const negative = init?.type === 'UnaryExpression' && init.operator === '-'
+  const node = negative ? init.argument : init
+  if (node?.type !== 'Literal') return
+  const value = node.value
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return
+    return { value: scalarDigest(negative ? -value : value), kind: 'number', integer: Number.isInteger(value) }
+  }
+  if (negative || (typeof value !== 'string' && typeof value !== 'boolean' && value !== null)) return
+  return { value: scalarDigest(value), kind: value === null ? 'null' : typeof value === 'string' ? 'string' : 'boolean' }
+}
+
+// Resolve top-level immutable literals and local export lists. No code runs,
+// and an unresolved binding remains distinct from an absent export.
+function exportFacts(source: string): ExportFacts | undefined {
+  const named: ExportFacts['named'] = new Map()
+  const locals = new Map<string, Scalar>()
+  const expose = (key: string, value?: Scalar) => {
+    const name = digest(key)
+    named.set(name, value && { name, ...value })
+  }
+  let wildcard = false
   try {
-    const program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
-    const [statement] = program.body
-    if (program.body.length !== 1 || statement?.type !== 'ExportNamedDeclaration') return
-    const decl = statement.declaration
-    if (decl?.type !== 'VariableDeclaration' || decl.kind !== 'const' || decl.declarations.length !== 1) return
-    const [binding] = decl.declarations
-    if (binding?.id.type !== 'Identifier') return
-    const init = binding.init
-    const negative = init?.type === 'UnaryExpression' && init.operator === '-'
-    const literal = negative ? init.argument : init
-    if (literal?.type !== 'Literal') return
-    const value = literal.value
-    const name = digest(binding.id.name)
-    if (typeof value === 'number') {
-      if (!Number.isFinite(value)) return
-      return { name, value: scalarDigest(negative ? -value : value), kind: 'number', integer: Number.isInteger(value) }
+    const { body } = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
+    for (const statement of body) {
+      const exported = statement.type === 'ExportNamedDeclaration'
+      const decl = exported ? statement.declaration : statement
+      if (decl?.type === 'VariableDeclaration') {
+        for (const binding of decl.declarations) {
+          if (binding.id.type !== 'Identifier') {
+            if (exported) wildcard = true
+            continue
+          }
+          const value = decl.kind === 'const' ? literal(binding.init, locals) : undefined
+          if (value) locals.set(binding.id.name, value)
+          if (exported) expose(binding.id.name, value)
+        }
+      } else if (exported && (decl?.type === 'FunctionDeclaration' || decl?.type === 'ClassDeclaration')) expose(decl.id.name)
+      else if (statement.type === 'ExportAllDeclaration') wildcard = true
+      else if (statement.type === 'ExportDefaultDeclaration') {
+        const value = statement.declaration
+        expose('default', value.type === 'FunctionDeclaration' || value.type === 'ClassDeclaration'
+          ? undefined : literal(value, locals))
+      }
     }
-    if (negative || (typeof value !== 'string' && typeof value !== 'boolean' && value !== null)) return
-    return { name, value: scalarDigest(value), kind: value === null ? 'null' : typeof value === 'string' ? 'string' : 'boolean' }
+    // Export lists can precede the declaration. Re-exports must not borrow a
+    // same-named local when the value actually comes from another module.
+    for (const statement of body) {
+      if (statement.type !== 'ExportNamedDeclaration') continue
+      for (const spec of statement.specifiers) {
+        const key = spec.exported.type === 'Identifier' ? spec.exported.name : String(spec.exported.value)
+        expose(key, !statement.source && spec.local.type === 'Identifier' ? locals.get(spec.local.name) : undefined)
+      }
+    }
+    return { named, wildcard }
   } catch { return }
 }
 
-function matchesExport(fact: ExportFact, answer: string, task: string): boolean {
-  // Paths are citations, not declarations. A file named after the binding
-  // must not count as mentioning its name or value.
-  const text = answer.replace(/[\w./-]+\.[cm]?[jt]sx?\b(?::\d+)?/gi, '')
+const citation = /(?<![\w./-])[\w./-]+\.[cm]?[jt]sx?\b(?::\d+)?/gi
+
+function requestedNames(task: string, facts: ExportFacts): Set<string> {
+  const prose = task.replace(citation, '')
+  const names = new Set<string>()
+  if (!/\b(?:each|all|every|both)\b/i.test(prose)) {
+    for (const match of prose.matchAll(/\b(?:exported(?:\s+(?:constant|const|variable))?|(?:value|type)\s+of(?:\s+the)?(?:\s+exported)?)\s+[`'"]?([\w$]+)/gi)) {
+      if (!/^(?:the|this|that|its|a|an|in|from|by|as|exports?|constant|const|variable)$/i.test(match[1]!)) names.add(digest(match[1]!))
+    }
+    // Follow terse questions about a known symbol, ignoring generic words
+    // such as "value" when the user asks for the value of another binding.
+    for (const match of prose.matchAll(/[\w$]+/g)) {
+      if (/^(?:values?|types?|exports?|constants?)$/i.test(match[0])) continue
+      const name = digest(match[0])
+      if (facts.named.has(name)) names.add(name)
+    }
+  }
+  return names
+}
+
+function matchesExports(facts: ExportFacts | undefined, answer: string, task: string): boolean {
+  // A free-form description of an expression can be useful. Unsupported
+  // expressions, aliases and parse failures cannot substantiate a literal.
+  const text = answer.replace(citation, '')
+  const literalClaim = /(?:\d|\b(?:true|false|null)\b|["'][^"'\n]*["'])/i.test(text)
+  const unresolved = !literalClaim && !/\b(?:value|type)s?\s+of\b/i.test(task)
+  if (!facts || !facts.named.size) return unresolved
+  const needed = requestedNames(task, facts)
+  if (needed.size === 0) {
+    if (facts.wildcard) return unresolved
+    for (const name of facts.named.keys()) needed.add(name)
+  }
+  if ([...needed].some(name => !facts.named.get(name))) return unresolved
+  const mentions: Array<{ name: string, index: number }> = []
+  // Ignore an exported name inside another binding's quoted string value.
+  const prose = text.replace(/"[^"\n]*"|'[^'\n]*'/g, (token, index: number) =>
+    /^\s*(?:[:=]|is\b)/i.test(text.slice(index + token.length)) ? token : ' '.repeat(token.length))
+  for (const match of prose.matchAll(/[\w$]+/g)) {
+    const name = digest(match[0])
+    const after = prose.slice(match.index + match[0].length)
+    if (!facts.named.has(name) && /^\s*=(?!=|>)/.test(after)) return false
+    if (!facts.named.has(name) || mentions.at(-1)?.name === name) continue
+    if (/^(?:value|type)$/i.test(match[0]) && /^\s+of\b/i.test(after)) continue
+    mentions.push({ name, index: match.index })
+  }
+  // Check each answer segment against its own declaration. Matching the set
+  // of values alone would accept swapped values, aliases or types.
+  for (const [index, mention] of mentions.entries()) {
+    const fact = facts.named.get(mention.name)
+    const segment = text.slice(index === 0 ? 0 : mention.index, mentions[index + 1]?.index)
+    if (!fact || !matchesExport(fact, segment, task)) return false
+    needed.delete(mention.name)
+  }
+  return needed.size === 0
+}
+
+function matchesExport(fact: ExportFact, text: string, task: string): boolean {
   if (negativeClaim.test(text) || /\d\s*[-+*/]\s*\d/.test(text)) return false
-  if (!Array.from(text.matchAll(/[\w$]+/g)).some(m => digest(m[0]) === fact.name)) return false
   // Quoted string contents are data, not type claims. A correct value cannot
   // compensate for an omitted requested type or contradictory explicit type.
   const prose = text.replace(/"[^"\n]*"|'[^'\n]*'/g, '')
@@ -113,19 +202,20 @@ function matchesExport(fact: ExportFact, answer: string, task: string): boolean 
     if (values.size > 1) return false
   }
   if (values.size) return values.has(fact.value)
+  if (types.length && /\btype\s+of\b/i.test(task) && !/\b(?:value|constant)s?\b/i.test(task.replace(citation, ''))) return true
   return Array.from(text.matchAll(/\x60([^\x60\n]+)\x60/g)).some(m => scalarDigest(m[1]!) === fact.value)
 }
 
 // Never serialize file excerpts, answer tokens or digests to the journal.
 const witnessed = new WeakMap<ReadObservationCoverage, { last: boolean, event: RegExp, digest: string }>()
-const exportsSeen = new WeakMap<ReadObservationCoverage, ExportFact>()
+const exportsSeen = new WeakMap<ReadObservationCoverage, ExportFacts>()
 
 /** Capture the first or last matching row in the delivered contiguous boundary only. */
 export function observeLiteral(task: string, coverage: ReadObservationCoverage,
     head: readonly string[], tail?: readonly string[]): void {
   if (coverage.completeFile && exportRequest(task)) {
-    const fact = singleExport(head.join('\n'))
-    if (fact) exportsSeen.set(coverage, fact)
+    const facts = exportFacts(head.join('\n'))
+    if (facts) exportsSeen.set(coverage, facts)
   }
   const request = identifierRequest(task)
   if (!request || (request.last ? !coverage.reachesEnd : coverage.startLine !== 1)) return
@@ -146,8 +236,7 @@ export function matchesRequestedLiteral(task: string, answer: string,
   if (exportRequest(task) && currentReads.length) {
     if (!currentReads.some(read => read.readCoverage?.completeFile)) return false
     for (const { readCoverage } of currentReads) {
-      const fact = readCoverage && exportsSeen.get(readCoverage)
-      if (fact && !matchesExport(fact, answer, task)) return false
+      if (readCoverage?.completeFile && !matchesExports(exportsSeen.get(readCoverage), answer, task)) return false
     }
   }
   if (!request) return true

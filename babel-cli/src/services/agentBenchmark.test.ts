@@ -710,6 +710,18 @@ describe('parity scoring honors the saved terminal decision', () => {
     }
   })
 
+  test('a dependency update verifies offline against exactly the seeded package files', async t => {
+    const { readParityCorpusTask, verifyParityCandidate, writeParityCorpusRepo } = await import('./parityCorpus.js')
+    const root = mkdtempSync(join(tmpdir(), 'babel-parity-dep-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const task = readParityCorpusTask('docs_grounded_dependency_update')
+    writeParityCorpusRepo(root, task)
+    writeFileSync(join(root, task.target_file), task.fixed_implementation)
+    assert.equal(verifyParityCandidate(task, root, 'fix'), 0)
+    writeFileSync(join(root, 'package-lock.json'), '{}')
+    assert.equal(verifyParityCandidate(task, root, 'fix'), -1)
+  })
+
   test('a formatting-only variation passes, but changes to a verifier never do', async t => {
     const { root, corpusTask } = await fixedProject(t)
     const { verifyParityCandidate } = await import('./parityCorpus.js')

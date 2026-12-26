@@ -63,6 +63,9 @@ test('native and JSON edits reject ambiguity in either order before dispatch', (
   for (const args of [
     { ...valid, replacement: 'y' }, { replacement: 'y', ...valid },
     { ...valid, new_str: 'y' }, { ...valid, path: 'other.js' },
+    { filePath: 'b.js', ...valid }, { ...valid, filePath: 'b.js' },
+    { newString: 'y', ...valid }, { ...valid, newString: 'y' },
+    { ...valid, oldString: 'y' }, { ...valid, newStr: 'y' }, { ...valid, oldText: 'z' },
     { ...valid, old_string: 'y' }, { ...valid, file_path: '   ' },
     { file_path: 'a.js', old_str: 'x' }, { old_str: 'x', replacement: '' },
   ]) {
@@ -72,6 +75,9 @@ test('native and JSON edits reject ambiguity in either order before dispatch', (
     })), ChatTurnParseError)
   }
   assert.deepEqual(nativeToolUseToChatAction('str_replace', { ...valid, replacement: '' }),
+    { type: 'str_replace', file_path: 'a.js', old_str: 'x', new_str: '' })
+  assert.throws(() => nativeToolUseToChatAction('write_file', { path: 'a.js', filePath: 'b.js', content: '' }))
+  assert.deepEqual(nativeToolUseToChatAction('str_replace', { filePath: 'a.js', oldString: 'x', newString: '' }),
     { type: 'str_replace', file_path: 'a.js', old_str: 'x', new_str: '' })
   assert.deepEqual(nativeToolUseToChatAction('write_file', { path: 'a.js', content: '' }),
     { type: 'write_file', path: 'a.js', content: '' })

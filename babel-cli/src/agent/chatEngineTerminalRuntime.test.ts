@@ -1646,3 +1646,50 @@ test('report a successful check from the receipt even when the model contradicts
     }
   }
 })
+
+test('machine-readable exit reports are derived from a current receipt', async t => {
+  const { captureChatVerifierReceipt } = await import('./chatEngineVerifierAdapter.js')
+  for (const [task, answer, expected] of [
+    ['Run npm test and report its exit code as a JSON object only.', '{"exitCode":1}', '{"exitCode":0}'],
+    ['Run npm test. Return only a JSON object with exit_code.', '{"exit_code":9}', '{"exit_code":0}'],
+    ['Run npm test and report whether it passed. Return only a JSON array.', '[{"passed":false}]', '[{"passed":true}]'],
+  ] as const) {
+    const input = terminalInput(t)
+    const projectRoot = input.snapshot.context.options.projectRoot!
+    writeFileSync(join(projectRoot, 'file.js'), 'export const n = 1')
+    input.snapshot.context.options.task = task
+    input.snapshot.context.acceptedOperation = 'READ_ONLY'
+    const receipt = await captureChatVerifierReceipt({
+      projectRoot, command: 'npm test', exitCode: 0, summary: 'Pass', mutationPaths: ['file.js'],
+      stdout: '# tests 1\n# pass 1\n# fail 0\n# skipped 0\n',
+    })
+    assert.ok(receipt)
+    input.snapshot.outcome.lastVerifierReceipt = receipt
+    input.snapshot.outcome.currentCheckReceipts = () => [receipt]
+    const event = completeChatStream(input, answer)
+    assert.equal(event.type, 'done')
+    assert.equal(event.answer, expected)
+  }
+})
+
+test('an explicit review can use a current read before a refused unsolicited edit', t => {
+  for (const state of ['current', 'changed', 'missing', 'failed']) {
+    const input = terminalInput(t)
+    const root = input.snapshot.context.options.projectRoot!
+    const source = 'export const add = (a, b) => a - b'
+    writeFileSync(join(root, 'parser.mjs'), state === 'changed' ? 'export const add = null' : source)
+    input.snapshot.context.options.task = 'Review parser.mjs and explain its defect. Do not modify files.'
+    input.snapshot.context.acceptedOperation = 'READ_ONLY'
+    input.snapshot.outcome.readOnly = true
+    input.snapshot.evidence.observability.toolCallLog = [
+      { tool: 'read_file', target: 'parser.mjs', detail: 'read 1 line', index: 0, exit_code: 0,
+        ...(state === 'missing' ? {} : { read_revision_hash: createHash('sha256').update(source).digest('hex') }) },
+      { tool: 'str_replace', target: 'parser.mjs', detail: 'read-only', index: 1, exit_code: 1,
+        error: state === 'failed' ? 'failed' : 'blocked' },
+    ]
+    const event = completeChatStream(input, 'The parser subtracts rather than adding.')
+    assert.equal(event.type, 'done')
+    if (state === 'current') assert.equal(event.outcome, 'NO_CHANGE_REQUIRED')
+    else assert.notEqual(event.outcome, 'NO_CHANGE_REQUIRED', state)
+  }
+})

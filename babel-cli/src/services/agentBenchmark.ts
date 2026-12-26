@@ -1012,32 +1012,9 @@ async function runParityAgentCell(
   mkdirSync(projectRoot, { recursive: true });
   writeParityCorpusRepo(projectRoot, corpusTask);
 
-  // P6: Pre-install npm dependencies so the agent can verify changes without
-  // running `npm install` (which sandbox policy may block via run_command).
-  // Fixes PAR-A03 flakiness where the agent declared BLOCKED after updating
-  // package.json because chalk was not in node_modules.
-  const workspacePkgPath = join(projectRoot, 'package.json');
-  if (existsSync(workspacePkgPath)) {
-    try {
-      const pkg = JSON.parse(readFileSync(workspacePkgPath, 'utf8'));
-      if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
-        const installResult = runIndependentVerifier('npm', ['install'], {
-          cwd: projectRoot,
-          shell: true,
-          timeout: 60_000,
-          encoding: 'utf8',
-        });
-        if (installResult.status !== 0) {
-          console.error(
-            `[benchmark] WARNING: ${task.task_id} npm install failed (exit ${installResult.status}): ${installResult.stderr?.slice(0, 200)}`,
-          );
-        }
-      }
-    } catch (err) {
-      console.error(`[benchmark] WARNING: ${task.task_id} npm install error: ${String(err)}`);
-    }
-  }
-
+  // The parity corpus supplies its complete verifier inputs, including
+  // local dependencies. An install here can overwrite those inputs and
+  // create files that the independent grader attributes to the candidate.
   // P5: Verify the fixture is in the expected broken state before running the agent
   if (parityCorpusSeedExpectsFailingVerifier(corpusTask)) {
     const baselineExit = runParityCorpusVerifier(projectRoot, corpusTask.verifier_command);

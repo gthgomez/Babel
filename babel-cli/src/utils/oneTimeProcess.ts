@@ -1,6 +1,8 @@
 import { parseForegroundCommandClause } from './commandArgv.js'
 
-const ONE_TIME_COUNT = /(?<!\S)(?:(?:exactly|only|just|at\s+most)\s+)?(?:once|one\s+time)(?=\s|$)/gi
+// Numeric counts require an explicit modifier. A final polite aside must
+// consume the whole suffix so later conditions and arguments stay visible.
+const ONE_TIME_COUNT = /(?<!\S)(?:exactly\s+1\s+time|once\s+only|(?:(?:exactly|only|just|at\s+most)\s+)?(?:once|one\s+time))(?:,\s+please$)?(?=\s|$)/gi
 const LOCAL_ARTIFACT_PURPOSE = /\s+to\s+(?:create|generate|produce|write(?:\s+to)?)\s+/i
 
 /** Keep offsets while excluding literal argv and path operands from prose grammar. */

@@ -133,6 +133,9 @@ for (const scenario of ['process', 'file', 'missing', 'failed', 'stale', 'empty'
 
 for (const [task, requestedCommand] of [
   ['Run npm test exactly once.', 'npm test'],
+  ['Run npm test once only. Do not edit.', 'npm test'],
+  ['Run npm test exactly 1 time. Do not edit files.', 'npm test'],
+  ['Run npm test exactly once, please.', 'npm test'],
   ['Run npm test at most once.', 'npm test'],
   ['Run npm test exactly once. Do not edit any files.', 'npm test'],
   ['Do not run npm test.', 'npm test'],

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { oneTimeOperationParts } from './oneTimeProcess.js';
 
 import {
   buildWindowsCommandShellArgs,
@@ -38,6 +39,27 @@ test('unquoted prose, conditions and composition cannot become foreground argv',
     'Run node "unterminated.cjs', 'Run npm run tally once',
   ]) assert.equal(parseForegroundCommandClause(clause), null, clause);
 });
+
+test('counted commands consume only complete count phrases outside literal operands', () => {
+  for (const suffix of ['once only', 'exactly 1 time', 'exactly once, please', 'at most once']) {
+    const instruction = 'Run npm test ' + suffix
+    assert.equal(parseForegroundCommandClause(instruction), null, instruction)
+    assert.deepEqual(oneTimeOperationParts(instruction), { argv: ['npm', 'test'] }, instruction)
+    for (const tail of [' if approved', ' && echo ok', ' --watch', ' again', ', then run make', ' once']) {
+      assert.equal(oneTimeOperationParts(instruction + tail), null, instruction + tail)
+    }
+    const literal = 'Run node print.mjs "' + suffix + '"'
+    assert.equal(oneTimeOperationParts(literal), null, literal)
+    assert.deepEqual(parseForegroundCommandClause(literal), ['node', 'print.mjs', suffix])
+    assert.equal(oneTimeOperationParts('Run npm test -- ' + suffix), null, suffix)
+  }
+  for (const text of [
+    'Run npm test 1 time', 'Run npm test exactly 11 times', 'Run npm test once only after approval',
+    'Run npm test exactly once, please clean up', 'Run npm test once only if tests change',
+    'Do not run npm test exactly once, please', 'Run npm test && echo ok exactly 1 time',
+  ]) assert.equal(oneTimeOperationParts(text), null, text)
+  assert.deepEqual(parseForegroundCommandClause('Run npm test -- exactly 1 time'), ['npm', 'test', '--', 'exactly', '1', 'time'])
+})
 
 test('parseCommandArgv preserves quoted whitespace and empty arguments', () => {
   assert.deepEqual(parseCommandArgv('node "path with spaces/app.js" \'\''), [

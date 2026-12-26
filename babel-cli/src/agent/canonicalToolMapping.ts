@@ -99,7 +99,13 @@ function assignAlias(
   input: Record<string, unknown>,
   keys: readonly string[],
 ): void {
-  const supplied = [target, ...keys].filter(key => Object.hasOwn(input, key))
+  // Compare snake_case and camelCase spellings in the same call before
+  // schema parsing can discard contradictory fields.
+  const fields = new Set([target, ...keys])
+  for (const key of [target, ...keys]) {
+    fields.add(key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()))
+  }
+  const supplied = [...fields].filter(key => Object.hasOwn(input, key))
   if (!supplied.length) return
   const value = input[supplied[0]!]
   if (supplied.some(key => !Object.is(input[key], value))) {
