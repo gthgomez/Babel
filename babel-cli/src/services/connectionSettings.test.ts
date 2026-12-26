@@ -699,7 +699,13 @@ test('saved OpenRouter policy keys retain exact attribution across selection, pe
     const critic = resolveOrCreateCriticRunner(selected.resolvedBackendKey, flexible, () => flexible, provider).runner
     for (const runner of [phase, critic]) await assert.rejects(runner.executeRaw('edit'), /model mismatch/)
   }
-  assert.equal(new ModelRouter().resolve(key).runner.explicitlyRequiresExactModelId, true)
+  const routerKey = process.env['OPENROUTER_API_KEY']
+  try {
+    process.env['OPENROUTER_API_KEY'] = 'fixture-router-key'
+    assert.equal(new ModelRouter().resolve(key).runner.explicitlyRequiresExactModelId, true)
+  } finally {
+    if (routerKey === undefined) delete process.env['OPENROUTER_API_KEY']; else process.env['OPENROUTER_API_KEY'] = routerKey
+  }
 
   // A rejected account response must not become a successful retry, an
   // alternate model's result or a replacement candidate on another lane.
