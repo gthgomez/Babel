@@ -273,3 +273,15 @@ test('failed resume retires a possible hidden owner before the next request', as
     removeFixtureDir(root)
   }
 })
+
+test('a worker durability gap or stale receipt cannot project green verification',async()=>{
+  const {normalizeEvent}=await import('../src/core.mjs')
+  const event={type:'done',outcome:'VERIFIED_COMPLETE',status:'completed'}
+  assert.equal(normalizeEvent(workerEventToDesktop(event)).status,'complete')
+  assert.equal(normalizeEvent(workerEventToDesktop(event,{unverified:true})).status,'unverified')
+  for(const verifierReceipt of [{stale:true,exit_code:0},{simulated:true,exit_code:0},{exit_code:9}]){
+    const projected=workerEventToDesktop({...event,verifierReceipt})
+    assert.notEqual(normalizeEvent(projected).status,'complete')
+    assert.equal(projected.result.verifierReceipt,undefined)
+  }
+})

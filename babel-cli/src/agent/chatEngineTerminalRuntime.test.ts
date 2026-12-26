@@ -1622,3 +1622,27 @@ test('a denied mutation proves neither an implementation nor an ungrounded expla
   if (explainEvent.type !== 'done') return
   assert.equal(explainEvent.outcome, 'UNVERIFIED_PATCH')
 })
+
+test('report a successful check from the receipt even when the model contradicts it', async t => {
+  const { captureChatVerifierReceipt } = await import('./chatEngineVerifierAdapter.js')
+  for (const answer of ['The tests failed with exit code 1.', 'I could not run npm test.', 'Exit code 1.']) {
+    const input = terminalInput(t)
+    const projectRoot = input.snapshot.context.options.projectRoot!
+    writeFileSync(join(projectRoot, 'file.js'), 'export const n = 1')
+    input.snapshot.context.options.task = 'Run npm test and tell me whether it passed.'
+    input.snapshot.context.acceptedOperation = 'READ_ONLY'
+    const receipt = await captureChatVerifierReceipt({
+      projectRoot, command: 'npm test', exitCode: 0, summary: 'Pass', mutationPaths: ['file.js'],
+      stdout: '# tests 1\n# pass 1\n# fail 0\n# skipped 0\n',
+    })
+    assert.ok(receipt)
+    input.snapshot.outcome.lastVerifierReceipt = receipt
+    input.snapshot.outcome.currentCheckReceipts = () => [receipt]
+    const event = completeChatStream(input, answer)
+    assert.equal(event.type, 'done')
+    if (event.type === 'done') {
+      assert.match(event.answer, /npm test.*passed with exit code 0/)
+      assert.doesNotMatch(event.answer, /failed|could not run|exit code 1/i)
+    }
+  }
+})

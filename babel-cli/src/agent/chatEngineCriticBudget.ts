@@ -1,6 +1,5 @@
-import { createChatProviderAdapter, ProviderEngine } from '../runners/providerEngine.js'
-import { isProviderId } from '../runners/providerRegistry.js'
-import { resolveModelByKey } from '../modelPolicy.js'
+import { ProviderEngine } from '../runners/providerEngine.js'
+import { makeChatRunner } from './chatEngineObservability.js'
 import type { ChatLlmRunner } from '../runners/base.js'
 /**
  * Diff-critic + budget helpers extracted from ChatEngine (file-size ratchet).
@@ -453,16 +452,7 @@ export function resolveOrCreateCriticRunner(
     }
     return { runner, cache: runner }
   }
-  if (primaryProvider) {
-    if (!isProviderId(primaryProvider)) throw new Error('Unsupported critic provider; refusing substitution.')
-    const runner = createChatProviderAdapter({ provider: primaryProvider, modelId })
-    return { runner, cache: runner }
-  }
-  if (cached) return { runner: cached, cache: cached }
-  const selected = resolveModelByKey({ key: modelId })
-  if (!isProviderId(selected.provider)) throw new Error('Unsupported critic route; refusing substitution.')
-  const runner = createChatProviderAdapter({ provider: selected.provider, modelId: selected.providerModelId,
-    ...(selected.baseUrl ? { baseUrl: selected.baseUrl } : {}), ...(selected.apiKeyEnvVar ? { apiKeyEnvVar: selected.apiKeyEnvVar } : {}) })
+  const runner = makeChatRunner(modelId, primaryProvider, cached)
   return { runner, cache: runner }
 }
 

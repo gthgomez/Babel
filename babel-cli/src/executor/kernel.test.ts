@@ -424,3 +424,13 @@ test('effect-unproven config-capable git is a soft downgrade, not a false block'
   assert.equal(noChange.allowed, false)
   assert.match(noChange.reason, /^effect_unproven/)
 })
+
+test('an advisory request cannot claim no change after a write', () => {
+  const decision = createExecutorKernel('chat').completion.decide({
+    mode: 'chat', requestedOutcome: 'NO_CHANGE_REQUIRED', hasWrite: true,
+    requireNoChangeAcceptance: false, verificationPolicy: 'none',
+    finalRevision: revisionWitness('verified'), toolCallLog: [],
+  })
+  assert.equal(decision.finalOutcome, 'UNVERIFIED_PATCH')
+  assert.match(decision.reason, /mutation/)
+})

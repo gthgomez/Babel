@@ -1,4 +1,4 @@
-import { derivedExportPoint } from './derived-export.js'
+import { derivedExportPoint, isDerivedGoal } from './derived-export.js'
 import { splitProse } from '../utils/commandDenialProse.js'
 import { existsSync, statSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
@@ -282,7 +282,10 @@ function directPointInstructions(description: string): string[] | undefined {
   if (parts.length === 1) return ['`' + check[1] + '` must pass.']
   parts.pop()
   const first = taskBehaviorPointForVerification(parts[0]!)
-  if (!first) return
+  if (!first) {
+    const goal = parts.join(' ')
+    return isDerivedGoal(goal) ? [goal, '`' + check[1] + '` must pass.'] : undefined
+  }
   const correction = /^actually,?\s+(.+?)\s+instead[.!]?$/i.exec(parts[1] ?? '')?.[1]
   if (correction) {
     const next = taskBehaviorPointForVerification(correction)
@@ -755,7 +758,8 @@ function relevantTrustedCommands(input: {
   if (isUnresolvedCriterion(input.criterion)) return []
   if (!input.criterion.verification.verifier_id.startsWith('meaning:')) return []
   const point = input.meaningVersion >= 6 ? acceptanceCriterionPoint(input.criterion) ??
-    derivedExportPoint(input.projectRoot, input.criterion.description, 'admission') : undefined
+    derivedExportPoint(input.projectRoot, input.criterion.description, 'admission',
+      input.trusted.length === 1 ? input.trusted[0] : undefined, input.fs) : undefined
   // Explicit point links already went through the per-behavior conflict
   // check. Retrying them one at a time would bypass that decision.
   if (input.meaningVersion >= 6 && explicitCriterionVerifierLink(input.criterion)) return []

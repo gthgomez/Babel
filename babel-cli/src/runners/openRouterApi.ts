@@ -11,6 +11,7 @@
  */
 
 import { OpenAiCompatibleRunner } from './protocol/openai-chat-completions.js';
+import { ProviderModelIdentityError } from './providerResponseStream.js'
 import { OPENROUTER_BASE_URL } from './providerEndpoint.js'
 import { applyCampaignOpenRouterWireBody } from '../eval/campaign-openrouter-wire.js'
 import { isCampaignQualifiedModelRoute } from '../eval/campaign-qualified-routes.js'
@@ -137,16 +138,21 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
 
   getPinnedModelId(): string { return this.model; }
 
+  /** Cache identity includes the selected route's explicit attribution contract. */
+  get explicitlyRequiresExactModelId(): boolean {
+    return this.requireExactModelId || this.executionEnvelope?.mode === 'benchmark_strict';
+  }
+
   protected override validateObservedModelId(observedModelId: string | null): void {
     if (this.requireExactModelId && observedModelId !== this.model) {
-      throw new Error('[LIVE_MODEL_POLICY] OpenRouter response model mismatch: expected the requested exact model.');
+      throw new ProviderModelIdentityError('[LIVE_MODEL_POLICY] OpenRouter response model mismatch: expected the requested exact model.');
     }
     if (this.executionEnvelope?.mode === 'benchmark_strict') {
       if (observedModelId === null) {
-        throw new Error('[LIVE_MODEL_POLICY] Strict OpenRouter execution omitted observed model identity.')
+        throw new ProviderModelIdentityError('[LIVE_MODEL_POLICY] Strict OpenRouter execution omitted observed model identity.')
       }
       if (observedModelId !== this.executionEnvelope.model.resolved) {
-        throw new Error(
+        throw new ProviderModelIdentityError(
           `[LIVE_MODEL_POLICY] Strict OpenRouter execution observed model "${observedModelId}" ` +
             `but expected "${this.executionEnvelope.model.resolved}".`,
         )
@@ -157,13 +163,13 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
       this.model === LIVE_OPENROUTER_MODEL_ID || isOpenRouterDeepSeekLiveModelId(this.model);
     if (!isExactExperimentalRoute) return;
     if (observedModelId === null) {
-      throw new Error(
+      throw new ProviderModelIdentityError(
         '[LIVE_MODEL_POLICY] OpenRouter exact GLM response omitted observed model identity; ' +
           'refusing to certify an unidentifiable provider response.',
       );
     }
     if (observedModelId !== this.model) {
-      throw new Error(
+      throw new ProviderModelIdentityError(
         `[LIVE_MODEL_POLICY] OpenRouter observed model "${observedModelId}" ` +
           `but the exact GLM route sent "${this.model}"; refusing model substitution.`,
       );

@@ -169,6 +169,7 @@ export function createProviderAdapter(options: ProviderEngineOptions): RawLlmRun
 export class ProviderEngine implements LlmRunner {
   readonly provider: ProviderId | BenchmarkProviderId
   readonly modelId: string
+  readonly explicitlyRequiresExactModelId: boolean
   private readonly adapter: RawLlmRunner
   private readonly baseUrl: string | undefined
   private readonly environment: NodeJS.ProcessEnv | undefined
@@ -179,6 +180,7 @@ export class ProviderEngine implements LlmRunner {
     this.baseUrl = options.baseUrl
     this.environment = options.env
     this.adapter = createProviderAdapter(options)
+    this.explicitlyRequiresExactModelId = options.requireExactModelId === true || options.executionEnvelope?.mode === 'benchmark_strict'
   }
 
   /** Identity of the configured route, independent of any observed response. */

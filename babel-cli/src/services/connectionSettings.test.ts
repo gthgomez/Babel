@@ -20,7 +20,7 @@ function stageResponse(provider: string, content: string, stream: boolean): Resp
     { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: content } },
     { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }, { type: 'message_stop' },
   ] : [{ model: 'Vendor/ExactCase', choices: [{ delta: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }]
-  return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + (provider === 'openai' || provider === 'openai-compatible' ? 'data: [DONE]\n\n' : ''))
+  return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + (provider === 'openai' || provider === 'openai-compatible' || provider === 'openrouter' ? 'data: [DONE]\n\n' : ''))
 }
 
 test('connection selectors retain exact model IDs across ask and small-fix production services', async () => {
@@ -606,4 +606,117 @@ test('explicit model-policy keys are not rebound to an unrelated selected connec
     }
     rmSync(state, { recursive: true, force: true })
   }
+})
+
+test('saved OpenRouter policy keys retain exact attribution across selection, persistence and tool transports', async t => {
+  const { resolveChatModelPolicy } = await import('../agent/chatModelPolicy.js')
+  const { resolveChatDeliberationRunner, resolveChatFallbackRunner, resolveChatSynthesisRunner } = await import('../agent/chatEngineProviderRuntime.js')
+  const { resolveModelByKey } = await import('../modelPolicy.js')
+  const { resolveConnectionModelPolicy } = await import('../config/connectionModelPolicy.js')
+  const { createProviderRunner } = await import('../runners/providerEngine.js')
+  const { OpenRouterApiRunner } = await import('../runners/openRouterApi.js')
+  const { parseChatTurn } = await import('../agent/chatToolDefinitions.js')
+  const key = 'openrouter/mimo-v2.6-flash-exact'
+  const model = 'xiaomi/mimo-v2.6-flash'
+  const state = mkdtempSync(join(tmpdir(), 'babel-account-attribution-'))
+  const before = { fetch: globalThis.fetch, state: process.env['BABEL_STATE_DIR'], credential: process.env['FIXTURE_ROUTER_KEY'] }
+  t.after(() => {
+    globalThis.fetch = before.fetch
+    if (before.state === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = before.state
+    if (before.credential === undefined) delete process.env['FIXTURE_ROUTER_KEY']; else process.env['FIXTURE_ROUTER_KEY'] = before.credential
+    rmSync(state, { recursive: true, force: true })
+  })
+  process.env['BABEL_STATE_DIR'] = state
+  process.env['FIXTURE_ROUTER_KEY'] = 'fixture-only'
+  updateUserSettings({ connections: { saved: { id: 'saved', provider: 'openrouter', apiKeyEnvVar: 'FIXTURE_ROUTER_KEY', model: key } },
+    defaults: { connection: 'saved' } })
+
+  const selected = resolveChatModelPolicy({ model: key }).policy
+  const routes = [
+    selected, resolveChatModelPolicy({ model: 'connection/saved/' + key }).policy,
+    resolveChatModelPolicy({}).policy, resolveModelByKey({ key: selected.resolvedBackendKey }),
+    // Canonical selectors written by earlier profiles.
+    resolveModelByKey({ key: 'connection/saved/' + model }),
+  ]
+  const input = { path: 'fixture', content: '' }
+  const action = { type: 'tool_calls', actions: [{ type: 'write_file', ...input }] }
+  const payload = JSON.stringify(action)
+  let observed: string | undefined
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body))
+    assert.equal(body.model, model)
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-only')
+    const call = { index: 0, id: 'edit', type: 'function', function: { name: 'write_file', arguments: JSON.stringify(input) } }
+    const choice = body.stream ? { delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }
+      : { message: { content: payload }, finish_reason: 'stop' }
+    const frame = { model: observed, choices: [{ index: 0, ...choice }], usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 } }
+    return body.stream ? new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } }) : Response.json(frame)
+  }
+  const flexible = createProviderRunner({ provider: 'openrouter', modelId: model, apiKeyEnvVar: 'FIXTURE_ROUTER_KEY' })
+  const concrete = new OpenRouterApiRunner(model, {}, { apiKeyEnvVar: 'FIXTURE_ROUTER_KEY' })
+  for (const route of routes) {
+    assert.equal(route.providerModelId, model)
+    const runner = resolveChatDeliberationRunner(null, route)
+    const inputs: unknown[] = []
+    const stream = async () => {
+      for await (const event of runner.executeWithToolsStream([{ role: 'user', content: 'edit' }], [])) {
+        if (event.type === 'tool_use') inputs.push(event.input)
+      }
+    }
+    for (observed of [undefined, 'substituted']) {
+      await assert.rejects(stream(), /model mismatch|MODEL_ATTRIBUTION_FAILURE/)
+      assert.deepEqual(inputs, [])
+      await assert.rejects(runner.executeRaw('edit').then(parseChatTurn), /model mismatch|MODEL_ATTRIBUTION_FAILURE/)
+    }
+    observed = model
+    await stream()
+    assert.deepEqual(inputs, [input])
+    assert.deepEqual(parseChatTurn(await runner.executeRaw('edit')), action)
+    assert.equal(resolveChatFallbackRunner(null, { fallbackModel: 'alternate' }, route), null)
+    assert.notEqual(resolveChatDeliberationRunner(flexible, route), flexible)
+    assert.notEqual(resolveChatSynthesisRunner(concrete, route), concrete)
+  }
+  // Account and model alone do not determine the contract. A separately
+  // configured flexible alias may point at the same provider model.
+  const alias = resolveConnectionModelPolicy('connection/saved/flexible', { models: {
+    [key]: { provider: 'openrouter', model_id: model, tier: 'standard' },
+    flexible: { provider: 'openrouter', model_id: model, tier: 'standard' },
+  } })
+  assert.ok(alias)
+  observed = 'dated-snapshot-alias'
+  const pinned = resolveChatDeliberationRunner(null, selected)
+  assert.deepEqual(parseChatTurn(await resolveChatDeliberationRunner(pinned, alias).executeRaw('edit')), action)
+  const fallback = resolveChatFallbackRunner(flexible, { fallbackModel: key }, alias)
+  assert.ok(fallback)
+  await assert.rejects(fallback.executeRaw('edit').then(parseChatTurn), /model mismatch|MODEL_ATTRIBUTION_FAILURE/)
+
+  const { makeChatRunner } = await import('../agent/chatEngineObservability.js')
+  const { resolveOrCreateCriticRunner } = await import('../agent/chatEngineCriticBudget.js')
+  const { ModelRouter } = await import('../agent/modelRouter.js')
+  for (const provider of [undefined, 'openrouter']) {
+    const phase = makeChatRunner(selected.resolvedBackendKey, provider)
+    const critic = resolveOrCreateCriticRunner(selected.resolvedBackendKey, flexible, () => flexible, provider).runner
+    for (const runner of [phase, critic]) await assert.rejects(runner.executeRaw('edit'), /model mismatch/)
+  }
+  assert.equal(new ModelRouter().resolve(key).runner.explicitlyRequiresExactModelId, true)
+
+  // A rejected account response must not become a successful retry, an
+  // alternate model's result or a replacement candidate on another lane.
+  let requests = 0
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body))
+    assert.equal(body.model, model)
+    requests++
+    const content = JSON.stringify(body.stream ? { ok: true } : {
+      schema_version: 1, summary: 'Fixture edit', replacement_content: 'replacement', confidence: 'high',
+    })
+    return stageResponse('openrouter', content, body.stream === true)
+  }
+  await assert.rejects(runWithPrimaryOnlyFallback('Return a plan', z.object({ ok: z.boolean() }),
+    { stage: 'planning', model: selected.resolvedBackendKey, liveOnly: true }), /model mismatch/)
+  assert.equal(requests, 1)
+  await assert.rejects(runSmallFixModel('Return an edit', { appendWaterfallLog: () => {} } as never,
+    { task: 'Edit', model: selected.resolvedBackendKey, projectRoot: state }, { targetFile: 'fixture.txt' }), /model mismatch/)
+  assert.equal(requests, 2)
 })

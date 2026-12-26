@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
+import { formatFileReadContent } from '../../services/readDelivery.js'
+import { matchesRequestedLiteral, observeLiteral } from './inspectionLiteral.js'
 
 import {
   decideReadInjection,
@@ -12,6 +14,7 @@ import {
   formatReadWindowBanner,
   invalidateReadCacheForPath,
   makeReadInjectionKey,
+  projectFileRead,
   selectReadWindow,
   readFileWindow,
   type ReadInjectionCache,
@@ -307,4 +310,127 @@ test('line windows count delivered lines consistently for terminal newlines and 
   assert.equal(empty.totalLines, 0)
   assert.equal(empty.endLine, 0)
   assert.deepEqual(empty.lines, [])
+})
+
+describe('model-visible file boundaries', () => {
+  test('line caps expose a short suffix and retain the exact contiguous recovery window', () => {
+    const result = formatFileReadContent(fixtureLines(800), { raw: true })
+    const view = projectFileRead('many.txt', result)
+    assert.deepEqual(view.window, {
+      startLine: 1, endLine: 200, totalLines: 800, completeFile: false, byteTruncated: false,
+    })
+    assert.match(view.observation, /1:LINE_0001/)
+    assert.match(view.observation, /800:LINE_0800/)
+    assert.doesNotMatch(view.observation, /LINE_0300|complete file/)
+    assert.equal(view.coverage.tailStartLine, 777)
+    assert.equal(view.coverage.reachesEnd, true)
+  })
+
+  test('one giant Unicode line keeps a labelled suffix from the checked bytes', () => {
+    const result = formatFileReadContent('🌍'.repeat(40000) + 'end-of-record', { raw: true })
+    const view = projectFileRead('record.txt', result)
+    assert.match(view.observation, /earlier bytes omitted/)
+    assert.match(view.observation, /end-of-record/)
+    assert.doesNotMatch(view.observation, /�|complete file/)
+    assert.equal(view.coverage.completeFile, false)
+    assert.equal(view.coverage.reachesEnd, true)
+    assert.ok(!JSON.stringify(result).includes('end-of-record'), 'preview is not copied into serialized tool results')
+    const prefix = projectFileRead('record.txt', JSON.parse(JSON.stringify(result)))
+    assert.equal(prefix.coverage.reachesEnd, false, 'a prefix alone cannot attest the actual end')
+    assert.doesNotMatch(prefix.observation, /end-of-record|complete file/)
+  })
+
+  test('short CRLF files remain a single complete observation', () => {
+    const result = formatFileReadContent('one\r\ntwo\r\n', { raw: true })
+    const view = projectFileRead('short.txt', result)
+    assert.equal(view.coverage.completeFile, true)
+    assert.equal(view.coverage.reachesEnd, true)
+    assert.match(view.observation, /1:one\n2:two/)
+    assert.doesNotMatch(view.observation, /End of file/)
+  })
+})
+
+describe('ordered literal inspection evidence', () => {
+  const task = 'Report the latest failure ID from the build log.'
+  const head = 'FAIL ABC-102\n'
+  const filler = 'progress\n'.repeat(22000)
+
+  test('only the requested observed identifier can support an answer', () => {
+    const result = formatFileReadContent(head + filler + 'FAIL DEF-209\ncleanup complete\n', { raw: true })
+    const reads = [{ readCoverage: projectFileRead('build.log', result, task).coverage }]
+    assert.ok(matchesRequestedLiteral(task, 'The final case was DEF-209.', reads))
+    for (const answer of ['ABC-102', 'DEF-299', 'ABC-102 or DEF-209', 'It is not DEF-209.', 'The last test failed.']) {
+      assert.equal(matchesRequestedLiteral(task, answer, reads), false, answer)
+    }
+    assert.equal(matchesRequestedLiteral(task, 'DEF-209', []), false)
+    assert.equal(matchesRequestedLiteral(task, 'DEF-209', structuredClone(reads)), false)
+    assert.ok(matchesRequestedLiteral('Summarize the latest failure in build.log.', 'The test failed.', reads))
+  })
+
+  test('the omitted middle may contain a later error, so a head match does not prove the last row', () => {
+    const result = formatFileReadContent(head + filler + 'FAIL DEF-209\n' + filler, { raw: true })
+    const reads = [{ readCoverage: projectFileRead('build.log', result, task).coverage }]
+    assert.equal(matchesRequestedLiteral(task, 'ABC-102', reads), false)
+    const earliest = 'Which identifier appears on the first failure in build.log?'
+    const first = [{ readCoverage: projectFileRead('build.log', result, earliest).coverage }]
+    assert.ok(matchesRequestedLiteral(earliest, 'ABC-102', first))
+    assert.equal(matchesRequestedLiteral(earliest, 'DEF-209', first), false)
+  })
+
+  test('a checked final range qualifies, while a prefix of the same file does not', () => {
+    const partial = { startLine: 1, endLine: 1, totalLines: 5, completeFile: false, byteTruncated: false, reachesEnd: false }
+    observeLiteral(task, partial, ['FAIL ABC-102'])
+    assert.equal(matchesRequestedLiteral(task, 'ABC-102', [{ readCoverage: partial }]), false)
+    const end = { ...partial, startLine: 4, endLine: 5, reachesEnd: true }
+    observeLiteral(task, end, ['FAIL DEF-209', 'done'])
+    const first = 'Report the first failed case ID from this log.'
+    const cut = { ...partial, byteTruncated: true }
+    observeLiteral(first, cut, ['FAIL ABC-10'])
+    assert.equal(matchesRequestedLiteral(first, 'ABC-10', [{ readCoverage: cut }]), false)
+    assert.ok(matchesRequestedLiteral(task, 'DEF-209', [{ readCoverage: partial }, { readCoverage: end }]))
+    assert.equal(matchesRequestedLiteral(task, 'ABC-102', [{ readCoverage: partial }, { readCoverage: end }]), false)
+  })
+})
+
+describe('literal exported values in named file inspections', () => {
+  const task = 'What does src/score.mjs export?'
+  function match(content: string, answer: string, question = task): boolean {
+    const { coverage } = projectFileRead('src/score.mjs', formatFileReadContent(content, { raw: true }), question)
+    return matchesRequestedLiteral(question, answer, [{ readCoverage: coverage }])
+  }
+
+  test('matches the binding and signed value while ignoring filenames, line citations and commented decoys', () => {
+    const source = '// export const score = 4\nexport const score = -1.25;\n'
+    assert.ok(match(source, 'src/score.mjs:2 exports the numeric constant `score = -1.25`.'))
+    for (const answer of ['src/score.mjs exports size = -1.25.', 'score = 4', 'score = 1.25',
+      'score = "-1.25"', 'score is -1.25 or 4', 'score = -1.25 or 2', 'score is not -1.25', 'A number.']) {
+      assert.equal(match(source, answer), false, answer)
+    }
+    assert.equal(match('export const count = 1', 'count is 1 + 1.'), false)
+    assert.equal(match('export const count = null', 'count is 1e800.'), false)
+    assert.ok(match('export const ok = false', 'ok is false.'))
+    assert.equal(match('export const ok = false', 'ok is true.'), false)
+    assert.ok(match('export const shape = "cube"', 'shape is "cube".'))
+    assert.equal(match('export const shape = "cube"', 'shape is "cone".'), false)
+  })
+
+  test('does not treat partial reads as complete export evidence or evaluate arbitrary expressions', () => {
+    assert.equal(match('export const count = 1\n' + '\n'.repeat(400), 'count = 1'), false)
+    assert.ok(match('export const data = loadData()', 'data is assigned the result of loadData().'))
+    assert.ok(match('export const x = 3', 'x', 'What does src/score.mjs export? Names only.'))
+  })
+
+  test('requested type must be explicit and consistent with both the answer and the binding', () => {
+    const question = task + ' Give its value and type.'
+    const source = 'export const score = 3.5'
+    assert.ok(match(source, 'The numeric constant score is 3.5.', question))
+    assert.ok(match(source, 'score = 3.5 (number).', question))
+    for (const answer of ['score = 3.5', 'score = 3.5 as a string', 'score = 3.5 as a number or string', 'score = 3.5 (integer)']) {
+      assert.equal(match(source, answer, question), false, answer)
+    }
+    assert.equal(match(source, 'score is a string with value 3.5'), false)
+    assert.ok(match('export const score = "number"', 'score is the string "number".', question))
+    assert.equal(match('export const enabled = true', 'enabled is the number true.', question), false)
+    assert.ok(match('export const enabled = true', 'enabled is a boolean, true.', question))
+  })
 })

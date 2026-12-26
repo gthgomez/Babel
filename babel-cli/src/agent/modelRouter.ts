@@ -20,6 +20,7 @@ import {
 import { getProviderCredentialStatus } from '../runners/credentialHub.js';
 import {
   LIVE_OPENROUTER_DEEPSEEK_BACKEND_KEYS,
+  isExactOpenRouterRoute,
   loadModelPolicyConfig,
   resolveOpenRouterDeepSeekBackendKey,
 } from '../modelPolicy.js';
@@ -134,7 +135,9 @@ export class ModelRouter {
       );
     }
     const modelId = backend.model_id;
-    const runner = createProviderRunner({ provider, modelId });
+    const runner = createProviderRunner({ provider, modelId,
+      requireExactModelId: isExactOpenRouterRoute({ provider, providerModelId: modelId, backendKey: effectiveKey }),
+    });
 
     return { provider, modelId, runner };
   }

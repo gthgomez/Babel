@@ -82,7 +82,7 @@ export function projectTurnViewState(
   let sessionTokens = initialSessionTokens;
   let sessionCost = initialSessionCost;
   let answerBuffer = '';
-  let terminalOutcome: TerminalOutcome | undefined = 'NO_CHANGE_REQUIRED';
+  let terminalOutcome: TerminalOutcome | undefined;
   let terminalStatus: 'completed' | 'cancelled' | 'blocked' | 'budget_exhausted' | 'failed' | 'in_progress' =
     'in_progress';
   let terminalReasonCode: TerminalReasonCode | undefined;
@@ -111,6 +111,15 @@ export function projectTurnViewState(
   for (const ev of events) {
     switch (ev.type) {
       case 'turn_started':
+        // Session ledgers may contain several turns. Only usage is cumulative.
+        isTerminal = false;
+        terminalOutcome = undefined;
+        terminalStatus = 'in_progress';
+        terminalReasonCode = terminalReasonDetail = terminalCauseClass = undefined;
+        latestVerifier = null;
+        toolCalls.length = policyInterventions.length = 0;
+        changedFilesSet.clear();
+        answerBuffer = '';
         turnId = ev.turnId;
         taskClass = ev.taskClass;
         userInput = ev.userInput;
@@ -165,7 +174,11 @@ export function projectTurnViewState(
           command: ev.command,
           exitCode: ev.exitCode,
           historical: isHistoricalVerifierCheck(ev.receipt, false),
-          passed: ev.passed,
+          passed: ev.passed && ev.exitCode === 0 && ev.authoritative !== false &&
+            (!ev.receipt || (ev.receipt.exit_code === 0 && ev.receipt.authority !== false &&
+              (ev.receipt.exitCode === undefined || ev.receipt.exitCode === 0) &&
+              !ev.receipt.tests_failed && ev.receipt.tests_passed !== 0 && ev.receipt.tests_total !== 0 &&
+              (ev.receipt.tests_total === undefined || ev.receipt.tests_total !== ev.receipt.tests_skipped))),
         };
         break;
 
@@ -174,22 +187,20 @@ export function projectTurnViewState(
           ...(ev.outcome !== undefined ? { outcome: ev.outcome } : {}),
           status: ev.status,
         });
-        const isStronger =
-          !isTerminal ||
-          projectedTerminal.outcome === 'CANCELLED' ||
-          projectedTerminal.outcome === 'VERIFIED_COMPLETE' ||
-          projectedTerminal.outcome === 'BLOCKED_POLICY' ||
-          projectedTerminal.outcome === 'BLOCKED_EXTERNAL' ||
-          projectedTerminal.outcome === 'BUDGET_EXHAUSTED' ||
-          projectedTerminal.outcome === 'INFRA_FAILURE' ||
-          projectedTerminal.outcome === 'AGENT_FAILURE' ||
-          (terminalOutcome === 'NO_CHANGE_REQUIRED' && projectedTerminal.outcome !== 'NO_CHANGE_REQUIRED');
-
-        if (isStronger) {
+        // A weaker or conflicting event must not promote a prior non-success.
+        const success = projectedTerminal.outcome === 'VERIFIED_COMPLETE' || projectedTerminal.outcome === 'NO_CHANGE_REQUIRED';
+        const priorSuccess = terminalOutcome === 'VERIFIED_COMPLETE' || terminalOutcome === 'NO_CHANGE_REQUIRED';
+        if (success && ev.status !== 'completed') {
+          terminalOutcome = ev.status === 'cancelled' ? 'CANCELLED' : 'AGENT_FAILURE';
+          terminalStatus = ev.status;
+        } else if (isTerminal && priorSuccess && success && terminalOutcome !== projectedTerminal.outcome) {
+          terminalOutcome = 'UNVERIFIED_PATCH';
+        } else if (!isTerminal || (priorSuccess && !success) ||
+            (!success && projectedTerminal.outcome !== 'UNVERIFIED_PATCH' && terminalOutcome !== 'CANCELLED')) {
           terminalOutcome = projectedTerminal.outcome;
           terminalStatus = projectedTerminal.status;
-          isTerminal = true;
         }
+        isTerminal = true;
         // D03: the latest terminal event that carries a reason wins (turn_ended
         // is authoritative and follows completion_decision in the durable log).
         if (isTerminal && ev.reason_code !== undefined) {
@@ -210,11 +221,18 @@ export function projectTurnViewState(
   const changedFiles = Array.from(changedFilesSet);
   const hasMutations = changedFiles.length > 0;
 
+  if ((terminalOutcome === 'VERIFIED_COMPLETE' && (latestVerifier?.historical ||
+      (latestVerifier && !latestVerifier.passed) || (hasMutations && !latestVerifier))) ||
+      (terminalOutcome === 'NO_CHANGE_REQUIRED' && hasMutations)) {
+    terminalOutcome = 'UNVERIFIED_PATCH';
+  }
+
   // Derive verified badge
   let verifiedBadge: 'verified' | 'unverified' | 'failed' | 'not_applicable' = 'not_applicable';
   if (hasMutations) {
     if (latestVerifier && !latestVerifier.historical) {
-      verifiedBadge = latestVerifier.passed ? 'verified' : 'failed';
+      verifiedBadge = !latestVerifier.passed ? 'failed'
+        : terminalOutcome === 'VERIFIED_COMPLETE' ? 'verified' : 'unverified';
     } else {
       verifiedBadge = 'unverified';
     }
@@ -229,16 +247,16 @@ export function projectTurnViewState(
       cardTitle = 'Cost accounting incomplete';
     } else if (terminalOutcome === 'CANCELLED') {
       cardTitle = 'Cancelled';
-    } else if (terminalOutcome === 'VERIFIED_COMPLETE' && latestVerifier?.historical) {
-      cardTitle = 'Complete — unverified';
     } else if (terminalOutcome === 'VERIFIED_COMPLETE') {
-      cardTitle = 'Verified complete';
+      cardTitle = latestVerifier?.passed ? 'Verified complete' : 'Complete — unverified';
     } else if (terminalOutcome === 'UNVERIFIED_PATCH') {
       cardTitle = verifiedBadge === 'failed' ? 'Verification failed' : 'Complete — unverified';
     } else if (terminalOutcome === 'BLOCKED_POLICY') {
       cardTitle = 'Blocked by policy';
     } else if (terminalOutcome === 'BLOCKED_EXTERNAL') {
       cardTitle = terminalReasonDetail === 'credential_missing' ? 'Provider setup required' : 'Action required';
+    } else if (terminalStatus === 'blocked') {
+      cardTitle = 'Action required';
     } else if (terminalOutcome === 'BUDGET_EXHAUSTED') {
       cardTitle = 'Budget exhausted';
     } else if (terminalOutcome === 'INFRA_FAILURE') {

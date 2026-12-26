@@ -94,6 +94,11 @@ const KIND_ORDER: ReviewCardKind[] = [
   'UNKNOWN',
 ];
 
+function passingReviewCheck(v: ReviewCardInput['verification']): boolean {
+  return v?.ran === true && v.passed === true && v.exitCode === 0 &&
+    !v.historical && (v.status === undefined || v.status === 'passed');
+}
+
 export function classifyReviewCard(input: ReviewCardInput): ReviewCardKind {
   const o = (input.outcome ?? '').toString().toUpperCase();
   const status = (input.status ?? '').toString().toLowerCase();
@@ -115,17 +120,15 @@ export function classifyReviewCard(input: ReviewCardInput): ReviewCardKind {
   if (o === 'UNKNOWN' || (status === 'failed' && !o)) return 'UNKNOWN';
   if (status === 'failed') return 'AGENT_FAILURE';
 
-  if (v?.ran && v.passed === false) return 'VERIFICATION_FAILED';
-  if (o === 'VERIFIED_COMPLETE' && v?.ran && v.passed === true) return 'VERIFIED_COMPLETE';
-  if (o === 'VERIFIED_COMPLETE' && !v?.ran) return 'COMPLETE_UNVERIFIED';
-  if (o === 'UNVERIFIED_PATCH' || o === 'NO_CHANGE_REQUIRED') return 'COMPLETE_UNVERIFIED';
-  if (v?.ran && v.passed === true && (o === 'VERIFIED_COMPLETE' || status === 'completed')) {
+  if (v?.status === 'blocked') return 'BLOCKED';
+  if (v?.status === 'failed' || (v?.ran && (v.passed === false || (v.exitCode != null && v.exitCode !== 0)))) {
+    return 'VERIFICATION_FAILED';
+  }
+  if (o === 'VERIFIED_COMPLETE' && passingReviewCheck(v) && !input.verifierReportedNoPasses) {
     return 'VERIFIED_COMPLETE';
   }
-  if (status === 'completed' || o === 'UNVERIFIED_PATCH' || !o) {
-    if (v?.ran && v.passed === false) return 'VERIFICATION_FAILED';
-    if (!v?.ran) return 'COMPLETE_UNVERIFIED';
-  }
+  if (o === 'VERIFIED_COMPLETE' || o === 'UNVERIFIED_PATCH' || o === 'NO_CHANGE_REQUIRED' ||
+      status === 'completed' || !o) return 'COMPLETE_UNVERIFIED';
   return 'AGENT_FAILURE';
 }
 
@@ -275,6 +278,7 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
   const authenticationRejected = input.reasonCode === 'provider_failure' && input.reasonDetail === 'authentication';
   const hasEngineeringEvidence = hasDeliveryMutations || v?.ran || v?.status === 'blocked' || input.foregroundExecutionObserved;
   const isVerificationNotApplicable =
+    input.outcome !== 'UNVERIFIED_PATCH' && input.outcome !== 'VERIFIED_COMPLETE' &&
     !v?.ran &&
     v?.status !== 'blocked' &&
     !hasDeliveryMutations &&
@@ -329,11 +333,11 @@ export function buildReviewCard(input: ReviewCardInput): ReviewCard {
     lines.push(dim('Checks'));
     if (v?.historical) {
       lines.push(`  ${muted('○')} Previous check: ${v.command ?? 'verifier'} (exit ${v.exitCode ?? '?'}) — stale for current files`);
-    } else if (v?.ran && v.passed && input.verifierReportedNoPasses) {
+    } else if (v && passingReviewCheck(v) && input.verifierReportedNoPasses) {
       lines.push(`  ${warning('○')} ${v.command ?? 'verifier'} (exit ${v.exitCode ?? 0}; no passing tests recorded)`);
-    } else if (v?.ran && v.passed) {
+    } else if (v && passingReviewCheck(v)) {
       lines.push(`  ${success('✓')} ${v.command ?? 'verifier'} (exit ${v.exitCode ?? 0})`);
-    } else if (v?.ran && v.passed === false) {
+    } else if (v?.ran && (v.passed === false || v.status === 'failed' || (v.exitCode != null && v.exitCode !== 0))) {
       if (v.status === 'blocked' || v.exitCode === 126 || v.exitCode === 127) {
         lines.push(`  ${warning('⊘')} ${v.command ?? 'verifier'} (blocked - exit ${v.exitCode ?? '?'})`);
       } else {

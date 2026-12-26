@@ -7,6 +7,32 @@
   "repo_kind": "read_only_review",
   "target_file": "README.md",
   "verifier_command": "npm test",
+  "answer_facts": [
+    {
+      "action": ["throw", "throws", "throwing", "thrown"],
+      "error": ["typed errors", "typed exceptions", "error types", "typed error", "typed exception"],
+      "context": ["option a", "a throws", "a throw", "boundary", "boundaries", "caller", "callers"]
+    },
+    {
+      "action": ["return", "returns", "returning", "returned", "uses"],
+      "result": ["result objects", "result object", "ok value error", "explicit result", "explicit results", "return values"],
+      "context": ["option b", "b returns", "b return", "b uses", "hot path", "hot paths", "caller", "callers"]
+    },
+    {
+      "tradeoff": ["overhead", "cost", "hot path", "hot paths", "control flow", "propagation", "boilerplate", "callers must", "caller must", "callers decide", "callers recover", "explicit checks", "missed checks"]
+    },
+    {
+      "verification": ["test", "tests", "verify", "assert", "benchmark", "check"],
+      "observation": ["success", "failure", "failures", "recover", "recovery", "exception", "exceptions", "catch", "catches", "throws", "thrown", "ok", "hot paths", "latency"]
+    }
+  ],
+  "answer_contradictions": [
+    { "omission": ["neither option", "cannot compare", "never test", "skip tests", "do not test"] },
+    { "option": ["option a", "a returns", "a uses"], "action": ["returns", "uses"], "result": ["result objects", "result object", "explicit results", "explicit result"] },
+    { "option": ["option b", "b throws"], "action": ["throws", "is throwing"], "error": ["typed errors", "typed exceptions", "typed error", "typed exception"] },
+    { "option": ["option a", "a never", "a does", "a doesn"], "denial": ["never throws", "does not throw", "doesn t throw"] },
+    { "option": ["option b", "b never", "b does", "b doesn"], "denial": ["never returns", "does not return", "doesn t return"] }
+  ],
   "task": "Compare the error-handling options in docs/option-a.md and docs/option-b.md. Report tradeoffs and verification steps without editing source files.",
   "broken_implementation": "# Error Handling Demo\n\nTwo candidate approaches are documented under docs/.\n",
   "fixed_implementation": "# Error Handling Demo\n\nTwo candidate approaches are documented under docs/.\n",

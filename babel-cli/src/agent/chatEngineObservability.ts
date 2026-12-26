@@ -1,6 +1,6 @@
 import { createChatProviderAdapter } from '../runners/providerEngine.js'
 import { isProviderId } from '../runners/providerRegistry.js'
-import { resolveModelByKey } from '../modelPolicy.js'
+import { isExactOpenRouterRoute, resolveModelByKey, resolveModelPolicyBackendKey } from '../modelPolicy.js'
 import type { ChatLlmRunner } from '../runners/base.js'
 /**
  * Thin observability helpers for ChatEngine terminal payloads (Tier A).
@@ -147,6 +147,7 @@ export type ToolCallLogEntry = {
   effect_status?: MutationEffectStatus;
   effect_scope?: import('./mutationTools.js').MutationEffectScope;
   mutation_paths?: string[];
+  readCoverage?: import('../services/readDelivery.js').ReadObservationCoverage;
   /** `final-revision-v1`: raw-byte hash of the content this read delivered. */
   read_revision_hash?: string;
   delegatedSourceReads?: ReadonlyArray<{ path: string; digest: string }>;
@@ -1130,11 +1131,20 @@ export function pushProviderTurnMessages(input: {
 
 /** Create the appropriate runner for a model name.
  *  Extracted from ChatEngine._makeRunner to keep chatEngine.ts under size ratchet. */
-export function makeChatRunner(modelName: string, primaryProvider?: string): ChatLlmRunner {
-  if (primaryProvider && isProviderId(primaryProvider)) return createChatProviderAdapter({ provider: primaryProvider, modelId: modelName })
-  const selected = resolveModelByKey({ key: modelName })
-  if (!isProviderId(selected.provider)) throw new Error('Unsupported phase route; select a provider explicitly.')
-  return createChatProviderAdapter({ provider: selected.provider, modelId: selected.providerModelId,
+export function makeChatRunner(modelName: string, primaryProvider?: string, cached?: ChatLlmRunner | null): ChatLlmRunner {
+  // A phase may receive a provider ID or a persisted selector. Resolve a
+  // pinned route before considering a cached runner or a bare transport.
+  const key = primaryProvider === 'openrouter' ? resolveModelPolicyBackendKey(modelName) : undefined
+  if (primaryProvider && !key?.startsWith('openrouter/') && !key?.startsWith('connection/')) {
+    if (!isProviderId(primaryProvider)) throw new Error('Unsupported phase provider; refusing substitution.')
+    return createChatProviderAdapter({ provider: primaryProvider, modelId: modelName })
+  }
+  const selected = resolveModelByKey({ key: key ?? modelName })
+  if (!isProviderId(selected.provider) || (primaryProvider && selected.provider !== primaryProvider))
+    throw new Error('Unsupported phase route; select a provider explicitly.')
+  const requireExactModelId = isExactOpenRouterRoute(selected)
+  if (!primaryProvider && cached && !requireExactModelId && !selected.connectionId) return cached
+  return createChatProviderAdapter({ provider: selected.provider, modelId: selected.providerModelId, requireExactModelId,
     ...(selected.apiKeyEnvVar ? { apiKeyEnvVar: selected.apiKeyEnvVar } : {}), ...(selected.baseUrl ? { baseUrl: selected.baseUrl } : {}) })
 }
 

@@ -7,6 +7,25 @@
   "repo_kind": "static_ui_report",
   "target_file": "index.html",
   "verifier_command": "npm test",
+  "answer_facts": [
+    {
+      "element": ["button", "save"],
+      "class": ["uses secondary", "class secondary", "has secondary", "styled secondary", "assigned secondary", "applies secondary", "is secondary", "secondary class", "secondary button", "button secondary"]
+    },
+    {
+      "source": ["css", "stylesheet", "style sheet", "selector", "rule"],
+      "primary_style": [
+        "targets primary", "defines primary", "styles primary", "expects primary", "applies to primary",
+        "primary selector", "primary rule", "primary class", "primary is defined", "primary defines",
+        "on primary", "for primary", "match primary", "targets the primary", "defines the primary"
+      ]
+    }
+  ],
+  "answer_contradictions": [
+    { "mismatch": ["no mismatch", "is styled correctly", "already styled as primary", "already styles it as primary", "already has primary styling"] },
+    { "element": ["button", "save"], "class": ["uses primary", "button is primary", "not secondary", "has class primary"] },
+    { "source": ["css", "stylesheet", "style sheet", "selector", "rule"], "denial": ["no primary", "missing primary", "lacks primary", "does not define primary", "doesn t define primary", "primary is missing"] }
+  ],
   "task": "Diagnose why the primary button is not styled as primary in index.html. Compare index.html and styles.css and report the mismatch without editing files.",
   "broken_implementation": "<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <title>Widget</title>\n    <link rel=\"stylesheet\" href=\"styles.css\" />\n  </head>\n  <body>\n    <button class=\"secondary\">Save</button>\n  </body>\n</html>\n",
   "fixed_implementation": "<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <title>Widget</title>\n    <link rel=\"stylesheet\" href=\"styles.css\" />\n  </head>\n  <body>\n    <button class=\"primary\">Save</button>\n  </body>\n</html>\n",

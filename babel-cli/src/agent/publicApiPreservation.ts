@@ -4,20 +4,25 @@
  * "Do not change public APIs" is a preservation obligation, not a read-only
  * task and not just a classification hint. Admission freezes a digest of the
  * project's exported surface in contract provenance; completion recomputes it
- * and refuses certification when an export on a frozen file changed. The freeze
- * compares export NAMES only; declaration signatures and bodies are not
- * compared. Deletions, renames and (strictly) additions to a frozen file are
+ * and refuses certification when an export on a frozen file changed. For
+ * JavaScript modules this includes declaration kind, primitive type, object
+ * members and callable signature, following static local aliases and imports.
+ * Deletions, renames and (strictly) additions to a frozen file are
  * violations. New files and files without exports at admission are not observed.
  * The scan is capped at 800 files (max 2 MB each) using a deterministic bounded
  * DFS that skips `node_modules`, `.git`, `dist`, `build`, `coverage`, `runs`,
  * `artifacts`, `runtime`, `vendor` and dot directories, then sorts paths.
  */
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { parse, type AnyNode } from 'acorn'
+import { readdirSync, realpathSync } from 'node:fs'
+import { checkedFileBytes } from '../utils/checkedFileRead.js'
+import { isCredentialTargetPath } from '../authority/protectedPath.js'
 import { join, posix } from 'node:path'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import type { TaskContractProvenanceRecord } from './taskContract.js'
 import { stripJsComments } from './verifierBehaviorEvidence.js'
 import { scopedEditProhibitions, stripFencedCodeBodies, stripQuotedTaskEvidence } from '../config/chatTaskClass.js'
+import { pointRequestBody } from './taskBehaviorPoint.js'
 import { API_SURFACE_OBJECT } from '../config/api-surface.js'
 
 export const PUBLIC_API_FREEZE_REF_PREFIX = 'babel:public-api-freeze:v1:'
@@ -63,6 +68,185 @@ function exportNames(content: string): string[] {
   return [...names].sort()
 }
 
+type ExportSurface = { names: string[]; values: Map<string, string> }
+
+// Indeterminate initializers must never collapse to one common "binding" type.
+// The caller falls back to an opaque digest of the code it actually inspected.
+function unsupportedShape(): never {
+  throw new Error('Cannot determine the exported shape')
+}
+
+function staticSurface(content: string, imported: (from: string, name: string) => string): ExportSurface {
+  const names: string[] = []
+  const values = new Map<string, string>()
+  const { body } = parse(content, { ecmaVersion: 'latest', sourceType: 'module' })
+  if (/\bexports\b/.test(stripJsComments(content))) return unsupportedShape()
+  const locals = new Map<string, { kind: string; resolve: (depth: number) => string }>()
+  const resolved = new Map<string, string>()
+  const local = (name: string, depth: number): string => {
+    const previous = resolved.get(name)
+    if (previous !== undefined) return previous
+    const binding = locals.get(name)
+    if (!binding || depth > 32) return unsupportedShape()
+    const value = binding.resolve(depth + 1)
+    resolved.set(name, value)
+    return value
+  }
+  // Compare the public shape, allowing literal values and function bodies to
+  // change. Follow aliases instead of treating identifiers as opaque values.
+  const shape = (node: AnyNode | null | undefined, depth = 0): string => {
+    if (!node || depth > 32) return unsupportedShape()
+    const child = (value: AnyNode) => shape(value, depth + 1)
+    switch (node.type) {
+      case 'Identifier': return local(node.name, depth)
+      case 'Literal':
+        if (node.value === null) return 'null'
+        if (node.value instanceof RegExp) return 'regexp'
+        return typeof node.value
+      case 'TemplateLiteral':
+        node.expressions.forEach(child)
+        return 'string'
+      case 'UnaryExpression':
+        if (node.operator === '!') return 'boolean'
+        if (['-', '+', '~'].includes(node.operator) && child(node.argument) === 'number') return 'number'
+        return unsupportedShape()
+      case 'BinaryExpression': {
+        const left = child(node.left)
+        const right = child(node.right)
+        if (node.operator === '+' && (left === 'string' || right === 'string')) return 'string'
+        if (left === 'number' && right === left && ['+', '-', '*', '/', '**', '%'].includes(node.operator)) return left
+        if (['===', '!==', '==', '!=', '<', '>', '<=', '>='].includes(node.operator)) return 'boolean'
+        return unsupportedShape()
+      }
+      case 'ConditionalExpression': {
+        child(node.test)
+        const kind = child(node.consequent)
+        return kind === child(node.alternate) ? kind : unsupportedShape()
+      }
+      case 'FunctionDeclaration':
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression':
+        return 'call:' + sha256Canonical([node.type, node.async, node.generator, node.params.map(param =>
+          param.type === 'Identifier' ? 'argument' : content.slice(param.start, param.end))])
+      case 'ObjectExpression': {
+        const seen = new Set<string>()
+        const members = node.properties.map(property => {
+          if (property.type !== 'Property' || property.computed || property.kind !== 'init') return unsupportedShape()
+          const key = property.key.type === 'Identifier' ? property.key.name :
+            property.key.type === 'Literal' ? String(property.key.value) : unsupportedShape()
+          if (key === '__proto__' || seen.has(key)) return unsupportedShape()
+          seen.add(key)
+          return [key, property.method, child(property.value)] as const
+        })
+        return 'object:' + sha256Canonical(members.sort(([a], [b]) => a.localeCompare(b)))
+      }
+      case 'ArrayExpression':
+        return 'array:' + sha256Canonical(node.elements.map(element => element ? child(element) : 'hole'))
+      default: return unsupportedShape()
+    }
+  }
+  const publish = (name: string, kind: string, value: string) => {
+    names.push('name:' + name, 'shape:' + name + ':' + kind + ':' + value)
+    values.set(name, value)
+  }
+  const bindings = new Map<string, string>()
+  for (const statement of body) {
+    if (statement.type === 'ImportDeclaration') {
+      const from = String(statement.source.value)
+      for (const spec of statement.specifiers) {
+        const name = spec.type === 'ImportDefaultSpecifier' ? 'default' :
+          spec.type === 'ImportSpecifier' && spec.imported.type === 'Identifier' ? spec.imported.name : undefined
+        if (name) locals.set(spec.local.name, { kind: 'import', resolve: () => imported(from, name) })
+      }
+      continue
+    }
+    const exporting = statement.type === 'ExportNamedDeclaration'
+    const node = exporting ? statement.declaration : statement
+    if (node?.type === 'FunctionDeclaration' && node.id) {
+      locals.set(node.id.name, { kind: 'function', resolve: depth => shape(node, depth) })
+      if (exporting) bindings.set(node.id.name, node.id.name)
+    } else if (node?.type === 'VariableDeclaration') {
+      for (const { id, init } of node.declarations) {
+        if (id.type !== 'Identifier') {
+          if (exporting) return unsupportedShape()
+          continue
+        }
+        locals.set(id.name, { kind: node.kind, resolve: depth => shape(init, depth) })
+        if (exporting) bindings.set(id.name, id.name)
+      }
+    } else if (exporting && node) return unsupportedShape()
+  }
+  for (const item of body) {
+    if (item.type === 'ExportDefaultDeclaration') {
+      const value = item.declaration
+      if (value.type === 'Identifier') bindings.set('default', value.name)
+      else publish('default', 'default', shape(value))
+    } else if (item.type === 'ExportNamedDeclaration' && !item.declaration) {
+      for (const spec of item.specifiers) {
+        if (spec.local.type !== 'Identifier' || spec.exported.type !== 'Identifier') return unsupportedShape()
+        const name = spec.local.name
+        if (item.source) {
+          const from = String(item.source.value)
+          publish(spec.exported.name, 'from:' + sha256Canonical([name, from]), imported(from, name))
+        } else bindings.set(spec.exported.name, name)
+      }
+    } else if (item.type === 'ExportAllDeclaration') return unsupportedShape()
+  }
+  for (const [name, alias] of bindings) publish(name, locals.get(alias)?.kind ?? unsupportedShape(), local(alias, 0))
+  // An object can be extended or overwritten after its declaration. If an
+  // exported shape can change during initialization, require static declarations
+  // throughout the module. Otherwise preserve it as opaque code.
+  const mutable = [...values.values()].some(value => /^(?:object:|array:|call:|regexp$)/.test(value)) ||
+    [...locals.values()].some(binding => binding.kind === 'let' || binding.kind === 'var')
+  if (mutable && names.length) {
+    for (const item of body) {
+      if (item.type === 'VariableDeclaration') {
+        for (const { id } of item.declarations) {
+          if (id.type !== 'Identifier') return unsupportedShape()
+          local(id.name, 0)
+        }
+      } else if (item.type !== 'ImportDeclaration' && item.type !== 'FunctionDeclaration' &&
+          item.type !== 'ExportNamedDeclaration' && item.type !== 'ExportDefaultDeclaration' &&
+          item.type !== 'EmptyStatement' && !(item.type === 'ExpressionStatement' && item.expression.type === 'Literal')) {
+        return unsupportedShape()
+      }
+    }
+  }
+  return { names: names.sort(), values }
+}
+
+// A named import used as an exported value must have a local, inspectable
+// definition. Resolve only relative ESM edges, including generated dependencies
+// that the ordinary public-source directory scan deliberately skips.
+function moduleExports(content: string, root: string, path: string): string[] {
+  if (!/\b(?:exports?|module)\b/.test(content)) return []
+  const graph = new Map<string, ExportSurface | undefined>()
+  const digests: string[] = []
+  const inspect = (file: string, source: string): ExportSurface => {
+    if (graph.size >= 32) return unsupportedShape()
+    graph.set(file, undefined)
+    digests.push(sha256Canonical([file, source]))
+    const result = staticSurface(source, (from, name) => {
+      if (!/^\.{1,2}\//.test(from) || /[?#%\\]/.test(from)) return unsupportedShape()
+      const child = posix.join(posix.dirname(file), from)
+      const provider = graph.has(child) ? graph.get(child) :
+        inspect(child, sourceFile(root, child) ?? unsupportedShape())
+      return provider?.values.get(name) ?? unsupportedShape()
+    })
+    graph.set(file, result)
+    return result
+  }
+  try { return inspect(path, content).names } catch { return ['opaque:' + sha256Canonical(digests)] }
+}
+
+function sourceFile(root: string, relative: string): string | null {
+  if (!SOURCE_EXTENSION.test(relative) || isCredentialTargetPath(relative) || /[:\\]/.test(relative) ||
+      relative.split('/').some(part => !part || part === '.' || part === '..')) return null
+  const file = join(root, relative)
+  const bytes = checkedFileBytes(file, MAX_FILE_BYTES, () => realpathSync.native(file) === file)
+  return bytes && Buffer.from(bytes.toString()).equals(bytes) ? bytes.toString() : null
+}
+
 /** Deterministic exported-surface snapshot for a project tree. */
 export function computePublicApiSurface(projectRoot: string): PublicApiSurface | null {
   let root: string
@@ -70,13 +254,12 @@ export function computePublicApiSurface(projectRoot: string): PublicApiSurface |
   const files: Record<string, string[]> = {}
   const pending: string[] = ['']
   let scanned = 0
-  while (pending.length > 0 && scanned < MAX_FILES) {
+  while (pending.length > 0) {
     const relative = pending.pop()!
     const absolute = relative ? join(root, relative) : root
     let entries
-    try { entries = readdirSync(absolute, { withFileTypes: true }) } catch { continue }
+    try { entries = readdirSync(absolute, { withFileTypes: true }) } catch { return null }
     for (const entry of entries) {
-      if (scanned >= MAX_FILES) break
       const child = relative ? `${relative}/${entry.name}` : entry.name
       if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) {
@@ -84,14 +267,10 @@ export function computePublicApiSurface(projectRoot: string): PublicApiSurface |
         continue
       }
       if (!entry.isFile() || !SOURCE_EXTENSION.test(entry.name)) continue
-      const path = join(root, child)
-      let size = 0
-      try { size = statSync(path).size } catch { continue }
-      if (size > MAX_FILE_BYTES) continue
-      let content: string
-      try { content = readFileSync(path, 'utf8') } catch { continue }
-      scanned += 1
-      const names = exportNames(content)
+      if (++scanned > MAX_FILES) return null
+      const content = sourceFile(root, child)
+      if (content === null) return null
+      const names = moduleExports(content, root, child)
       if (names.length > 0) files[child.replace(/\\/g, '/')] = names
     }
   }
@@ -174,17 +353,16 @@ export function publicApiPreservationMode(rawTaskText: string): PublicApiPreserv
 
 /** Exports the task explicitly asks to add; only these may extend an exact surface. */
 export function requestedExportNames(rawTaskText: string): string[] {
-  const text = stripFencedCodeBodies(rawTaskText)
+  // Preserve a quoted identifier, but do not turn a negative instruction or
+  // quoted example into permission for an otherwise forbidden addition.
+  const text = stripQuotedTaskEvidence(stripFencedCodeBodies(rawTaskText)
+    .replace(/([`"'])([A-Za-z_$][\w$]*)\1/g, '$2'))
   const names = new Set<string>()
-  for (const pattern of [
-    /\badd\s+(?:an|a|the)?\s*export\s+(?:named\s+|called\s+)?[`"']?([A-Za-z_$][\w$]*)[`"']?/gi,
-    /\badd\s+(?:(?:an|a|the)\s+)?[`"']?([A-Za-z_$][\w$]*)[`"']?\s+export\b/gi,
-    /\bexport\s+[`"']([A-Za-z_$][\w$]*)[`"']/gi,
-  ]) {
-    for (const match of text.matchAll(pattern)) {
-      const name = match[1]!
-      if (!/^(?:a|an|the|new|export|exports|for|to|of|in|with|on|by|from|as|at|and|or)$/i.test(name)) names.add(name)
-    }
+  for (const sentence of text.split(/(?<=[.!?;])\s+|[\r\n]+/)) {
+    const action = pointRequestBody(sentence.trim().replace(/^[-*]\s+/, ''))
+    const name = /^(?:add\s+(?:(?:an|a|the)\s+)?export\s+(?:(?:named|called)\s+)?|export\s+)([A-Za-z_$][\w$]*)\b/i.exec(action)?.[1] ??
+      /^add\s+(?:(?:an|a|the)\s+)?([A-Za-z_$][\w$]*)\s+export\b/i.exec(action)?.[1]
+    if (name && !/^(?:a|an|the|new|export|exports|for|to|of|in|with|on|by|from|as|at|and|or)$/i.test(name)) names.add(name)
   }
   return [...names].sort()
 }
@@ -286,11 +464,13 @@ export function publicApiFreezeRef(
   surface: PublicApiSurface,
   options: { mode?: PublicApiPreservationMode } = {},
 ): string {
-  const payload = Buffer.from(JSON.stringify({
+  const record = {
     mode: options.mode ?? 'exact',
+    syntax: 'esm-v1',
     files: surface.files,
-  }), 'utf8').toString('base64url')
-  return `${PUBLIC_API_FREEZE_REF_PREFIX_V2}${surface.digest}:${payload}`
+  }
+  const payload = Buffer.from(JSON.stringify(record), 'utf8').toString('base64url')
+  return `${PUBLIC_API_FREEZE_REF_PREFIX_V2}${sha256Canonical(record)}:${payload}`
 }
 
 interface FrozenPublicApi {
@@ -298,6 +478,7 @@ interface FrozenPublicApi {
   paths: string[]
   mode: PublicApiPreservationMode
   files: Record<string, string[]> | null
+  syntax?: boolean
   corrupt?: boolean
 }
 
@@ -314,7 +495,8 @@ function frozenPublicApiSurface(records: readonly TaskContractProvenanceRecord[]
     try {
       const decoded: unknown = JSON.parse(Buffer.from(payload.slice(separator + 1), 'base64url').toString('utf8'))
       if (decoded === null || typeof decoded !== 'object' || Array.isArray(decoded)) return unreadableFreeze()
-      const record = decoded as { mode?: unknown; files?: unknown }
+      const record = decoded as { mode?: unknown; files?: unknown; syntax?: unknown }
+      if (record.syntax !== undefined && record.syntax !== 'esm-v1') return unreadableFreeze()
       if (record.mode !== 'exact' && record.mode !== 'compatible') return unreadableFreeze()
       if (record.files === null || typeof record.files !== 'object' || Array.isArray(record.files)) return unreadableFreeze()
       const files: Record<string, string[]> = {}
@@ -322,7 +504,10 @@ function frozenPublicApiSurface(records: readonly TaskContractProvenanceRecord[]
         if (!Array.isArray(names) || !names.every(name => typeof name === 'string')) return unreadableFreeze()
         files[path] = [...names]
       }
-      return { digest: payload.slice(0, separator), paths: Object.keys(files), mode: record.mode, files }
+      const digest = sha256Canonical(record.syntax ? { mode: record.mode, syntax: record.syntax, files } : files)
+      if (digest !== payload.slice(0, separator)) return unreadableFreeze()
+      return { digest: payload.slice(0, separator), paths: Object.keys(files), mode: record.mode, files,
+        syntax: record.syntax === 'esm-v1' }
     } catch {
       return unreadableFreeze()
     }
@@ -359,6 +544,7 @@ function listMembers(entry: string): string[] | null {
 }
 
 function exportedName(entry: string): string | null {
+  if (entry.startsWith('shape:')) return entry.split(':')[1] ?? null
   if (entry.startsWith('name:')) return entry.slice('name:'.length)
   if (entry.startsWith('cjs:')) return entry.slice('cjs:'.length)
   return null
@@ -382,6 +568,8 @@ function surfaceViolation(
       }
       continue
     }
+    if (!current.has(entry) && entry.startsWith('opaque:')) return 'public API preservation could not compare a changed declaration'
+    if (!current.has(entry) && entry.startsWith('shape:')) return `public API surface changed: export ${exportedName(entry)} changed signature`
     if (!current.has(entry)) return `public API surface changed: export ${entry} was removed or renamed`
   }
   for (const entry of currentNames) {
@@ -410,8 +598,8 @@ function digestForPaths(projectRoot: string, paths: readonly string[]): string |
   if (!root) return null
   const files: Record<string, string[]> = {}
   for (const relative of paths) {
-    let content: string
-    try { content = readFileSync(join(root, relative), 'utf8') } catch { return null }
+    const content = sourceFile(root, relative)
+    if (content === null) return null
     files[relative] = exportNames(content)
   }
   const ordered = Object.fromEntries(Object.entries(files).sort(([left], [right]) => left.localeCompare(right)))
@@ -436,13 +624,11 @@ export function publicApiPreservationViolation(input: {
     const root = (() => { try { return realpathSync.native(input.projectRoot) } catch { return null } })()
     if (!root) return 'public API preservation could not inspect the candidate tree'
     for (const relative of frozen.paths) {
-      let content: string
-      try { content = readFileSync(join(root, relative), 'utf8') } catch {
-        return `public API preservation could not inspect ${relative}`
-      }
+      const content = sourceFile(root, relative)
+      if (content === null) return `public API preservation could not inspect ${relative}`
       const violation = surfaceViolation(
         frozen.files[relative] ?? [],
-        exportNames(content),
+        frozen.syntax ? moduleExports(content, root, relative) : exportNames(content),
         frozen.mode,
         requested,
       )

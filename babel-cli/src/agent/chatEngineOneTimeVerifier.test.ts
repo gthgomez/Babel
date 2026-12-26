@@ -134,6 +134,7 @@ for (const scenario of ['process', 'file', 'missing', 'failed', 'stale', 'empty'
 for (const [task, requestedCommand] of [
   ['Run npm test exactly once.', 'npm test'],
   ['Run npm test at most once.', 'npm test'],
+  ['Run npm test exactly once. Do not edit any files.', 'npm test'],
   ['Do not run npm test.', 'npm test'],
   ['Run npm run tally once to create "counts.csv".', command],
   ["Run npm run tally once to create 'counts.csv'.", command],

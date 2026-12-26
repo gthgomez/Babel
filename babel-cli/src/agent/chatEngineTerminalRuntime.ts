@@ -1,3 +1,4 @@
+import { matchesRequestedLiteral } from './codingLoop/inspectionLiteral.js'
 import { deliveryForOutcome } from '../executor/deliveryStatus.js'
 /** Terminal projection, result assembly, and durable evidence settlement. */
 import { writeFileSync } from 'node:fs'
@@ -102,6 +103,7 @@ import {
   isConversationalTurnText,
 } from './chatEngineTaskIntent.js'
 import {
+  isReadOnlyTaskFrame,
   requestsImplementation,
   stripScopedEditProhibitions,
   stripTaskRequestPrefix,
@@ -372,6 +374,31 @@ function describeSelectedVerifierResults(
   return { status: messages.join(' '), focusedVerificationNeeded }
 }
 
+// Model prose is not a receipt. When reporting a check result, answer
+// from the same current host evidence used to settle the turn.
+function observedCheckAnswer(input: TerminalAnswerInput): string | undefined {
+  if (input.outcome !== 'VERIFIED_COMPLETE' && input.outcome !== 'NO_CHANGE_REQUIRED') return
+  const selected = input.selectedVerifierReceipts?.length ? input.selectedVerifierReceipts :
+    input.verifierReceipt ? [input.verifierReceipt] : []
+  if (!selected.length || selected.some(receipt => receipt.authority !== true || receipt.stale !== false ||
+      !receipt.boundRevision || receipt.exit_code !== 0 || receipt.tests_failed || receipt.tests_passed === 0 ||
+      receipt.tests_total === 0 || (receipt.tests_total !== undefined && receipt.tests_total === receipt.tests_skipped))) return
+  const contradictsCheck = /\b(?:tests?|suite|checks?|verification|npm test) (?:have )?(?:failed|did(?: not|n['’]t) (?:run|pass))\b|\bexit(?:ed)?(?: with)?(?: code| status)?\s*[:=]?\s*-?[1-9]\d*\b|\b(?:could(?: not|n['’]t)|did(?: not|n['’]t)|unable to) (?:run|verify|test|execute)\b/i.test(input.answer)
+  const contradictsEdit = input.hasMutation &&
+    /\b(?:no (?:edits?|changes?|files?) (?:were |was )?(?:made|modified|changed)|(?:did not|didn['’]t|could not) (?:edit|change|modify|update|fix))\b/i.test(input.answer)
+  const resultOnly = !input.hasMutation &&
+    /\b(?:tell me|report|show|say|return) (?:its |the )?(?:exit (?:status|code)|whether (?:it|they|the tests?) pass(?:ed)?)[.!?]?$/i.test(input.task.trim())
+  if (!resultOnly && !contradictsCheck && !contradictsEdit) return
+  const facts = selected.map(receipt =>
+    JSON.stringify(singleLineEvidence(redactSecrets(receipt.command), 160)) + ' passed with exit code 0.')
+  if (input.hasMutation) {
+    const paths = [...new Set(input.toolCallLog.flatMap(confirmedMutationPaths))]
+    const labels = paths.slice(0, 20).map(path => JSON.stringify(singleLineEvidence(redactSecrets(path))))
+    facts.unshift(labels.length ? 'Recorded changes to ' + labels.join(', ') + '.' : 'Babel recorded a workspace change.')
+  }
+  return facts.join('\n')
+}
+
 function formatTerminalAnswerForOutcome(
   input: TerminalAnswerInput,
   guidance?: ReturnType<typeof describeSelectedVerifierResults>,
@@ -385,6 +412,8 @@ function formatTerminalAnswerForOutcome(
   if (!input.answer.trim() || satisfiesRequestedBareJsonAnswer(input.answer, input.task)) {
     return input.answer
   }
+  const observed = observedCheckAnswer(input)
+  if (observed) return observed
   if (input.outcome === 'AGENT_FAILURE' && input.requiredVerifierFailure) {
     const { command, exitCode } = input.requiredVerifierFailure
     const display = JSON.stringify(singleLineEvidence(redactSecrets(command), 160))
@@ -397,7 +426,7 @@ function formatTerminalAnswerForOutcome(
     ].join('\n')
   }
   const denied = blockedRecovery && hasDeniedEdit(input.toolCallLog)
-  if (!input.hasMutation && input.implementation &&
+  if (!input.hasMutation && (input.implementation || denied) &&
       (denied || input.outcome === 'AGENT_FAILURE' || (unverifiedTerminal && input.finalRevision?.status !== 'stale'))) {
     const explanation = denied
       ? 'The requested edit was denied. The repair remains incomplete.'
@@ -456,6 +485,11 @@ function formatTerminalAnswerForOutcome(
       '---',
       input.answer,
     ].join('\n')
+  }
+  if (unverifiedTerminal && !input.hasMutation && !input.answer.startsWith(UNVERIFIED_COMPLETION_MARKER)) {
+    return [UNVERIFIED_COMPLETION_MARKER,
+      'Babel could not verify the requested answer against current workspace evidence.',
+      '', 'Unverified model response:', '---', input.answer].join('\n')
   }
   if ((!unverifiedTerminal && !blockedRecovery) || !input.hasMutation) return input.answer
 
@@ -643,25 +677,41 @@ export type ChatStreamDoneExtra = {
 }
 
 /** A recorded, successful source read (detail text is not required here). */
-function hasSuccessfulSourceRead(
+function inspectionSupported(
   log: ChatTerminalSnapshot['evidence']['observability']['toolCallLog'],
-  targets: readonly string[],
+  targets: readonly string[] | undefined,
   projectRoot: string,
+  task: string,
+  answer?: string,
 ): boolean {
-  const reads = log.filter(
-    (entry) =>
-      (entry.tool === 'read_file' || entry.tool === 'read_range') &&
-      !entry.error &&
-      (entry.exit_code === undefined || entry.exit_code === 0),
-  ).map(entry => entry.target)
-  for (const read of log.flatMap(delegatedInspectionReads)) {
-    if (hashFinalRevisionFile(projectRoot, read.path) === read.digest) reads.push(read.path)
-  }
-  if (!targets.length) return reads.length > 0
+  const wantsEnd = /\b(?:last|final|tail|end of|most recent)\b/i.test(task)
+  const wantsWhole = /\b(?:entire|whole|every line|all lines|from start to finish)\b/i.test(task)
   const physicalName = (target: string) => {
     const normalized = resolve(projectRoot, target.replace(/\\/g, '/'))
     return process.platform === 'win32' ? normalized.toLowerCase() : normalized
   }
+  const selected = new Set(targets?.map(physicalName))
+  const reads: string[] = []
+  const currentReads: Array<(typeof log)[number]> = []
+  for (const entry of log) {
+    if ((entry.tool !== 'read_file' && entry.tool !== 'read_range') || entry.error ||
+        (entry.exit_code !== undefined && entry.exit_code !== 0) || entry.detail === 'read_limit' ||
+        entry.detail === 'cached' || (selected.size && !selected.has(physicalName(entry.target))) ||
+        entry.simulated || entry.preDispatchNoEffect) continue
+    if (entry.readCoverage && ((wantsEnd && !entry.readCoverage.reachesEnd) ||
+        (wantsWhole && !entry.readCoverage.completeFile))) continue
+    if (entry.read_revision_hash) {
+      if (hashFinalRevisionFile(projectRoot, entry.target) !== entry.read_revision_hash) continue
+      currentReads.push(entry)
+    } else if (entry.readCoverage) continue
+    reads.push(entry.target)
+  }
+  if (answer !== undefined && !matchesRequestedLiteral(task, answer, currentReads)) return false
+  if (!targets) return true
+  for (const read of log.flatMap(delegatedInspectionReads)) {
+    if (hashFinalRevisionFile(projectRoot, read.path) === read.digest) reads.push(read.path)
+  }
+  if (!targets.length) return reads.length > 0
   return targets.every(target => reads.some(path => physicalName(path) === physicalName(target)))
 }
 
@@ -735,8 +785,8 @@ function implementationRequested(snapshot: ChatTerminalSnapshot): boolean {
 }
 
 function onlyDeniedCommands(log: TerminalAnswerInput['toolCallLog']): boolean {
-  return log.every(row => row.error === 'blocked') &&
-    log.some(row => row.tool === 'run_command' || row.tool === 'test_run')
+  const commands = log.filter(row => row.tool === 'run_command' || row.tool === 'test_run')
+  return commands.length > 0 && commands.every(row => row.error === 'blocked')
 }
 
 function hasDeniedEdit(log: TerminalAnswerInput['toolCallLog']): boolean {
@@ -747,6 +797,7 @@ function hasDeniedEdit(log: TerminalAnswerInput['toolCallLog']): boolean {
 export function normalizeInspectedNoChange(
   snapshot: ChatTerminalSnapshot,
   outcome: TerminalOutcome,
+  answer?: string,
 ): TerminalOutcome {
   const { projectRoot, task } = snapshot.context.options
   if (snapshot.context.presentationOnly || snapshot.context.executionProfile === 'plan' ||
@@ -761,7 +812,22 @@ export function normalizeInspectedNoChange(
   if (onlyDeniedCommands(log)) {
     return 'BLOCKED_POLICY'
   }
-  if (!conditional && implementation && hasDeniedEdit(log)) return 'BLOCKED_POLICY'
+  // A misclassified instruction must not become a successful inspection
+  // solely because the model read the target before attempting a change.
+  let failedEdit = -1
+  for (const [index, entry] of log.entries()) {
+    if (isDirectMutationTool(entry.tool) && (entry.error || entry.preDispatchNoEffect ||
+        (entry.exit_code !== undefined && entry.exit_code !== 0))) failedEdit = index
+  }
+  if (failedEdit >= 0) {
+    if (implementation || !isReadOnlyTaskFrame(task)) {
+      return hasDeniedEdit(log) ? 'BLOCKED_POLICY' : 'UNVERIFIED_PATCH'
+    }
+    if (!projectRoot || !inspectionSupported(log.slice(failedEdit + 1),
+        repositoryInspectionTargets(task, false) ?? [], projectRoot, task, answer)) {
+      return 'UNVERIFIED_PATCH'
+    }
+  }
   if (outcome !== 'NO_CHANGE_REQUIRED' && !conditional) return outcome
 
   const requestedCheck = conditional || !implementation ? requestedReadOnlyCheck(task) : undefined
@@ -797,10 +863,19 @@ export function normalizeInspectedNoChange(
     if (!snapshot.context.taskContract?.frozen || snapshot.outcome.verifierTampered) return 'UNVERIFIED_PATCH'
     return outcome
   }
-  const inspection = projectRoot && repositoryInspectionTargets(task, requestedCheck !== undefined)
-  if (projectRoot && inspection && !hasSuccessfulSourceRead(log, inspection, projectRoot))
+  if (projectRoot && !inspectionSupported(log, repositoryInspectionTargets(task, requestedCheck !== undefined),
+      projectRoot, task, answer))
     return 'UNVERIFIED_PATCH'
+  if (answer !== undefined && !isConversationalTurnText(task) &&
+      (!answer.trim() || isRecoveryOnlyPlaceholder(answer) || reportsMissingResult(answer))) return 'UNVERIFIED_PATCH'
   return outcome
+}
+
+// Only veto explicit admissions that the requested result is missing. Words
+// such as "failed" in a diagnostic answer are not failure evidence here.
+function reportsMissingResult(answer: string): boolean {
+  if (/^(?:done|complete[d]?|all done|(?:i|we) (?:have )?(?:tried|attempted)(?: the requested (?:edit|change|task|operation))?)[.!]?$/i.test(answer.trim())) return true
+  return /^(?:sorry[,!.]?\s*)?(?:(?:i|we|babel)\s+)?(?:could(?:n['’]t| not)|can(?:not|['’]t)|(?:was |am |were )?unable to|did(?:n['’]t| not))\s+(?:actually |fully )?(?:access|see|read|inspect|determine|identify|retrieve|find out|answer|complete|perform|make the requested)\b/i.test(answer.trim())
 }
 
 /** Finalize a completed stream through the kernel decision and durable parity owner. */
@@ -855,7 +930,7 @@ export function completeChatStream(
     planMode: snapshot.context.executionProfile === 'plan',
   })
   if (needsHumanDecision && !stoppedOutcome) requestedOutcome = 'NEEDS_HUMAN_DECISION'
-  requestedOutcome = normalizeInspectedNoChange(snapshot, requestedOutcome)
+  requestedOutcome = normalizeInspectedNoChange(snapshot, requestedOutcome, answer)
   const planCompletion =
     snapshot.context.executionProfile === 'plan' &&
     !stoppedOutcome &&
@@ -968,6 +1043,7 @@ export function completeChatStream(
     checkReview: checkFollowUp(snapshot.evidence.sessionEvents.events.filter(event => event.turn_id === snapshot.context.turnId)),
     ...(requiredExecution ? { requiredExecutionBlocked: true } : {}),
     requiredVerifierFailure: decision.requiredVerifierFailure,
+    verifierReceipt: snapshot.outcome.lastVerifierReceipt,
     ...(preservedUnverifiedCandidate !== undefined && !requiredExecution
       ? { preservedUnverifiedCandidate }
       : {}),
@@ -1423,7 +1499,7 @@ export function assembleChatResult(
     })
     // The stream owner already normalized a supplied canonical terminal.
     // Only infer evidence here when callback assembly computes the outcome.
-    if (knownOutcome === undefined) outcome = normalizeInspectedNoChange(snapshot, outcome)
+    if (knownOutcome === undefined) outcome = normalizeInspectedNoChange(snapshot, outcome, answer)
   }
   const planCompletion =
     snapshot.context.executionProfile === 'plan' && finalStatus === 'completed'

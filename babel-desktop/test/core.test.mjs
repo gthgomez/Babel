@@ -138,7 +138,7 @@ test('assistant stream and error events are normalized without prose parsing', a
   assert.equal(backfill[0].action,'run');
   assert.equal(backfill[0].path,'npm test');
   assert.equal(verifiedStatus('complete',true),'unverified');
-  assert.equal(verifiedStatus('no_change',true),'no_change');
+  assert.equal(verifiedStatus('no_change',true),'unverified');
   assert.equal(normalizeEvent({type:'tool.completed',item:{id:'t1',tool:'file_read',target:'README.md',exit_code:0}}).meta,'exit 0');
   assert.equal(normalizeEvent({type:'thought',line:'looking'}).kind,'thought');
 });
@@ -171,4 +171,52 @@ test('terminal outcomes follow the inspected Babel status contract',async()=>{
   assert.equal(normalizeEvent({type:'run_complete',result:{terminal_outcome:outcome}}).status,status,outcome);
  }
  assert.equal(normalizeEvent({type:'command.completed',item:{exit_code:1}}).status,'failed');
+});
+
+test('contradictory status, delivery, verifier and execution facts can only revoke terminal success', async()=>{
+  const {normalizeEvent,deliveryStatusLabels,hydrateArchivedMessage}=await load();
+  const success={terminal_outcome:'VERIFIED_COMPLETE',delivery:{schema_version:1,revision:'b'.repeat(64),ready_for_review:true,behavior_verified:true}};
+  const terminal=result=>normalizeEvent({type:'turn.completed',result}).status;
+  assert.equal(terminal(success),'complete');
+  assert.equal(deliveryStatusLabels(success).behavior,'Behavior verified');
+  assert.equal(deliveryStatusLabels(success,{displayStatus:'failed'}).behavior,'Behavior verification not established');
+  for(const [extra,expected] of [
+    [{outcome:'CANCELLED'},'cancelled'], [{status:'cancelled'},'cancelled'],
+    [{approval_required:true},'blocked'], [{verification:{status:'denied'}},'blocked'],
+    [{user_status:'not_verified'},'unverified'], [{completion_decision:{final_outcome:'NO_CHANGE_REQUIRED'}},'unverified'],
+    [{verification:{status:'unverified'}},'unverified'], [{verification:{status:'passed',simulated:true}},'unverified'],
+    [{verifier_receipt:{exit_code:0,stale:true}},'unverified'], [{verifier_receipt:{exit_code:0,processCompleted:false}},'unverified'],
+    [{verification:{status:'passed',passed:false}},'failed'], [{verifier_receipt:{exit_code:7}},'failed'],
+    [{completion_verification:{status:'fail'}},'failed'], [{verifier_receipt:{tests_failed:1,exit_code:0}},'failed'],
+    [{verifier_receipt:{exit_code:0,tests_passed:0}},'unverified'], [{completion_decision:{allowed:false}},'unverified'],
+    [{errors:['An operation failed.']},'failed'], [{exit_code:1},'failed'], [{exit_code:'0'},'unverified'],
+  ]) {
+    const result={...success,...extra};
+    assert.equal(terminal(result),expected,JSON.stringify(extra));
+    assert.equal(deliveryStatusLabels(result).behavior,'Behavior verification not established');
+    assert.equal(deliveryStatusLabels(result).review,'Review readiness not established');
+  }
+  assert.equal(terminal({terminal_outcome:'NO_CHANGE_REQUIRED',changed_files:['report.txt']}),'unverified');
+  assert.equal(terminal({terminal_outcome:'NO_CHANGE_REQUIRED',verification:{status:'not_required'}}),'no_change');
+  assert.equal(terminal({...success,toolCalls:[{tool:'run_command',exit_code:1},{tool:'run_command',exit_code:0}]}),'complete');
+  for(const status of ['no_change','complete','plan_ready']){
+    const replay=hydrateArchivedMessage({role:'assistant',status,text:'Earlier answer.'});
+    assert.equal(replay.status,'historical');
+    assert.ok(replay.historical);
+  }
+});
+
+test('simulated, failed, or incomplete commands never produce green tool rows',async()=>{
+  const {normalizeEvent,toolsFromResult}=await load();
+  for (const [item,expected] of [
+    [{exit_code:0},'complete'], [{},'unverified'], [{exit_code:0,simulated:true},'unverified'],
+    [{exit_code:0,denied:true},'blocked'], [{exit_code:0,process_started:false},'unverified'],
+    [{exit_code:0,error:'cancelled'},'failed'], [{exit_code:9},'failed'],
+  ]){
+    const call={tool:'run_command',target:'test',...item};
+    assert.equal(normalizeEvent({type:'tool.completed',item:call}).status,expected);
+    assert.equal(normalizeEvent({type:'command.completed',item:call}).status,expected);
+    assert.equal(toolsFromResult({toolCalls:[call]})[0].status,expected);
+    assert.equal(toolsFromResult({verifier_receipt:{command:'check',...item}})[0].status,expected);
+  }
 });

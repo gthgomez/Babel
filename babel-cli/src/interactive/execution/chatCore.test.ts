@@ -1482,3 +1482,11 @@ test('stream fallback preserves tool exit state for coverage when no aggregate t
   const payload = buildChatRunPayload(result, { task: 'Critique UI', projectRoot: '/fixture/current-app' })
   assert.equal((payload['inspection_coverage'] as { source_reads: number }).source_reads, 1)
 })
+
+test('an unsupported inspection is not presented as a settled answer or an invitation to edit', () => {
+  const payload = buildChatRunPayload({
+    ...completedResult('No result'), outcome: 'UNVERIFIED_PATCH', gatePolicy: 'none',
+  }, { task: 'What is in the file?', projectRoot: '/tmp/project' }, { taskIntent: 'explain' })
+  assert.match(JSON.stringify(payload['completion_verification']), /could not be verified/)
+  assert.doesNotMatch(JSON.stringify(payload['next']), /implementation path|make the change/)
+})

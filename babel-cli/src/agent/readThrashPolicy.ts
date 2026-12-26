@@ -120,8 +120,8 @@ export function buildFullRereadSkipObservation(
 ): string {
   return (
     `### read_file ${target}\nexit_code: 0\n\`\`\`\n` +
-    `READ_LIMIT: this file has already been read ${fullReadCount}/${maxFullReads} times. ` +
-    `You have the content in context. Do NOT try to read it again. ` +
-    `Apply your fix with str_replace now.\n\`\`\``
+    `READ_LIMIT: full read limit reached (${fullReadCount}/${maxFullReads}). ` +
+    `This request returned no new evidence. Use read_range for missing lines ` +
+    `or report the missing evidence if it is unavailable.\n\`\`\``
   );
 }

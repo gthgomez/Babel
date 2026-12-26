@@ -115,6 +115,7 @@ export interface VerificationEvaluatedEvent {
   exitCode: number;
   receipt: VerifierReceipt | undefined;
   passed: boolean;
+  authoritative?: boolean;
 }
 
 export interface TurnTerminalResolvedEvent {
@@ -225,6 +226,7 @@ export function mapSessionEventToCanonicalTurnEvent(ev: SessionEvent): Canonical
         exitCode: ev.exit_code ?? -1,
         receipt: ev.receipt,
         passed: ev.exit_code === 0,
+        authoritative: ev.authoritative,
       };
     case 'policy_intervened':
       return {
@@ -235,7 +237,8 @@ export function mapSessionEventToCanonicalTurnEvent(ev: SessionEvent): Canonical
         message: ev.detail ?? ev.action,
       };
     case 'completion_decision': {
-      const outcome = ev.final_outcome as TerminalOutcome;
+      const outcome = !ev.allowed && (ev.final_outcome === 'VERIFIED_COMPLETE' || ev.final_outcome === 'NO_CHANGE_REQUIRED')
+        ? 'UNVERIFIED_PATCH' : ev.final_outcome as TerminalOutcome;
       const terminal = projectChatTerminal({ outcome });
       return {
         type: 'turn_terminal_resolved',
@@ -262,7 +265,7 @@ export function mapSessionEventToCanonicalTurnEvent(ev: SessionEvent): Canonical
         type: 'turn_terminal_resolved',
         timestamp: ts,
         ...(terminal.outcome !== undefined ? { outcome: terminal.outcome } : {}),
-        status: terminal.status,
+        status: status ?? terminal.status,
         finalAnswer: '',
         ...(ev.reason_detail !== undefined ? { reason_detail: ev.reason_detail } : {}),
         ...(ev.reason_code !== undefined ? { reason_code: ev.reason_code } : {}),

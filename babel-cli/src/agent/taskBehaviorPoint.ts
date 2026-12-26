@@ -7,14 +7,18 @@ export interface TaskBehaviorPoint {
   /** True when the observation reads an exported binding rather than calling it. */
   property?: true
   derivedExport?: string
+  arithmeticOperator?: string
+  /** A sentence may capitalize an unquoted subject. Resolve only a single unambiguous export. */
+  sentenceInitial?: true
 }
 
 const NUMBER = String.raw`-?(?:0|[1-9]\d*)(?:\.\d+)?`
 const SYMBOL = String.raw`[A-Za-z_$][\w$]*`
-const DECLARATIVE = /^(?:we|i) need /i
 const STRING_LITERAL = String.raw`'(?:[^'\\\r\n]|\\.)*'|"(?:[^"\\\r\n]|\\.)*"`
 const LITERAL = String.raw`(?:${NUMBER}|${STRING_LITERAL}|true|false|null)`
-const POINT_FRAME = String.raw`(?:fix|repair|change|update|set|make|ensure|(?:we|i) need)\s+`
+const ACTION = String.raw`(?:fix|repair|change|update|set|make|ensure|adjust|modify|tweak|correct|(?:we|i) need)`
+const POINT_FRAME = String.raw`${ACTION}\s+`
+const DIRECT_ACTION = new RegExp('^' + POINT_FRAME, 'i')
 const PROSE_POINT = new RegExp(
   '^' + POINT_FRAME + String.raw`(?:the\s+)?(?<quote>\x60?)(?<symbol>${SYMBOL})\k<quote>(?:\s+function)?` +
   String.raw`\s+(?:so\s+it\s+returns|to\s+return|returns)\s+(?<expected>${NUMBER})` +
@@ -29,22 +33,32 @@ const CALL_POINT = new RegExp(
 )
 const OBSERVATION_PROPERTY_POINT = new RegExp(
   '^' + POINT_FRAME + String.raw`(?:the\s+)?(?<quote>\x60?)(?<symbol>${SYMBOL})\k<quote>` +
-  String.raw`\s+(?:so\s+(?:it\s+)?is|(?:from\s+${LITERAL}\s+)?to(?:\s+be)?|is|equals?)\s+(?<expected>${LITERAL})[.!]?$`,
+  String.raw`\s+(?:so\s+(?:it\s+)?is|(?:from\s+${LITERAL}\s+)?to(?:\s+be)?|is|equals?)\s+(?:the\s+value\s+)?(?<expected>${LITERAL})[.!]?$`,
   'i',
 )
 const OBSERVATION_EXPORT_POINT = new RegExp(
   '^' + POINT_FRAME + String.raw`(?:it\s+)?exports?\s+(?:the\s+)?(?:constant\s+)?(?<quote>\x60?)(?<symbol>${SYMBOL})\k<quote>` +
-  String.raw`\s+(?:as\s+|to\s+(?:be\s+)?|is\s+|equals?\s+)?(?<expected>${LITERAL})[.!]?$`,
+  String.raw`\s+(?:as\s+|to\s+(?:be\s+)?|is\s+|equals?\s+)?(?:the\s+value\s+)?(?<expected>${LITERAL})[.!]?$`,
   'i',
 )
 const OBSERVATION_CALL_POINT = new RegExp(
   '^' + POINT_FRAME + String.raw`(?<quote>\x60?)(?<symbol>${SYMBOL})` +
   String.raw`\(\s*(?<input>${LITERAL}(?:\s*,\s*${LITERAL})*)?\s*\)\k<quote>` +
-  String.raw`\s+(?:to\s+return|returns?|equals?)\s+(?<expected>${LITERAL})[.!]?$`,
+  String.raw`\s+(?:to\s+return|returns?|equals?)\s+(?:the\s+value\s+)?(?<expected>${LITERAL})[.!]?$`,
   'i',
 )
-const DIRECT_CALL_EXPECTATION = new RegExp(
-  String.raw`^(?<call>\x60?${SYMBOL}\([^()\r\n]*\)\x60?)[ \t]+(?:should|must)[ \t]+(?:return|equal|be)(?=[ \t])`,
+const MODULE_PATH = String.raw`(?:[\w.-]+\/)*[\w.-]+\.[cm]?js`
+const FILE_SUBJECT = new RegExp(
+  String.raw`^(?<verb>${ACTION})\s+(?<quote>\x60?)(?<path>${MODULE_PATH})\k<quote>\s+` +
+  String.raw`(?:so(?:\s+that)?\s+|to\s+(?:make\s+|ensure\s+|have\s+)?)(?<goal>.+)$`, 'i',
+)
+const FILE_IN_SUBJECT = new RegExp(
+  String.raw`^(?<subject>${POINT_FRAME}(?:the\s+)?\x60?${SYMBOL}\x60?)\s+in\s+` +
+  String.raw`(?<quote>\x60?)(?<path>${MODULE_PATH})\k<quote>\s+(?<rest>.+)$`, 'i',
+)
+const FILE_SUFFIX = new RegExp(String.raw`\s+in\s+(?<quote>\x60?)(?<path>${MODULE_PATH})\k<quote>[.!]?$`, 'i')
+const RESULT_EXPECTATION = new RegExp(
+  String.raw`^(?<subject>\x60?${SYMBOL}(?:\([^()\r\n]*\))?\x60?)[ \t]+(?:should|must)[ \t]+(?<relation>return|equal|be)(?=[ \t])`,
   'i',
 )
 const LEADING_CONTEXT = /^in\s+(?:[\w.-]+\/)*[\w.-]+\.[cm]?js(?:\s+the\s+helper\s+is\s+wrong)?\s*[—–:,]\s*(?=(?:please\s+)?(?:fix|repair|change|update|make|ensure)\b)/i
@@ -174,32 +188,63 @@ export function taskBehaviorPoint(text: string): TaskBehaviorPoint | undefined {
   return { symbol: point.symbol!, args, expected }
 }
 
-/** A verifier-only path qualifier does not change the frozen meaning of historical submissions. */
-export function taskBehaviorPointForVerification(text: string): (TaskBehaviorPoint & { modulePath?: string }) | undefined {
-  const normalized = text.trim()
-    .replace(/^(?:(?:hey|hi)[, ]+)?(?:can|could|would) you (?:please )?/i, '')
-    .replace(DIRECT_CALL_EXPECTATION, '$<call> returns')
-    .replace(/\b(returns|to return|equals?)\s+the value\s+(?=-?\d)/i, '$1 ')
-  const qualifier = /^(?<verb>(?:please\s+)?(?:fix|repair|change|update|make|ensure))\s+(?<quote>`?)(?<path>(?:[\w.-]+\/)*[\w.-]+\.[cm]?js)\k<quote>\s+(?:so(?:\s+that)?\s+|to\s+(?:make\s+|ensure\s+|have\s+)?)(?<call>.+)$/i
-    .exec(normalized)?.groups
-  if (!qualifier) {
-    const direct = withoutPointImplementationFraming(normalized)
-    const directPoint = parsePointStatement(direct) ?? parsePointStatement(`Ensure ${normalized}`)
-    if (directPoint) return directPoint
-    // Ordinary contextual phrasing ("In src/calc.mjs the helper is wrong — make
-    // add(2, 3) equal 5") carries one complete point after a leading clause.
-    // Never discard leading text that states a preservation or prohibition.
-    const leading = LEADING_CONTEXT.exec(normalized)
-    if (!leading || PROHIBITION_CONTEXT.test(leading[0])) return undefined
-    const remainder = normalized.slice(leading[0].length)
-    const modulePath = /^(?:in\s+)?(?:the\s+)?`?((?:[\w.-]+\/)*[\w.-]+\.[cm]?js)`?\b/i.exec(leading[0])?.[1]?.replace(/^\.\//, '')
-    const point = parsePointStatement(withoutPointImplementationFraming(remainder)) ??
-      parsePointStatement(`Ensure ${remainder}`)
-    return point && { ...(modulePath ? { modulePath } : {}), ...point }
+// Normalize only the edges of a request. Rewriting verbs in the middle could
+// turn reported speech, a negative condition or a quoted example into a goal.
+/** Remove polite framing while preserving every word of the actual objective. */
+export function pointRequestBody(text: string): string {
+  const opening = text.trim().replace(/^(?:hey|hi)[, ]+/i, '').replace(/^(?:now|next|then),?\s+/i, '')
+  const polite = /^(?:can|could|would|will) you\s+/i.exec(opening)
+  const request = polite ? opening.slice(polite[0].length).replace(/\?$/, '') : opening
+  return request.replace(/^i (?:want|need) you to\s+/i, '')
+    .replace(/^(?:please|kindly),?\s+/i, '')
+    .replace(/^(?:now|next|then),?\s+/i, '')
+    .replace(/,?\s+please(?=[.!]?$)/i, '')
+}
+
+function parseRequestedPoint(text: string) {
+  let body = pointRequestBody(text)
+  let modulePath: string | undefined
+  const file = FILE_SUBJECT.exec(body)?.groups
+  const mid = FILE_IN_SUBJECT.exec(body)?.groups
+  const suffix = FILE_SUFFIX.exec(body)
+  const leading = LEADING_CONTEXT.exec(body)
+  if (file) {
+    body = file.verb + ' ' + file.goal
+    modulePath = file.path
+  } else if (mid) {
+    body = mid.subject + ' ' + mid.rest
+    modulePath = mid.path
+  } else if (suffix) {
+    body = body.slice(0, suffix.index)
+    modulePath = suffix.groups!.path
+  } else if (leading && !PROHIBITION_CONTEXT.test(leading[0])) {
+    body = pointRequestBody(body.slice(leading[0].length))
+    modulePath = /^in\s+([^\s—–:,]+)/i.exec(leading[0])?.[1]
+    if (!modulePath) return
   }
-  const call = withoutPointImplementationFraming(`${qualifier.verb} ${qualifier.call}`)
-  const point = parsePointStatement(call)
-  return point && { ...point, modulePath: qualifier.path!.replace(/^\.\//, '') }
+  const modal = RESULT_EXPECTATION.exec(body)?.groups
+  if (modal) {
+    const relation = modal.relation!.toLowerCase()
+    const verb = relation === 'return' ? 'returns' : relation === 'equal' ? 'equals' : 'is'
+    body = body.replace(RESULT_EXPECTATION, () => modal.subject + ' ' + verb)
+  }
+  const direct = withoutPointImplementationFraming(body)
+  const point = parsePointStatement(direct) ?? parsePointStatement('Ensure ' + direct)
+  if (!point) return
+  const initial = modal && point.property && /^[A-Z][a-z]+$/.test(modal.subject!)
+  return {
+    action: !!modal || DIRECT_ACTION.test(direct),
+    point: {
+      ...point,
+      ...(modulePath ? { modulePath: modulePath.replace(/^\.\//, '') } : {}),
+      ...(initial ? { sentenceInitial: true as const } : {}),
+    },
+  }
+}
+
+/** Parse one whole result for proof, with its exact project-relative location if supplied. */
+export function taskBehaviorPointForVerification(text: string): (TaskBehaviorPoint & { modulePath?: string }) | undefined {
+  return parseRequestedPoint(text)?.point
 }
 
 /** An optional terminal instruction to implement the already stated point adds no obligation. */
@@ -212,14 +257,7 @@ export function withoutPointImplementationFraming(text: string): string {
 
 /** A concrete desired code behavior can express an edit without an imperative verb. */
 export function isDeclarativeBehaviorPoint(text: string): boolean {
-  const trimmed = text.trim()
-  if (DECLARATIVE.test(trimmed) && parsePointStatement(withoutPointImplementationFraming(trimmed))) return true
-  // "parseSum(2, 3) should equal 5." / "add(2, 3) must return 5." state the
-  // desired result directly; they are behavior requests, not read-only prose.
-  return new RegExp(
-    String.raw`^\x60?${SYMBOL}\s*\([^()\r\n]*\)\x60?[ \t]+(?:should|must)[ \t]+(?:return|equal|be)\b`,
-    'i',
-  ).test(trimmed) && !!taskBehaviorPointForVerification(trimmed)
+  return parseRequestedPoint(text)?.action === true
 }
 
 /**

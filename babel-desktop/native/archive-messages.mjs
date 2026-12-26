@@ -1,4 +1,4 @@
-import {presentTool, statusFromTerminalOutcome} from '../src/core.mjs';
+import {presentTool, statusFromTerminalOutcome, terminalStatus, toolStatus} from '../src/core.mjs';
 
 const bounded=(value,max=200)=>typeof value==='string'&&value.length<=max?value:undefined;
 
@@ -31,7 +31,7 @@ function archiveTools(value) {
   if(value.archive_kind==='tool_result'&&bounded(value.tool_call_id))return [{
     id:`${value.source_event_id}:${value.tool_call_id}`,toolCallId:value.tool_call_id,
     ...presentTool(bounded(value.name)??'tool',bounded(value.name)??'tool'),
-    status:Number.isInteger(value.exit_code)?value.exit_code===0?'complete':'failed':'unverified',
+    status:toolStatus(value,'run'),
     meta:Number.isInteger(value.exit_code)?`Exit ${value.exit_code}`:'Exit status unknown',detail:value.content.slice(0,4000),
   }];
   return [];
@@ -55,6 +55,8 @@ export function projectArchiveMessage(value) {
   const tools=archiveTools(value);
   const activity=context?{kind:'context',label:'Retained context'}:candidate?{kind:'model_candidate',label:'Model response before controller completion'}:tools.length?{kind:'tools',label:'Retained tool activity'}:null;
   const outcome=typeof value.terminal_outcome==='string'?value.terminal_outcome:typeof value.outcome==='string'?value.outcome:null;
+  const status=terminalStatus(value);
+  const conflict=outcome && status!==statusFromTerminalOutcome(outcome);
   const {text}=archiveTextSection(value.content);
   const route=canonical&&value.route?.source==='turn_started'&&bounded(value.route.provider,128)&&bounded(value.route.model,256)
     ? {provider:value.route.provider,model:value.route.model,source:'turn_started'}:undefined;
@@ -69,7 +71,7 @@ export function projectArchiveMessage(value) {
     ...(route?{route}:{}),
     ...(canonical?{archive_kind:value.archive_kind}:{}),
     ...(outcome?{terminalOutcome:outcome}:{}),
-    ...(activity?{status:null}:value.role==='assistant'?{status:outcome?statusFromTerminalOutcome(outcome):'unverified'}:{}),
+    ...(activity?{status:null}:value.role==='assistant'?{status,...(conflict?{terminalConflict:true}:{})}:{}),
     ...(Array.isArray(value.tool_calls)&&value.tool_calls.length>100?{toolsTruncated:true}:{}),
   };
 }

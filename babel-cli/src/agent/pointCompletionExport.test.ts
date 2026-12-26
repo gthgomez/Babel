@@ -12,3 +12,13 @@ test('an additive export must depend on the original binding, even for equal cur
     assert.equal(result.terminal.outcome, result.durable_outcome)
   }
 })
+
+test('a uniquely identified existing test and a proved relation support an implicit destination', async () => {
+  const spec = fixture('L04-compatible')
+  spec.task = 'Add a doubled export. Preserve value and run the current test.'
+  const result = await runCase(spec)
+  assert.equal(result.oracle.status, 'pass')
+  assert.equal(result.terminal.outcome, 'VERIFIED_COMPLETE')
+  assert.equal(result.durable_allowed, true)
+  assert.equal(result.terminal.toolCalls.filter((row: { tool: string }) => row.tool === 'run_command').length, 1)
+})

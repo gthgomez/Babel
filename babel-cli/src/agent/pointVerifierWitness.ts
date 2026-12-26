@@ -1,4 +1,7 @@
 import { parse, type AnyNode, type CallExpression, type ImportDeclaration } from 'acorn'
+import { dataOnly } from './data-only.js'
+import { checkedFileBytes } from '../utils/checkedFileRead.js'
+import { isCredentialTargetPath } from '../authority/protectedPath.js'
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { dirname, join, posix, relative, resolve } from 'node:path'
 import { sha256Canonical } from '../acceptance/canonical.js'
@@ -448,6 +451,29 @@ function readPointSuite(
   } catch { return }
 }
 
+/**
+ * An unspecified current or focused test is useful only when the frozen suite
+ * identifies exactly one direct numeric observation of one unambiguous export.
+ * The caller must independently establish the requested relation.
+ */
+export function soleNumericObservation(
+  root: string, command: string, fs: VerifierCommandInputOverrides,
+): (TaskBehaviorPoint & { modulePath: string; args: number[]; expected: number }) | undefined {
+  const suite = readPointSuite(root, command, fs)
+  if (!suite || suite.files.length !== 1 || suite.testNames.length !== 1) return
+  const file = suite.files[0]!
+  const { actual, expected } = file.cases[0]!
+  if (typeof expected !== 'number') return
+  const call = actual?.type === 'CallExpression' ? actual : undefined
+  const binding = call ? calledName(call) : actual?.type === 'Identifier' ? actual.name : undefined
+  const imported = file.localImports.find(item => item.binding === binding)
+  if (!imported || !uniquelyNamedTarget(root, [file.path], imported.path, imported.symbol, fs)) return
+  const args = (call?.arguments ?? []).map(numericLiteral)
+  if (!args.every((arg): arg is number => arg !== undefined)) return
+  return { modulePath: imported.path, symbol: imported.symbol, args, expected,
+    ...(!call ? { property: true as const } : {}) }
+}
+
 function supportedPointSuiteFile(
   file: PointTestFile,
   modulePath: string,
@@ -471,6 +497,108 @@ function supportedPointSuiteFile(
   })
 }
 
+// An exact, immutable literal remains visible alongside optional diagnostics.
+// Only accept a positive environment flag with one direct output call. No
+// alternate branch, user callback, assignment, throw, exit or dynamic input.
+// This applies after execution only and is never part of the execution policy.
+function optionalDiagnostic(node: AnyNode, writers: Set<string>): boolean {
+  if (node.type !== 'IfStatement' || node.alternate) return false
+  const flag = node.test
+  if (flag.type !== 'MemberExpression' || flag.computed || flag.object.type !== 'MemberExpression' ||
+      flag.object.computed || flag.object.property.type !== 'Identifier' || flag.object.property.name !== 'env' ||
+      flag.object.object.type !== 'Identifier' || flag.object.object.name !== 'process') return false
+  const branch = node.consequent.type === 'BlockStatement' && node.consequent.body.length === 1
+    ? node.consequent.body[0] : node.consequent
+  if (branch?.type !== 'ExpressionStatement' || branch.expression.type !== 'CallExpression') return false
+  const output = branch.expression.callee
+  const logger = output.type === 'MemberExpression' && !output.computed && output.object.type === 'Identifier' &&
+    output.object.name === 'console' && output.property.type === 'Identifier' &&
+    ['log', 'info', 'debug', 'warn', 'error'].includes(output.property.name)
+  if (!logger && !(output.type === 'Identifier' && writers.has(output.name))) return false
+  const constant = (arg: AnyNode): boolean => {
+    if (arg.type === 'BinaryExpression' && arg.operator === '+') return constant(arg.left) && constant(arg.right)
+    if (arg.type !== 'CallExpression') return literalNodeValue(arg) !== undefined
+    const method = arg.callee
+    return method.type === 'MemberExpression' && !method.computed && method.property.type === 'Identifier' &&
+      method.property.name === 'repeat' && typeof literalNodeValue(method.object) === 'string' &&
+      arg.arguments.length === 1 && numericLiteral(arg.arguments[0]) !== undefined
+  }
+  return branch.expression.arguments.every(constant)
+}
+
+// A test process has its own environment. A conditional export can return one
+// value under a runner and another when imported by the user. Require a direct
+// immutable literal or a closed expression over local, data-only dependencies.
+// Capture optional diagnostics at admission and demand an identical digest
+// at settlement. An edit cannot add an output hook and still pass as ordinary
+// instrumentation. These checks never grant execution.
+function pointSourceEvidence(
+  projectRoot: string, path: string, point: TaskBehaviorPoint, settling: boolean,
+): { diagnosticDigest?: string } | undefined {
+  const evidence: { diagnosticDigest?: string } = {}
+  if (!settling && !point.property) return evidence
+  const root = realpathSync.native(projectRoot)
+  const visited = new Set<string>()
+  const visit = (name: string): boolean => {
+    if (visited.has(name)) return true
+    if (visited.size >= 32 || !/^(?:[\w-]+\/)*[\w-][\w.-]*\.m?js$/.test(name) ||
+        name.split('/').includes('node_modules') || isCredentialTargetPath(name)) return false
+    visited.add(name)
+    const file = join(root, name)
+    const bytes = checkedFileBytes(file, 256_000, () => realpathSync.native(file) === file)
+    if (!bytes) return false
+    const source = bytes.toString()
+    if (!Buffer.from(source).equals(bytes)) return false
+    const { body } = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
+    let fixed = false
+    const writers = new Set<string>()
+    if (path === name && point.property) {
+      for (const item of body) {
+        if (item.type !== 'ImportDeclaration' || item.source.value !== 'node:fs') continue
+        for (const specifier of item.specifiers) {
+          if (specifier.type !== 'ImportSpecifier' || specifier.imported.type !== 'Identifier' ||
+              specifier.imported.name !== 'appendFileSync') return false
+          writers.add(specifier.local.name)
+        }
+      }
+      const hooks = body.filter(item => optionalDiagnostic(item, writers)).map(item => source.slice(item.start, item.end))
+      if (hooks.length) evidence.diagnosticDigest = sha256Canonical(hooks)
+      if (!settling) return true
+      for (const item of body) {
+        if (item.type !== 'ExportNamedDeclaration' || item.declaration?.type !== 'VariableDeclaration') continue
+        const subject = item.declaration.declarations.find(binding =>
+          binding.id.type === 'Identifier' && binding.id.name === point.symbol)
+        const literal = literalNodeValue(subject?.init ?? undefined)
+        if (literal === undefined) continue
+        if (!sameLiteralValue(point.expected, literal) || item.declaration.kind !== 'const') return false
+        fixed = true
+      }
+    }
+    const names = new Set(['Math', 'Number', 'String', 'Boolean', 'undefined'])
+    for (const item of body) {
+      if (item.type === 'EmptyStatement') continue
+      if (item.type === 'ImportDeclaration') {
+        const from = item.source.value
+        if (fixed && from === 'node:fs' && writers.size && evidence.diagnosticDigest) continue
+        if (typeof from !== 'string' || !/^(?:\.\/|(?:\.\.\/)+)(?:[\w-]+\/)*[\w-][\w.-]*\.m?js$/.test(from) ||
+            !visit(posix.join(posix.dirname(name), from))) return false
+        for (const specifier of item.specifiers) {
+          if (specifier.type !== 'ImportSpecifier' || names.has(specifier.local.name)) return false
+          names.add(specifier.local.name)
+        }
+      } else if (item.type === 'ExportNamedDeclaration' && !item.declaration && !item.source) {
+        if (!item.specifiers.every(spec => spec.local.type === 'Identifier' && names.has(spec.local.name))) return false
+      } else if (!dataOnly(item, names) && !(fixed && optionalDiagnostic(item, writers))) return false
+    }
+    return !evidence.diagnosticDigest || !(names.has('process') || names.has('console'))
+  }
+  try {
+    return visit(path) || !settling ? evidence : undefined
+  } catch {
+    return settling ? undefined : {}
+  }
+}
+
 function witnessForSuite(
   projectRoot: string,
   command: string,
@@ -480,6 +608,20 @@ function witnessForSuite(
   frozenTarget?: string,
 ): PointVerifierWitness | undefined {
   try {
+    if (point.sentenceInitial) {
+      const lower = point.symbol.toLowerCase()
+      const imports = suite.files.flatMap(file => file.localImports.filter(item =>
+        (!point.modulePath || item.path === point.modulePath) && item.symbol.toLowerCase() === lower))
+      const match = imports[0]
+      if (!match || imports.some(item => item.symbol !== match.symbol || item.path !== match.path)) return
+      if (match.symbol !== point.symbol) {
+        if (match.symbol !== lower) return
+        const content = readVerifierCommandInput(projectRoot, match.path, fs)
+        if (!content || !unrelatedModule(content, point.symbol) ||
+            (!point.modulePath && !uniquelyNamedTarget(projectRoot, suite.files.map(file => file.path), match.path, point.symbol, fs))) return
+        point = { ...point, symbol: lower }
+      }
+    }
     if (suite.discovered && !point.modulePath) return
     const testPaths = suite.files.map(file => file.path)
     if (suite.files.some(file => file.localImports.filter(item =>
@@ -509,13 +651,19 @@ function witnessForSuite(
     const { file, name, arithmetic, modulePath } = eligible[0]!
     // New shapes use the same enumerable suite restrictions as multi-file proofs.
     // Existing single-file numeric literal cases retain their original admission rules.
-    const strict = suite.suiteDigest || arithmetic || viaConst || Boolean(point.property) ||
+    // Even an old numeric case must not settle with an untrusted helper:
+    // importing a sibling can mutate the shared node:assert/strict object.
+    const strict = frozenTarget || suite.suiteDigest || arithmetic || viaConst || Boolean(point.property) ||
       typeof point.expected !== 'number' || point.args.some(arg => typeof arg !== 'number')
     if (strict && !suite.files.every(testFile => supportedPointSuiteFile(testFile, modulePath))) return
     if (point.modulePath
       ? modulePath !== point.modulePath
       : !uniquelyNamedTarget(projectRoot, testPaths, modulePath, point.symbol, fs)) return
-    const testCase = { entry: suite.entry, testPath: file.path, test: name, checkDigest: suite.suiteDigest ?? sha256Canonical(file.content) }
+    const evidence = !frozenTarget && fs.readFile ? {} : pointSourceEvidence(projectRoot, modulePath, point, !!frozenTarget)
+    if (!evidence) return
+    const suiteDigest = suite.suiteDigest ?? sha256Canonical(file.content)
+    const checkDigest = evidence.diagnosticDigest ? sha256Canonical([suiteDigest, evidence.diagnosticDigest]) : suiteDigest
+    const testCase = { entry: suite.entry, testPath: file.path, test: name, checkDigest }
     const recordedPoint = journalPoint(point)
     const target = pointTargetForJournalPoint(testCase, modulePath, recordedPoint)
     if (frozenTarget !== undefined && target !== frozenTarget) return

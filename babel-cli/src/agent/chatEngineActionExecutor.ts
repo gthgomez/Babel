@@ -26,11 +26,10 @@ import {
   applyWorkingStateEvent,
   decideReadInjection,
   formatReadFailureObservation,
-  formatReadObservation,
+  projectFileRead,
   invalidateReadCacheForPath,
   recordControllerRecoveryStrategy,
   sameRecoveryBinding,
-  selectReadWindow,
 } from "./codingLoop/index.js";
 import {
   rememberFullReadWindow,
@@ -817,7 +816,6 @@ export class ChatEngineActionExecutor {
             detail: "cached",
             index: meta.index,
             exit_code: 0,
-            ...(readRevisionHash ? { read_revision_hash: readRevisionHash } : {}),
           });
           callbacks?.onToolComplete?.(toolId, "cached", undefined, 0);
           return {
@@ -1582,13 +1580,12 @@ export class ChatEngineActionExecutor {
       }
 
       const obsParts: string[] = [];
+      let readProjection: ReturnType<typeof projectFileRead> | undefined;
       for (const r of result.results) {
         if (action.type === "read_file") {
           if (r.exit_code === 0) {
-            const window = selectReadWindow(r.stdout ?? "", { kind: "full" });
-            obsParts.push(
-              formatReadObservation("read_file", target, window, r.output_completeness),
-            );
+            readProjection = projectFileRead(target, r, this.host.options.task);
+            obsParts.push(readProjection.observation);
           } else {
             obsParts.push(
               formatReadFailureObservation({
@@ -1612,6 +1609,9 @@ export class ChatEngineActionExecutor {
       const lastResult = result.results[result.results.length - 1];
       observedToolExecution = lastResult !== undefined && lastResult.simulated !== true &&
         !result.policyBlocked && !result.notStarted && result.preDispatchNoEffect !== true;
+      const deliveredRead = observedToolExecution && readProjection &&
+        result.results.every(entry => entry.exit_code === 0 && !entry.denial && !entry.simulated)
+        ? readProjection : undefined;
       if (lastResult) {
         if (
           lastResult.exit_code !== 0 ||
@@ -1796,9 +1796,11 @@ export class ChatEngineActionExecutor {
         } : {}),
         ...(verifierSemanticSignature ? { verifierSemanticSignature } : {}),
         ...(settledForegroundEffect ? { foregroundEffect: settledForegroundEffect } : {}),
-        ...(readRevisionHash && !result.policyBlocked && result.results.length > 0 &&
-          result.results.every(entry => entry.exit_code === 0 && !entry.denial) && !toolError
-          ? { read_revision_hash: readRevisionHash }
+        ...(deliveredRead && lastResult
+          ? { readCoverage: deliveredRead.coverage,
+            ...(lastResult.workspace_read ? { read_revision_hash: lastResult.workspace_read.digest }
+              : readRevisionHash === deliveredRead.digest && deliveredRead.coverage.completeFile
+                ? { read_revision_hash: readRevisionHash } : {}) }
           : {}),
         detail: executionDenial ?? detail,
         index: meta.index,
@@ -1960,8 +1962,7 @@ export class ChatEngineActionExecutor {
         // B2: Update read cache after successful read_file execution
         if (
           action.type === "read_file" &&
-          lastResult &&
-          lastResult.exit_code === 0 &&
+          deliveredRead && lastResult &&
           lastResult.output_completeness?.complete !== false &&
           fileReadCacheHash
         ) {
@@ -1969,7 +1970,7 @@ export class ChatEngineActionExecutor {
           rememberFullReadWindow(
             this.host.readCache,
             pathKey,
-            fileReadCacheHash,
+            lastResult.workspace_read?.digest ?? fileReadCacheHash,
             lastResult.stdout ?? "",
             this.host.readContextEpoch,
           );
@@ -1998,7 +1999,7 @@ export class ChatEngineActionExecutor {
           action.type === "semantic_search";
         if (
           inspectionAction &&
-          !result.policyBlocked &&
+          observedToolExecution && (action.type !== "read_file" || deliveredRead) &&
           lastResult && !lastResult.denial && lastResult.simulated !== true &&
           lastResult.exit_code === 0 &&
           this.host.isSubmissionCurrent(ownerGeneration)
@@ -2011,8 +2012,8 @@ export class ChatEngineActionExecutor {
             this.host.workingState.recoveryGate
               ? this.host.currentRecoveryBinding()
               : null,
-            createHash("sha256").update(lastResult.stdout).digest("hex"),
-            lastResult.read_window,
+            deliveredRead?.digest ?? createHash("sha256").update(lastResult.stdout).digest("hex"),
+            deliveredRead?.window,
             recoveryReadBindingBefore,
           );
           this.host.workingState = applyWorkingStateEvent(

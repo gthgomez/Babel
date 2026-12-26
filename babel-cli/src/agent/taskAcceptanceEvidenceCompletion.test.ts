@@ -176,6 +176,12 @@ async function checkPointWitness(t: TestContext, hasMutation: boolean, broadRepa
   assert.equal(decision.allowed, true, JSON.stringify(decision))
   assert.equal(decision.finalOutcome, requested, JSON.stringify(decision))
   assert.equal(service.reportAdvisoryEvidence().find(item => item.requirement_id === goal.id)?.status, 'satisfied')
+  if (hasMutation) {
+    const missing = kernel.completion.decide({ ...input, finalRevisionRequired: true })
+    assert.equal(missing.finalOutcome, 'UNVERIFIED_PATCH')
+    assert.equal(missing.allowed, false)
+    assert.match(missing.reason, /final_revision_unavailable/)
+  }
   if (!hasMutation) {
     const withRed = (seq: number, { foreign = false, checkOnly = false } = {}) => {
       const red = {

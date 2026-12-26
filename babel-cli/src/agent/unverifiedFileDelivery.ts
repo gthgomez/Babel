@@ -93,7 +93,7 @@ export function fileRecoveryPostImages(
     // Cached reads have a cancelled dispatch but no new readback bytes.
     if (event.kind === 'tool_cancelled' && !(event.tool_name === 'read_file' &&
         host.toolCallLog.some(row => row.toolCallId === event.tool_call_id && row.tool === 'read_file' &&
-          row.read_revision_hash && row.stdout === undefined))) return null
+          row.detail === 'cached' && row.exit_code === 0 && !row.error && row.stdout === undefined))) return null
     if (event.kind !== 'mutation_batch') continue
     const paths = writes[index++]?.mutation_paths
     if (event.status !== 'committed' || !paths || paths.length !== event.paths.length) return null

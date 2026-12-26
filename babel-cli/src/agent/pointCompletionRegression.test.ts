@@ -6,6 +6,8 @@ test('the same executed assertion supports ordinary, constrained and formal requ
   const original = fixture('L01-correct-relevant')
   for (const task of [
     original.task,
+    'Now fix src/value.mjs so value is 2 and run npm test.',
+    'Value should be 2 in src/value.mjs please. Run npm test.',
     'Change value from 1 to 2. Keep the API and tests unchanged. Run npm test.',
     'Please change value to 2 and run npm test.',
     'Change value to 9. Actually, change value to 2 instead. Run npm test.',

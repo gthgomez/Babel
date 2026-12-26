@@ -1329,7 +1329,7 @@ export function buildChatRunPayload(
     sessionLoopSteps: [],
     lite: true,
     liteCommand,
-    suppressImplementationNext: isExecute || budgetStop,
+    suppressImplementationNext: isExecute || budgetStop || result.outcome === 'UNVERIFIED_PATCH',
     ...(result.runDir !== undefined ? { runDir: result.runDir } : {}),
     ...(result.outcome !== undefined ? { outcome: result.outcome } : {}),
   }) as unknown as Record<string, unknown>;
@@ -1519,6 +1519,14 @@ export function buildChatRunPayload(
       required = true;
       reason = `Verifier "${verifier.command}" exited with code ${verifier.exit_code}.`;
       verification = verifier;
+    }
+  } else if (!isExecute && result.outcome === 'UNVERIFIED_PATCH' && gatePolicy === 'none') {
+    status = 'incomplete';
+    required = false;
+    reason = 'The answer could not be verified against current project evidence.';
+    verification = null;
+    if (Array.isArray(payload['next']) && !payload['next'].length) {
+      payload['next'] = ['Check the requested facts against the current files before relying on this answer.'];
     }
   } else if (gatePolicy === 'none') {
     status = 'not_required';

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { approvalForSeparateCheck, isExclusiveTestCreation, isStandaloneCommandApproval } from '../config/chatTaskClass.js'
+import { approvalForSeparateCheck, isExclusiveTestCreation, isStandaloneCommandApproval, withholdsTaskEffects } from '../config/chatTaskClass.js'
 import { canonicalizeContained } from '../bridge/workspaceBound.js'
 import { acceptedObjectiveInputDigest } from './taskObjectiveLifecycle.js'
 import type { ParityRuntime } from './chatEngineParityBridge.js'
@@ -80,7 +80,7 @@ export function foregroundRestrictionProse(request: string): string[] {
   const declaredBans = clauses.flatMap((clause, index) =>
     approvalForSeparateCheck(clause, clauses[index - 1])
       ? ['Do not run tests.'] : declaredProcessBans(clause, approvalRequired))
-  return [...prose, ...explicitDenials, ...declaredBans, ...(behaviorApprovalRequired ? ['Do not run commands.'] : [])]
+  return [...prose, ...explicitDenials, ...declaredBans, ...(behaviorApprovalRequired || withholdsTaskEffects(request) ? ['Do not run commands.'] : [])]
 }
 
 export function canonicalScopedCommand(command: string): string | null {

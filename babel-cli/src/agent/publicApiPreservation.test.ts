@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -42,6 +42,10 @@ test('explicitly requested additive exports are extracted', () => {
   assert.deepEqual(requestedExportNames('Add the `doubled` export to src/value.mjs.'), ['doubled'])
   assert.deepEqual(requestedExportNames('Add an export for records to src/math.js.'), [])
   assert.deepEqual(requestedExportNames('Do not change public APIs.'), [])
+  assert.deepEqual(requestedExportNames('Do not add a doubled export.'), [])
+  assert.deepEqual(requestedExportNames('Do not export `doubled`.'), [])
+  assert.deepEqual(requestedExportNames('The example says "Add a doubled export."'), [])
+  assert.deepEqual(requestedExportNames('Should we add a doubled export?'), [])
 })
 
 test('a clean preservation sentence splits from a behavioral sentence', () => {
@@ -255,4 +259,107 @@ test('keep unsplit restrictions mandatory and only split owner prose at its orig
     splitPublicApiPreservationStatement('Replace “Preserve the API.” in the docs without modifying the public API.'),
     { behaviors: ['Replace “Preserve the API.” in the docs'], preservations: ['without modifying the public API.'] },
   )
+})
+
+test('exact preservation compares declarations independent of line breaks and ignores comments', t => {
+  const root = surfaceFixture(t)
+  const put = (code: string) => writeFileSync(join(root, 'src/value.mjs'), code)
+  const verify = (records: TaskContractProvenanceRecord[]) =>
+    publicApiPreservationViolation({ records, projectRoot: root })
+  const records = freezeRecords(root, 'exact')
+  put('export const value = 2; /* export const extra = 3 */')
+  assert.equal(verify(records), null)
+  for (const code of [
+    'export const value = 2; export const extra = 3',
+    'export const value = 2, extra = 3',
+    'export const value = 2; export { value as alias }',
+    "export const value = 2; export * from './extra.mjs'",
+    'export let value = 2',
+    'export const value = () => 2',
+  ]) {
+    put(code)
+    assert.match(verify(records) ?? '', /public API surface changed/, code)
+  }
+  put('function add(a, b) { return a - b } export { add as sum }')
+  const compatible = freezeRecords(root, 'compatible')
+  put('function add(x, y) { return x + y } export { add as sum }')
+  assert.equal(verify(compatible), null)
+  put('function add(x) { return x } export { add as sum }')
+  assert.match(verify(compatible) ?? '', /changed signature/)
+})
+
+test('a surface freeze rejects substituted files and changed serialized records', t => {
+  const root = surfaceFixture(t)
+  const records = freezeRecords(root, 'compatible')
+  const ref = records[0]!.ref
+  const corrupt = ref.slice(0, ref.lastIndexOf(':') + 1) +
+    Buffer.from(JSON.stringify({ mode: 'compatible', files: {} })).toString('base64url')
+  assert.match(publicApiPreservationViolation({
+    records: [{ kind: 'derived_acceptance', ref: corrupt }], projectRoot: root,
+  }) ?? '', /unreadable/)
+  linkSync(join(root, 'src/value.mjs'), join(root, 'alias'))
+  assert.match(publicApiPreservationViolation({ records, projectRoot: root }) ?? '', /could not inspect/)
+})
+
+test('a passing change cannot discard unrelated scalar kinds, callable aliases or object members', t => {
+  const root = surfaceFixture(t)
+  const put = (code: string, value: number) =>
+    writeFileSync(join(root, 'src/value.mjs'), 'export const value = ' + value + '; ' + code)
+  for (const [original, revised] of [
+    ['export const flag = true', 'export const flag = 3'],
+    ['export const flag = null', "export const flag = 'null'"],
+    ['const fn = () => 42; export const get = fn', 'const fn = () => 42; export const get = 9'],
+    ['const fn = x => x; const f = fn; export { f as get }', 'const fn = () => 42; const f = fn; export { f as get }'],
+    ['export const api = { get: () => 42 }', 'export const api = {}'],
+    ['export default { nested: { get(x) {return x} } }', 'export default { nested: { get() {return 42} } }'],
+    ['export const info = [true, "ok"]', 'export const info = [true, 1]'],
+  ] as const) {
+    for (const mode of ['exact', 'compatible'] as const) {
+      put(original, 1)
+      const records = freezeRecords(root, mode)
+      put(revised, 2)
+      assert.match(publicApiPreservationViolation({ records, projectRoot: root }) ?? '', /changed signature/, revised)
+    }
+  }
+})
+
+test('unchanged public shape permits scalar, alias and object implementation repairs', t => {
+  const root = surfaceFixture(t)
+  const put = (code: string) => writeFileSync(join(root, 'src/value.mjs'), code)
+  put('const fn = n => n - 1; export const api = { flag: true, get: fn }; export const value = 1')
+  const records = freezeRecords(root, 'exact')
+  put('const fn = x => x + 1; export const api = { get: fn, flag: false }; export const value = -2.5')
+  assert.equal(publicApiPreservationViolation({ records, projectRoot: root }), null)
+  put('const make = () => ({}); export const api = make()')
+  const opaque = freezeRecords(root, 'exact')
+  assert.equal(publicApiPreservationViolation({ records: opaque, projectRoot: root }), null)
+  put('const make = () => 5; export const api = make()')
+  assert.match(publicApiPreservationViolation({ records: opaque, projectRoot: root }) ?? '', /could not compare/)
+})
+
+test('compare the same imported contract from source and generated code', t => {
+  const root = surfaceFixture(t)
+  mkdirSync(join(root, 'dist'))
+  for (const folder of ['src', 'dist']) {
+    const dep = join(root, folder, 'dependency.mjs')
+    const put = (expression: string) => writeFileSync(join(root, 'src/value.mjs'),
+      "import { input as x } from '../" + folder + "/dependency.mjs'; export const value = " + expression)
+    writeFileSync(dep, 'export const input = 1')
+    put('x')
+    const records = freezeRecords(root, 'exact')
+    put('x + 1')
+    assert.equal(publicApiPreservationViolation({ records, projectRoot: root }), null)
+    writeFileSync(dep, "export const input = '1'")
+    assert.match(publicApiPreservationViolation({ records, projectRoot: root }) ?? '', /changed signature/)
+  }
+})
+
+test('later mutations cannot hide behind the same object initializer', t => {
+  const root = surfaceFixture(t)
+  const put = (code: string) => writeFileSync(join(root, 'src/value.mjs'), 'export const api = {}; ' + code)
+  put('api.get = () => 42')
+  const records = freezeRecords(root, 'compatible')
+  assert.equal(publicApiPreservationViolation({ records, projectRoot: root }), null)
+  put('api.get = 9')
+  assert.match(publicApiPreservationViolation({ records, projectRoot: root }) ?? '', /could not compare/)
 })

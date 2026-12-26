@@ -556,3 +556,47 @@ describe('verification-only terminal evidence', () => {
     assert.equal(normalizeInspectedNoChange(plan, 'NO_CHANGE_REQUIRED'), 'NO_CHANGE_REQUIRED');
   });
 });
+
+test('a rejected or failed attempted change cannot become successful no-change via an earlier read', () => {
+  const inspect = { tool: 'read_file', target: 'x.js', detail: '16 B', exit_code: 0 }
+  for (const tool of ['str_replace', 'write_file', 'apply_patch']) {
+    for (const error of ['blocked', 'invalid_argument', 'cancelled']) {
+      const value = normalizeInspectedNoChange(snapshotFor({
+        task: 'The flag in x.js ought to be off.', projectRoot: '/tmp/project',
+        toolCallLog: [inspect, { tool, error, target: 'x.js', exit_code: 1, preDispatchNoEffect: true }],
+      }), 'NO_CHANGE_REQUIRED')
+      assert.notEqual(exitCodeFromOutcome(value), 0, tool + ' ' + error)
+    }
+  }
+})
+
+test('a read before a refused final edit cannot certify a preview or an answer', () => {
+  const read = { tool: 'read_file', target: 'x.js', detail: '16 B', exit_code: 0 }
+  const rejected = { tool: 'str_replace', target: 'x.js', error: 'blocked', exit_code: 1 }
+  for (const task of ['Preview only. Change x.js.', 'Did you fix x.js?']) {
+    for (const answer of ['Done.', 'I attempted the requested change.', 'Changed x.js to return 2.']) {
+      const outcome = normalizeInspectedNoChange(snapshotFor({
+        task, projectRoot: '/tmp/project', toolCallLog: [read, rejected],
+      }), 'NO_CHANGE_REQUIRED', answer)
+      assert.notEqual(exitCodeFromOutcome(outcome), 0)
+    }
+  }
+})
+
+test('inspection does not succeed with skipped, stale or explicitly unavailable evidence', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-no-answer-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'events.log'), 'last: 10')
+  const { hashFinalRevisionFile } = await import('../authority/finalRevision.js')
+  const read = { tool: 'read_file', target: 'events.log', detail: '8 B', exit_code: 0,
+    read_revision_hash: hashFinalRevisionFile(root, 'events.log') }
+  const finish = (entry: object, answer: string) => normalizeInspectedNoChange(snapshotFor({
+    projectRoot: root, task: 'Find the final event in events.log. Do not edit.', toolCallLog: [{ ...entry }],
+  }), 'NO_CHANGE_REQUIRED', answer)
+  assert.equal(finish(read, 'The last event was 10.'), 'NO_CHANGE_REQUIRED')
+  assert.equal(finish({ ...read, detail: 'read_limit' }, 'The last event was 10.'), 'UNVERIFIED_PATCH')
+  assert.equal(finish(read, 'I could not see the last event in the available log.'), 'UNVERIFIED_PATCH')
+  assert.equal(finish(read, ''), 'UNVERIFIED_PATCH')
+  writeFileSync(join(root, 'events.log'), 'last: 22')
+  assert.equal(finish(read, 'The last event was 10.'), 'UNVERIFIED_PATCH')
+})

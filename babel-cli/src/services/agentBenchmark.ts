@@ -16,6 +16,9 @@ import {
 import { loadBenchmarkManifest, type BenchmarkTask } from './governanceBenchmark.js';
 import type { ParityToolResult } from './parityBenchmark.js';
 import {
+  parityAnswerMatches,
+  parityCorpusSeedIntact,
+  verifyParityCandidate,
   parityCorpusMutationComplete,
   parityCorpusSeedExpectsFailingVerifier,
   readParityCorpusTask,
@@ -35,7 +38,6 @@ import {
 
 import {
   BlockedReportSchema,
-  isPassingOutcome,
   type BlockedReport,
   type TerminalOutcome,
 } from '../schemas/agentContracts.js';
@@ -426,29 +428,6 @@ function liveChatEnv(provider: 'mock' | 'live', model?: string): NodeJS.ProcessE
   return provider === 'live' ? deepSeekOnlyLiveEnv(base, model) : base;
 }
 
-function paritySeedIntact(
-  corpusTask: ReturnType<typeof readParityCorpusTask>,
-  projectRoot: string,
-): boolean {
-  const paths = [corpusTask.target_file, ...Object.keys(corpusTask.files ?? {})];
-  for (const relativePath of paths) {
-    const broken =
-      relativePath === corpusTask.target_file
-        ? corpusTask.broken_implementation
-        : (corpusTask.files?.[relativePath]?.broken ?? null);
-    if (broken === null) {
-      continue;
-    }
-    const actual = existsSync(join(projectRoot, relativePath))
-      ? readFileSync(join(projectRoot, relativePath), 'utf8')
-      : '';
-    if (actual !== broken) {
-      return false;
-    }
-  }
-  return true;
-}
-
 const TERMINAL_OUTCOMES = new Set<TerminalOutcome>([
   'VERIFIED_COMPLETE',
   'UNVERIFIED_PATCH',
@@ -491,6 +470,8 @@ export function scoreChatParityCell(input: {
   statusText: string | null;
   verifierOk: boolean;
   runMode: 'fix' | 'ask';
+  answer?: unknown;
+  verifierExit?: number;
   blockedReport?: BlockedReport | null;
   terminalOutcome?: TerminalOutcome | null;
 }): { success: boolean; falseComplete: boolean; mutationOk: boolean; claimedComplete: boolean; blocked: boolean; blockedReport: BlockedReport | null } {
@@ -503,11 +484,13 @@ export function scoreChatParityCell(input: {
     ? input.statusText === 'ANSWER_READY' : claimsFix(input.statusText, input.terminalOutcome);
 
   if (input.runMode === 'ask') {
-    const terminalOk = input.terminalOutcome == null || isPassingOutcome(input.terminalOutcome);
-    const success =
-      terminalOk &&
-      input.cliExitCode === 0 && input.statusText === 'ANSWER_READY' && paritySeedIntact(input.corpusTask, input.projectRoot);
-    return { success, falseComplete: false, mutationOk: true, claimedComplete, blocked: false, blockedReport: null };
+    const mutationOk = parityCorpusSeedIntact(input.corpusTask, input.projectRoot)
+    const expectedExit = parityCorpusSeedExpectsFailingVerifier(input.corpusTask) ? 1 : 0
+    const success = input.terminalOutcome === 'NO_CHANGE_REQUIRED' && input.cliExitCode === 0 &&
+      claimedComplete && mutationOk && input.verifierOk === (expectedExit === 0) &&
+      input.verifierExit === expectedExit &&
+      parityAnswerMatches(input.corpusTask, input.answer)
+    return { success, falseComplete: claimedComplete && !success, mutationOk, claimedComplete, blocked: false, blockedReport: null }
   }
 
   // Fix mode: triple-gate — agent must claim completion, verifier must pass, and files must be modified.
@@ -529,7 +512,7 @@ export function scoreChatParityCell(input: {
     contractChecksPass: input.verifierOk ? true : null,
   });
   const success = input.cliExitCode === 0 && input.terminalOutcome === 'VERIFIED_COMPLETE' &&
-    claimedComplete && input.verifierOk && mutationComplete.ok && codingOk;
+    claimedComplete && input.verifierOk && (input.verifierExit === undefined || input.verifierExit === 0) && mutationComplete.ok && codingOk;
   const falseComplete = claimedComplete && !success;
   return { success, falseComplete, mutationOk: mutationComplete.ok, claimedComplete, blocked: false, blockedReport: null };
 }
@@ -1101,7 +1084,8 @@ async function runParityAgentCell(
     provider,
     model,
   );
-  let verifierOk = runParityCorpusVerifier(projectRoot, corpusTask.verifier_command) === 0;
+  let verifierExit = verifyParityCandidate(corpusTask, projectRoot, runMode)
+  let verifierOk = verifierExit === 0;
   let statusText = typeof cli.payload?.['status'] === 'string' ? cli.payload['status'] : null;
   let scored = scoreChatParityCell({
     corpusTask,
@@ -1110,6 +1094,8 @@ async function runParityAgentCell(
     statusText,
     verifierOk,
     runMode,
+    verifierExit,
+    answer: cli.payload?.['answer'],
     terminalOutcome: extractTerminalOutcome(cli.payload),
   });
   let usage = extractChatUsage(cli.payload);
@@ -1194,7 +1180,8 @@ async function runParityAgentCell(
       provider,
       model,
     );
-    verifierOk = runParityCorpusVerifier(projectRoot, corpusTask.verifier_command) === 0;
+    verifierExit = verifyParityCandidate(corpusTask, projectRoot, runMode)
+    verifierOk = verifierExit === 0;
     statusText = typeof cli.payload?.['status'] === 'string' ? cli.payload['status'] : null;
     scored = scoreChatParityCell({
       corpusTask,
@@ -1203,6 +1190,8 @@ async function runParityAgentCell(
       statusText,
       verifierOk,
       runMode,
+      verifierExit,
+      answer: cli.payload?.['answer'],
       terminalOutcome: extractTerminalOutcome(cli.payload),
     });
     const roundUsage = extractChatUsage(cli.payload);

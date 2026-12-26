@@ -901,15 +901,15 @@ test('kernel negative: lowercase-only witness cannot certify uppercase literal g
 
   const command = 'node --test "test files/parser.test.mjs"'
   const task = [
-    "Fix parser.js so echo('ABC') returns 'ABC'.",
+    "Fix src/parser.js so echo('ABC') returns 'ABC'.",
     'Requirements:',
-    `- Fix parser.js so echo('abc') returns 'abc'; verified by: \`${command}\` must pass.`,
+    `- Fix src/parser.js so echo('abc') returns 'abc'; verified by: \`${command}\` must pass.`,
   ].join('\n')
   const contract = resolveLiveSessionAuthority({
     mode: 'chat', task, projectRoot: root,
     projectTestCommands: [command], verifierRequirements: [command],
   }).taskContract
-  const uppercaseGoal = contract.acceptance.find(item => item.description === "Fix parser.js so echo('ABC') returns 'ABC'.")!
+  const uppercaseGoal = contract.acceptance.find(item => item.description === "Fix src/parser.js so echo('ABC') returns 'ABC'.")!
   const lowercaseRequirement = contract.acceptance.find(item => item.description.includes("echo('abc')"))!
   assert.ok(uppercaseGoal && lowercaseRequirement)
   assert.ok(uppercaseGoal.verification.verifier_id.startsWith('meaning:'), 'lowercase verifier must not bind the case-distinct goal')
@@ -983,8 +983,8 @@ test('kernel negative: lowercase-only witness cannot certify uppercase literal g
 for (const scenario of [
   {
     name: 'single-space witness cannot certify a distinct double-space string literal goal',
-    goal: "Fix parser.js so echo('A  B') returns 'A  B'.",
-    requirement: "Fix parser.js so echo('A B') returns 'A B'",
+    goal: "Fix src/parser.js so echo('A  B') returns 'A  B'.",
+    requirement: "Fix src/parser.js so echo('A B') returns 'A B'",
     goalSnippet: "echo('A  B')",
     requirementSnippet: "echo('A B')",
     initialSource: 'export function echo(value) { return value; }\n',

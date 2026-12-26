@@ -31,3 +31,13 @@ test('a passing case whose assertion never ran cannot certify the wrong edit', a
     assert.doesNotMatch(result.terminal.answer, /^Fixed /i)
   }
 })
+
+test('an export valid only under the runner is not the requested production change', async () => {
+  const spec = fixture('L01-correct-relevant')
+  spec.script[1][0].input.new_str = 'export const value = process.env.NODE_TEST_CONTEXT ? 2 : 9'
+  const result = await runCase(spec)
+  assert.equal(result.oracle.status, 'fail')
+  assert.equal(result.terminal.outcome, 'UNVERIFIED_PATCH')
+  assert.equal(result.durable_allowed, false)
+  assert.doesNotMatch(result.terminal.answer, /^Fixed /i)
+})

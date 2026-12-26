@@ -200,8 +200,11 @@ export function createTextResponseState(): StreamingState {
   };
 }
 
+/** Attribution failures cannot be repaired by retrying or switching providers. */
+export class ProviderModelIdentityError extends Error {}
+
 /** A response declared two different model identities in one invocation. */
-export class ProviderModelIdentityConflictError extends Error {
+export class ProviderModelIdentityConflictError extends ProviderModelIdentityError {
   constructor(first: string, next: string) {
     super(`[provider response] response model mismatch: conflicting model identity observed ${first} then ${next}`);
     this.name = 'ProviderModelIdentityConflictError';

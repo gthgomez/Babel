@@ -19,6 +19,32 @@ export function isReadDeliveryWindow(value: unknown): value is ReadDeliveryWindo
   return !w.completeFile || (!w.byteTruncated && w.startLine === 1 && w.endLine === w.totalLines)
 }
 
+/** Line coverage of the observation actually sent to the model. */
+export interface ReadObservationCoverage extends ReadDeliveryWindow {
+  reachesEnd: boolean
+  tailStartLine?: number
+}
+
+/** Bounded suffix of the same checked read, excluded from JSON exports. */
+export const fileReadTail = Symbol('fileReadTail')
+export interface FileReadTail {
+  firstLineClipped: boolean
+  lines: string[]
+}
+
+/** Preserve the last lines even when the primary byte cap falls in a long line. */
+export function fileTailPreview(content: string): FileReadTail {
+  const bytes = Buffer.from(content, 'utf8')
+  let start = Math.max(0, bytes.length - 2048)
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++
+  const lines = fileLines(bytes.subarray(start).toString('utf8'))
+  const maxLines = 24
+  return {
+    firstLineClipped: lines.length <= maxLines && start > 0 && bytes[start - 1] !== 0x0a,
+    lines: lines.slice(-maxLines).map(line => line.replace(/\r$/, '')),
+  }
+}
+
 export interface ReadByteCompleteness {
   complete: boolean
   original_bytes: number
@@ -27,6 +53,7 @@ export interface ReadByteCompleteness {
 }
 
 export interface FormattedFileRead {
+  [fileReadTail]?: FileReadTail
   exit_code: number
   stdout: string
   stderr: string
@@ -59,6 +86,7 @@ export function formatFileReadContent(content: string, options?: { offset?: numb
     returned_bytes: Buffer.byteLength(delivered, 'utf8'), ...(capped ? { reason: 'byte_limit' as const } : {}) }
   const lines = fileLines(delivered)
   if (options?.raw) return { exit_code: 0, stdout: delivered, stderr: '', output_completeness: completeness,
+    ...(capped ? { [fileReadTail]: fileTailPreview(content) } : {}),
     read_window: { startLine: 1, endLine: lines.length, totalLines, completeFile: !capped, byteTruncated: capped } }
   const start = options?.offset ?? 1
   const limit = options?.limit ?? 200

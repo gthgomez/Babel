@@ -12,6 +12,7 @@ import {
   analyzeTaskShape,
   classifyChatTaskClassFromText,
   getChatTaskTune,
+  requestsImplementation,
   resolveTaskShape,
   type ChatTaskClass,
   type TaskComplexity,
@@ -477,3 +478,91 @@ test('ordinary "change" edit requests classify as mutating; noun/negation usage 
   assert.equal(analyzeTaskShape("don't change or update anything").operation, 'READ_ONLY');
   assert.equal(analyzeTaskShape('never change the tests').operation, 'READ_ONLY');
 });
+
+test('an explicit result remains an edit obligation when the user also names a check', () => {
+  for (const goal of [
+    'Please set value in src/value.mjs to 2.',
+    'Could you tweak src/value.mjs so value is 2?',
+    'Value should be 2 in src/value.mjs please.',
+    'Please set value to 2.',
+    'Set the default label in ui.ts to welcome.',
+    'Tweak the CSV reader to accept tabs.',
+    'Can you set the default retry limit to 4 and run npm test?',
+    'Goal: Please set value in src/value.mjs to 2.',
+    'I want you to set the requested retry count to 2.',
+  ]) {
+    for (const task of [goal, goal + ' Run npm test.', goal + '\nRun npm test.']) {
+      assert.equal(requestsImplementation(task), true, task)
+      assert.notEqual(resolveTaskShape(task).operation, 'READ_ONLY', task)
+      assert.equal(resolveTaskShape(task).verificationOnly, undefined, task)
+      assert.equal(resolveTaskShape(task, 'READ_ONLY').operation, 'READ_ONLY', task)
+      assert.equal(resolveTaskShape(task, 'AUTO', true, 'READ_ONLY').operation, 'READ_ONLY', task)
+      assert.equal(requestsImplementation(task + ' Do not edit files.'), true, task)
+      assert.equal(resolveTaskShape(task + ' Do not edit files.', 'CHANGE').operation, 'READ_ONLY', task)
+    }
+  }
+})
+
+test('mentioning a prior edit does not request a new one or suppress a separate check', () => {
+  for (const context of [
+    'Reopen the session after an outside edit. Check whether the earlier fix still works.',
+    'Verify that the old patch still works.',
+    'Did you change the output?',
+    'Where did you fix the parser?',
+    'I made a local change. Check the result.',
+    'I made another edit. Please check it.',
+    'I opened foo.js. Where did you change it?',
+    'Please inspect the parser. Did you fix the empty case?',
+    'Some files were changed. Did the fix apply correctly?',
+  ]) {
+    const task = context + ' Run npm test. Do not edit.'
+    assert.equal(requestsImplementation(task), false, task)
+    assert.equal(analyzeTaskShape(task).operation, 'READ_ONLY', task)
+    assert.deepEqual(resolveTaskShape(task).verificationOnly, ['npm test'], task)
+  }
+})
+
+test('questions, advice, evidence and denials cannot turn into edits', () => {
+  for (const question of [
+    'Did you fix src/value.mjs?',
+    'Where did you change the value?',
+    'Do you think I should change the value?',
+    'Could you check what to change?',
+    'Just show me where to change this variable.',
+    'Can you identify where I should fix this?',
+    'Are you able to change this?',
+    'Can you set foo to 2 if I give permission?',
+    'Set retry count to 2 (example only).',
+    'Value should be 2 in src/value.mjs?',
+    'What should I set value to in src/value.mjs?',
+    'Show me how to tweak the color.',
+    'Is it OK to change src/value.mjs?',
+    'Can you explain how to change the value and run npm test?',
+    'Review this request:\nPlease set value to 2.',
+    'Review this request. Please set value to 2.',
+    'Explain this example. Set value to 2.',
+    '## Examples\nSet the value in test.js to 2.',
+    '    Please set value to 2.',
+    'The owner said "Please set value to 2."',
+    '> Please set value in src/value.mjs to 2.',
+    'Set of values returned by the parser',
+    'Do not set value to 2.',
+    'Never tweak the color.',
+  ]) assert.equal(resolveTaskShape(question).operation, 'READ_ONLY', question)
+  for (const task of [
+    'Did you change the value? If so, fix the tests.',
+    'Change the value. Did you update its test?',
+    'What’s wrong with the parser? Now fix it.',
+    'Explain what happened. Then set the timeout to 3.',
+    'Why is it wrong? Set foo to 3.',
+    'Give it a quick fix.',
+    'Try another fix.',
+    'Check the prior fix, then change the error message.',
+    'Please set the value to 2 and run npm test.',
+    'Please change x to 2. Do not tweak any files.',
+  ]) {
+    assert.equal(requestsImplementation(task), true, task)
+    if (!task.includes('Do not')) assert.notEqual(resolveTaskShape(task).operation, 'READ_ONLY', task)
+    else assert.equal(resolveTaskShape(task).operation, 'READ_ONLY', task)
+  }
+})

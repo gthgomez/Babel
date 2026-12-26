@@ -61,6 +61,7 @@ import type {
   RunnerCallbacks,
   RunnerProgressEvent,
 } from './runners/base.js';
+import { ProviderModelIdentityError } from './runners/providerResponseStream.js';
 import { isStructuredOutputError, StructuredOutputError } from './runners/base.js';
 import { EvidenceBundle } from './evidence.js';
 import type { TargetModel } from './schemas/agentContracts.js';
@@ -77,6 +78,7 @@ export { clearRoutingCache };
 import {
   assertLiveModelId,
   isDeepSeekLiveModelId,
+  isExactOpenRouterRoute,
   LIVE_OPENROUTER_BACKEND_KEY,
   resolveModelByKey,
   resolveStagePolicyRoutes,
@@ -125,6 +127,7 @@ function explicitModelTier(model: string, liveOnly: boolean, allowExpensive = fa
   const provider = resolved.provider
   return { kind: 'api', name: resolved.resolvedBackendKey, provider, backendKey: resolved.resolvedBackendKey,
     factory: () => createProviderRunner({ provider, modelId: resolved.providerModelId, ...goTask?.runnerOptions(resolved),
+      requireExactModelId: isExactOpenRouterRoute(resolved),
       ...(resolved.contextWindow ? { contextWindowTokens: resolved.contextWindow } : {}), ...(resolved.authentication ? { authentication: resolved.authentication } : {}), ...(resolved.requestedOutputTokens ? { sampling: { maxTokens: resolved.requestedOutputTokens } } : {}), ...(resolved.apiKeyEnvVar ? { apiKeyEnvVar: resolved.apiKeyEnvVar } : {}), ...(resolved.baseUrl ? { baseUrl: resolved.baseUrl } : {}) }) }
 
 }
@@ -564,7 +567,8 @@ function getPolicyDisplayName(entry: ResolvedModelPolicyEntry): string {
 function tierSpecFromPolicyEntry(entry: ResolvedModelPolicyEntry): TierSpec {
   if (!isProviderId(entry.provider) || !providerSupportsOperation(entry.provider, 'structured')) throw new Error('Unsupported stage policy provider.')
   return { kind: 'api', name: getPolicyDisplayName(entry), provider: entry.provider, backendKey: entry.backendKey,
-    factory: () => createProviderRunner({ provider: entry.provider as import('./runners/providerRegistry.js').ProviderId, modelId: entry.providerModelId }) }
+    factory: () => createProviderRunner({ provider: entry.provider as import('./runners/providerRegistry.js').ProviderId, modelId: entry.providerModelId,
+      requireExactModelId: isExactOpenRouterRoute(entry) }) }
 }
 
 function resolvePolicyWaterfall(
@@ -1326,6 +1330,7 @@ async function runWaterfall<T>(
         }
 
         if (goTask) ensureBudgetAvailable();
+        if (lastError instanceof ProviderModelIdentityError) throw lastError;
         if (lastError instanceof ProviderHttpError && (lastError.status === 401 || lastError.status === 403)) throw lastError;
 
         if (schemaFailed && attempt < maxAttempts) {

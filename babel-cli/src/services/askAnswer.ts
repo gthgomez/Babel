@@ -28,6 +28,7 @@ import {
   resolveOpenRouterDeepSeekBackendKey,
   resolveOpenRouterDeepSeekModelId,
   loadModelPolicyConfig,
+  isExactOpenRouterRoute,
   type ResolvedModelPolicy,
 } from '../modelPolicy.js';
 import type { RunnerInvocationMetadata } from '../runners/base.js';
@@ -454,6 +455,7 @@ function failureCodeForError(error: unknown): string {
 function createAskRunner(modelPolicy: ResolvedModelPolicy, _liveOnly: boolean): ProviderEngine {
   if (!isProviderId(modelPolicy.provider)) throw new Error('Unsupported selected provider; refusing substitution.')
   return createProviderRunner({ provider: modelPolicy.provider, modelId: modelPolicy.providerModelId,
+    requireExactModelId: isExactOpenRouterRoute(modelPolicy),
     ...(modelPolicy.contextWindow ? { contextWindowTokens: modelPolicy.contextWindow } : {}), ...(modelPolicy.authentication ? { authentication: modelPolicy.authentication } : {}), ...(modelPolicy.requestedOutputTokens ? { sampling: { maxTokens: modelPolicy.requestedOutputTokens } } : {}), ...(modelPolicy.apiKeyEnvVar ? { apiKeyEnvVar: modelPolicy.apiKeyEnvVar } : {}), ...(modelPolicy.baseUrl ? { baseUrl: modelPolicy.baseUrl } : {}) })
 }
 

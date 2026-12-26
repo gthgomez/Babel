@@ -203,6 +203,8 @@ export interface ModelPolicyStageRouteEntry {
 }
 
 export interface ResolvedModelPolicyEntry {
+  /** Retain exact attribution when a connection normalizes a configured route. */
+  requireExactModelId?: boolean;
   backendKey: string;
   provider: string;
   providerModelId: string;
@@ -267,6 +269,8 @@ export interface ResolvedModelPolicyStageRoute {
 }
 
 export interface ResolvedModelPolicy {
+  /** Retain exact attribution when a connection normalizes a configured route. */
+  requireExactModelId?: boolean;
   /** Explicit requested output budget; model capacity alone never selects it. */
   requestedOutputTokens?: number;
   /** Trusted user connection metadata; never contains a credential value. */
@@ -309,6 +313,16 @@ export interface ResolvedModelPolicy {
   nativeToolUse?: boolean;
   nativeToolUseUnverified?: boolean;
   capabilities?: string[];
+}
+
+/** OpenRouter attribution follows the policy selection, not just the wire ID. */
+export function isExactOpenRouterRoute(
+  route: ResolvedModelPolicy | Pick<ResolvedModelPolicyEntry, 'provider' | 'providerModelId' | 'backendKey' | 'requireExactModelId'> | undefined,
+): boolean {
+  if (route?.provider !== 'openrouter') return false;
+  const key = 'resolvedBackendKey' in route ? route.resolvedBackendKey : route.backendKey;
+  return route.requireExactModelId === true || route.providerModelId === LIVE_OPENROUTER_MODEL_ID ||
+    key?.startsWith('openrouter/') === true;
 }
 
 export function isDeepSeekLiveBackend(

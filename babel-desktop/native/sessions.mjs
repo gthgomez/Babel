@@ -1,6 +1,6 @@
 import { opendir, readdir } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
-import { statusFromTerminalOutcome } from '../src/core.mjs';
+import { statusFromTerminalOutcome, terminalStatus } from '../src/core.mjs';
 import { readTranscriptPage, scanTranscript } from './transcript-reader.mjs';
 import { openSessionFile, readSnapshot } from './session-files.mjs';
 import {archiveTextSection,parseArchiveRecord,projectArchiveMessage} from './archive-messages.mjs';
@@ -96,27 +96,37 @@ export async function terminalOutcomesFromSessionEvents(sessionDir) {
   } finally {await handle?.close();}
   const ordered = [];
   const byTurnId = new Map();
+  const conflicts = new Set();
+  const decisions = new Map();
   for (const line of raw.split('\n')) {
     if (!line.trim()) continue;
     let event;
     try { event = JSON.parse(line); } catch { continue; }
+    if (event?.kind==='completion_decision' && event.turn_id!=null) {
+      const key=String(event.turn_id);
+      if (decisions.has(key) || (['VERIFIED_COMPLETE','NO_CHANGE_REQUIRED'].includes(event.final_outcome) && event.allowed!==true)) conflicts.add(key);
+      decisions.set(key,event.final_outcome);
+    }
     if (event?.kind === 'turn_ended' && typeof event.outcome === 'string') {
       ordered.push(event.outcome);
       if (event.turn_id !== undefined && event.turn_id !== null) {
-        byTurnId.set(String(event.turn_id), event.outcome);
+        const key=String(event.turn_id);
+        if (byTurnId.has(key) ||
+            terminalStatus(event)!==statusFromTerminalOutcome(event.outcome)) conflicts.add(key);
+        byTurnId.set(key, event.outcome);
       }
     }
   }
-  return {ordered, byTurnId};
+  for (const [key,outcome] of decisions) if(byTurnId.get(key)!==outcome) conflicts.add(key);
+  return {ordered, byTurnId, conflicts};
 }
 
-function applySessionEventOutcomes(messages, {byTurnId}) {
+function applySessionEventOutcomes(messages, {byTurnId,conflicts}) {
   return messages.map(message => {
     if (message.activity || message.role !== 'assistant' || message.turn_id === undefined || message.turn_id === null) return message;
     const outcome = byTurnId.get(String(message.turn_id));
-    if (typeof outcome !== 'string') return message;
-    if(message.terminalOutcome&&message.terminalOutcome!==outcome)return {...message,status:'unverified',terminalConflict:true};
-    return {...message, status: statusFromTerminalOutcome(outcome)};
+    if(message.terminalConflict || conflicts?.has(String(message.turn_id)) || (outcome && message.terminalOutcome&&message.terminalOutcome!==outcome))return {...message,status:'unverified',terminalConflict:true};
+    return typeof outcome==='string'?{...message,status:statusFromTerminalOutcome(outcome)}:message;
   });
 }
 

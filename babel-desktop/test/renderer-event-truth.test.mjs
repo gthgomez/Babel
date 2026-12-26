@@ -312,3 +312,34 @@ test('a tool arriving after the terminal stays unverified when the process exits
   assert.equal(await page.locator('.tool-row.running').count(),0);
   assert.equal(await page.locator('.tool-row.unverified').count(),1);
 }));
+
+test('contradictory terminal evidence and exit failure revoke displayed delivery facts',async()=>withRun(async(page,emit)=>{
+  const result={terminal_outcome:'VERIFIED_COMPLETE',delivery:{schema_version:1,revision:'a'.repeat(64),ready_for_review:true,behavior_verified:true}};
+  await emit({kind:'event',event:{type:'run_complete',result}});
+  await emit({kind:'event',event:{type:'turn.completed',result:{...result,terminal_outcome:'UNVERIFIED_PATCH'}}});
+  await emit({kind:'event',event:{type:'run_complete',result}});
+  await emit({kind:'exit',code:0});
+  assert.equal(await page.locator('.message-status.unverified').count(),1);
+  assert.doesNotMatch(await page.locator('#conversation').innerText(),/Behavior verified|Ready for review/);
+  await page.locator('#composer-input').fill('Check an independent new turn');
+  await page.locator('#composer-input').press('Enter');
+  const runId=await page.evaluate(()=>window.__runs.at(-1).runId);
+  await emit({runId,kind:'event',event:{type:'run_complete',result}});
+  await emit({runId,kind:'exit',code:1});
+  assert.equal(await page.locator('.message-status.failed').count(),1);
+  assert.doesNotMatch(await page.locator('#conversation').innerText(),/Behavior verified|Ready for review/);
+}));
+
+test('a corrected terminal answer controls display and copy, while a clean exit confirms delivery',async()=>withRun(async(page,emit)=>{
+  await emit({kind:'event',event:{type:'assistant_chunk',chunk:'Earlier unsupported claim.'}});
+  const answer='Checked report.';
+  const result={terminal_outcome:'VERIFIED_COMPLETE',answer,delivery:{schema_version:1,revision:'d'.repeat(64),ready_for_review:true,behavior_verified:true}};
+  await emit({kind:'event',event:{type:'run_complete',result}});
+  assert.doesNotMatch(await page.locator('#conversation').innerText(),/Earlier unsupported claim|Behavior verified|Response complete/);
+  await emit({kind:'event',event:{type:'assistant_chunk',chunk:'Late claim.'}});
+  await emit({kind:'exit',code:0});
+  assert.equal(await page.locator('.message-status.complete').count(),1);
+  assert.match(await page.locator('#conversation').innerText(),/Behavior verified/);
+  await page.locator('[data-action="copy-message"]').click();
+  assert.deepEqual(await page.evaluate(()=>window.__copies),[answer]);
+}));
