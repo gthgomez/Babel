@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { readLocalNodeCheck } from './safe-node-check.js'
-import { hasHostCheckToolchain, stageHostCheck, withHostCheck } from '../sandboxHostCheck.js'
+import { hasHostCheckToolchain, pinHostCheckRoot, stageHostCheck, withHostCheck } from '../sandboxHostCheck.js'
 import { withWorkspaceTrust } from '../config/workspaceTrust.js'
 import { withExecutionPolicyChoice } from '../config/executionPolicySelection.js'
 import { SafeExecutor } from '../sandbox.js'
@@ -247,4 +247,23 @@ test('automatic checks defer when execution is withheld or qualified in owner pr
     'Fix checkout.\nRequirements:\n- `npm test` must pass.']) {
     assert.equal(withholdsAutomaticCheck(foregroundRestrictionProse(text)), false, text)
   }
+})
+
+test('a private check binds the physical directory while preserving the caller spelling', t => {
+  const parent = mkdtempSync(join(tmpdir(), 'babel-snapshot-owner-'))
+  t.after(() => rmSync(parent, { recursive: true, force: true, maxRetries: 5 }))
+  const root = join(parent, 'workspace')
+  mkdirSync(root)
+  const snapshot = pinHostCheckRoot(root + sep)
+  assert.ok(snapshot)
+  assert.equal(snapshot.root, realpathSync.native(root))
+  assert.equal(snapshot.current(), true)
+
+  const moved = join(parent, 'moved')
+  renameSync(root, moved)
+  mkdirSync(root)
+  assert.equal(snapshot.current(), false, 'a replacement is not the original directory')
+  const redirect = join(parent, 'redirect')
+  symlinkSync(moved, redirect, process.platform === 'win32' ? 'junction' : 'dir')
+  assert.equal(pinHostCheckRoot(redirect), undefined)
 })

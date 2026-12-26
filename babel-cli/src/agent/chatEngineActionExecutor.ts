@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { activeHostCheck, withHostCheck } from '../sandboxHostCheck.js'
+import { activeHostCheck, pinHostCheckRoot, withHostCheck } from '../sandboxHostCheck.js'
 import { readLocalNodeCheck } from './safe-node-check.js'
 import { isSocialTurn } from './chatEngineTaskIntent.js'
 import { taskEditDenial } from './task-edit-constraints.js'
@@ -256,13 +256,14 @@ export class ChatEngineActionExecutor {
         taskContract.provenance.records.some(row => row.ref.startsWith('babel:edit-preservation:v1:')) &&
         matchesForegroundCommandLimit(action.command, action.command, projectRoot, action.cwd) &&
         taskEditDenial(this.host.getForegroundRestrictionProse(), action, projectRoot, () => false)?.detail === 'task-path-limit') {
-      const capture = () => readLocalNodeCheck(projectRoot, action.command, { pathLimited: true })
+      const pinned = pinHostCheckRoot(projectRoot)
+      const capture = () => pinned && readLocalNodeCheck(pinned.root, action.command, { pathLimited: true })
       const inputs = capture()
-      if (inputs) {
-        const current = () => this.host.isSubmissionCurrent(ownerGeneration) &&
+      if (pinned && inputs) {
+        const current = () => this.host.isSubmissionCurrent(ownerGeneration) && pinned.current() &&
           this.host.parity.liveAuthority?.taskContract.contract_hash === taskContractHash &&
           isDeepStrictEqual(inputs, capture())
-        return withHostCheck({ id: toolCallId, root: projectRoot, command: action.command,
+        return withHostCheck({ id: toolCallId, root: pinned.root, requestedRoot: projectRoot, command: action.command,
           files: inputs.files, current, requestedTool: action.type }, () =>
           this.executeOneAction(action, toolContext, callbacks, { ...meta, ownerGeneration }))
       }
