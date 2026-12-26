@@ -6,7 +6,7 @@ import { discoverVerifierInputClosure } from '../evidence/revisionBoundReceipt.j
 import type { BoundChatVerifierReceipt } from '../evidence/chatRevisionBinding.js'
 import { verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import { parseStructuredVerifierCommand } from './completionGatePolicy.js'
-import type { TaskBehaviorPoint } from './taskBehaviorPoint.js'
+import type { BehaviorLiteral, JsonLiteral, TaskBehaviorPoint } from './taskBehaviorPoint.js'
 import { readVerifierCommandInput, verifierCommandInputFiles, type VerifierCommandInputOverrides } from './verifierCommandInputs.js'
 
 function strictTestCommand(projectRoot: string, command: string, fs: VerifierCommandInputOverrides): string | undefined {
@@ -47,16 +47,38 @@ export function pointVerifierInputRefPrefix(command: string): string {
 type PointVerifierInput = { entry: string; testPath: string; checkDigest: string }
 export type PointVerifierCase = PointVerifierInput & { test: string }
 export type ExecutedPointClaim = Pick<PointVerifierWitness, 'target' | 'case' | 'modulePath' | 'point'>
-type PointValue = number | '-0'
-type JournalPoint = Omit<TaskBehaviorPoint, 'args' | 'expected'> & {
+type TaggedLiteral =
+  | { literal: 'string'; value: string }
+  | { literal: 'boolean'; value: boolean }
+  | { literal: 'null' }
+  | { literal: 'json'; value: JsonLiteral }
+export type PointValue = number | '-0' | TaggedLiteral
+export type JournalPoint = Omit<TaskBehaviorPoint, 'args' | 'expected'> & {
   modulePath?: string
   args: PointValue[]
   expected: PointValue
 }
 
-function journalPoint(point: JournalPoint): JournalPoint {
-  const retainSign = (value: PointValue) => Object.is(value, -0) ? '-0' : value
-  return { ...point, args: point.args.map(retainSign), expected: retainSign(point.expected) }
+function journalValue(value: BehaviorLiteral): PointValue {
+  if (typeof value === 'number') return Object.is(value, -0) ? '-0' : value
+  if (typeof value === 'string') return { literal: 'string', value }
+  if (typeof value === 'boolean') return { literal: 'boolean', value }
+  if (value === null) return { literal: 'null' }
+  return { literal: 'json', value }
+}
+
+/** Compare two point literals (primitives or pure JSON-like composites). */
+function behaviorLiteralEquals(left: BehaviorLiteral, right: BehaviorLiteral | undefined): boolean {
+  if (right === undefined) return false
+  if (typeof left === 'object' && left !== null) {
+    return typeof right === 'object' && right !== null &&
+      sha256Canonical(left) === sha256Canonical(right)
+  }
+  return typeof right !== 'object' && Object.is(left, right)
+}
+
+function journalPoint(point: TaskBehaviorPoint & { modulePath?: string }): JournalPoint {
+  return { ...point, args: point.args.map(journalValue), expected: journalValue(point.expected) }
 }
 
 function nodeTestPaths(entry: string): string[] | undefined {
@@ -97,11 +119,18 @@ export function isExplicitPointEntry(entry: string): boolean {
   return nodeTestPaths(entry) !== undefined
 }
 
-/** Bind a frozen test case to one exact behavioral point. */
+/** Bind a frozen raw point to one exact behavioral point. */
 export function pointTargetForCase(
-  test: PointVerifierCase, path: string, point: JournalPoint,
+  test: PointVerifierCase, path: string, point: TaskBehaviorPoint & { modulePath?: string },
 ): string {
   return POINT_TARGET_PREFIX + sha256Canonical({ ...test, path, point: journalPoint(point) })
+}
+
+/** Recompute a durable journal point (already encoded) without double-encoding it. */
+export function journaledPointTargetForCase(
+  test: PointVerifierCase, path: string, point: JournalPoint,
+): string {
+  return POINT_TARGET_PREFIX + sha256Canonical({ ...test, path, point })
 }
 
 /** Commit the exact runner entry and test bytes independently of the case requested later. */
@@ -149,13 +178,19 @@ export function snapshotPointVerifierInputs(
     `${pointVerifierInputRefPrefix(command)}${pointVerifierCaseInputDigest(testCase)}:${inputsDigest}`
   const caseRefs = new Set<string>()
   for (const file of suite.files) {
-    for (const { actual: call, expected } of file.cases) {
-      if (call?.type !== 'CallExpression' || call.callee.type !== 'Identifier') continue
-      const { name } = call.callee
-      const imported = file.localImports.find(item => item.binding === name)
-      const args = call.arguments.map(numericLiteral)
-      if (!imported || expected === undefined || !args.every((arg): arg is number => arg !== undefined)) continue
-      const witness = witnessForSuite(root, command, suite, { modulePath: imported.path, symbol: imported.symbol, args, expected }, fs)
+    for (const { actual, expected } of file.cases) {
+      if (expected === undefined) continue
+      const property = actual?.type === 'Identifier' ? actual : undefined
+      const call = actual?.type === 'CallExpression' ? actual : undefined
+      const binding = property ? property.name : call?.callee.type === 'Identifier' ? call.callee.name : undefined
+      if (!binding) continue
+      const imported = file.localImports.find(item => item.binding === binding)
+      const args = call ? call.arguments.map(numericLiteral) : []
+      if (!imported || !args.every((arg): arg is number => arg !== undefined)) continue
+      const witness = witnessForSuite(root, command, suite, {
+        modulePath: imported.path, symbol: imported.symbol, args, expected,
+        ...(property ? { property: true as const } : {}),
+      }, fs)
       if (witness) caseRefs.add(pointVerifierCaseRef(inputRef(witness.case), witness.target))
     }
   }
@@ -211,6 +246,50 @@ function numericLiteral(node: AnyNode | undefined): number | undefined {
   const literal = negative ? node.argument : node
   if (literal?.type !== 'Literal' || typeof literal.value !== 'number' || !Number.isFinite(literal.value)) return
   return negative ? -literal.value : literal.value
+}
+
+/** Pure JSON-like value from a bounded AST literal (no identifiers, calls or computed keys). */
+function pureJsonAstLiteral(node: AnyNode | null | undefined, depth = 0): BehaviorLiteral | undefined {
+  if (depth > 12 || !node) return undefined
+  if (node.type === 'Literal') {
+    if (typeof node.value === 'string' || typeof node.value === 'boolean' || node.value === null) return node.value
+    if (typeof node.value === 'number') return Number.isFinite(node.value) ? node.value : undefined
+    return undefined
+  }
+  if (node.type === 'UnaryExpression' && node.operator === '-') {
+    const inner = pureJsonAstLiteral(node.argument, depth + 1)
+    return typeof inner === 'number' ? -inner : undefined
+  }
+  if (node.type === 'ArrayExpression') {
+    const values: BehaviorLiteral[] = []
+    for (const element of node.elements) {
+      const value = pureJsonAstLiteral(element, depth + 1)
+      if (value === undefined) return undefined
+      values.push(value)
+    }
+    return values
+  }
+  if (node.type === 'ObjectExpression') {
+    const result: Record<string, BehaviorLiteral> = {}
+    for (const prop of node.properties) {
+      if (prop.type !== 'Property' || prop.computed) return undefined
+      const key = prop.key.type === 'Identifier' ? prop.key.name
+        : prop.key.type === 'Literal' && typeof prop.key.value === 'string' ? prop.key.value
+          : undefined
+      const value = pureJsonAstLiteral(prop.value, depth + 1)
+      if (key === undefined || value === undefined) return undefined
+      result[key] = value
+    }
+    return result
+  }
+  return undefined
+}
+
+/** Literal value admitted as an expected operand of a point assertion. */
+function literalOperand(node: AnyNode | undefined): BehaviorLiteral | undefined {
+  const numeric = numericLiteral(node)
+  if (numeric !== undefined) return numeric
+  return pureJsonAstLiteral(node)
 }
 
 // Fold only bounded, pure arithmetic on finite Numbers. Preserve JS rounding
@@ -281,7 +360,7 @@ type PointTestFile = {
   cases: {
     name: string
     actual: AnyNode | undefined
-    expected: number | undefined
+    expected: BehaviorLiteral | undefined
     viaConst: boolean
     arithmetic: boolean
   }[]
@@ -327,6 +406,12 @@ function readPointSuite(
           ['test', 'it'].includes(specifier.imported.name) ? [specifier.local.name] : [],
         )),
       ]
+      const describeBindings = imports.filter(item => item.source.value === 'node:test').flatMap(item =>
+        item.specifiers.flatMap(specifier =>
+          specifier.type === 'ImportSpecifier' && specifier.imported.type === 'Identifier' &&
+          ['describe', 'suite'].includes(specifier.imported.name) ? [specifier.local.name] : [],
+        ),
+      )
       const assertBindings = defaultImports(imports, 'node:assert/strict')
       const localImports = imports.flatMap(item => {
         const source = item.source.value
@@ -340,35 +425,57 @@ function readPointSuite(
       })
       const bindings = new Set(imports.flatMap(item => item.specifiers.map(specifier => specifier.local.name)))
       const cases: PointTestFile['cases'] = []
-      for (const node of ast.body) {
-        if (node.type === 'ImportDeclaration' || node.type === 'EmptyStatement') continue
-        if (node.type !== 'ExpressionStatement' || node.expression.type !== 'CallExpression' ||
-          !testBindings.includes(calledName(node.expression) ?? '')) return
-        const parsed = simpleAssertion(node.expression, bindings)
-        if (!parsed) return
-        const { assertion, initializer } = parsed
-        if (assertion.callee.type !== 'MemberExpression' ||
-          assertion.callee.computed || assertion.callee.optional ||
-          assertion.callee.object.type !== 'Identifier' || !assertBindings.includes(assertion.callee.object.name) ||
-          assertion.callee.property.type !== 'Identifier' ||
-          !['equal', 'strictEqual'].includes(assertion.callee.property.name)) return
-        const name = node.expression.arguments[0]
-        if (name?.type !== 'Literal' || typeof name.value !== 'string' || registered.has(name.value) ||
-          // Call-shaped titles must survive the reporter verbatim. Exclude
-          // directive markers, escapes, controls and line breaks as before.
-          !/^[\p{L}\p{N} ._'(),-]{1,120}$/u.test(name.value) || name.value !== name.value.trim()) return
-        // Node can report an empty child as a successful file summary.
-        if (fileNames.has(name.value)) return
-        registered.add(name.value)
-        const [actual, expected] = assertion.arguments
-        cases.push({
-          name: name.value,
-          actual: assertion.arguments.length === 2 ? initializer ?? actual : undefined,
-          expected: numericExpectation(expected),
-          viaConst: !!initializer,
-          arithmetic: expected?.type === 'BinaryExpression',
-        })
+      const collectCases = (statements: readonly AnyNode[], depth: number): boolean => {
+        if (depth > 8) return false
+        for (const node of statements) {
+          if (node.type === 'ImportDeclaration' || node.type === 'EmptyStatement') continue
+          if (node.type !== 'ExpressionStatement' || node.expression.type !== 'CallExpression') return false
+          const call = node.expression
+          const called = calledName(call)
+          if (called && describeBindings.includes(called)) {
+            if (call.arguments.length < 2 || call.arguments.length > 3) return false
+            const callback = call.arguments.at(-1)
+            if (callback?.type !== 'ArrowFunctionExpression' && callback?.type !== 'FunctionExpression') return false
+            if (callback.params.length > 1 ||
+                (callback.type === 'FunctionExpression' && (callback.generator || callback.id))) return false
+            if (callback.body.type !== 'BlockStatement') return false
+            if (!collectCases(callback.body.body, depth + 1)) return false
+            continue
+          }
+          if (!called || !testBindings.includes(called)) return false
+          const parsed = simpleAssertion(call, bindings)
+          if (!parsed) return false
+          const { assertion, initializer } = parsed
+          if (assertion.callee.type !== 'MemberExpression' ||
+            assertion.callee.computed || assertion.callee.optional ||
+            assertion.callee.object.type !== 'Identifier' || !assertBindings.includes(assertion.callee.object.name) ||
+            assertion.callee.property.type !== 'Identifier') return false
+          const deep = ['deepEqual', 'deepStrictEqual'].includes(assertion.callee.property.name)
+          if (!['equal', 'strictEqual'].includes(assertion.callee.property.name) && !deep) return false
+          // Deep equality settles only pure literal expectations; arbitrary object
+          // graphs and reference identity stay outside the point-witness family.
+          if (deep && assertion.arguments.length === 2 &&
+            pureJsonAstLiteral(assertion.arguments[1]) === undefined) return false
+          const name = call.arguments[0]
+          if (name?.type !== 'Literal' || typeof name.value !== 'string' || registered.has(name.value) ||
+            // Call-shaped titles must survive the reporter verbatim. Exclude
+            // directive markers, escapes, controls and line breaks as before.
+            !/^[\p{L}\p{N} ._'(),-]{1,120}$/u.test(name.value) || name.value !== name.value.trim()) return false
+          // Node can report an empty child as a successful file summary.
+          if (fileNames.has(name.value)) return false
+          registered.add(name.value)
+          const [actual, expected] = assertion.arguments
+          cases.push({
+            name: name.value,
+            actual: assertion.arguments.length === 2 ? initializer ?? actual : undefined,
+            expected: expected?.type === 'BinaryExpression' ? numericExpectation(expected) : literalOperand(expected),
+            viaConst: !!initializer,
+            arithmetic: expected?.type === 'BinaryExpression',
+          })
+        }
+        return true
       }
+      if (!collectCases(ast.body, 0)) return
       // A file that doesn't register a case cannot be accounted for by the report.
       if (multi && cases.length === 0) return
       files.push({ path, content, imports, localImports, cases })
@@ -386,10 +493,16 @@ function supportedPointSuiteFile(file: PointTestFile, modulePath: string): boole
     (item.specifiers.length > 0 && item.specifiers.every(specifier => file.localImports.some(imported =>
       imported.binding === specifier.local.name && imported.path === modulePath,
     )))) && file.cases.every(({ actual, expected }) => {
-    return expected !== undefined &&
-      (numericExpectation(actual) !== undefined || (actual?.type === 'CallExpression' &&
-        file.localImports.some(imported => calledName(actual) === imported.binding) &&
-        actual.arguments.every(arg => numericLiteral(arg) !== undefined)))
+    if (expected === undefined) return false
+    if (numericExpectation(actual) !== undefined) return true
+    const bindingReference = actual?.type === 'Identifier'
+      ? actual.name
+      : actual?.type === 'CallExpression' && actual.arguments.every(arg => numericLiteral(arg) !== undefined)
+        ? calledName(actual)
+        : undefined
+    return bindingReference !== undefined &&
+      file.localImports.some(imported => imported.binding === bindingReference) &&
+      (actual?.type !== 'CallExpression' || actual.arguments.every(arg => literalOperand(arg) !== undefined))
   })
 }
 
@@ -408,10 +521,13 @@ function witnessForSuite(
       const importedTarget = file.localImports.find(item => item.symbol === point.symbol)
       if (!importedTarget) return []
       return file.cases.filter(({ actual, expected }) => {
+        if (!behaviorLiteralEquals(point.expected, expected)) return false
+        if (point.property) {
+          return actual?.type === 'Identifier' && actual.name === importedTarget.binding
+        }
         return actual?.type === 'CallExpression' &&
           calledName(actual) === importedTarget.binding && actual.arguments.length === point.args.length &&
-          point.args.every((value, index) => Object.is(value, numericLiteral(actual.arguments[index]))) &&
-          Object.is(point.expected, expected)
+          point.args.every((value, index) => behaviorLiteralEquals(value, literalOperand(actual.arguments[index])))
       }).map(({ name, arithmetic }) => ({ file, name, arithmetic, modulePath: importedTarget.path }))
     })
     // The literal-only resolver could freeze one direct case beside arithmetic
@@ -429,11 +545,12 @@ function witnessForSuite(
     if (point.modulePath ? modulePath !== point.modulePath
       : !uniquelyNamedTarget(projectRoot, suite.files.map(testFile => testFile.path), modulePath, point.symbol, fs)) return
     const testCase = { entry: suite.entry, testPath: file.path, test: name, checkDigest: suite.suiteDigest ?? sha256Canonical(file.content) }
-    const target = pointTargetForCase(testCase, modulePath, point)
+    const recordedPoint = journalPoint(point)
+    const target = journaledPointTargetForCase(testCase, modulePath, recordedPoint)
     if (frozenTarget !== undefined && target !== frozenTarget) return
     return {
       target, case: testCase, modulePath,
-      point: journalPoint(point), entry: suite.entry, npmScript: command !== suite.entry, testNames: suite.testNames,
+      point: recordedPoint, entry: suite.entry, npmScript: command !== suite.entry, testNames: suite.testNames,
     }
   } catch { return }
 }
@@ -482,9 +599,13 @@ export function nodePointReport(stdout: string, npmEntry?: string): string[] | u
   const plan = lines.at(-8)
   const count = Number(new RegExp(`^${prefix} tests (\\d+)$`).exec(plan ?? '')?.[1])
   if (!Number.isSafeInteger(count) || count < 1 || count > 1024) return
+  const suitesLine = lines.at(-7) ?? ''
+  const suitesMatch = new RegExp(`^${prefix} suites (\\d+)$`).exec(suitesLine)
+  const suites = Number(suitesMatch?.[1])
+  if (!suitesMatch || !Number.isSafeInteger(suites) || suites < 0 || suites > 1024) return
   const footer = [
     ...(isTap ? [`1..${count}`] : []),
-    `${prefix} tests ${count}`, `${prefix} suites 0`, `${prefix} pass ${count}`,
+    `${prefix} tests ${count}`, `${prefix} suites ${suites}`, `${prefix} pass ${count}`,
     ...['fail', 'cancelled', 'skipped', 'todo'].map(label => `${prefix} ${label} 0`),
   ]
   if (!/^(?:#|ℹ) duration_ms \d+(?:\.\d+)?$/.test(lines.at(-1) ?? '') ||
@@ -493,28 +614,75 @@ export function nodePointReport(stdout: string, npmEntry?: string): string[] | u
   if (summary.length !== footer.length || summary.some((line, index) => line !== footer[index])) return
 
   const caseRows = lines.slice(isTap ? 1 : 0, -footer.length - 1)
-  const results = caseRows.flatMap(line => {
-    if (isTap) return /^ok \d+ - (.+)$/.exec(line)?.[1] ?? []
-    return /^✔ (.+) \(\d+(?:\.\d+)?ms\)$/.exec(line)?.[1] ?? []
-  })
   // A second reporter or plan in the body is ambiguous, even if its rows look green.
-  if (caseRows.some(line => /^TAP version |^\d+\.\.\d+|^(?:#|ℹ) (?:tests|pass|fail) \d+/.test(line))) return
+  if (caseRows.some(line => /^TAP version |^\d+\.\.\d+|^(?:#|ℹ) (?:tests|suites|pass|fail) \d+/.test(line))) return
+  if (isTap) {
+    if (suites !== 0) return
+    const results = caseRows.flatMap(line => /^ok \d+ - (.+)$/.exec(line)?.[1] ?? [])
+    if (results.length === count && new Set(results).size === count) return results
+    return
+  }
+  // Spec reporter: suite headers (▶ name), indented leaf results, and a
+  // matching suite summary row at the same indent. Leaf rows are the executed
+  // cases; suite summary rows never count as executed tests.
+  const results: string[] = []
+  const suiteIndents: number[] = []
+  let openedSuites = 0
+  let closedSuites = 0
+  for (const line of caseRows) {
+    const header = /^( *)(?:▶|▼) (.+)$/.exec(line)
+    if (header) {
+      const indent = header[1]!.length
+      if (suiteIndents.length > 0 && indent <= suiteIndents.at(-1)!) return
+      suiteIndents.push(indent)
+      openedSuites += 1
+      continue
+    }
+    const row = /^( *)([✔✓]) (.+?) \(\d+(?:\.\d+)?ms\)$/.exec(line)
+    if (!row) return
+    const indent = row[1]!.length
+    const name = row[3]!
+    if (suiteIndents.length > 0 && suiteIndents.at(-1) === indent) {
+      suiteIndents.pop()
+      closedSuites += 1
+      continue
+    }
+    if (suiteIndents.length > 0 && indent < suiteIndents.at(-1)!) return
+    if (indent > 0 && suiteIndents.length === 0) return
+    results.push(name)
+  }
+  if (suiteIndents.length !== 0 || openedSuites !== suites || closedSuites !== openedSuites) return
   if (results.length === count && new Set(results).size === count) return results
+}
+
+/** Passing case names from a complete, unambiguous Node runner report. */
+export function nodeTestPassingCases(stdout: string): string[] | undefined {
+  const lines = stdout.trim().split(/\r?\n/).filter(line => line.trim() !== '')
+  const entry = lines[0]?.startsWith('> ') && lines[1]?.startsWith('> ') ? lines[1].slice(2) : undefined
+  const npmEntry = entry && (DEFAULT_NODE_TEST_ENTRY.test(entry) || nodeTestPaths(entry)) ? entry : undefined
+  return nodePointReport(stdout, npmEntry)
 }
 
 /** Hash passing case names at the independent physical tool settlement boundary. */
 export function settledNodePointReport(stdout: string): string[] | undefined {
-  const lines = stdout.trim().split(/\r?\n/).filter(line => line.trim() !== '')
-  const entry = lines[0]?.startsWith('> ') && lines[1]?.startsWith('> ') ? lines[1].slice(2) : undefined
-  const npmEntry = entry && (DEFAULT_NODE_TEST_ENTRY.test(entry) || nodeTestPaths(entry)) ? entry : undefined
-  return nodePointReport(stdout, npmEntry)?.map(name => sha256Canonical(name))
+  return nodeTestPassingCases(stdout)?.map(name => sha256Canonical(name))
+}
+
+const ASSERTION_WITNESS_TARGET = /^babel:assertion-witness:v1:[a-f0-9]{64}$/
+const EXPORT_ADDITION_WITNESS_TARGET = /^babel:export-addition:v1:[a-f0-9]{64}$/
+const BASELINE_RED_VERIFIER_TARGET = /^babel:baseline-red-verifier:v1:[a-f0-9]{64}$/
+
+function isCaseBoundTarget(target: string | undefined): boolean {
+  return target !== undefined &&
+    (target.startsWith(POINT_TARGET_PREFIX) || ASSERTION_WITNESS_TARGET.test(target) ||
+      EXPORT_ADDITION_WITNESS_TARGET.test(target) || BASELINE_RED_VERIFIER_TARGET.test(target))
 }
 
 /** A later same-scope run without this case must not inherit an earlier case result. */
 export function retainCurrentPointReceipts(receipts: readonly BoundChatVerifierReceipt[]): BoundChatVerifierReceipt[] {
   const currentReceipts = receipts.filter(receipt => {
     if (isLegacyPointTarget(receipt.target)) return false
-    if (!receipt.target?.startsWith(POINT_TARGET_PREFIX)) return true
+    if (!isCaseBoundTarget(receipt.target)) return true
     const order = receipt.order
     const command = verifierExecutionFingerprint(receipt.command)
     if (!order || !command) return false

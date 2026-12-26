@@ -647,10 +647,15 @@ function hasSuccessfulSourceRead(
 ): boolean {
   const reads = log.filter(
     (entry) =>
-      (entry.tool === 'read_file' || entry.tool === 'read_range') &&
       !entry.error &&
-      (entry.exit_code === undefined || entry.exit_code === 0),
-  ).map(entry => entry.target)
+      (entry.exit_code === undefined || entry.exit_code === 0) &&
+      (entry.tool === 'read_file' || entry.tool === 'read_range' ||
+        (entry.tool === 'grep' && !/^0\s+matches\b/.test(entry.detail ?? ''))),
+  ).flatMap(entry => {
+    if (entry.tool !== 'grep') return [entry.target]
+    const separator = entry.target.lastIndexOf(' @ ')
+    return separator > 0 ? [entry.target.slice(separator + 3)] : []
+  })
   for (const read of log.flatMap(delegatedInspectionReads)) {
     if (hashFinalRevisionFile(projectRoot, read.path) === read.digest) reads.push(read.path)
   }

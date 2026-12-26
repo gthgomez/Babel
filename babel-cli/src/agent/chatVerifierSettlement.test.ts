@@ -226,7 +226,7 @@ test('a restored direct point survives an arithmetic duplicate only with its ori
   assert.equal(edited.target, undefined)
 })
 
-test('aggregate runner success proves the test command but not a particular semantic assertion', async t => {
+test('a passing named case settles its frozen assertion witness without certifying unrelated requirements', async t => {
   const projectRoot = createAssertionFixtureRoot('babel-assertion-settlement-positive-')
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
   mkdirSync(join(projectRoot, 'src'), { recursive: true })
@@ -243,8 +243,8 @@ test('aggregate runner success proves the test command but not a particular sema
   assert.equal(receipt.exit_code, 0)
   assert.equal(receipt.tests_total, 1)
   assert.equal(receipt.tests_skipped, 0)
-  assert.equal(receipt.target, undefined)
-  assert.equal(chatReceiptMatchesRequirement(receipt, requirement), false)
+  assert.equal(receipt.target, requirement.verification.target)
+  assert.equal(chatReceiptMatchesRequirement(receipt, requirement), true)
 
   const runId = 'assertion-settlement-positive-finalization'
   const completion = createCriterionCompletionServiceV1(() => ({ contract, runId, projectRoot }))
@@ -257,10 +257,10 @@ test('aggregate runner success proves the test command but not a particular sema
   const unsupportedPreservation = contract.acceptance.find(item => item.description.includes('parseLegacyName'))
   assert.ok(semantic)
   assert.ok(unsupportedPreservation)
-  assert.equal(finalized.status, 'UNVERIFIED')
+  assert.equal(finalized.status, 'PARTIAL')
   assert.equal(finalized.verified, false)
-  assert.equal(finalized.satisfied_requirements.includes(semantic.id), false)
-  assert.ok(finalized.missing_requirements.includes(semantic.id))
+  assert.equal(finalized.satisfied_requirements.includes(semantic.id), true)
+  assert.equal(finalized.missing_requirements.includes(semantic.id), false)
   assert.ok(finalized.missing_requirements.includes(unsupportedPreservation.id))
 
   writeFileSync(join(projectRoot, 'test/name.test.mjs'), [

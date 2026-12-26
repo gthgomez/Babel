@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { normalizeSandboxFixturePermissions } from './sandboxFixturePermissions.js'
 import { buildBenchmarkContainerCommand, isHostIsolationEscalationAllowed } from '../config/benchmarkContainer.js'
 import { validateDockerIsolationArgs } from '../config/dockerIsolationArgs.js'
+import { stripNestedTestContext } from '../utils/childProcessEnv.js'
 
 export interface CleanRoomFile {
   relativePath: string
@@ -108,6 +109,7 @@ export function gradeInCleanRoom(input: CleanRoomGradeInput): CleanRoomGradeResu
       encoding: 'utf8',
       windowsHide: true,
       timeout: 60_000,
+      env: stripNestedTestContext(),
     })
     const stdout = result.stdout ?? ''
     const stderr = result.stderr ?? ''

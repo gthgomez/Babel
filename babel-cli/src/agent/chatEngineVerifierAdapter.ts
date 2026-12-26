@@ -7,8 +7,12 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { sha256Canonical } from '../acceptance/canonical.js';
-import { nodePointExecuted, POINT_TARGET_PREFIX, pointTargetForCase,
+import { journaledPointTargetForCase, nodePointExecuted, POINT_TARGET_PREFIX, pointTargetForCase,
   type ExecutedPointClaim, type PointVerifierWitness } from './pointVerifierWitness.js';
+import {
+  ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
+  assertionWitnessExecuted,
+} from './taskAcceptanceExecutableBinding.js';
 import { canonicalizeContained } from '../bridge/workspaceBound.js';
 import { shouldUseDockerSandbox } from '../config/benchmarkContainer.js';
 import { getScopedExecutionProfile } from '../config/executionPolicySelection.js';
@@ -286,8 +290,32 @@ function pointExecutionDigest(
   return sha256Canonical({ receipt, cases, stdoutDigest, sessionId, turnId, seq, toolCallId });
 }
 
-/** Resolve point claims only after the same governed command has physically settled. */
+function witnessToolLifecycleSettled(
+  log: SessionEventLog,
+  event: Extract<SessionEventLog['events'][number], { kind: 'verifier_attempt' }>,
+  receipt: BoundChatVerifierReceipt,
+  stdoutDigest: string,
+): boolean {
+  const lifecycle = log.events.filter(row =>
+    (row.kind === 'tool_started' || row.kind === 'tool_completed' || row.kind === 'tool_failed' || row.kind === 'tool_cancelled') &&
+    row.session_id === event.session_id && row.turn_id === event.turn_id && row.tool_call_id === event.tool_call_id);
+  const [started, completed] = lifecycle;
+  return lifecycle.length === 2 && started?.kind === 'tool_started' && completed?.kind === 'tool_completed' &&
+    ['run_command', 'test_run'].includes(started.tool_name) &&
+    started.tool_name === completed.tool_name &&
+    started.seq < event.seq && completed.seq > event.seq && completed.exit_code === 0 &&
+    !completed.preDispatchNoEffect && completed.verifier_stdout_digest === stdoutDigest &&
+    completed.verifier_command_digest === createHash('sha256').update(receipt.command).digest('hex') &&
+    started.idempotency_key === completed.idempotency_key &&
+    started.target_summary === receipt.command.slice(0, 240) &&
+    completed.target_summary === receipt.command.slice(0, 240);
+}
+
+/** Resolve witness claims only after the same governed command has physically settled. */
 export function attestChatPointReceipt(log: SessionEventLog, receipt: BoundChatVerifierReceipt): BoundChatVerifierReceipt {
+  if (typeof receipt.target === 'string' && receipt.target.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) {
+    return attestChatAssertionReceipt(log, receipt);
+  }
   if (typeof receipt.target !== 'string' || !receipt.target.startsWith(POINT_TARGET_PREFIX)) return receipt;
   const { additionalPointTargets: _projection, target, ...withoutPoint } = receipt;
   if (typeof receipt.command !== 'string') return withoutPoint;
@@ -301,22 +329,14 @@ export function attestChatPointReceipt(log: SessionEventLog, receipt: BoundChatV
   if (!proof || !Array.isArray(proof.cases) || proof.cases[0]?.target !== target ||
       proof.cases.length > (receipt.tests_total ?? 0) ||
       !/^[a-f0-9]{64}$/.test(proof.stdout_digest)) return withoutPoint;
-  const lifecycle = log.events.filter(row =>
-    (row.kind === 'tool_started' || row.kind === 'tool_completed' || row.kind === 'tool_failed' || row.kind === 'tool_cancelled') &&
-    row.session_id === event.session_id && row.turn_id === event.turn_id && row.tool_call_id === event.tool_call_id);
-  const [started, completed] = lifecycle;
-  if (lifecycle.length !== 2 || started?.kind !== 'tool_started' || completed?.kind !== 'tool_completed' ||
-      !['run_command', 'test_run'].includes(started.tool_name) || started.tool_name !== completed.tool_name ||
-      started.seq >= event.seq || completed.seq <= event.seq || completed.exit_code !== 0 ||
-      completed.preDispatchNoEffect || completed.verifier_stdout_digest !== proof.stdout_digest ||
-      completed.verifier_command_digest !== createHash('sha256').update(receipt.command).digest('hex') ||
-      started.idempotency_key !== completed.idempotency_key ||
-      started.target_summary !== receipt.command.slice(0, 240) ||
-      completed.target_summary !== receipt.command.slice(0, 240)) return withoutPoint;
+  if (!witnessToolLifecycleSettled(log, event, receipt, proof.stdout_digest)) return withoutPoint;
+  const completed = log.events.find(row =>
+    row.kind === 'tool_completed' && row.session_id === event.session_id &&
+    row.turn_id === event.turn_id && row.tool_call_id === event.tool_call_id);
   let targets: string[];
   try {
-    const observed = completed.verifier_passed_case_digests;
-    if (!Array.isArray(observed) || !proof.cases.every(claim => claim.target === pointTargetForCase(claim.case, claim.modulePath, claim.point) &&
+    const observed = completed?.kind === 'tool_completed' ? completed.verifier_passed_case_digests : undefined;
+    if (!Array.isArray(observed) || !proof.cases.every(claim => claim.target === journaledPointTargetForCase(claim.case, claim.modulePath, claim.point) &&
         observed.includes(sha256Canonical(claim.case.test)))) return withoutPoint;
     targets = proof.cases.map(claim => claim.target);
     if (new Set(targets).size !== targets.length ||
@@ -326,6 +346,38 @@ export function attestChatPointReceipt(log: SessionEventLog, receipt: BoundChatV
   return { ...withoutPoint, target,
     ...(targets.length > 1 ? { additionalPointTargets: targets.slice(1) } : {}),
   };
+}
+
+/** Attest an assertion-witness target only from its physical passing case report. */
+function attestChatAssertionReceipt(
+  log: SessionEventLog,
+  receipt: BoundChatVerifierReceipt,
+): BoundChatVerifierReceipt {
+  const { additionalPointTargets: _projection, target, ...withoutWitness } = receipt;
+  if (typeof receipt.command !== 'string' || target === undefined) return withoutWitness;
+  const event = log.events.find(row => row.seq === receipt.order?.seq && row.kind === 'verifier_attempt');
+  if (event?.kind !== 'verifier_attempt' || !event.turn_id || !event.tool_call_id ||
+      event.authoritative !== true || event.exit_code !== 0 || event.session_id !== log.session_id ||
+      event.session_id !== receipt.order?.sessionId || event.receipt?.receiptId !== receipt.receiptId ||
+      event.receipt?.target !== target || event.command_preview !== receipt.command.slice(0, 500) ||
+      receipt.exit_code !== 0 || receipt.environment_policy !== 'host-process') return withoutWitness;
+  const proof = event.assertion_execution;
+  if (!proof || proof.target !== target || !Array.isArray(proof.cases) || proof.cases.length === 0 ||
+      proof.cases.length > (receipt.tests_total ?? 0) ||
+      new Set(proof.cases).size !== proof.cases.length ||
+      !/^[a-f0-9]{64}$/.test(proof.stdout_digest)) return withoutWitness;
+  if (!witnessToolLifecycleSettled(log, event, receipt, proof.stdout_digest)) return withoutWitness;
+  const completed = log.events.find(row =>
+    row.kind === 'tool_completed' && row.session_id === event.session_id &&
+    row.turn_id === event.turn_id && row.tool_call_id === event.tool_call_id);
+  const observed = completed?.kind === 'tool_completed' ? completed.verifier_passed_case_digests : undefined;
+  if (!Array.isArray(observed) ||
+      !proof.cases.every(name => observed.includes(sha256Canonical(name)))) return withoutWitness;
+  if (proof.digest !== sha256Canonical({
+    receipt: event.receipt, target, cases: proof.cases, stdoutDigest: proof.stdout_digest,
+    sessionId: event.session_id, turnId: event.turn_id, seq: event.seq, toolCallId: event.tool_call_id,
+  })) return withoutWitness;
+  return { ...withoutWitness, target };
 }
 
 /** Restore the durable verifier ledger and return its latest valid receipt. */
@@ -418,6 +470,8 @@ export async function captureAndRecordVerifierReceipt(input: {
   executionBackend?: 'docker-container' | 'host-process';
   /** Frozen witnesses to reconcile with this attempt's actual runner report. */
   pointWitnesses?: readonly PointVerifierWitness[];
+  /** Frozen assertion witnesses with case-level runner confirmation. */
+  assertionWitnesses?: readonly { target: string; cases: readonly string[]; criterion: import('./taskContract.js').AcceptanceRequirementV1; command: string }[];
   /** Host failure history for the same started invocation, even with a bound receipt. */
   failedExecution?: import('./codingLoop/failedVerifierExecution.js').SettledFailedVerifierExecution
   /** The command was not started. A synthetic exit must not enter the ledger. */
@@ -440,6 +494,18 @@ export async function captureAndRecordVerifierReceipt(input: {
       .map(({ target, case: testCase, modulePath, point }) => [target, { target, case: testCase, modulePath, point }] as const)).values()]
     : [];
   const pointTarget = cases[0]?.target;
+  const assertionWitness = !pointTarget
+    ? input.assertionWitnesses?.find(candidate =>
+        candidate.target.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) &&
+        assertionWitnessExecuted({
+          projectRoot: input.projectRoot,
+          command: candidate.command,
+          criterion: candidate.criterion,
+          stdout: input.stdout ?? '',
+          fs: {},
+        })?.target === candidate.target)
+    : undefined;
+  const assertionTarget = assertionWitness?.target;
   const receipt = await captureChatVerifierReceipt({
     projectRoot: input.projectRoot,
     command: input.command,
@@ -468,6 +534,8 @@ export async function captureAndRecordVerifierReceipt(input: {
       ...(input.executionBackend ? { environment_policy: input.executionBackend } : {}),
       ...(pointTarget
         ? { target: pointTarget }
+        : assertionTarget
+        ? { target: assertionTarget }
         : commandIdentity?.scope === 'targeted' && commandIdentity.targetSelectors.length > 0
         ? { target: commandIdentity.targetSelectors.join(',') }
         : {}),
@@ -487,12 +555,26 @@ export async function captureAndRecordVerifierReceipt(input: {
       inputs_digest: sha256Canonical(Object.fromEntries(check.files)),
     };
   }
-  if (pointTarget && cases.length > (receipt.tests_total ?? 0)) delete receipt.target;
+  if ((pointTarget && cases.length > (receipt.tests_total ?? 0)) ||
+      (assertionTarget && assertionWitness!.cases.length > (receipt.tests_total ?? 0))) delete receipt.target;
+  const activeTarget = receipt.target;
   const caveats = verifierEvidenceCaveats(receipt);
   if (caveats.length > 0 && !receipt.summary.includes(caveats[0]!)) {
     receipt.summary = [receipt.summary, ...caveats].join('\n');
   }
-  const stdoutDigest = pointTarget ? createHash('sha256').update(input.stdout ?? '').digest('hex') : undefined;
+  const stdoutDigest = activeTarget ? createHash('sha256').update(input.stdout ?? '').digest('hex') : undefined;
+  const assertionExecution = input.toolCallId && stdoutDigest && activeTarget === assertionTarget && assertionWitness
+    ? {
+        target: assertionTarget!,
+        cases: [...assertionWitness.cases],
+        stdout_digest: stdoutDigest,
+        digest: sha256Canonical({
+          receipt, target: assertionTarget!, cases: [...assertionWitness.cases], stdoutDigest,
+          sessionId: input.sessionEvents.session_id, turnId: input.turnId,
+          seq: input.sessionEvents.nextSeq, toolCallId: input.toolCallId,
+        }),
+      }
+    : undefined;
   const event = recordVerifierAttempt(input.sessionEvents, {
     turn_id: input.turnId,
     command_preview: input.command,
@@ -508,6 +590,7 @@ export async function captureAndRecordVerifierReceipt(input: {
       digest: pointExecutionDigest(receipt, cases, stdoutDigest, input.sessionEvents.session_id, input.turnId,
         input.sessionEvents.nextSeq, input.toolCallId),
     } } : {}),
+    ...(assertionExecution ? { assertion_execution: assertionExecution } : {}),
   });
   // The event wrapper is already serialized. Project its order onto a new
   // live receipt; restore reconstructs this same projection from the wrapper.

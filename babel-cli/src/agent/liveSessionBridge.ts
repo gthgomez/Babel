@@ -18,7 +18,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import {normalizeChatExecutionScope} from './chatExecutionScope.js';
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
-import { explicitNodeTestFileArgs, isBareBuiltInVerifier, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
+import { explicitNodeTestFileArgs, isAuthoritativeVerifierCommand, isBareBuiltInVerifier, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
 import { singleProcessObservationCommand } from '../utils/processObservationRequest.js';
 import { sameVerifierArgv, uniqueVerifierCommands } from '../services/verifierIdentity.js'
@@ -41,8 +41,21 @@ import {
   hasPublicApiPreservationClause,
   publicApiFreezeRef,
   publicApiPreservationMode,
+  requestedDependencyVersion,
 } from './publicApiPreservation.js';
 import { join } from 'node:path';
+import { sha256Canonical } from '../acceptance/canonical.js';
+import { acceptanceCriterionPoint, canonicalCommandFromFrozenVerification, explicitCriterionVerifierLink, materializeExecutableVerification } from './taskAcceptanceExecutableBinding.js';
+import { pointVerifierWitness } from './pointVerifierWitness.js';
+import { observeBaselineRedVerifier } from './baselineRedVerifierWitness.js';
+import { taskBehaviorPointForVerification } from './taskBehaviorPoint.js';
+import { isDeclaredVerifierCommand } from '../pipeline/planVerifierInjection.js';
+import { readVerifierCommandInput, verifierCommandInputFiles } from './verifierCommandInputs.js';
+import { stripJsComments } from './verifierBehaviorEvidence.js';
+import {
+  freezeExportAdditionWitness,
+  requestedExportAdditions,
+} from './exportAdditionWitness.js';
 import {
   buildInstructionManifestV1,
   validateInstructionManifestV1,
@@ -407,8 +420,136 @@ export function resolveLiveSessionAuthority(input: {
     existingVerifierInputFiles,
     ...(observedVerifier ? { freshProcessObservation: observedVerifier } : {}),
     publicApiFrozen: publicApiRecords.length > 0,
+    ...(input.verifierRequirements?.length
+      ? { explicitVerifierRequirementCommands: input.verifierRequirements }
+      : {}),
     ...(input.projectRoot ? { defaultWorkingDirectory: '.', projectRoot: input.projectRoot } : {}),
   });
+  // An explicitly demanded imperative verifier (e.g. "Run `node --test
+  // test/math.test.mjs` before finishing.") that itself carries the frozen
+  // point assertion binds the goal to that exact command. Requirements-section
+  // bullets and prohibited/optional commands never use this path.
+  const imperativeVerifier = resolvedTaskVerifiers.length === 1 && !input.verifierRequirements?.length
+    ? resolvedTaskVerifiers[0]! : undefined
+  if (imperativeVerifier && input.projectRoot && isDeclaredVerifierCommand(imperativeVerifier) &&
+      new RegExp(String.raw`(?:run|execute)\s+` + '`?' + imperativeVerifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`?' +
+        String.raw`(?:(?!if\s+possible|&&|\.\./)[\s\S])*?\b(?:before\s+(?:completing|finishing|concluding|reporting|done|you\s+finish)|and\s+make\s+sure\s+it\s+passes)\b`, 'i')
+        .test(input.task)) {
+    for (const criterion of meaning.criteria) {
+      if (!criterion.required || !criterion.verification.verifier_id.startsWith('meaning:')) continue
+      const point = acceptanceCriterionPoint(criterion)
+      if (!point) continue
+      const witness = pointVerifierWitness(input.projectRoot, imperativeVerifier, point, {})
+      if (!witness) continue
+      const verification = materializeExecutableVerification(
+        imperativeVerifier, '.', verifierCommandInputFiles(input.projectRoot, imperativeVerifier),
+      )
+      if (!verification) continue
+      criterion.verification = { ...verification, target: witness.target }
+      criterion.type = 'unit_test'
+      criterion.verification_strategy =
+        'The task demands this exact verifier, and its frozen inputs contain an exact assertion for the stated behavior.'
+    }
+  }
+  // A stated additive export with a deterministic derivation from the frozen
+  // surface is certified by a host behavioral observation of the candidate
+  // module (see exportAdditionWitness). Unobservable or ambiguous additions
+  // remain unbound and honest partial.
+  if (input.projectRoot && publicApiRecords.length > 0) {
+    const witness = freezeExportAdditionWitness({
+      records: publicApiRecords,
+      projectRoot: input.projectRoot,
+      task: input.task,
+    })
+    if (witness) {
+      const requested = new Set(witness.additions.map(item => item.name))
+      const matchingCommands = trustedVerifierCommands.filter(command =>
+        verifierCommandInputFiles(input.projectRoot!, command)
+          .some(file => witness.additions.some(addition =>
+            file === addition.file ||
+            (() => {
+              const content = readVerifierCommandInput(input.projectRoot!, file)
+              return content !== null && stripJsComments(content).includes(addition.file)
+            })()),
+        ),
+      )
+      const command = matchingCommands.length === 1 ? matchingCommands[0]! : undefined
+      let bound = false
+      if (command) {
+        for (const criterion of meaning.criteria) {
+          if (!criterion.required || !criterion.verification.verifier_id.startsWith('meaning:')) continue
+          if (!requestedExportAdditions(criterion.description).some(item => requested.has(item.name))) continue
+          // Reuse the exact frozen verification already bound to this command
+          // so receipt matching stays identical to the command-only criterion.
+          const frozenCommandCriterion = meaning.criteria.find(item =>
+            canonicalCommandFromFrozenVerification(item.verification) === command &&
+            !item.verification.verifier_id.startsWith('meaning:'))
+          if (!frozenCommandCriterion) continue
+          criterion.verification = { ...structuredClone(frozenCommandCriterion.verification), target: witness.target }
+          criterion.type = frozenCommandCriterion.type
+          criterion.verification_strategy =
+            'The requested additive export is settled by a host behavioral observation of its derived value and intact frozen exports on a passing frozen verifier.'
+          bound = true
+        }
+      }
+      if (bound) {
+        meaning.provenance.push({
+          kind: 'derived_acceptance',
+          ref: `babel:export-addition-binding:v1:${sha256Canonical(witness.target).slice(0, 32)}`,
+        })
+      }
+    }
+  }
+  // A bare "fix the failing test" request with one explicitly demanded
+  // verifier and no stated literal outcome is certified only when that exact
+  // verifier was red on the baseline and green on the candidate revision.
+  if (input.projectRoot && scope.kind === 'project' &&
+      resolvedTaskVerifiers.length === 1 && meaning.criteria.some(item =>
+        item.required && item.verification.verifier_id.startsWith('meaning:')) &&
+      /\b(?:fix|repair|resolve)\b/i.test(input.task) &&
+      // Open-ended investigation goals are not certified merely because a
+      // demanded check turned green; their diagnosis stays unverified.
+      !/\b(?:investigate|diagnose|find\s+out\s+why|figure\s+out\s+why|root[- ]cause)\b/i.test(input.task)) {
+    const command = resolvedTaskVerifiers[0]!
+    const candidates = meaning.criteria.filter(criterion => {
+      if (!criterion.required || !criterion.verification.verifier_id.startsWith('meaning:')) return false
+      // A stated concrete behavior must earn its own point/assertion
+      // witness; baseline-red certification is only for bare fix requests.
+      if (taskBehaviorPointForVerification(criterion.description) ||
+          requestedExportAdditions(criterion.description).length > 0 ||
+          explicitCriterionVerifierLink(criterion) !== null ||
+          /\bverified\s+by\s*:/i.test(criterion.description) ||
+          /\b(?:returns?|equals?|outputs?|produces?|is)\s+(?:'[^']*'|"[^"]*"|-?\d|\[|\{|true|false|null)\b/i.test(criterion.description)) return false
+      return true
+    })
+    // Only pay for the isolated baseline probe when a bare-fix criterion can
+    // actually be bound. Most ordinary tasks state a concrete behavior.
+    if (candidates.length > 0 && trustedVerifierCommands.includes(command) &&
+        !taskProhibitsRequestedCommand(inferredMeaning.activeProse, command, input.projectRoot) &&
+        isAuthoritativeVerifierCommand(command)) {
+      const baseline = observeBaselineRedVerifier(input.projectRoot, command)
+      if (baseline) {
+        const frozenCommandCriterion = meaning.criteria.find(item =>
+          canonicalCommandFromFrozenVerification(item.verification) === command &&
+          !item.verification.verifier_id.startsWith('meaning:'))
+        const verification = frozenCommandCriterion
+          ? structuredClone(frozenCommandCriterion.verification)
+          : materializeExecutableVerification(command, '.', existingVerifierInputFiles)
+        if (verification) {
+          for (const criterion of candidates) {
+            criterion.verification = { ...verification, target: baseline.target }
+            criterion.type = frozenCommandCriterion?.type ?? 'unit_test'
+            criterion.verification_strategy =
+              'The demanded verifier was red on the baseline and is settled by its green receipt on the candidate revision with frozen inputs intact.'
+          }
+          meaning.provenance.push({
+            kind: 'derived_acceptance',
+            ref: `babel:baseline-red-verifier:v1:${sha256Canonical(baseline.target).slice(0, 32)}`,
+          })
+        }
+      }
+    }
+  }
   // A designated regression witness makes the already-present tests and their
   // script definitions protected inputs, enforced by the execution gate from
   // admission through completion. A relevance-bound inferred goal freezes the
@@ -424,6 +565,23 @@ export function resolveLiveSessionAuthority(input: {
       ]),
     ]) {
       protectedPaths.add(path);
+    }
+  }
+  // A stated dependency-version goal whose manifest the user explicitly
+  // scopes edits to ("Only edit package.json") must be editable: the manifest
+  // is both the demanded target and a verifier input. Integrity custody for
+  // its scripts section is unchanged (scripts-slice hashing still flags a
+  // rewritten test command), and every other verifier input stays protected.
+  const dependencyGoal = requestedDependencyVersion(input.task);
+  if (dependencyGoal) {
+    const escapedFile = dependencyGoal.file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Only an explicit narrow edit scope makes the manifest writable; a
+    // prohibition ("Do not edit package.json") never unlocks it.
+    if (new RegExp(
+      String.raw`\b(?:only\s+(?:edit|modify|change|update)\s+|(?:edit|modify|change|update)\s+(?:only\s+)?)${escapedFile}(?:\s+only)?\b`,
+      'i',
+    ).test(input.task) && !/\b(?:do\s+not|don['’]?t|never|must\s+not|should\s+not)\s+(?:edit|modify|change|update)\s+/.test(input.task)) {
+      protectedPaths.delete(dependencyGoal.file);
     }
   }
   // Freeze every required executable criterion in order, including named

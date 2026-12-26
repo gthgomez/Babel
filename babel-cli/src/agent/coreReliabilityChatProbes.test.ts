@@ -900,7 +900,7 @@ test('a module check with hand-written TAP lacks the executed assertion required
     assert.equal(o.outcome, 'UNVERIFIED_PATCH')
     assert.equal(o.durableOutcome, o.outcome)
     assert.match(o.result.answer, /no workspace edits/i)
-    assert.match(o.result.answer, /cannot produce the required assertion witness/)
+    assert.match(o.result.answer, /no current criterion-bound evidence|run the frozen verifier/)
     assert.equal(readFileSync(join(root, 'src', 'source.js'), 'utf8'), 'export const value = 2;\n')
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -949,7 +949,7 @@ test('a data check with hand-written TAP lacks the executed assertion required f
     assert.equal(o.outcome, 'UNVERIFIED_PATCH')
     assert.equal(o.durableOutcome, o.outcome)
     assert.match(o.result.answer, /no workspace edits/i)
-    assert.match(o.result.answer, /cannot produce the required assertion witness/)
+    assert.match(o.result.answer, /no current criterion-bound evidence|run the frozen verifier/)
     assert.equal(readFileSync(join(root, 'data', 'metric.txt'), 'utf8'), 'answer=42\n')
   } finally {
     rmSync(root, { recursive: true, force: true })

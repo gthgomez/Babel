@@ -47,7 +47,9 @@ function protectedInstallation(path){
 }
 
 function controlledRoots(cwd){
-  const root=realpathSync.native(resolve(cwd)),roots=[root];
+  let root;
+  try{root=realpathSync.native(resolve(cwd));}catch{return [];}
+  const roots=[root];
   for(let current=root;;current=dirname(current)){
     if(lstatSync(join(current,'.git'),{throwIfNoEntry:false})){roots.push(current);break;}
     if(dirname(current)===current)break;

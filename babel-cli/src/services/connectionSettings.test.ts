@@ -569,3 +569,74 @@ test('CommandCode catalog exposes the explicit documented qualification candidat
     assert.equal(conflict?.nativeToolUseUnverified, true)
   } finally { if (previous === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = previous; rmSync(state, { recursive: true, force: true }) }
 })
+
+test('explicit model-policy keys are not rebound to an unrelated selected connection', async () => {
+  const { resolveChatModelPolicy } = await import('../agent/chatModelPolicy.js')
+  const { rmSync } = await import('node:fs')
+  const keys = ['BABEL_STATE_DIR', 'BABEL_DESKTOP_PROVIDER', 'BABEL_DESKTOP_MODEL_ROUTE', 'BABEL_CONNECTION',
+    'BABEL_MODEL', 'BABEL_MODEL_POLICY_PATH', 'BABEL_OFFLINE', 'BABEL_LITE_OFFLINE'] as const
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+  const state = mkdtempSync(join(tmpdir(), 'babel-explicit-policy-key-'))
+  for (const key of keys) delete process.env[key]
+  process.env['BABEL_STATE_DIR'] = state
+  try {
+    updateUserSettings({
+      connections: { cc: { id: 'cc', provider: 'command-code', model: 'deepseek/deepseek-v4.1-flash' } },
+      defaults: { connection: 'cc', model: 'deepseek/deepseek-v4.1-flash' },
+    })
+    const openrouter = resolveChatModelPolicy({ model: 'deepseek-v4-flash-openrouter' }).policy
+    assert.equal(openrouter.provider, 'openrouter')
+    assert.equal(openrouter.providerModelId, 'deepseek/deepseek-v4-flash-0731')
+    const generic = resolveChatModelPolicy({ model: 'deepseek' }).policy
+    assert.equal(generic.provider, 'openrouter')
+    assert.equal(generic.providerModelId, 'deepseek/deepseek-v4.1-flash-1017')
+
+    updateUserSettings({
+      connections: { router: { id: 'router', provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1017' } },
+      defaults: { connection: 'router', model: 'deepseek/deepseek-v4.1-flash-1017' },
+    })
+    const selected = resolveChatModelPolicy({ model: 'deepseek-v4.1-flash-openrouter' }).policy
+    assert.equal(selected.provider, 'openrouter')
+    assert.equal(selected.connectionId, 'router')
+    assert.equal(selected.providerModelId, 'deepseek/deepseek-v4.1-flash-1017')
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key]
+      else process.env[key] = previous[key]
+    }
+    rmSync(state, { recursive: true, force: true })
+  }
+})
+
+test('Desktop selected provider cannot be bypassed by a saved connection selector', async () => {
+  const { resolveChatModelPolicy } = await import('../agent/chatModelPolicy.js')
+  const { rmSync } = await import('node:fs')
+  const keys = ['BABEL_STATE_DIR', 'BABEL_DESKTOP_PROVIDER', 'BABEL_DESKTOP_MODEL_ROUTE', 'BABEL_CONNECTION',
+    'BABEL_MODEL', 'BABEL_MODEL_POLICY_PATH', 'BABEL_OFFLINE', 'BABEL_LITE_OFFLINE'] as const
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+  const state = mkdtempSync(join(tmpdir(), 'babel-desktop-connection-boundary-'))
+  for (const key of keys) delete process.env[key]
+  process.env['BABEL_STATE_DIR'] = state
+  try {
+    updateUserSettings({
+      connections: { cc: { id: 'cc', provider: 'command-code', model: 'deepseek/deepseek-v4.1-flash' } },
+      defaults: { connection: 'cc', model: 'deepseek/deepseek-v4.1-flash' },
+    })
+    process.env['BABEL_DESKTOP_PROVIDER'] = 'openrouter'
+    process.env['BABEL_DESKTOP_MODEL_ROUTE'] = 'connection/cc/deepseek/deepseek-v4.1-flash'
+    assert.throws(() => resolveChatModelPolicy({}), /selected provider/)
+    delete process.env['BABEL_DESKTOP_MODEL_ROUTE']
+    assert.throws(() => resolveChatModelPolicy({}), /selected provider/)
+    process.env['BABEL_DESKTOP_PROVIDER'] = 'command-code'
+    process.env['BABEL_DESKTOP_MODEL_ROUTE'] = 'connection/cc/deepseek/deepseek-v4.1-flash'
+    const matched = resolveChatModelPolicy({}).policy
+    assert.equal(matched.provider, 'command-code')
+    assert.equal(matched.connectionId, 'cc')
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key]
+      else process.env[key] = previous[key]
+    }
+    rmSync(state, { recursive: true, force: true })
+  }
+})
