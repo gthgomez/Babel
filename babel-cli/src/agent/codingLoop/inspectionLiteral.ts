@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { normalize } from 'node:path'
 import { parse, type Expression } from 'acorn'
 import type { ReadObservationCoverage } from '../../services/readDelivery.js'
 
@@ -42,10 +43,16 @@ function digest(text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }
 
+const modulePath = /\.[cm]?[jt]sx?\b/i
+const nameQuestion = /\b(?:(?:names?|identifiers?|symbols?)\s+only|(?:only|just|what|which)\s+(?:(?:the|its|their|export(?:ed)?|constant)\s+)*(?:names?|identifiers?|symbols?)|(?:names?|identifiers?)\s+of|(?:export(?:ed)?|constant)\s+names?|name\s+(?:(?:all|the|its)\s+)*exports?)\b/i
+
 function exportRequest(task: string): boolean {
-  return /\b(?:what|which|find|identify|report|tell|give|show|check)\b/i.test(task) &&
-    /\b(?:exports?|exported|values?|constants?|what(?:'s| is) (?:[`'"]?[\w$]+[`'"]? )?(?:in|from))\b/i.test(task) &&
-    /\.[cm]?[jt]sx?\b/i.test(task) && !/\b(?:names? only|only (?:the )?names?)\b/i.test(task)
+  if (!/\b(?:what|which|find|identify|report|tell|give|show|check|list|name|enumerate|return|provide)\b/i.test(task) && !nameQuestion.test(task)) return false
+  if (modulePath.test(task)) return /\b(?:exports?|exported|values?|constants?|what(?:'s| is) (?:[`'"]?[\w$]+[`'"]? )?(?:in|from))\b/i.test(task)
+  // Do not treat a general programming question as a request to inspect
+  // a file. A reference to the current module can omit a literal path.
+  return /\b(?:exports?|exported)\b/i.test(task) &&
+    (nameQuestion.test(task) || /\b(?:this|that|its|it|(?:the|current|selected)\s+(?:file|module)|list|enumerate|(?:is|are|gets?)\s+(?:the\s+)?export(?:ed|s))\b/i.test(task))
 }
 
 type ExportFact = { name: string, value: string, kind: 'number' | 'string' | 'boolean' | 'null', integer?: boolean }
@@ -56,7 +63,7 @@ function scalarDigest(value: string | number | boolean | null): string {
 const negativeClaim = /\b(?:(?:does\s+not|doesn['’]t|never)\s+export|(?:is|was)\s+not|(?:is|was)n['’]t)\b/i
 
 type Scalar = Omit<ExportFact, 'name'>
-type ExportFacts = { named: Map<string, ExportFact | undefined>, wildcard: boolean }
+type ExportFacts = { named: Map<string, { declaration: string, fact: ExportFact | undefined }>, wildcard: boolean }
 
 function literal(init: Expression | null | undefined, locals: Map<string, Scalar>): Scalar | undefined {
   if (init?.type === 'Identifier') return locals.get(init.name)
@@ -77,9 +84,10 @@ function literal(init: Expression | null | undefined, locals: Map<string, Scalar
 function exportFacts(source: string): ExportFacts | undefined {
   const named: ExportFacts['named'] = new Map()
   const locals = new Map<string, Scalar>()
-  const expose = (key: string, value?: Scalar) => {
+  const declarations = new Map<string, string>()
+  const expose = (key: string, value?: Scalar, declaration = 'unknown') => {
     const name = digest(key)
-    named.set(name, value && { name, ...value })
+    named.set(name, { declaration, fact: value && { name, ...value } })
   }
   let wildcard = false
   try {
@@ -94,15 +102,22 @@ function exportFacts(source: string): ExportFacts | undefined {
             continue
           }
           const value = decl.kind === 'const' ? literal(binding.init, locals) : undefined
+          declarations.set(binding.id.name, decl.kind)
           if (value) locals.set(binding.id.name, value)
-          if (exported) expose(binding.id.name, value)
+          if (exported) expose(binding.id.name, value, decl.kind)
         }
-      } else if (exported && (decl?.type === 'FunctionDeclaration' || decl?.type === 'ClassDeclaration')) expose(decl.id.name)
-      else if (statement.type === 'ExportAllDeclaration') wildcard = true
-      else if (statement.type === 'ExportDefaultDeclaration') {
+      } else if (decl?.type === 'FunctionDeclaration' || decl?.type === 'ClassDeclaration') {
+        const kind = decl.type === 'FunctionDeclaration' ? 'function' : 'class'
+        declarations.set(decl.id.name, kind)
+        if (exported) expose(decl.id.name, undefined, kind)
+      } else if (statement.type === 'ExportAllDeclaration') {
+        if (!statement.exported) wildcard = true
+        else expose(statement.exported.type === 'Identifier' ? statement.exported.name : String(statement.exported.value), undefined, 'namespace')
+      } else if (statement.type === 'ExportDefaultDeclaration') {
         const value = statement.declaration
-        expose('default', value.type === 'FunctionDeclaration' || value.type === 'ClassDeclaration'
-          ? undefined : literal(value, locals))
+        if (value.type === 'FunctionDeclaration') expose('default', undefined, 'function')
+        else if (value.type === 'ClassDeclaration') expose('default', undefined, 'class')
+        else expose('default', literal(value, locals), 'default')
       }
     }
     // Export lists can precede the declaration. Re-exports must not borrow a
@@ -111,7 +126,8 @@ function exportFacts(source: string): ExportFacts | undefined {
       if (statement.type !== 'ExportNamedDeclaration') continue
       for (const spec of statement.specifiers) {
         const key = spec.exported.type === 'Identifier' ? spec.exported.name : String(spec.exported.value)
-        expose(key, !statement.source && spec.local.type === 'Identifier' ? locals.get(spec.local.name) : undefined)
+        if (!statement.source && spec.local.type === 'Identifier') expose(key, locals.get(spec.local.name), declarations.get(spec.local.name))
+        else expose(key)
       }
     }
     return { named, wildcard }
@@ -120,12 +136,36 @@ function exportFacts(source: string): ExportFacts | undefined {
 
 const citation = /(?<![\w./-])[\w./-]+\.[cm]?[jt]sx?\b(?::\d+)?/gi
 
+// A names-only answer is an exhaustive list. Compare public identifiers,
+// not private bindings, declarations in comments, or filename stems.
+function matchesNames(facts: ExportFacts, answer: string, question: string): boolean {
+  if (facts.wildcard) return false
+  const categories = new Set<string>()
+  if (/\b(?:constants?|consts?)\b/i.test(question)) categories.add('const')
+  if (/\bfunctions?\b/i.test(question)) categories.add('function')
+  if (/\bclass(?:es)?\b/i.test(question)) categories.add('class')
+  const expected = new Set<string>()
+  for (const [name, binding] of facts.named) {
+    if (categories.size && binding.declaration === 'unknown') return false
+    if (!categories.size || categories.has(binding.declaration)) expected.add(name)
+  }
+  const list = answer.trim().replace(/^(?:(?:it|(?:this|the) (?:module|file)) exports?\s+|(?:the )?(?:exported )?(?:names?|exports?|constants?|functions?|classes)(?: are| is|:)\s*)/i, '')
+    .replace(/^[ \t]*(?:[-*+•]|\d+[.)])\s+/gm, '').replace(/\.$/, '')
+  if (!expected.size) return facts.named.size > 0 && /^(?:none|\[\]|no (?:exported )?(?:constants|functions|classes))$/i.test(list)
+  const tokens = list.split(/[\s,;\[\]{}*`"'&]+/).filter(Boolean)
+  for (const [index, token] of tokens.entries()) {
+    if (expected.delete(digest(token))) continue
+    if (token !== 'and' || index === 0 || index === tokens.length - 1) return false
+  }
+  return expected.size === 0
+}
+
 function requestedNames(task: string, facts: ExportFacts): Set<string> {
   const prose = task.replace(citation, '')
   const names = new Set<string>()
   if (!/\b(?:each|all|every|both)\b/i.test(prose)) {
     for (const match of prose.matchAll(/\b(?:exported(?:\s+(?:constant|const|variable))?|(?:value|type)\s+of(?:\s+the)?(?:\s+exported)?)\s+[`'"]?([\w$]+)/gi)) {
-      if (!/^(?:the|this|that|its|a|an|in|from|by|as|exports?|constant|const|variable)$/i.test(match[1]!)) names.add(digest(match[1]!))
+      if (!/^(?:the|this|that|its|a|an|in|from|by|as|exports?|constants?|const|variables?|classes|functions|names|identifiers|symbols|values|types)$/i.test(match[1]!)) names.add(digest(match[1]!))
     }
     // Follow terse questions about a known symbol, ignoring generic words
     // such as "value" when the user asks for the value of another binding.
@@ -142,15 +182,18 @@ function matchesExports(facts: ExportFacts | undefined, answer: string, task: st
   // A free-form description of an expression can be useful. Unsupported
   // expressions, aliases and parse failures cannot substantiate a literal.
   const text = answer.replace(citation, '')
+  const question = task.replace(citation, '')
+  const wantsDetails = /\b(?:values?|types?)\b/i.test(question)
+  if (!wantsDetails && nameQuestion.test(question)) return !!facts && matchesNames(facts, text, question)
   const literalClaim = /(?:\d|\b(?:true|false|null)\b|["'][^"'\n]*["'])/i.test(text)
   const unresolved = !literalClaim && !/\b(?:value|type)s?\s+of\b/i.test(task)
   if (!facts || !facts.named.size) return unresolved
   const needed = requestedNames(task, facts)
   if (needed.size === 0) {
+    if (!wantsDetails && matchesNames(facts, text, question)) return true
     if (facts.wildcard) return unresolved
     for (const name of facts.named.keys()) needed.add(name)
   }
-  if ([...needed].some(name => !facts.named.get(name))) return unresolved
   const mentions: Array<{ name: string, index: number }> = []
   // Ignore an exported name inside another binding's quoted string value.
   const prose = text.replace(/"[^"\n]*"|'[^'\n]*'/g, (token, index: number) =>
@@ -166,9 +209,9 @@ function matchesExports(facts: ExportFacts | undefined, answer: string, task: st
   // Check each answer segment against its own declaration. Matching the set
   // of values alone would accept swapped values, aliases or types.
   for (const [index, mention] of mentions.entries()) {
-    const fact = facts.named.get(mention.name)
+    const fact = facts.named.get(mention.name)?.fact
     const segment = text.slice(index === 0 ? 0 : mention.index, mentions[index + 1]?.index)
-    if (!fact || !matchesExport(fact, segment, task)) return false
+    if (fact ? !matchesExport(fact, segment, task) : !unresolved) return false
     needed.delete(mention.name)
   }
   return needed.size === 0
@@ -208,14 +251,13 @@ function matchesExport(fact: ExportFact, text: string, task: string): boolean {
 
 // Never serialize file excerpts, answer tokens or digests to the journal.
 const witnessed = new WeakMap<ReadObservationCoverage, { last: boolean, event: RegExp, digest: string }>()
-const exportsSeen = new WeakMap<ReadObservationCoverage, ExportFacts>()
+const exportsSeen = new WeakMap<ReadObservationCoverage, ExportFacts | undefined>()
 
 /** Capture the first or last matching row in the delivered contiguous boundary only. */
 export function observeLiteral(task: string, coverage: ReadObservationCoverage,
     head: readonly string[], tail?: readonly string[]): void {
   if (coverage.completeFile && exportRequest(task)) {
-    const facts = exportFacts(head.join('\n'))
-    if (facts) exportsSeen.set(coverage, facts)
+    exportsSeen.set(coverage, exportFacts(head.join('\n')))
   }
   const request = identifierRequest(task)
   if (!request || (request.last ? !coverage.reachesEnd : coverage.startLine !== 1)) return
@@ -231,12 +273,20 @@ export function observeLiteral(task: string, coverage: ReadObservationCoverage,
 
 /** Veto an unsupported literal answer using current, successful host reads only. */
 export function matchesRequestedLiteral(task: string, answer: string,
-    currentReads: readonly { readCoverage?: ReadObservationCoverage }[]): boolean {
+    currentReads: readonly { target?: string, readCoverage?: ReadObservationCoverage }[]): boolean {
   const request = identifierRequest(task)
-  if (exportRequest(task) && currentReads.length) {
-    if (!currentReads.some(read => read.readCoverage?.completeFile)) return false
-    for (const { readCoverage } of currentReads) {
-      if (readCoverage?.completeFile && !matchesExports(exportsSeen.get(readCoverage), answer, task)) return false
+  if (exportRequest(task) && (currentReads.length || !modulePath.test(task) || nameQuestion.test(task))) {
+    const modules = currentReads.filter(read => !read.target || /\.[cm]?[jt]sx?$/i.test(read.target))
+    if (!modulePath.test(task)) {
+      // Multiple reads of one module are valid. Never select a convenient
+      // source from several possible modules by comparing the model answer.
+      const targets = new Set(modules.map(read => read.target ? normalize(read.target) : read.readCoverage))
+      if (targets.size !== 1) return false
+    }
+    if (!modules.some(read => read.readCoverage?.completeFile)) return false
+    for (const { readCoverage } of modules) {
+      if (readCoverage?.completeFile &&
+          (!exportsSeen.has(readCoverage) || !matchesExports(exportsSeen.get(readCoverage), answer, task))) return false
     }
   }
   if (!request) return true

@@ -468,6 +468,58 @@ describe('literal exported values in named file inspections', () => {
     ]) assert.equal(match(source, answer, question), false, answer)
   })
 
+  test('names-only inspection checks the full public list and distinguishes constants from other exports', () => {
+    const question = 'What constants does src/score.mjs export? Names only.'
+    const source = [
+      'const local = init(), hidden = 0',
+      'export { local as total }',
+      'export const count = 6',
+      'export function reset() {}',
+      'export class Result {}',
+    ].join('\n')
+    for (const answer of ['total, count', '- `count`\n- `total`', '["count", "total"]']) {
+      assert.ok(match(source, answer, question), answer)
+    }
+    for (const answer of ['fake, fabricated', 'count', 'local, count', 'total, Count', 'total, count, reset',
+      'total, count, hidden', 'total, count, fake', 'total = 9, count = 6', 'count, count']) {
+      assert.equal(match(source, answer, question), false, answer)
+    }
+    assert.ok(match(source, 'total, count, reset and Result', 'List all exported names in src/score.mjs.'))
+    assert.ok(match(source, 'reset', 'Which functions does src/score.mjs export? Just the names.'))
+    assert.ok(match('export * as results from "./data.js"', 'results', task + ' Names only.'))
+    assert.equal(match('export * from "./data.js"', 'results', task + ' Names only.'), false)
+    assert.equal(match('export const a = 1', 'a', task + ' Include names and values.'), false)
+  })
+
+  test('without a path the current module must be unique, observed completely and consistent with the answer', () => {
+    const question = 'What does this module export?'
+    const source = 'export const value = 2, count = 6'
+    function read(target: string, content: string) {
+      const { coverage } = projectFileRead(target, formatFileReadContent(content, { raw: true }), question)
+      return { target, readCoverage: coverage }
+    }
+    const reads = [read('package.json', '{}'), read('src/source.js', source), read('./src/source.js', source)]
+    for (const answer of ['It exports value = 2 and count = 6.', 'It exports count and value.']) {
+      assert.ok(matchesRequestedLiteral(question, answer, reads), answer)
+    }
+    for (const answer of ['It exports value = 99.', 'It exports count = 2, value = 6.', 'It exports missing.']) {
+      assert.equal(matchesRequestedLiteral(question, answer, reads), false, answer)
+    }
+    const other = read('src/other.js', 'export const missing = 3')
+    assert.equal(matchesRequestedLiteral(question, 'missing = 3', [...reads, other]), false)
+    assert.equal(matchesRequestedLiteral(question, 'missing = 3', []), false)
+    assert.equal(matchesRequestedLiteral(question, 'count and value', structuredClone(reads)), false)
+    assert.equal(matchesRequestedLiteral(question, 'count = 6', [read('source.js', source + '\n'.repeat(300))]), false)
+    assert.ok(match(source, 'value, count', 'What does it export? Only the names.'))
+    assert.equal(match(source, 'value, invented', 'What does it export? Only the names.'), false)
+    assert.ok(match(source, 'count, value', 'Name all exports.'))
+    assert.equal(match(source, 'fake, fabricated', 'Name all exports.'), false)
+    assert.equal(match(source, 'count = 99', 'What is exported?'), false)
+    assert.ok(match('export function start() {}', 'It exports the start function.', question))
+    assert.equal(match('export function start() {}', 'It exports the reset function.', question), false)
+    assert.ok(matchesRequestedLiteral('How do JavaScript exports work?', 'They expose module bindings.', []))
+  })
+
   test('unsupported or missing exports do not authorize invented literal answers', () => {
     const question = 'What is the value of the exported count in src/score.mjs?'
     for (const source of [

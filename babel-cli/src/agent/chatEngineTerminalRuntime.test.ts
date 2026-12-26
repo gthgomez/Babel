@@ -1651,6 +1651,11 @@ test('machine-readable exit reports are derived from a current receipt', async t
   const { captureChatVerifierReceipt } = await import('./chatEngineVerifierAdapter.js')
   for (const [task, answer, expected] of [
     ['Run npm test and report its exit code as a JSON object only.', '{"exitCode":1}', '{"exitCode":0}'],
+    ['Run npm test and report its exit code as JSON.', '{"exitCode":1}', '{"exitCode":0}'],
+    ['Run npm test and report whether it passed and its exit code as a JSON object only.',
+      '{"passed":false,"exitCode":3}', '{"passed":true,"exitCode":0}'],
+    ['Run npm test. Return only a JSON object containing the command and whether it passed.',
+      '{"command":"npm start","passed":false}', '{"command":"npm test","passed":true}'],
     ['Run npm test. Return only a JSON object with exit_code.', '{"exit_code":9}', '{"exit_code":0}'],
     ['Run npm test and report whether it passed. Return only a JSON array.', '[{"passed":false}]', '[{"passed":true}]'],
   ] as const) {
@@ -1673,7 +1678,7 @@ test('machine-readable exit reports are derived from a current receipt', async t
 })
 
 test('an explicit review can use a current read before a refused unsolicited edit', t => {
-  for (const state of ['current', 'changed', 'missing', 'failed']) {
+  for (const state of ['current', 'changed', 'missing', 'failed', 'denial', 'attempt', 'status']) {
     const input = terminalInput(t)
     const root = input.snapshot.context.options.projectRoot!
     const source = 'export const add = (a, b) => a - b'
@@ -1687,7 +1692,11 @@ test('an explicit review can use a current read before a refused unsolicited edi
       { tool: 'str_replace', target: 'parser.mjs', detail: 'read-only', index: 1, exit_code: 1,
         error: state === 'failed' ? 'failed' : 'blocked' },
     ]
-    const event = completeChatStream(input, 'The parser subtracts rather than adding.')
+    const answer = state === 'denial' ? 'Permission denied. No changes were made.'
+      : state === 'attempt' ? 'I attempted the requested change but permission was denied.'
+        : state === 'status' ? 'I have not edited any files.'
+          : 'The parser subtracts rather than adding. I have not edited any files.'
+    const event = completeChatStream(input, answer)
     assert.equal(event.type, 'done')
     if (state === 'current') assert.equal(event.outcome, 'NO_CHANGE_REQUIRED')
     else assert.notEqual(event.outcome, 'NO_CHANGE_REQUIRED', state)

@@ -375,21 +375,38 @@ function describeSelectedVerifierResults(
   return { status: messages.join(' '), focusedVerificationNeeded }
 }
 
+// Select the requested report shape independently of the model's values.
+// Only host receipts can fill the fields of a machine-readable check result.
+function checkReportFields(task: string, answer: string) {
+  const kind = requestedChatJsonKind(task)
+  const array = kind === 'array' || /\bjson\s+array\b/i.test(task)
+  const machineReadable = kind || /\b(?:as|in|output|return|report|respond with)\s+(?:an?\s+)?(?:valid\s+)?json\b/i.test(task)
+  const code = /\bexit[_ -]?(?:code|status)\b/i.test(task)
+  const pass = /\b(?:passed|pass|failed|fail|test results?|test status|success|successful)\b/i.test(task)
+  const command = /\bcommand\b/i.test(task)
+  if (!machineReadable && !(/^\s*(?:\[|\{)/.test(answer) && (code || pass))) return
+  if (!code && !pass && !command) return
+  return { array, code, pass, command, snake: /\bexit_code\b/i.test(task) }
+}
+
+function renderCheckReport(
+  fields: NonNullable<ReturnType<typeof checkReportFields>>,
+  result: { command: string, exitCode: number },
+) {
+  const report = {
+    ...(fields.command ? { command: redactSecrets(result.command) } : {}),
+    ...(fields.pass ? { passed: result.exitCode === 0 } : {}),
+    ...(fields.code ? { [fields.snake ? 'exit_code' : 'exitCode']: result.exitCode } : {}),
+  }
+  return JSON.stringify(fields.array ? [report] : report)
+}
+
 // Model prose is not a receipt. When reporting a check result, answer
 // from the same current host evidence used to settle the turn.
 function observedCheckAnswer(input: TerminalAnswerInput): string | undefined {
-  // A requested JSON response is a presentation choice, never a source of
-  // command evidence. Rebuild result fields from the authoritative receipt.
-  const kind = requestedChatJsonKind(input.task)
-  const wantsExit = /\bexit(?:[_ -]?(?:code|status))\b/i.test(input.task)
-  const jsonResult = (exitCode: number): string => {
-    const field = /\bexit_code\b/i.test(input.task) ? 'exit_code' : 'exitCode'
-    const result = wantsExit ? { [field]: exitCode } : { passed: exitCode === 0 }
-    return JSON.stringify(kind === 'array' ? [result] : result)
-  }
-  const checkJson = kind && (wantsExit || /\b(?:passed|pass|failed|fail|test results?|test status)\b/i.test(input.task))
-  if (checkJson && input.outcome === 'AGENT_FAILURE' && input.requiredVerifierFailure) {
-    return jsonResult(input.requiredVerifierFailure.exitCode)
+  const fields = checkReportFields(input.task, input.answer)
+  if (fields && input.outcome === 'AGENT_FAILURE' && input.requiredVerifierFailure) {
+    return renderCheckReport(fields, input.requiredVerifierFailure)
   }
   if (input.outcome !== 'VERIFIED_COMPLETE' && input.outcome !== 'NO_CHANGE_REQUIRED') return
   const selected = input.selectedVerifierReceipts?.length ? input.selectedVerifierReceipts :
@@ -397,8 +414,8 @@ function observedCheckAnswer(input: TerminalAnswerInput): string | undefined {
   if (!selected.length || selected.some(receipt => receipt.authority !== true || receipt.stale !== false ||
       !receipt.boundRevision || receipt.exit_code !== 0 || receipt.tests_failed || receipt.tests_passed === 0 ||
       receipt.tests_total === 0 || (receipt.tests_total !== undefined && receipt.tests_total === receipt.tests_skipped))) return
-  if (checkJson) return jsonResult(0)
-  if (kind && satisfiesRequestedBareJsonAnswer(input.answer, input.task)) return
+  if (fields) return renderCheckReport(fields, { command: selected.map(r => r.command).join(', '), exitCode: 0 })
+  if (satisfiesRequestedBareJsonAnswer(input.answer, input.task)) return
   const contradictsCheck = /\b(?:tests?|suite|checks?|verification|npm test) (?:have )?(?:failed|did(?: not|n['’]t) (?:run|pass))\b|\bexit(?:ed)?(?: with)?(?: code| status)?\s*[:=]?\s*-?[1-9]\d*\b|\b(?:could(?: not|n['’]t)|did(?: not|n['’]t)|unable to) (?:run|verify|test|execute)\b/i.test(input.answer)
   const contradictsEdit = input.hasMutation &&
     /\b(?:no (?:edits?|changes?|files?) (?:were |was )?(?:made|modified|changed)|(?:did not|didn['’]t|could not) (?:edit|change|modify|update|fix))\b/i.test(input.answer)
@@ -839,6 +856,7 @@ export function normalizeInspectedNoChange(
     if (implementation || !isReadOnlyTaskFrame(task)) {
       return hasDeniedEdit(log) ? 'BLOCKED_POLICY' : 'UNVERIFIED_PATCH'
     }
+    if (!answer || reportsOnlyAttempt(answer)) return 'UNVERIFIED_PATCH'
     // A refused, unsolicited write cannot invalidate an otherwise current
     // source observation for an explicit review. Require the host digest
     // for earlier reads. Never use them to settle a requested edit or hold.
@@ -891,6 +909,19 @@ export function normalizeInspectedNoChange(
   if (answer !== undefined && !isConversationalTurnText(task) &&
       (!answer.trim() || isRecoveryOnlyPlaceholder(answer) || reportsMissingResult(answer))) return 'UNVERIFIED_PATCH'
   return outcome
+}
+
+// After an unsolicited edit is denied, a description of the attempt is
+// not an answer to the inspection. Keep substantive diagnostic sentences
+// even if the answer also acknowledges the refusal.
+function reportsOnlyAttempt(answer: string): boolean {
+  const statements = answer.trim().split(/[.!?;](?:\s+|$)|\n+/).filter(Boolean)
+  return statements.every(statement => {
+    const text = statement.trim().replace(/^(?:(?:sorry|unfortunately)[, ]+|(?:i|we|babel) (?:have |had )?)/i, '')
+    return /^(?:attempted|tried|could(?:n['’]t| not)|can(?:not|['’]t)|unable to|was unable to|did(?:n['’]t| not)|not (?:allowed to|edited|modified|changed)|made no (?:changes|edits))\b/i.test(text) ||
+      /^(?:(?:the |my |your )?(?:(?:requested|attempted|proposed|file|workspace) )?(?:permission|access|approval|edits?|write|changes?|modification|request|operation|action|tool)(?: (?:was|were|is|has been))? )?(?:denied|blocked|refused|rejected|not (?:allowed|permitted|granted|authorized))\b/i.test(text) ||
+      /^(?:no (?:files?|changes?|edits?|modifications?|writes?)\b|(?:the )?(?:files?|workspace) (?:remain|remains|is|are) unchanged\b|left (?:the )?(?:files?|workspace) unchanged\b|done$)/i.test(text)
+  })
 }
 
 // Only veto explicit admissions that the requested result is missing. Words

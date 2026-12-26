@@ -1981,6 +1981,7 @@ export class ChatEngine {
     let terminal: {
       kind: "done" | "failed" | "cancelled";
       answer?: string;
+      focusedVerificationNeeded?: true;
       blockedReport?: BlockedReport | null;
       error?: string;
       /** Authoritative outcome from streamDone (P0-D B4). */
@@ -2071,6 +2072,7 @@ export class ChatEngine {
             terminal = {
               kind: "done",
               answer: event.answer,
+              ...(event.focusedVerificationNeeded ? { focusedVerificationNeeded: true } : {}),
               blockedReport: event.blockedReport ?? null,
               ...(event.outcome !== undefined
                 ? { outcome: event.outcome }
@@ -2224,7 +2226,7 @@ export class ChatEngine {
           ? "budget_exhausted"
           : "completed",
     });
-    return this.buildResult(
+    const result = this.buildResult(
       doneTerminal.status,
       cb,
       terminal.answer,
@@ -2234,6 +2236,11 @@ export class ChatEngine {
       generation,
       true,
     );
+    // The stream has already formatted the answer. Preserve its follow-up
+    // only for the same completed, unverified turn.
+    return terminal.focusedVerificationNeeded && result.status === 'completed' &&
+      result.outcome === 'UNVERIFIED_PATCH' && this.generationCounter === generation
+      ? { ...result, focusedVerificationNeeded: true } : result;
   }
 
   /** #1 Async generator: yields typed ChatEvents as the conversation progresses.
@@ -3066,6 +3073,7 @@ export class ChatEngine {
       ...((decision.reason.startsWith('no_change_rejected:acceptance_') ||
         decision.reason === 'completion_downgraded:acceptance_unverified' ||
         decision.reason === 'completion_downgraded:acceptance_partial' ||
+        decision.reason === 'final_revision_unverified:no_required_verifier_contract' ||
         decision.reason === 'completion_downgraded:evidence_incomplete')
         // Current diagnostic attempts can explain an unverified result even
         // when no named requirement selected them as covering proof. This is
