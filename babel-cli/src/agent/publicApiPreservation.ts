@@ -305,6 +305,13 @@ function unreadableFreeze(): FrozenPublicApi {
   return { digest: null, paths: [], mode: 'exact', files: null, corrupt: true }
 }
 
+/** Read the frozen surface recorded in contract provenance (for owned witnesses). */
+export function frozenPublicApiSurfaceForWitness(
+  records: readonly TaskContractProvenanceRecord[],
+): FrozenPublicApi | null {
+  return frozenPublicApiSurface(records)
+}
+
 function frozenPublicApiSurface(records: readonly TaskContractProvenanceRecord[]): FrozenPublicApi | null {
   const v2 = records.find(item => item.ref.startsWith(PUBLIC_API_FREEZE_REF_PREFIX_V2))
   if (v2) {

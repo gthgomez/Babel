@@ -407,6 +407,7 @@ export function resolveLiveSessionAuthority(input: {
     existingVerifierInputFiles,
     ...(observedVerifier ? { freshProcessObservation: observedVerifier } : {}),
     publicApiFrozen: publicApiRecords.length > 0,
+    publicApiProvenance: publicApiRecords,
     ...(input.projectRoot ? { defaultWorkingDirectory: '.', projectRoot: input.projectRoot } : {}),
   });
   // A designated regression witness makes the already-present tests and their

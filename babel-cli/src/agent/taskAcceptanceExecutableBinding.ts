@@ -7,10 +7,13 @@ import {
   isAuthoritativeVerifierCommand,
   parseStructuredVerifierCommand,
 } from './completionGatePolicy.js'
-import type { AcceptanceRequirementV1, AcceptanceRequirementType, VerificationSpecV1 } from './taskContract.js'
+import type { AcceptanceRequirementV1, AcceptanceRequirementType, TaskContractProvenanceRecord, VerificationSpecV1 } from './taskContract.js'
 import { MAX_CRITERIA, MAX_CRITERION_CHARS, POSITIVE_SUCCESS_SUFFIX, isQuantifiedArithmeticBehavior, labeledBehavioralGoalText, type AcceptanceMeaningSource, type TaskAcceptanceMeaning } from './taskAcceptanceMeaning.js'
 import { finiteCallConjunction, inlinePointCheck, taskBehaviorPoint, taskBehaviorPointForVerification } from './taskBehaviorPoint.js'
 import { discoveredPointInputs, POINT_TARGET_PREFIX, pointVerifierWitness } from './pointVerifierWitness.js'
+import {
+  freezeHostBehaviorWitness, HOST_BEHAVIOR_WITNESS_TARGET_PREFIX, witnessProvenanceRef,
+} from './hostBehaviorWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
 import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
@@ -885,6 +888,8 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
   relevanceFs?: VerifierCommandInputOverrides
   /** Export-surface proof was frozen by this admission, independently of tests. */
   publicApiFrozen?: boolean
+  /** Frozen public API provenance records used to derive additive-export witnesses. */
+  publicApiProvenance?: readonly TaskContractProvenanceRecord[]
   /** Historical descriptors already froze their executable interpretation. */
   replayBinding?: 'v2' | 'v3'
   /** New amendments apply current evidence rules to any retained meaning version. */
@@ -1154,6 +1159,43 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
       for (const ref of advisory.refs) {
         bindingProvenance.push({ kind: 'derived_acceptance', ref })
       }
+    }
+  }
+
+  // Host behavioral witness: for otherwise unbound concrete literal goals,
+  // freeze an empirical expectation and bind it to the criterion's trusted
+  // verifier. Settlement will require the host observation and (for in-place
+  // behavior) project-test sensitivity before certifying completion.
+  if (trusted.length > 0 && input.projectRoot && input.meaning.interpretation_version >= 3) {
+    const provenance = [...input.meaning.provenance, ...(input.publicApiProvenance ?? [])]
+    for (const [index, criterion] of criteria.entries()) {
+      const target = criterion.verification.target
+      if (!criterion.required ||
+          (target !== undefined && !target.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX))) continue
+      const boundCommand = canonicalCommandFromFrozenVerification(criterion.verification) ??
+        (trusted.length === 1 ? trusted[0] : undefined)
+      const command = boundCommand && trusted.some(candidate =>
+        commandsMatchForExecutableBinding(candidate, boundCommand)) ? boundCommand : undefined
+      if (!command) continue
+      const witness = freezeHostBehaviorWitness({
+        projectRoot: input.projectRoot,
+        criterion: criterion.description,
+        task: input.meaning.activeProse.join('\n'),
+        records: provenance,
+        command,
+      })
+      if (!witness || !witness.target.startsWith(HOST_BEHAVIOR_WITNESS_TARGET_PREFIX)) continue
+      const bound = bindRelevanceWitness(
+        criterion, command, input.defaultWorkingDirectory, input.existingVerifierInputFiles, witness.target,
+      )
+      if (bound.verification.target !== witness.target) continue
+      criteria = [...criteria.slice(0, index), bound, ...criteria.slice(index + 1)]
+      bindingProvenance.push(
+        { kind: 'derived_acceptance', ref: witnessProvenanceRef(witness) },
+        { kind: 'derived_acceptance', ref: `${ACCEPTANCE_RELEVANCE_BINDING_REF}:host:${sha256Canonical({
+          criterion_id: criterion.id, command, target: witness.target,
+        }).slice(0, 32)}` },
+      )
     }
   }
 

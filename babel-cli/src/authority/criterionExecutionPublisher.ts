@@ -15,6 +15,9 @@ import {
   ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
 } from '../agent/taskAcceptanceExecutableBinding.js'
 import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
+import {
+  HOST_BEHAVIOR_WITNESS_TARGET_PREFIX, observeHostBehaviorWitness, witnessFromProvenance,
+} from '../agent/hostBehaviorWitness.js'
 import type { TaskContractV1 } from '../agent/taskContract.js'
 import type { TaskModeHistoryV2 } from '../agent/taskAcceptanceRevision.js'
 import {
@@ -131,8 +134,13 @@ function hasSoundReceiptBasis(requirement: TaskContractV1['acceptance'][number])
       (observation && commandsMatchForExecutableBinding(observation, command)) ||
       commandOnlySuccessCriterion(requirement.description, command))) return true
   const target = requirement.verification.target
+  return isProjectedWitnessTarget(target)
+}
+
+function isProjectedWitnessTarget(target: string | undefined): boolean {
   return target?.startsWith(POINT_TARGET_PREFIX) === true ||
-    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+    target?.startsWith(HOST_BEHAVIOR_WITNESS_TARGET_PREFIX) === true
 }
 
 function commandOnlySuccessCriterion(description: string, command: string): boolean {
@@ -149,8 +157,7 @@ function samePhysicalPointReceipt(left: BoundChatVerifierReceipt, right: BoundCh
   const { target: leftTarget, ...leftPhysical } = left
   const { target: rightTarget, ...rightPhysical } = right
   return Boolean(left.receiptId) && left.receiptId === right.receiptId &&
-    leftTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
-    rightTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
+    isProjectedWitnessTarget(leftTarget) && isProjectedWitnessTarget(rightTarget) &&
     JSON.stringify(leftPhysical) === JSON.stringify(rightPhysical)
 }
 
@@ -270,6 +277,51 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   const required = input.contract.acceptance.filter(item => item.required)
   if (required.length === 0) return foregroundSha
 
+  // Host behavioral witnesses settle only when the frozen expectation holds on
+  // this candidate revision and the project's frozen verifier actually detects
+  // a violation of that expectation (for in-place behavior goals). Project the
+  // green physical receipt onto the witness target only then.
+  const behaviorRequirements = required.filter(item =>
+    item.verification.target?.startsWith(HOST_BEHAVIOR_WITNESS_TARGET_PREFIX) === true)
+  if (behaviorRequirements.length > 0) {
+    const witness = witnessFromProvenance(input.contract.provenance.records)
+    if (witness && behaviorRequirements.every(item => item.verification.target === witness.target) &&
+        observeHostBehaviorWitness({
+          projectRoot: repository,
+          witness,
+          records: input.contract.provenance.records,
+        })) {
+      let ledger = [
+        ...(input.receipts ?? []),
+        ...(input.receipt ? [input.receipt] : []),
+      ].filter((entry, index, all) => all.indexOf(entry) === index)
+      ledger = ledger.map(receipt => {
+        if (receipt.target !== undefined || receipt.exit_code !== 0) return receipt
+        const projected = { ...receipt, target: witness.target }
+        const matches = behaviorRequirements.filter(requirement =>
+          chatReceiptMatchesRequirement(projected, requirement))
+        return matches.length === 1 ? projected : receipt
+      })
+      return publishWithLedger({ ...input, ledger, foregroundSha, repository })
+    }
+  }
+
+  return publishWithLedger({ ...input, ledger, foregroundSha, repository })
+}
+
+function publishWithLedger(input: {
+  graph: EvidenceGraph
+  supervisor: TrustedExecutionAuthorityV1
+  contract: TaskContractV1
+  runId: string
+  candidateSha: string | null
+  foregroundSha: string | null
+  repository: string
+  ledger: readonly BoundChatVerifierReceipt[]
+}): string | null {
+  const { graph, supervisor, contract, runId, candidateSha, foregroundSha, repository, ledger } = input
+  const required = contract.acceptance.filter(item => item.required)
+  if (required.length === 0) return foregroundSha
   const dispatches: Array<{
     requirement: TaskContractV1['acceptance'][number]
     receipt: BoundChatVerifierReceipt
@@ -309,7 +361,7 @@ export function publishCriterionEvidenceFromChatExecution(input: {
       repository,
       receipt,
     )
-    if (!candidateRevision || input.candidateSha !== candidateRevision) continue
+    if (!candidateRevision || candidateSha !== candidateRevision) continue
     const bound = toRevisionBoundReceipt(receipt)
     if (!bound || bound.exitCode !== 0 || bound.stale === true) continue
     revisionSha = candidateRevision
@@ -318,8 +370,8 @@ export function publishCriterionEvidenceFromChatExecution(input: {
       bound,
       receipt,
       repository,
-      runId: input.runId,
-      contract: input.contract,
+      runId,
+      contract,
       candidateSha: candidateRevision,
     })
     if (!node) continue
@@ -328,9 +380,9 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   if (!revisionSha || nodes.length === 0) return foregroundSha
 
   ensureGovernedVerifierAssignment({
-    supervisor: input.supervisor,
-    runId: input.runId,
-    contract: input.contract,
+    supervisor,
+    runId,
+    contract,
   })
   for (const node of nodes) input.graph.addNode(node)
   return revisionSha

@@ -1030,6 +1030,15 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean, sc
     return correction.test(opening) ||
       /^(?:fxi|ifx|correct|rectify)\s+(?:the|this|that|an?)\s+[^.;!?\r\n]{0,100}\b(?:bug|defect|error|mistake|regression|typo|issue|off-by-one)\b/i.test(opening)
   });
+  // Ordinary paraphrases of an edit ("Could you tweak ...", "Please set ... to
+  // ...") carry the same implementation intent as "change" or "fix". Require an
+  // opening edit verb plus a value/target phrase so informational questions
+  // ("what is the set of ...?") stay read-only.
+  const ordinaryEdit = allowDeclarativePoint && foregroundTaskClauses(positiveMutationScope.split(/\r?\n/), false, 'keep-prefix').some(clause => {
+    const opening = stripTaskRequestPrefix(clause.replace(/^(?:then|also|afterwards)\s+/i, '')).replace(/^only\s+/i, '')
+    return /^(?:tweak|adjust|set)\b/i.test(opening) && /\b(?:to|so|from|=)\b/i.test(opening)
+  });
+
   // Completing a feature or connecting components is an implementation
   // request. Restrict these broad verbs to direct, product-related objects.
   const integration = allowDeclarativePoint &&
@@ -1041,6 +1050,7 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean, sc
     (allowDeclarativePoint && (isDeclarativeProjectSpec(taskText) || isCapabilityRequest(firstProseLine, taskText))) ||
     (allowDeclarativePoint && requestsProjectOutcome(taskText)) ||
     directRepair ||
+    ordinaryEdit ||
     (allowDeclarativePoint && hasOpeningArtifactAlignment(firstProseLine)) ||
     /^(?:(?:can|could|would)\s+you\s+|please\s+)?(?:make|order|sort)\b/i.test(positiveMutationScope.trim()) ||
     /\b(?:and|then)\s+(?:make|order|sort)\s+(?:this|it|the|[\w-]+\s+(?:by|from))\b/i.test(positiveMutationScope) ||

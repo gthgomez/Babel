@@ -89,7 +89,15 @@ export function discoveredPointInputs(
   root: string, command: string, fs: VerifierCommandInputOverrides = {},
 ): ReadonlyMap<string, string> | undefined {
   const entry = strictTestCommand(root, command, fs)
-  return entry && command !== entry && DEFAULT_NODE_TEST_ENTRY.test(entry) ? defaultPointInputs(root) : undefined
+  if (!entry || command === entry) return undefined
+  if (DEFAULT_NODE_TEST_ENTRY.test(entry)) return defaultPointInputs(root)
+  // A fixed npm script with globbed `node --test` operands has no static file
+  // list. Freeze the bounded discovered suite closure instead of leaving its
+  // verifier custody unresolved.
+  const parsed = parseStructuredVerifierCommand(entry)
+  if (parsed?.executable === 'node' && parsed.args[0] === '--test' &&
+      parsed.args.slice(1).some(arg => arg.includes('*'))) return defaultPointInputs(root)
+  return undefined
 }
 
 /** Whether the entry names a bounded explicit Node file list supported for point proof. */

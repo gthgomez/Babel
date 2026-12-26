@@ -2,6 +2,9 @@
  * Admission-side custody for accepted verification inputs. Project discovery
  * supplies diagnostic tools; discovery alone does not make a test immutable.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { hashVerifierTrackedContent } from './verifierIntegrity.js';
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
 import {
   canonicalCommandFromFrozenVerification,
@@ -104,7 +107,16 @@ export function seedChatVerifierDependencyHashes(input: {
         input.hashes.set(path, digest)
       }
     }
-    if (files.some(file => !input.hashes.has(file))) return true;
+    // The meaning-bound command's own inputs must be seeded into the custody
+    // map before checking for conflicts: an npm script's resolved test files
+    // are not enumerated by the generic command-hash scanner.
+    for (const file of files) {
+      let content: Buffer | string
+      try { content = readFileSync(join(input.projectRoot, file)) } catch { return true }
+      const digest = hashVerifierTrackedContent(file, content)
+      if (input.hashes.has(file) && input.hashes.get(file) !== digest) return true
+      input.hashes.set(file, digest)
+    }
   }
   return unfrozen.length > 0;
 }
