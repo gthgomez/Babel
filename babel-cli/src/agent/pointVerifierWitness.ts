@@ -622,7 +622,10 @@ function witnessForSuite(
         point = { ...point, symbol: lower }
       }
     }
-    if (suite.discovered && !point.modulePath) return
+    // Only one discovered test file may supply an omitted implementation
+    // path. The complete suite is frozen and the imported binding must still
+    // be unique across the project and agree with its package entry below.
+    if (suite.discovered && !point.modulePath && suite.files.length !== 1) return
     const testPaths = suite.files.map(file => file.path)
     if (suite.files.some(file => file.localImports.filter(item =>
       item.symbol === point.symbol &&
