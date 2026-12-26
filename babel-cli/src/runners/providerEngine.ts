@@ -74,11 +74,14 @@ export interface ProviderEngineOptions {
 
 export function createProviderAdapter(options: ProviderEngineOptions): RawLlmRunner {
   assertOfflineProviderAllowed(options.provider, options.baseUrl, options.env)
+  const requireExactModelId = options.requireExactModelId === true
+    || options.executionEnvelope?.mode === 'benchmark_strict'
   const credential = {
     ...(options.contextWindowTokens ? { contextWindowTokens: options.contextWindowTokens } : {}),
     ...(options.explicitCredential ? { explicitCredential: options.explicitCredential } : {}),
     ...(options.env ? { env: options.env } : {}),
     ...(options.executionEnvelope ? { executionEnvelope: options.executionEnvelope } : {}),
+    ...(requireExactModelId ? { requireExactModelId: true } : {}),
   }
   const runtimeOptions = {
     modelId: options.modelId,

@@ -838,6 +838,13 @@ describe('backgroundShell', () => {
     assert.match(capped, /truncated/);
     assert.equal(capObservationText('short', 100), 'short');
   });
+  it('capObservationText retains the tail so late failures stay visible', () => {
+    const text = `${'ok\n'.repeat(5_000)}not ok 42 - late failure\n`;
+    const capped = capObservationText(text, 200);
+    assert.match(capped, /not ok 42 - late failure/);
+    assert.match(capped, /truncated/);
+    assert.ok(capped.length <= 200 + 120, 'observation stays near the requested cap');
+  });
 
   it('getSafeEnv strips typical secret keys from child env allowlist', () => {
     const safe = getSafeEnv({

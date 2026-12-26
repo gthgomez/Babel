@@ -173,9 +173,20 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
   }
 
   /** Provider-specific exact-route checks run after response identity is captured. */
-  protected validateObservedModelId(_observedModelId: string | null): void {
-    // Providers that do not guarantee response model identity remain UNKNOWN;
-    // callers must not infer model blame from a missing observation.
+  protected validateObservedModelId(observedModelId: string | null): void {
+    const strict = this.executionEnvelope?.mode === 'benchmark_strict';
+    if (!this.requireExactModelId && !strict) {
+      // Non-exact routes may legitimately alias to a dated/canonical snapshot;
+      // callers must not infer model blame from a missing observation there.
+      return;
+    }
+    const expected = this.executionEnvelope?.model.resolved ?? this.model;
+    if (observedModelId !== expected) {
+      throw new Error(
+        `[MODEL_ATTRIBUTION_FAILURE] ${this.providerId} response model "${observedModelId ?? 'UNKNOWN'}" ` +
+        `does not match the requested exact model "${expected}"; refusing silent model substitution.`,
+      );
+    }
   }
 
   /** Provider-specific route validation runs after the gateway response is observed. */

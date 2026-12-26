@@ -96,6 +96,21 @@ export function createExecutorToolRegistry(
         };
       }
 
+      const missing = definition.input.required.filter((field) => {
+        const value = (req as unknown as Record<string, unknown>)[field];
+        if (value === undefined || value === null) return true;
+        // Empty strings are never a usable path/command/query; `content` is the
+        // one required field where empty is a legitimate (truncate-to-empty) value.
+        return typeof value === 'string' && field !== 'content' && value.trim() === '';
+      });
+      if (missing.length > 0) {
+        return {
+          exit_code: 1,
+          stdout: '',
+          stderr: `[TOOL_CALL_ERROR] Missing required argument(s) for ${req.tool}: ${missing.join(', ')}`,
+        };
+      }
+
       const result = await definition.handler(req, context);
       return validateHighRiskToolResult(req.tool, result);
     },

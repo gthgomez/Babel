@@ -38,7 +38,11 @@ export function groundedGreenVerifierInToolLog(
     && entry.error !== 'blocked'
     && entry.error !== 'error'
     && satisfiesVerifierRequirement(requiredCommand, entry.target)
-    && (entry as { processExecuted?: boolean }).processExecuted !== false
+    && entry.simulated !== true
+    // Undefined execution flags prove nothing: require positive execution evidence
+    // from the entry itself (authoritative executors set verifierExecuted).
+    && ((entry as { processExecuted?: boolean }).processExecuted === true
+      || entry.verifierExecuted === true)
     && (entry as { processCompleted?: boolean }).processCompleted !== false
     && (
       entry.verifierExecuted === true
