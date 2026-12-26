@@ -3,9 +3,9 @@
   "algorithm": "sha256",
   "purpose": "drift_detection_not_authorization",
   "normalization": "utf8_crlf_to_lf",
-  "policy_bundle_id": "5fab5252257033d731b79c291b43f84ca17e8ca1c1a4b80fbf3b876004b4a40a",
+  "policy_bundle_id": "78ddb470e807e97a298219a992f875d9e0696c5d1b363c45a18621f4c554efd1",
   "files": {
-    ".github/workflows/desktop-install.yml": "c7b96c72020acdca3d798bae8d6bec67f47a43539781c7519a8931489ccc79f8",
+    ".github/workflows/desktop-install.yml": "9f732ee1ed17c3dfc4b71cf31d9a0e9ce19cd888c400db555b4686bc2dba154b",
     ".github/workflows/publish-npm.yml": "0281b19a549d2e88b174435cb965e18164850154546bd62e2fed9c351b3ee410",
     ".github/workflows/release.yml": "a7852fbdd531b037c69a8ed331b14bc2b9d606d276f4c57dca525e93c9334662",
     ".github/workflows/typecheck.yml": "255a6932cfb45c5a99dce4a79890547ff4e02c40f293e17e42cbe3bb2668f3ca",

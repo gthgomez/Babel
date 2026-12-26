@@ -6,18 +6,28 @@ export function hydrateArchivedMessage(message) {
   const blocks=message.activity?.kind==='context'||message.activity?.kind==='model_candidate'
     ? [{kind:'note',label:message.activity.label,text:message.text}]
     : [...(message.activity?.kind==='tools'?(message.assistantText?[{kind:'text',text:message.assistantText}]:[]):[{kind:'text',text:message.text}]),...tools.map(tool=>({kind:'tool',tool}))];
-  return {...base,role:'assistant',historical:true,status:message.activity?null:message.status??'unverified',tools,blocks};
+  const recorded=message.terminalConflict?'unverified':message.status??'unverified';
+  const status=['complete','no_change','plan_ready'].includes(recorded)?'historical':recorded;
+  return {...base,role:'assistant',historical:true,status:message.activity?null:status,tools,blocks};
+}
+
+function currentDelivery(facts) {
+  return facts?.schema_version===1 && typeof facts.revision==='string' && /^[a-f0-9]{64}$/.test(facts.revision) &&
+    typeof facts.ready_for_review==='boolean' && typeof facts.behavior_verified==='boolean' &&
+    !facts.stale && !facts.historical && !facts.simulated;
 }
 
 /** Render the host's independent delivery facts; never derive proof from a green command. */
-export function deliveryStatusLabels(result, {historical=false} = {}) {
+export function deliveryStatusLabels(result, {historical=false, displayStatus} = {}) {
   const facts=result?.delivery;
-  const valid=facts?.schema_version===1 && /^[a-f0-9]{64}$/.test(facts?.revision??'') &&
-    typeof facts.ready_for_review==='boolean' && typeof facts.behavior_verified==='boolean';
-  const settled=['VERIFIED_COMPLETE','UNVERIFIED_PATCH'].includes(result?.terminal_outcome??result?.outcome);
+  const valid=currentDelivery(facts);
+  const outcome=result?.terminal_outcome??result?.outcome;
+  const projected=terminalStatus(result);
+  const settled=['VERIFIED_COMPLETE','UNVERIFIED_PATCH'].includes(outcome) &&
+    projected===statusFromTerminalOutcome(outcome) && (!displayStatus || displayStatus===projected);
   return {
     review:!historical&&valid&&settled&&facts.ready_for_review?'Ready for review':'Review readiness not established',
-    behavior:!historical&&valid&&result?.terminal_outcome==='VERIFIED_COMPLETE'&&facts.behavior_verified
+    behavior:!historical&&valid&&settled&&outcome==='VERIFIED_COMPLETE'&&facts.behavior_verified
       ?'Behavior verified':'Behavior verification not established',
     historical,
   };
@@ -187,36 +197,37 @@ export function toolsFromResult(result, existing) {
     const row = {
       id: String(call.toolCallId || `${presented.action}:${presented.path}`),
       ...presented,
-      status: (typeof call.error === 'string' && call.error) || (Number.isInteger(call.exit_code) && call.exit_code !== 0) ? 'failed' : 'complete',
+      status: toolStatus(call, presented.action),
       detail: String(call.detail || call.error || '').slice(0, 4000),
       meta: '',
     };
     const previous = have.find(tool => tool.id === row.id);
-    if (previous && ['complete','failed'].includes(previous.status)) continue;
+    if (previous && (['failed','cancelled','blocked'].includes(previous.status) || previous.status===row.status)) continue;
     // Legacy records without IDs can only be matched by their displayed work.
     if (!call.toolCallId && have.some(tool => sameWork(tool, row))) continue;
     if (have.length + rows.length >= 100) break;
     rows.push(row);
     have.push(row);
   }
-  const verifier = result?.verifier_receipt;
+  const verifier = result?.verifier_receipt ?? result?.verifierReceipt;
   const command = typeof verifier?.command === 'string' ? verifier.command.trim() : '';
   if (command) {
+    const exitCode = observedExitCode(verifier);
     const row = {
       id: `verify:${command}`.slice(0, 300),
       action: 'run',
       path: command.slice(0, 500),
       label: `run ${command}`.slice(0, 520),
-      status: verifier.exit_code === 0 ? 'complete' : Number.isInteger(verifier.exit_code) ? 'failed' : 'unverified',
+      status: toolStatus(verifier, 'run'),
       detail: typeof verifier.summary === 'string' ? verifier.summary.slice(0, 4000) : '',
-      meta: Number.isInteger(verifier.exit_code) ? `exit ${verifier.exit_code}` : '',
+      meta: exitCode === undefined ? '' : `exit ${exitCode}`,
     };
     if (!have.some(tool => tool.id === row.id || sameWork(tool, row)) && have.length + rows.length < 100) rows.push(row);
   }
   return rows;
 }
 export function verifiedStatus(status, poisoned) {
-  if (poisoned && ['complete','plan_ready'].includes(status)) return 'unverified';
+  if (poisoned && ['complete','no_change','plan_ready'].includes(status)) return 'unverified';
   return status;
 }
 /** Map authoritative Babel terminal outcomes to Desktop message status (unknown → unverified). */
@@ -235,7 +246,65 @@ export function statusFromTerminalOutcome(outcome) {
     AGENT_FAILURE: 'failed',
     INFRA_FAILURE: 'failed',
   };
-  return states[outcome] ?? 'unverified';
+  return Object.hasOwn(states,outcome) ? states[outcome] : 'unverified';
+}
+// The worker and the stream protocol use different exit-code spellings.
+// A nonzero observation takes precedence over a contradictory zero.
+export function observedExitCode(record) {
+  const codes = [record?.exit_code, record?.exitCode].filter(code => code !== undefined);
+  const failed = codes.find(code => Number.isInteger(code) && code !== 0);
+  return failed ?? (codes.length && codes.every(code => code === 0) ? 0 : undefined);
+}
+
+function invalidTestCounts({tests_total:total, tests_passed:passed, tests_failed:failed, tests_skipped:skipped}) {
+  if ([total, passed, failed, skipped].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 0))) return true;
+  if (passed === 0 || total === 0) return true;
+  if (total === undefined) return false;
+  if (skipped >= total || (passed ?? 0) + (skipped ?? 0) > total) return true;
+  return passed !== undefined && skipped !== undefined && passed + skipped !== total;
+}
+
+// A terminal outcome can grant success. Independent observations can only
+// downgrade it. An earlier failed tool is not the verdict on a later retry.
+export function observedProblem(record) {
+  if (!record || typeof record!=='object') return;
+  const exitCode=observedExitCode(record);
+  const status=typeof record.status==='string'?record.status.toLowerCase():'';
+  if (record.cancelled || status==='cancelled') return 'cancelled';
+  if (record.denied || record.denial || record.approval_required || ['blocked','denied'].includes(status)) return 'blocked';
+  if (record.error || ['fail','failed','executor_halted','verifier_failed'].includes(status) || record.passed===false ||
+      record.timed_out || record.signal || record.tests_failed>0 ||
+      (exitCode!==undefined && exitCode!==0)) return 'failed';
+  if (record.simulated || record.stale || record.historical || record.preDispatchNoEffect ||
+      record.processExecuted===false || record.processCompleted===false || record.processUnsettled || record.process_started===false ||
+      record.freshness==='stale' || record.authority===false || record.authoritative===false ||
+      invalidTestCounts(record) || record.ran===false && status!=='not_required' ||
+      (exitCode===undefined && (record.exit_code!==undefined || record.exitCode!==undefined)) ||
+      ['simulated','stale','partial','skipped','not_verified','unverified','not_run','incomplete'].includes(status)) return 'unverified';
+}
+
+export function toolStatus(record, action) {
+  return observedProblem(record) ?? (action==='run' && record?.exit_code!==0 ? 'unverified' : 'complete');
+}
+
+export function terminalStatus(result={}) {
+  const claims=[result?.terminal_outcome,result?.outcome,result?.completion_decision?.final_outcome]
+    .filter(value=>value!==undefined && value!==null && value!=='');
+  const states=claims.map(statusFromTerminalOutcome);
+  const status=!claims.length && result?.command==='plan' && result.status==='PLAN_READY' &&
+    Array.isArray(result.changed_files) && result.changed_files.length===0 ? 'plan_ready' : states[0]??'unverified';
+  const receipts=[result?.verifier_receipt,result?.verifierReceipt].filter(receipt=>receipt!=null);
+  const problems=[...states,observedProblem(result),observedProblem({status:result?.user_status}),
+    observedProblem(result?.verification),...receipts.map(receipt=>toolStatus(receipt,'run')),
+    observedProblem(result?.completion_verification),observedProblem(result?.completion_verification?.verification)];
+  if (problems.includes('cancelled')) return 'cancelled';
+  if (problems.includes('blocked')) return 'blocked';
+  if (problems.includes('failed') || (Array.isArray(result?.errors) && result.errors.some(e=>typeof e==='string' && e.trim()))) return 'failed';
+  if (new Set(claims).size>1 || problems.includes('unverified') || result?.verification?.status==='unknown' ||
+      result?.completion_decision?.allowed===false ||
+      (status==='complete' && result.delivery && (!currentDelivery(result.delivery) || !result.delivery.behavior_verified)) ||
+      (status==='no_change' && result?.changed_files?.length)) return 'unverified';
+  return status;
 }
 export function normalizeEvent(event) {
   if (!event || typeof event !== 'object') return {kind:'unknown'};
@@ -265,9 +334,8 @@ export function normalizeEvent(event) {
   if (event.type === 'tool.started' || event.type === 'tool.completed' || event.type === 'tool.failed') {
     const item = event.item ?? {};
     const presented = presentTool(item.tool, item.target);
-    const failed = event.type === 'tool.failed' || (Number.isInteger(item.exit_code) && item.exit_code !== 0);
-    const status = event.type === 'tool.started' ? 'running' : failed ? 'failed' : 'complete';
-    const exitCode = Number.isInteger(item.exit_code) ? item.exit_code : null;
+    const status = event.type === 'tool.started' ? 'running' : event.type === 'tool.failed' ? 'failed' : toolStatus(item,presented.action);
+    const exitCode = observedExitCode(item);
     const meta = status === 'running' ? 'running...' : exitCode == null ? '' : `exit ${exitCode}`;
     return {kind:'tool', id:String(item.id || `${presented.action}:${presented.path}`), action:presented.action, path:presented.path, label:presented.label, status, detail:typeof item.detail === 'string' ? item.detail : '', meta};
   }
@@ -280,15 +348,7 @@ export function normalizeEvent(event) {
   if (event.type === 'run_error' || event.type === 'turn.failed') return {kind:'terminal',status:'failed',text:String(event.error ?? event.message ?? 'Babel reported a failure.'),raw:event};
   if (event.type === 'run_complete' || event.type === 'turn.completed') {
     const result = event.result ?? {};
-    const outcome = result.terminal_outcome ?? result.outcome ?? '';
-    // Mirrors cli/userFacingStatus.ts at blob b7cf206; unknown outcomes never pass.
-    let status = statusFromTerminalOutcome(outcome);
-    if (outcome==='' && result.status==='EXECUTOR_HALTED') status='failed';
-    if (outcome==='' && result.command==='plan' && result.status==='PLAN_READY' && Array.isArray(result.changed_files) && result.changed_files.length===0) status='plan_ready';
-    if (status !== 'cancelled') {
-      if (result.user_status === 'blocked' || result.approval_required === true) status = 'blocked';
-      if (result.user_status === 'failed' || result.verification?.status === 'failed') status = 'failed';
-    }
+    const status=terminalStatus(result);
     let text = [result.answer?.answer, result.answer, result.summary, result.response, result.output].find(v => typeof v === 'string') ?? '';
     const errors=(Array.isArray(result.errors)?result.errors.filter(value=>typeof value==='string'&&value.trim()).join('\n'):'') ||
       (typeof result.error==='string'?result.error:'') ||
@@ -300,7 +360,7 @@ export function normalizeEvent(event) {
   if (event.type === 'command.started' || event.type === 'command.completed') {
     const item = event.item ?? {};
     const command = String(item.command ?? item.name ?? 'command');
-    const status = event.type === 'command.started' ? 'running' : item.exit_code === 0 ? 'complete' : Number.isInteger(item.exit_code) ? 'failed' : 'unverified';
+    const status = event.type === 'command.started' ? 'running' : toolStatus(item,'run');
     return {kind:'tool', id:String(item.id ?? command), action:'run', path:command, label:`run ${command}`, status, detail:typeof item.output === 'string' ? item.output : '', meta:status === 'running' ? 'running...' : ''};
   }
   if (event.type === 'stage' && typeof event.stage_name === 'string') return {kind:'progress', text:event.stage_name};

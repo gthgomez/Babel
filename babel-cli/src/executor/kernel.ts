@@ -258,7 +258,13 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
         receipts: input.executedVerifierLedger ?? (input.lastVerifierReceipt ? [input.lastVerifierReceipt] : []),
       })
     : undefined
+  const acceptance = requiresAcceptance
+    ? evaluateCriterionCompletionV1(input.acceptance) : undefined;
   const gate = evaluateExecuteCompletionHonesty({
+    verifiedForegroundCheck: input.requestedOutcome === 'VERIFIED_COMPLETE' && !input.hasWrite &&
+      acceptance?.verified === true && isForegroundOnlyAcceptance(input.acceptance?.contract) &&
+      ownedRequiredSelection?.selectedCoveringReceipts.length === 1 &&
+      input.requiredVerifierCommands?.length === 1 && input.requiredVerifiers?.length === 1,
     ...(ownedRequiredSelection ? { proofSelection: ownedRequiredSelection } : {}),
     hasWrite: input.hasWrite,
     // A checked no-change conclusion is valid evidence only when it is not
@@ -276,8 +282,6 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     executedVerifierLedger: input.executedVerifierLedger ?? null,
     verifierEvidenceErrors: input.verifierEvidenceErrors ?? null,
   });
-  const acceptance = requiresAcceptance
-    ? evaluateCriterionCompletionV1(input.acceptance) : undefined;
   const finalRevisionStale = finalRevision?.status === 'stale';
   const effectUnproven = finalRevision?.reason?.startsWith('effect_unproven') === true;
   const unresolvedEffects = input.toolCallLog.some(hasUnresolvedOperationEffect);
@@ -296,16 +300,20 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     : undefined
   // Inspecting stable bytes proves currency. A repair already satisfied by those
   // bytes also needs the same current verifier and criterion evidence as a patch.
-  const noChangeAcceptanceFailure = requireNoChangeAcceptance && (input.hasWrite || !gate.allow || !acceptance?.verified)
+  const noChangeAcceptanceFailure = noChangeRequested && (input.hasWrite ||
+    (requireNoChangeAcceptance && (!gate.allow || !acceptance?.verified)))
   const noChangeRejected = noChangeUnproven || noChangeRedVeto || noChangeAcceptanceFailure || (noChangeRequested && unresolvedEffects)
   const directForegroundProof = acceptance?.verified === true && isForegroundOnlyAcceptance(input.acceptance?.contract) &&
     (input.requiredVerifierCommands?.length ?? 0) === 0 && (input.requiredVerifiers?.length ?? 0) === 0 &&
     (input.verifierEvidenceErrors?.length ?? 0) === 0 && !input.lastVerifierReceipt &&
     (input.executedVerifierLedger?.length ?? 0) === 0 &&
     (gate.reason === 'no_writes' || gate.reason === 'verifier_missing' || gate.reason === 'verifier_receipt_invalid');
+  // A foreground-only run proves its own execution without making a file claim.
+  const missingRevision = input.requestedOutcome === 'VERIFIED_COMPLETE' && !directForegroundProof &&
+    (input.finalRevisionRequired === true || finalRevision != null) && finalRevision?.status !== 'verified'
   const verified = input.requestedOutcome === 'VERIFIED_COMPLETE' &&
     input.proof?.compliant === true && (gate.allow || directForegroundProof) && acceptance?.verified === true &&
-    !finalRevisionStale && !effectUnproven && !unresolvedEffects && !noChangeRejected;
+    !missingRevision && !finalRevisionStale && !effectUnproven && !unresolvedEffects && !noChangeRejected;
   const finalOutcome: TerminalOutcome =
     input.requestedOutcome === "VERIFIED_COMPLETE" && verified
       ? "VERIFIED_COMPLETE"
@@ -316,7 +324,7 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
           : noChangeRejected
             ? "UNVERIFIED_PATCH"
             : input.requestedOutcome;
-  const finalRevisionReason = noChangeUnproven
+  const finalRevisionReason = noChangeUnproven || (missingRevision && !finalRevisionStale)
     ? `final_revision_${finalRevision?.status ?? 'unavailable'}:${finalRevision?.reason ?? 'no_current_bytes_proof'}`
     : "final_revision_stale";
 
@@ -334,7 +342,7 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
         ? finalRevision?.reason ?? 'effect_unproven:config_capable_git'
       : noChangeRedVeto
         ? "no_change_rejected:required_check_red"
-      : noChangeUnproven || finalRevisionStale
+      : noChangeUnproven || missingRevision || finalRevisionStale
         ? finalRevisionReason
       : noChangeAcceptanceFailure
         ? `no_change_rejected:${input.hasWrite ? 'mutation' : !gate.allow ? rejectionReason(gate.reason) : `acceptance_${acceptance?.status.toLowerCase() ?? 'unknown'}`}`

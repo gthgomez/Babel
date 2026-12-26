@@ -11,7 +11,7 @@ export class DeepInfraApiRunner extends OpenAiCompatibleRunner {
 
   constructor(model: string, apiKeyEnvVar = 'DEEPINFRA_API_KEY',
     sampling: { maxTokens?: number; temperature?: number } = {},
-    credential: { contextWindowTokens?: number; provider?: ProviderId; explicitCredential?: string; env?: NodeJS.ProcessEnv; executionEnvelope?: ResolvedExecutionEnvelope } = {}) {
+    credential: { contextWindowTokens?: number; provider?: ProviderId; explicitCredential?: string; env?: NodeJS.ProcessEnv; executionEnvelope?: ResolvedExecutionEnvelope; requireExactModelId?: boolean } = {}) {
     if (credential.provider && credential.provider !== 'deepinfra') {
       throw new Error('DeepInfra adapter cannot represent another provider.')
     }

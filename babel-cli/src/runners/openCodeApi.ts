@@ -36,6 +36,7 @@ export class OpenCodeApiRunner extends OpenAiCompatibleRunner {
     sampling: { maxTokens?: number; temperature?: number } = {},
     credential: {
       apiKeyEnvVar?: string;
+      requireExactModelId?: boolean;
       contextWindowTokens?: number;
       explicitCredential?: string;
       env?: NodeJS.ProcessEnv;
@@ -43,6 +44,7 @@ export class OpenCodeApiRunner extends OpenAiCompatibleRunner {
   ) {
     super(model, credential.apiKeyEnvVar ?? 'OPENCODE_API_KEY', sampling, {
       provider: 'opencode',
+      requireExactModelId: credential.requireExactModelId === true,
       ...(credential.contextWindowTokens ? { contextWindowTokens: credential.contextWindowTokens } : {}),
       ...(credential.explicitCredential
         ? { explicitCredential: credential.explicitCredential }

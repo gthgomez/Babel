@@ -8,6 +8,7 @@ import {
   resolveModelByKey,
   resolveModelPolicyBackendKey,
   resolveOpenRouterDeepSeekBackendKey,
+  isExactOpenRouterRoute,
   type ResolvedModelPolicy,
 } from '../modelPolicy.js';
 import type { RunnerInvocationMetadata } from '../runners/base.js';
@@ -265,6 +266,7 @@ export async function runSmallFixModel(
       );
     }
     const runner = createProviderRunner({ provider: policyProvider, modelId: modelPolicy.providerModelId,
+      requireExactModelId: isExactOpenRouterRoute(modelPolicy),
       ...(modelPolicy.apiKeyEnvVar ? { apiKeyEnvVar: modelPolicy.apiKeyEnvVar } : {}),
       ...(modelPolicy.baseUrl ? { baseUrl: modelPolicy.baseUrl } : {}),
       ...(modelPolicy.authentication ? { authentication: modelPolicy.authentication } : {}),

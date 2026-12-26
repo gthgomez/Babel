@@ -74,11 +74,15 @@ export interface ProviderEngineOptions {
 
 export function createProviderAdapter(options: ProviderEngineOptions): RawLlmRunner {
   assertOfflineProviderAllowed(options.provider, options.baseUrl, options.env)
+  const requireExactModelId = options.requireExactModelId === true
+    || options.executionEnvelope?.mode === 'benchmark_strict'
+  if (requireExactModelId && !options.modelId?.trim()) throw new Error('[MODEL_ATTRIBUTION_FAILURE] Missing requested model ID.')
   const credential = {
     ...(options.contextWindowTokens ? { contextWindowTokens: options.contextWindowTokens } : {}),
     ...(options.explicitCredential ? { explicitCredential: options.explicitCredential } : {}),
     ...(options.env ? { env: options.env } : {}),
     ...(options.executionEnvelope ? { executionEnvelope: options.executionEnvelope } : {}),
+    ...(requireExactModelId ? { requireExactModelId: true } : {}),
   }
   const runtimeOptions = {
     modelId: options.modelId,
@@ -149,6 +153,7 @@ export function createProviderAdapter(options: ProviderEngineOptions): RawLlmRun
       return new GeminiApiRunner(runtimeOptions)
     case 'ollama':
       return new OllamaApiRunner(options.modelId, {
+        requireExactModelId,
         ...options.sampling,
         ...(options.contextWindowTokens ? { contextWindowTokens: options.contextWindowTokens } : {}),
         ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
@@ -164,6 +169,7 @@ export function createProviderAdapter(options: ProviderEngineOptions): RawLlmRun
 export class ProviderEngine implements LlmRunner {
   readonly provider: ProviderId | BenchmarkProviderId
   readonly modelId: string
+  readonly explicitlyRequiresExactModelId: boolean
   private readonly adapter: RawLlmRunner
   private readonly baseUrl: string | undefined
   private readonly environment: NodeJS.ProcessEnv | undefined
@@ -174,6 +180,7 @@ export class ProviderEngine implements LlmRunner {
     this.baseUrl = options.baseUrl
     this.environment = options.env
     this.adapter = createProviderAdapter(options)
+    this.explicitlyRequiresExactModelId = options.requireExactModelId === true || options.executionEnvelope?.mode === 'benchmark_strict'
   }
 
   /** Identity of the configured route, independent of any observed response. */

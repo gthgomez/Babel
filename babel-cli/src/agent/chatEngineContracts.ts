@@ -845,6 +845,7 @@ export interface ChatEngineStreamingLoopHost {
     mutation_paths?: string[]
     effect_status?: MutationEffectStatus
     effect_scope?: import('./mutationTools.js').MutationEffectScope
+    readCoverage?: import('../services/readDelivery.js').ReadObservationCoverage
     /** `final-revision-v1`: raw-byte hash of the content this read delivered. */
     read_revision_hash?: string
     simulated?: boolean
@@ -987,6 +988,7 @@ export interface ChatEngineActionExecutorHost {
     mutation_paths?: string[]
     effect_status?: MutationEffectStatus
     effect_scope?: import('./mutationTools.js').MutationEffectScope
+    readCoverage?: import('../services/readDelivery.js').ReadObservationCoverage
     /** `final-revision-v1`: raw-byte hash of the content this read delivered. */
     read_revision_hash?: string
     simulated?: boolean

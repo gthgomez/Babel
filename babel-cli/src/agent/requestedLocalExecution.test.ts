@@ -693,3 +693,24 @@ test('a hard denial settles a standalone command; mixed tasks can finish indepen
   ]) assert.notEqual(requiredLocalExecutionBlock([missingCapability, { ...green, ...nonProof }], { final: true }), null)
   assert.notEqual(requiredLocalExecutionBlock([missingCapability, green, { ...green, exit_code: 1 }], { final: true }), null)
 })
+
+
+test('an edit restriction or request for results cannot erase an execution limit', t => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-bounded-check-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  for (const task of [
+    'Run npm test exactly once. Do not edit any files.',
+    'Run npm test once only. Do not edit.',
+    'Run npm test exactly 1 time. Do not edit files.',
+    'Run npm test exactly once, please.',
+    'Do not edit any files. Run npm test at most once.',
+    'Run npm test once and explain which test fails. Do not fix anything.',
+    'Could you run npm test exactly once?',
+    'Just run npm test once.',
+    'Run npm test exactly once, even if it fails.',
+  ]) {
+    const { taskContract } = resolveLiveSessionAuthority({ mode: 'chat', projectRoot, task })
+    assert.deepEqual(requestedForegroundEffect(taskContract, { type: 'run_command', command: 'npm test' }, projectRoot)?.argv,
+      ['npm', 'test'], task)
+  }
+})

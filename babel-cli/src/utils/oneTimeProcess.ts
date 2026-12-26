@@ -1,6 +1,8 @@
 import { parseForegroundCommandClause } from './commandArgv.js'
 
-const ONE_TIME_COUNT = /(?<!\S)(?:(?:exactly|only|just)\s+)?(?:once|one\s+time)(?=\s|$)/gi
+// Numeric counts require an explicit modifier. A final polite aside must
+// consume the whole suffix so later conditions and arguments stay visible.
+const ONE_TIME_COUNT = /(?<!\S)(?:exactly\s+1\s+time|once\s+only|(?:(?:exactly|only|just|at\s+most)\s+)?(?:once|one\s+time))(?:,\s+please$)?(?=\s|$)/gi
 const LOCAL_ARTIFACT_PURPOSE = /\s+to\s+(?:create|generate|produce|write(?:\s+to)?)\s+/i
 
 /** Keep offsets while excluding literal argv and path operands from prose grammar. */
@@ -13,9 +15,16 @@ export function hasArgumentSeparator(maskedCommand: string): boolean {
 }
 
 /** Separate the exact process, its execution count and optional artifact purpose. */
-export function oneTimeOperationParts(clause: string): { argv: string[]; purpose?: string } | null {
-  const body = /^(?:please\s+)?(?:run|execute)\s+(.+)$/i.exec(clause)?.[1]
+export function oneTimeOperationParts(clause: string): { argv: string[]; purpose?: string; report?: true } | null {
+  const polite = /^(?:can|could|would|will) you\s+/i.test(clause)
+  const instruction = polite ? clause.replace(/^\w+ you\s+/i, '').replace(/\?$/, '') : clause
+  let body = /^(?:please\s+)?(?:just\s+)?(?:run|execute)\s+(.+)$/i.exec(instruction)?.[1]
   if (!body) return null
+  // Keep a following request for a report separate from the counted command.
+  // Never strip conditional execution, quoted operands or an output purpose.
+  const report = /(?<=\bonce|\bone time)(?:,?\s+(?:and(?: then)?|then)\s+(?:explain|tell|report|summarize|describe|show)\b[^;]*|,?\s+even if it fails)$/i
+  const cut = report.exec(maskQuotedOperands(body))
+  if (cut && !LOCAL_ARTIFACT_PURPOSE.test(body)) body = body.slice(0, cut.index)
   const masked = maskQuotedOperands(body)
   // Quote the process to put an execution count after literal `--` arguments.
   if (hasArgumentSeparator(masked)) return null
@@ -35,5 +44,5 @@ export function oneTimeOperationParts(clause: string): { argv: string[]; purpose
   }
   const argv = parseForegroundCommandClause('Run ' + command.trim())
   if (!argv || (purpose !== undefined && !purpose.trim())) return null
-  return { argv, ...(purpose !== undefined ? { purpose: purpose.trim() } : {}) }
+  return { argv, ...(cut && !/even if it fails$/i.test(cut[0]) ? { report: true as const } : {}), ...(purpose !== undefined ? { purpose: purpose.trim() } : {}) }
 }

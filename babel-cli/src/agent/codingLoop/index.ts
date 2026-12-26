@@ -7,6 +7,7 @@ export {
   decideReadInjection,
   evaluateReadRequest,
   formatReadObservation,
+  projectFileRead,
   formatReadFailureObservation,
   formatReadWindowBanner,
   invalidateReadCacheForPath,

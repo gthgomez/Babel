@@ -23,6 +23,10 @@ export function parseForegroundCommandClause(clause: string, grammar: 'quoted' |
   // continuations are ambiguous, so they cannot become extra command arguments.
   // This is syntax admission, not an executable-name or capability allowlist.
   const unquoted = command.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""')
+  // An unquoted count is a limit, not three extra arguments to run.
+  // Keep everything after the explicit argument separator as literal data.
+  const [beforeSeparator] = unquoted.split(/(?:^|\s)--(?=\s|$)/, 1)
+  if (/(?:^|\s)exactly\s+\d+\s+times?(?=\s|$)/i.test(beforeSeparator!)) return null
   if (/^(?:an?|the|this|that|these|those|all|any|some|my|our|your|its)\s/i.test(unquoted) ||
       /(?:^|\s)(?:and|or|but|if|unless|when|whenever|until|before|after|then|once|only|without|optionally|maybe|perhaps|to|using|with|from|as|for)(?=\s|$)/i.test(unquoted) ||
       /[,;](?=\s)/.test(unquoted)) return null

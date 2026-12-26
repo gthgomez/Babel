@@ -15,7 +15,7 @@ import { API_SURFACE_OBJECT } from './api-surface.js'
 import { autonomyClassFromEnv, autonomyTaskClassFor } from './autonomyPolicy.js';
 import { Marked, type Token, type Tokens } from 'marked';
 import { findOpeningLabeledGoal, inferFreshTaskAcceptance } from '../agent/taskAcceptanceMeaning.js';
-import { isDeclarativeBehaviorPoint } from '../agent/taskBehaviorPoint.js';
+import { isDeclarativeBehaviorPoint, pointRequestBody } from '../agent/taskBehaviorPoint.js';
 import { isNamedOutputRequest } from '../utils/named-output-request.js';
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
 import { GENERAL_COMMANDS, TESTS, prohibitedArgv, prohibitedCommandTargets } from '../utils/commandDenialProse.js';
@@ -462,6 +462,10 @@ export function stripQuotedTaskEvidence(text: string, preserveOffsets = false): 
     match => preserveOffsets ? ' '.repeat(match.length) : ' ')
 }
 
+// A question about an action can follow context or precede a separate
+// imperative. Bound it by sentences, leaving periods inside paths intact.
+const ACTION_QUESTION = /(?:^|(?<=[.;!?])\s+)(?:(?:who|when|where|which|whose|why|how)\s+)?(?:did|has|have|was|were|does|should|do\s+(?:i|we|you|they)|are\s+you\s+able\s+to)\b(?:(?!\.(?=\s))[^?!;\n])*\?/im
+
 /**
  * D-T02: informational frames ("how to fix …", "best way to refactor …",
  * "how should we delete …", "whether we should update …") describe a *topic*,
@@ -472,7 +476,7 @@ function stripInformationalFrames(text: string): string {
   // Consume the frame body up to sentence punctuation, but stop at a sequenced
   // imperative ("and then fix …", "then delete …") so explicit follow-up
   // actions keep their mutation intent.
-  return text.replace(/\bif\s+(?:i|we)\b[^.;!?\n]*\?/gi, ' ').replace(
+  return text.replace(new RegExp(ACTION_QUESTION.source, 'gim'), ' ').replace(/\bif\s+(?:i|we)\b[^.;!?\n]*\?/gi, ' ').replace(
     /\b(?:(?:should|can|could|would)\s+(?:i|we)|whether\s+to|how\s+(?:to|(?:do|can|could|would|should)\s+(?:i|we|you)|(?:i|we|you)\s+(?:can|could|would|should))|what\s+would\s+it\s+take\s+to|ways?\s+(?:to|(?:i|we|you)\s+(?:can|could|would|should))|whether\s+(?:i|we|you)\s+should)\b(?:(?!\b(?:and\s+then|then|afterwards)\b|\.(?=\s|$))[^;!?\n])*/gi,
     ' ',
   );
@@ -501,8 +505,11 @@ function stripInformationalFrames(text: string): string {
 // Ordinary edit verbs that are not in the historical list (improve, optimize,
 // bump, convert, migrate) are still mutation intent. A keyword grants nothing
 // by itself — execution authority remains with the policy/lease gates.
+// A single attributive word in a noun phrase ("an outside edit", "the
+// earlier fix") cannot create a new work request. A clause boundary or
+// conjunction still starts an independent action.
 const NOUN_GUARD_PREFIX =
-  '(?<!\\b(?:this|that|the|these|those|a|an|any|your|my|our|their|its|said|such|same|net)\\s(?:(?:current|existing|latest|proposed|previous|pending|recent)\\s)?)';
+  '(?<!\\b(?:this|that|the|these|those|a|an|another|any|your|my|our|their|its|said|such|same|net)\\s(?:(?!(?:then|and|or|to|must|should)\\b)[a-z][\\w-]{0,31}\\s)?)';
 // File-saving is an explicit artifact request, not a request to publish or fetch.
 // Keep conversational uses such as "save time/money" outside mutation intent.
 const ARTIFACT_OBJECT_SOURCE = String.raw`(?:(?:one|a|an|the|this|that|any|my|our|your)\s+)?(?:(?:new|updated|final|resulting|local|self-contained|standalone|plain|text|html|csv|json|pdf|markdown)\s+){0,4}(?:files?|documents?|reports?|briefs?|copies)\b|[\x60"']?[^\s\x60"'<>]+\.[a-z0-9]{1,12}(?=[\s\x60"',.;!?]|$)`;
@@ -512,9 +519,9 @@ const GUARDED_MUTATION_VERBS =
 const MUTATION_VERB_SOURCE =
   `implement|create|write|refactor|apply|modify|add|replace|rename|improve|${FILE_ARTIFACT_VERB_SOURCE}|${GUARDED_MUTATION_VERBS}`;
 const DESTRUCTIVE_VERB_SOURCE = 'delete|remove|rm|drop|erase|unlink';
-const READ_ONLY_VERB_SOURCE = `(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE}|${CORRECTION_VERBS}|save|turn|(?:make|produce|generate)(?=\\s+(?:${ARTIFACT_OBJECT_SOURCE}))|change|touch|alter|clean)`;
+const READ_ONLY_VERB_SOURCE = `(?:${MUTATION_VERB_SOURCE}|${DESTRUCTIVE_VERB_SOURCE}|${CORRECTION_VERBS}|set|tweak|save|turn|(?:make|produce|generate)(?=\\s+(?:${ARTIFACT_OBJECT_SOURCE}))|change|touch|alter|clean)`;
 const READ_ONLY_VERB_GERUND_SOURCE =
-  String.raw`(?:(?:making|producing|generating)(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|saving|turning|editing|modifying|changing|writing|deleting|removing|fixing|patching|repairing|correcting|rectifying|adjusting|amending|refactoring|touching|altering|creating|updating|adding|replacing|renaming|improving|implementing|applying|dropping|erasing|unlinking|cleaning|porting)`
+  String.raw`(?:(?:making|producing|generating)(?=\s+(?:${ARTIFACT_OBJECT_SOURCE}))|saving|turning|editing|modifying|changing|setting|tweaking|writing|deleting|removing|fixing|patching|repairing|correcting|rectifying|adjusting|amending|refactoring|touching|altering|creating|updating|adding|replacing|renaming|improving|implementing|applying|dropping|erasing|unlinking|cleaning|porting)`
 // Coordinates verb lists including the Oxford comma form (", or" / ", and"):
 // a serial-comma list must be consumed in full or its trailing verb survives
 // stripping and is misread as positive mutation authority.
@@ -784,7 +791,7 @@ export function isStandaloneCommandApproval(clause: string): boolean {
 export function approvalForSeparateCheck(clause: string, previous?: string, includeBehavior = false): boolean {
   const action = isStandaloneCommandApproval(clause) ? previous : clause.replace(CHECK_CONDITION, '')
   if (!action || action === clause) return false
-  const request = stripTaskRequestPrefix(action)
+  const request = stripTaskRequestPrefix(action).replace(/^only\s+(?=run\b|execute\b)/i, '')
   const argv = parseForegroundCommandClause(request)
   return (argv !== null && isVerifierCommand(formatArgvAsCommand(argv))) || CHECK_DIRECTIVE.test(request) ||
     (includeBehavior && requestsBehaviorVerification(request))
@@ -821,7 +828,7 @@ function directiveEvidence(taskText: string): string {
 
 /** Explicit no-edit language, independent of topic nouns such as "patch" or "fix". */
 export function hasExplicitEditDenial(taskText: string, scopeAppSelection = false): boolean {
-  if (hasExplicitNoChangeClause(taskText)) return true;
+  if (hasExplicitNoChangeClause(taskText) || withholdsTaskEffects(taskText)) return true;
   const evidence = directiveEvidence(taskText);
   for (const directive of evidence.matchAll(new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'))) {
     if (new RegExp(READ_ONLY_MODE, 'i').test(directive[0])) return true
@@ -854,6 +861,41 @@ export function stripTaskRequestPrefix(taskText: string): string {
   return taskText.replace(new RegExp(`^${TASK_REQUEST_PREFIX_SOURCE}`, 'i'), '');
 }
 
+// A request to wait remains in effect when the owner explains the next
+// step. Only a specifically scoped hold leaves other actions available.
+const OWNER_HOLD = new RegExp(
+  String.raw`^(?:${APPROVAL_REQUEST}|(?:hold(?: off)?|pause) for ${APPROVAL}|` +
+  String.raw`(?:wait|hold(?: off)?|pause) until (?:i|we) (?:approve|confirm|authorize|say so)|` +
+  String.raw`(?:ask|check with) (?:me|us) (?:first|before\b))\b`, 'i',
+)
+const SEPARATE_APPROVAL_SCOPE = /^before (?:deploy(?:ing|ment)?|publish(?:ing)?|push(?:ing)?|releas(?:e|ing)|running|executing|testing)\b/i
+
+// “Show the diff” after an edit is an additional deliverable. “Only show
+// the diff” withholds execution, even when the proposed command is named.
+function previewOrWithdrawal(clause: string): boolean {
+  const action = stripTaskRequestPrefix(clause.trim().replace(/\s+/g, ' ').replace(/^(?:#{1,6}|actually|instead)[,\s]+/i, ''))
+  const hold = OWNER_HOLD.exec(action)
+  if (hold) {
+    const tail = action.slice(hold[0].length).trim()
+    return !SEPARATE_APPROVAL_SCOPE.test(/before$/i.test(hold[0]) ? 'before ' + tail : tail)
+  }
+  if (/^(?:(?:do not|don['’]t) do (?:it|that)(?: yet)?|leave (?:it|that) alone|(?:just|only) tell me how)[.?]?$/i.test(action)) return true
+  if (/^(?:preview(?:\s*:|$)|(?:just|only) preview\b|(?:this is )?(?:preview|diff|dry[- ]run)[- ]only\b)|\bfor preview only[.)?]?$/i.test(action)) return true
+  return /\b(?:only|just)\b(?! (?:after|if|when|once)\b)/i.test(action) &&
+    /^(?:(?:only|just) )?(?:show(?: me)?|give me|i (?:(?:only|just) )?want) (?:(?:only|just) )?(?:the |a )?(?:diff|preview)\b/i.test(action)
+}
+
+export function withholdsTaskEffects(taskText: string): boolean {
+  if (!/\b(?:wait|hold|pause|ask|check|get|obtain|request|preview|diff|dry|alone|do\s+(?:it|that)|tell\s+me\s+how)\b/i.test(taskText)) return false
+  const active = inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse
+  const clauses = foregroundTaskClauses(active.map(line => stripQuotedTaskEvidence(line)), true, 'keep-prefix')
+  // A check with its own approval decision already has a bounded release
+  // path. Do not reapply the consumed approval as an unconditional veto.
+  return clauses.some((clause, index) => !approvalForSeparateCheck(clause, clauses[index - 1]) &&
+    !(isStandaloneCommandApproval(clause) && requestsBehaviorVerification(taskText)) &&
+    clause.split(/[,;:]\s+|\(\s*|\b(?:and|but|then)\s+(?=(?:please\s+)?(?:wait|hold|pause|ask|get|obtain|request|check with)\b)/i).some(previewOrWithdrawal))
+}
+
 // A bare artifact name can be the thing being updated. A modifier governed
 // by a clause or preposition can instead name the topic of a briefing.
 const ARTIFACT_NAME_MODIFIER = String.raw`(?!(?:and|or|who|whom|whose|which|that|about|by|for|from|in|of|on|to|with|without|the)\b)[a-z][\w-]*[ \t]+`;
@@ -879,7 +921,7 @@ function hasOpeningArtifactAlignment(opening: string | undefined): boolean {
 // can still authorize implementation, as can a named output destination.
 const GUIDANCE_REQUEST = /^(?:help\s+(?:me|us)\s+)?(?:(?:give|show|tell|offer|provide|share|send|write|create|draft|prepare|make|outline)(?:\s+(?:me|us))?|(?:i|we)\s+(?:need|want|would like)|do\s+you\s+have)\s+(?:(?:an?|the|your|some|our)\s+)?(?:[\w-]+\s+){0,3}(?:plan|proposal|steps?|ideas?|advice|guidance|guide|instructions|recommendations?|options?|strategy|approach|roadmap)\b(?!\.\w)/i
 const GUIDANCE_OUTPUT = /^(?:write|create|draft|prepare|make)\b[^.;!?\n]*\b(?:plan|proposal|guide|roadmap)\s+(?:to|in|into|as|at)\s+[`"']?[\w./-]+\.[a-z0-9]{1,12}\b/i
-const ADVISORY_OPENING = /^(?:brainstorm|advise|outline|discuss|think\s+through|walk\s+(?:me|us)\s+through|help\s+(?:me|us)\s+(?:to\s+)?(?:brainstorm|plan|understand|decide|think\s+through)|check\s+(?:whether|if)|tell\s+(?:me|us)\s+(?:about|how|what|why))\b/i
+const ADVISORY_OPENING = /^(?:brainstorm|advise|outline|discuss|think\s+through|walk\s+(?:me|us)\s+through|help\s+(?:me|us)\s+(?:to\s+)?(?:brainstorm|plan|understand|decide|think\s+through)|(?:(?:only|just)\s+)?(?:check|identify|find|inspect|(?:show|tell)\s+(?:me|us))\s+(?:whether|if|about|how|what|where|why))\b/i
 
 function asksForGuidance(text: string): boolean {
   const request = stripTaskRequestPrefix(text)
@@ -890,6 +932,7 @@ function asksForGuidance(text: string): boolean {
 
 /** An explanation/review topic is not an imperative, even if named add/fix. */
 export function isReadOnlyTaskFrame(taskText: string): boolean {
+  if (withholdsTaskEffects(taskText)) return true
   const request = stripFencedCodeBodies(taskText).replace(CAPABILITY_LABEL, '')
     .replace(new RegExp(`\\b(?:${FILE_ARTIFACT_VERB_SOURCE})\\b`, 'gi'), 'write')
   const unfenced = stripTaskRequestPrefix(stripQuotedTaskEvidence(request))
@@ -904,7 +947,7 @@ export function isReadOnlyTaskFrame(taskText: string): boolean {
   )
   // An assessment of the consequences of an action is advice. The ordinary
   // clause checks below still recognize a separate instruction to act.
-  const assessment = /^(?:(?:is|was)\s+it|(?:would|could|will)\s+it\s+be)\s+(?:\w+\s+)?(?:safe|advisable|necessary|reasonable|risky|worthwhile|possible|wise|ok(?:ay)?)\b/i.test(unfenced) ||
+  const assessment = ACTION_QUESTION.exec(unfenced)?.index === 0 || /^(?:(?:is|was)\s+it|(?:would|could|will)\s+it\s+be)\s+(?:\w+\s+)?(?:safe|advisable|necessary|reasonable|risky|worthwhile|possible|wise|ok(?:ay)?)\b/i.test(unfenced) ||
     /^(?:is|would|could|will|does|can)\s+(?:\w+ing|(?:the|this|that)\s+\w+)\b[^?!;\n]*\?/i.test(unfenced)
   const adviceQuestion = assessment || /^(?:(?:should|can|could|would)\s+(?:i|we)\b|tell\s+me\s+whether\b|if\s+(?:i|we)\b[^.;!?\n]*\?|(?:i|we)\s+want\s+to\s+know\b)/i.test(unfenced)
   const topicOnly = illustrative || asksForGuidance(unfenced) || /^(?:let\s+(?:me|us)\s+(?:see|know|discuss|consider)\b|(?:do\s+not|don['’]t|never)\s+(?:let|allow|enable)\b|(?:research|suggest|recommend|propose|plan)\b|read\s+(?:(?:this|the|these)\s+)?(?:requirements?|ticket|proposal)\b|(?:examples?|samples?|quoted text):)/i.test(unfenced)
@@ -926,7 +969,7 @@ export function isReadOnlyTaskFrame(taskText: string): boolean {
   // object after the paired verb is needed to leave the read-only frame.
   const verbs = `(?:${READ_ONLY_VERB_SOURCE}|make|order|sort)`;
   const directive = new RegExp(
-    `(?:\\b(?:then|afterwards|if\\s+so,?)\\s+|[.;!?\\r\\n]\\s*|^\\s*(?:review|audit|plan|brainstorm)\\s+and\\s+)${TASK_REQUEST_PREFIX_SOURCE}${verbs}\\b|\\band\\s+${TASK_REQUEST_PREFIX_SOURCE}${verbs}\\s+(?:it|this|that|the|a|an|any|all)\\b`, 'i');
+    `(?:\\b(?:then|afterwards|if\\s+so,?)\\s+|[.;!?\\r\\n]\\s*(?:(?:now|next),?\\s+)?|^\\s*(?:review|audit|plan|brainstorm)\\s+and\\s+)${TASK_REQUEST_PREFIX_SOURCE}${verbs}\\b|\\band\\s+${TASK_REQUEST_PREFIX_SOURCE}${verbs}\\s+(?:it|this|that|the|a|an|any|all)\\b`, 'i');
   if (directive.test(prose)) return false;
   // Coordinated API names remain topics. A repair predicate with its own
   // ordinary object ("and fix bugs", "and repair parser.js") is an action.
@@ -949,11 +992,31 @@ const PRESERVATION_ONLY = new RegExp(
   'i',
 )
 
+function requestsAssignment(clause: string): boolean {
+  // Assignments and adjustments can target arbitrary files, formats and
+  // values outside the subset that can be verified as a literal point.
+  const action = pointRequestBody(clause)
+  if (action.endsWith('?') || /\b(?:if|unless|example only|not required)\b/i.test(stripQuotedTaskEvidence(action))) return false
+  return /^set\s+(?!of\b).{1,160}?\s+to\s+\S/i.test(action) || /^tweak\s+\S/i.test(action)
+}
+
+// A trailing check must not change the opening request. Accept a second
+// explicit action after a question or sequenced explanation, never an
+// arbitrary expected value from later evidence, examples or diagnostics.
+function requestsResultChange(opening: string): boolean {
+  const [first, next] = foregroundTaskClauses([opening], false, 'keep-prefix')
+  if (!first) return false
+  if (isDeclarativeBehaviorPoint(first) || requestsAssignment(first)) return true
+  if (!next || !requestsAssignment(next)) return false
+  return /^(?:what|why|how|where)\b.*\?$/i.test(first) ||
+    (/^(?:first\s+)?(?:inspect|explain|diagnose|check)\b/i.test(first) && /^(?:then|now|next)\b/i.test(next))
+}
+
 /**
  * Lightweight multi-dimensional task-shape analysis.
  * Analyzes operation kind (READ_ONLY vs MUTATING vs HYBRID) and complexity (TRIVIAL vs BOUNDED vs OPEN_ENDED).
  */
-function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean, scopeAppSelection = false): {
+function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
   shape: TaskShape
   implementation: boolean
   readOnlyFrame: boolean
@@ -1002,12 +1065,12 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean, sc
     ' ',
   );
   const firstProseLine = taskText.split(/\r?\n/).find(line => line.trim());
-  const declarativePoint = allowDeclarativePoint && !hasExplicitEditDenial(taskText, scopeAppSelection) && (
-    goal?.operative
-      ? isDeclarativeBehaviorPoint(goal.text)
-      : firstProseLine !== undefined && /^ {0,3}\S/.test(firstProseLine) && isDeclarativeBehaviorPoint(firstProseLine)
+  const declarativePoint = allowDeclarativePoint && (
+    goal ? goal.operative && requestsResultChange(goal.text)
+      : firstProseLine !== undefined && /^ {0,3}\S/.test(firstProseLine) &&
+        requestsResultChange(firstProseLine.replace(CAPABILITY_LABEL, ''))
   );
-  const activeProse = allowDeclarativePoint && /\b(?:run|execute)\s+/i.test(taskText)
+  const activeProse = allowDeclarativePoint && !withholdsTaskEffects(taskText) && /\b(?:run|execute)\s+/i.test(taskText)
     ? inferFreshTaskAcceptance(taskText).activeProse : [];
   const commandDenials = prohibitedCommandTargets(activeProse);
   const commands = foregroundTaskClauses(activeProse).flatMap(clause => {
@@ -1028,6 +1091,7 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean, sc
   const directRepair = allowDeclarativePoint && foregroundTaskClauses(positiveMutationScope.split(/\r?\n/), false, 'keep-prefix').some(clause => {
     const opening = stripTaskRequestPrefix(clause.replace(/^(?:then|also|afterwards)\s+/i, '')).replace(/^only\s+/i, '')
     return correction.test(opening) ||
+      /^(?:try|give\s+(?:it|this|that|the\s+\w+))\s+(?:a|another)(?:\s+[\w-]+)?\s+(?:fix|patch)\b/i.test(opening) ||
       /^(?:fxi|ifx|correct|rectify)\s+(?:the|this|that|an?)\s+[^.;!?\r\n]{0,100}\b(?:bug|defect|error|mistake|regression|typo|issue|off-by-one)\b/i.test(opening)
   });
   // Completing a feature or connecting components is an implementation
@@ -1206,7 +1270,7 @@ export function resolveTaskShape(
   acceptedVerificationFiles?: boolean,
   scopeAppSelection = false,
 ): TaskShape {
-  const { shape, readOnlyFrame } = analyzeTaskRequest(taskText, allowDeclarativePoint, scopeAppSelection)
+  const { shape, readOnlyFrame } = analyzeTaskRequest(taskText, allowDeclarativePoint)
   const scopedTest = protectedTestRequest(taskText)
   if (scopedTest) {
     const canGrant = scopedTest.allowNewFiles && allowDeclarativePoint && !readOnlyFrame &&

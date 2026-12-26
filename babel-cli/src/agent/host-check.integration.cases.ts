@@ -395,8 +395,12 @@ test('free shipping starts at 50', () => assert.equal(total(5000), 5000))
     })
     const result = await engine.submitMessage(task, {})
     const events = engine.getParityRuntime().sessionEvents.events
-    if (repair) assert.match(readFileSync(join(root, 'shipping.js'), 'utf8'), />= 5000/)
-    else assert.equal(readFileSync(join(root, 'rate.js'), 'utf8'), source.replace('n }', replacement + ' }'))
+    if (repair) {
+      assert.match(readFileSync(join(root, 'shipping.js'), 'utf8'), />= 5000/)
+      assert.equal(result.outcome, 'UNVERIFIED_PATCH')
+      assert.equal(result.focusedVerificationNeeded, true)
+      assert.match(result.answer, /full price with shipping/)
+    } else assert.equal(readFileSync(join(root, 'rate.js'), 'utf8'), source.replace('n }', replacement + ' }'))
     const starts = events.flatMap(e => e.kind === 'tool_started' && e.tool_name === 'test_run' ? [e.tool_call_id] : [])
     const denied = withheld.has(scenario) || ['prohibited', 'tamper', 'lifecycle', 'once', 'unsupported-platform'].includes(scenario)
     const expected = denied ? [] : separate ? [0, 0] : repair || scenario === 'baseline' ? [1, 0] : [scenario === 'wrong' ? 1 : 0]

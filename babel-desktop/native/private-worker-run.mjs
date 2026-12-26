@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { isAbsolute } from 'node:path'
-import { scopedApproval, scopedApprovalReply } from '../src/core.mjs'
+import { observedExitCode, observedProblem, scopedApproval, scopedApprovalReply, terminalStatus } from '../src/core.mjs'
 import { productionNodeCliArgv } from './cli-launch.mjs'
 
 /** Worker credential names. They must never be inherited by the worker process. */
@@ -57,27 +57,38 @@ export function workerEventToDesktop(event, {threadId, unverified = false} = {})
     case 'thinking': return { type: 'progress', message: 'Thinking' }
     case 'tool_start': return { type: 'tool.started', item: { id: String(event.toolCallId ?? ''), tool: String(event.tool ?? 'tool'), target: String(event.target ?? '') } }
     case 'tool_complete':
-    case 'tool_failed': return {
-      type: event.type === 'tool_complete' ? 'tool.completed' : 'tool.failed',
-      item: {
-        id: String(event.toolCallId ?? ''), tool: String(event.tool ?? 'tool'), target: String(event.target ?? ''),
-        detail: String(event.detail ?? event.error ?? '').slice(0, 4_000),
-        ...(Number.isInteger(event.exitCode) ? { exit_code: event.exitCode } : {}),
-      },
+    case 'tool_failed': {
+      const exitCode = observedExitCode(event)
+      const problem = observedProblem(event)
+      return {
+        type: event.type === 'tool_complete' ? 'tool.completed' : 'tool.failed',
+        item: {
+          id: String(event.toolCallId ?? ''), tool: String(event.tool ?? 'tool'), target: String(event.target ?? ''),
+          detail: String(event.detail ?? event.error ?? '').slice(0, 4_000),
+          ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
+          ...(problem ? { status: problem } : {}),
+        },
+      }
     }
     case 'file_changed': return { type: 'file.changed', item: { path: String(event.path ?? 'file'), additions: Number(event.additions) || 0, deletions: Number(event.deletions) || 0 } }
-    case 'done': return {
-      type: 'run_complete',
-      result: {
-        ...(typeof event.outcome === 'string' ? { terminal_outcome: event.outcome } : {}),
-        ...(event.delivery && typeof event.delivery === 'object' ? { delivery: event.delivery } : {}),
-        ...(typeof event.status === 'string' ? { user_status: event.status } : {}),
-        answer: { answer: String(event.answer ?? '') },
-        ...(event.usage ? { usage: event.usage } : {}),
-        ...(threadId ? { session_id: threadId } : {}),
-        ...(typeof event.runDir === 'string' ? { run_dir: event.runDir } : {}),
-        ...(unverified ? { verification: { status: 'unverified' } } : {}),
-      },
+    case 'done': {
+      // Only transfer the verdict, never additional verifier or process data.
+      const status=terminalStatus(event);
+      const verification=['failed','cancelled','blocked'].includes(status) ? status :
+        unverified || status==='unverified' ? 'unverified' : undefined;
+      return {
+        type: 'run_complete',
+        result: {
+          ...(typeof event.outcome === 'string' ? { terminal_outcome: event.outcome } : {}),
+          ...(event.delivery && typeof event.delivery === 'object' ? { delivery: event.delivery } : {}),
+          ...(typeof event.status === 'string' ? { user_status: event.status } : {}),
+          answer: { answer: String(event.answer ?? '') },
+          ...(event.usage ? { usage: event.usage } : {}),
+          ...(threadId ? { session_id: threadId } : {}),
+          ...(typeof event.runDir === 'string' ? { run_dir: event.runDir } : {}),
+          ...(verification ? { verification: { status: verification } } : {}),
+        },
+      }
     }
     case 'failed': return { type: 'run_error', error: String(event.error ?? 'Babel reported a failure.') }
     case 'cancelled': return { type: 'cancelled', status: 'CANCELLED' }

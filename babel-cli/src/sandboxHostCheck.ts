@@ -1,18 +1,54 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { hostWindowsSystem32Directory, isCanonicalWindowsSystemShell, isResolvedCommandCurrent, resolveCommandExecutable, type ResolvedCommandExecutable } from './authority/commandResolver.js'
 import type { PreparedShellInvocation } from './sandboxContainerLifecycle.js'
 
 /** Restricts an ordinary test_run after admission. No request argument can enable or remove it. */
 export interface HostCheck {
   root: string
+  requestedRoot?: string
   command: string
   id: string
   files: ReadonlyMap<string, string>
   tap?: true
+  requestedTool?: 'test_run' | 'run_command'
   current: () => boolean
+}
+
+// The request may use a Windows short name or a trailing separator. Snapshot,
+// launcher and receipt must agree on the physical root. Keep the caller's
+// spelling separately for the edit constraint and revalidate both identities.
+export function pinHostCheckRoot(requested: string) {
+  const inspect = () => {
+    try {
+      if (!isAbsolute(requested)) return
+      const path = resolve(requested)
+      const root = realpathSync.native(requested)
+      if (root !== realpathSync.native(path)) return
+      if (path !== root) {
+        if (process.platform !== 'win32') return
+        for (let cursor = path; cursor !== dirname(cursor); cursor = dirname(cursor)) {
+          if (lstatSync(cursor).isSymbolicLink()) return
+        }
+      }
+      const named = lstatSync(path, { bigint: true })
+      const physical = lstatSync(root, { bigint: true })
+      if (!named.isDirectory() || !physical.isDirectory() || physical.ino <= 0n ||
+          named.dev !== physical.dev || named.ino !== physical.ino) return
+      return { root, dev: physical.dev, ino: physical.ino }
+    } catch { return }
+  }
+  const original = inspect()
+  if (!original) return
+  return {
+    root: original.root,
+    current() {
+      const live = inspect()
+      return live?.root === original.root && live.dev === original.dev && live.ino === original.ino
+    },
+  }
 }
 
 const scope = new AsyncLocalStorage<HostCheck>()
@@ -83,7 +119,7 @@ export function stageHostCheck(
   if (parent.includes(delimiter) || dirname(node.path).includes(delimiter) ||
       !(isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith('..' + sep))) return
   const stage = mkdtempSync(join(parent, 'babel-node-check-'))
-  const remove = () => rmSync(stage, { recursive: true, force: true })
+  const remove = () => rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   try {
     const cwd = join(stage, 'project')
     for (const [name, contents] of check.files) {

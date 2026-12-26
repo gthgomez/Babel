@@ -167,8 +167,8 @@ export function taskEditDenial(
   // Named input preservation also protects direct edits during ordinary work,
   // whose foreground process routes already apply their own custody rules.
   const limits = pathLimits(prose, !process || confinePreservationChecks)
-  const snapshot = action.type === 'test_run' ? activeHostCheck() : undefined
-  if (limits.length && !(snapshot && action.type === 'test_run' && snapshot.command === action.command && snapshot.root === root)) {
+  const snapshot = process ? activeHostCheck() : undefined
+  if (limits.length && !(snapshot && process && action.type === (snapshot.requestedTool ?? 'test_run') && snapshot.command === action.command && (snapshot.requestedRoot ?? snapshot.root) === root)) {
     const targets = direct ? directEditTargets(action) : []
     if (!targets.length || targets.some(target => !inScope(root, target.path, limits))) {
       return { detail: 'task-path-limit', observation: 'This action cannot be confined to the requested files. Nothing started. Inspect the permitted paths or explain the scope conflict.' }

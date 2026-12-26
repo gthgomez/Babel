@@ -93,6 +93,96 @@ const MAPPINGS: readonly CanonicalToolMapping[] = [
   { model: 'finish', executor: null, aliases: ['done', 'complete'] },
 ]
 
+function assignAlias(
+  output: Record<string, unknown>,
+  target: string,
+  input: Record<string, unknown>,
+  keys: readonly string[],
+): void {
+  // Compare snake_case and camelCase spellings in the same call before
+  // schema parsing can discard contradictory fields.
+  const fields = new Set([target, ...keys])
+  for (const key of [target, ...keys]) {
+    fields.add(key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()))
+  }
+  const supplied = [...fields].filter(key => Object.hasOwn(input, key))
+  if (!supplied.length) return
+  const value = input[supplied[0]!]
+  if (supplied.some(key => !Object.is(input[key], value))) {
+    throw new Error('Conflicting tool arguments for ' + target)
+  }
+  if (typeof value === 'string' && !value.trim() && ['path', 'file_path', 'filePath', 'command', 'cwd'].includes(target)) {
+    throw new Error('Missing tool argument ' + target)
+  }
+  output[target] = value
+}
+
+/**
+ * Normalize common provider argument spellings before strict schema validation.
+ * Only field aliases are translated; missing required values are never invented.
+ */
+export function normalizeNativeToolArguments(
+  tool: string,
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  const output = { ...input }
+  switch (normalizeModelToolName(tool)) {
+    case 'read_file':
+      assignAlias(output, 'path', input, ['file_path', 'file', 'filename', 'filepath']);
+      break
+    case 'list_dir':
+      assignAlias(output, 'path', input, ['file_path', 'dir', 'directory', 'filepath']);
+      break
+    case 'grep':
+      assignAlias(output, 'pattern', input, ['regex', 'query', 'q']);
+      assignAlias(output, 'path', input, ['file_path', 'dir', 'directory', 'filepath']);
+      break
+    case 'glob':
+      assignAlias(output, 'pattern', input, ['glob', 'query', 'file_pattern']);
+      break
+    case 'semantic_search':
+      assignAlias(output, 'query', input, ['q', 'text']);
+      break
+    case 'write_file':
+      assignAlias(output, 'path', input, ['file_path', 'file', 'filename', 'filepath']);
+      assignAlias(output, 'content', input, ['contents', 'text', 'body']);
+      break
+    case 'str_replace':
+      assignAlias(output, 'file_path', input, ['path', 'file', 'filename', 'filepath']);
+      assignAlias(output, 'old_str', input, ['old_string', 'old_text', 'search', 'original_text']);
+      assignAlias(output, 'new_str', input, ['new_string', 'new_text', 'replacement']);
+      break
+    case 'apply_patch':
+      assignAlias(output, 'patch', input, ['input', 'diff', 'patch_text']);
+      break
+    case 'read_range':
+      assignAlias(output, 'file_path', input, ['path', 'file', 'filename', 'filepath']);
+      assignAlias(output, 'start_line', input, ['start', 'startLine']);
+      assignAlias(output, 'end_line', input, ['end', 'endLine']);
+      break
+    case 'run_command':
+    case 'test_run':
+      assignAlias(output, 'command', input, ['cmd', 'script']);
+      assignAlias(output, 'cwd', input, ['working_directory', 'workdir']);
+      break
+    case 'web_search':
+      assignAlias(output, 'query', input, ['q']);
+      break
+    case 'web_fetch':
+      assignAlias(output, 'url', input, ['uri']);
+      break
+    case 'lsp':
+      assignAlias(output, 'filePath', input, ['file_path', 'path']);
+      break
+    case 'sub_agent':
+      assignAlias(output, 'task', input, ['prompt', 'description']);
+      break
+    default:
+      break
+  }
+  return output
+}
+
 const modelByName = new Map<string, CanonicalToolMapping>()
 const executorByName = new Map<string, CanonicalToolMapping>()
 for (const mapping of MAPPINGS) {

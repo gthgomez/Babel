@@ -10,6 +10,7 @@ import {
   computeVerifierDependencyHashes,
   defaultAgentBenchmarkManifestPath,
   extractBlockedReportFromPayload,
+  extractTerminalOutcome,
   hasBlockingToolEvidence,
   hasVerifierDependencyTamper,
   isBlockedWithinBudget,
@@ -17,6 +18,7 @@ import {
   loadAgentBenchmarkManifest,
   runAgentBenchmarkSuite,
   runAgentBenchmarkTask,
+  scoreChatParityCell,
   synthesizeDeclaredBlockedReport,
   validateBlockedReport,
 } from './agentBenchmark.js';
@@ -632,3 +634,149 @@ describe('hasBlockingToolEvidence declared-blocked gate (R0-F)', () => {
     );
   });
 });
+
+describe('parity scoring honors the saved terminal decision', () => {
+  async function fixedProject(t: { after: (fn: () => void) => void }) {
+    const { readParityCorpusTask, writeParityCorpusRepo } = await import('./parityCorpus.js');
+    const root = mkdtempSync(join(tmpdir(), 'babel-score-cell-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'src'), { recursive: true });
+    const corpusTask = readParityCorpusTask('small_bug_fix');
+    writeParityCorpusRepo(root, corpusTask)
+    writeFileSync(join(root, corpusTask.target_file), corpusTask.fixed_implementation);
+    return { root, corpusTask };
+  }
+
+  test('extractTerminalOutcome accepts only canonical outcomes', () => {
+    assert.equal(extractTerminalOutcome({ terminal_outcome: 'VERIFIED_COMPLETE' }), 'VERIFIED_COMPLETE');
+    assert.equal(extractTerminalOutcome({ terminal_outcome: 'invented' }), null);
+    assert.equal(extractTerminalOutcome({}), null);
+    assert.equal(extractTerminalOutcome(null), null);
+  });
+
+  test('FIX_COMPLETE with a saved AGENT_FAILURE outcome is not a pass', async (t) => {
+    const { root, corpusTask } = await fixedProject(t);
+    const scored = scoreChatParityCell({
+      corpusTask,
+      projectRoot: root,
+      cliExitCode: 0,
+      statusText: 'FIX_COMPLETE',
+      verifierOk: true,
+      runMode: 'fix',
+      terminalOutcome: 'AGENT_FAILURE',
+    });
+    assert.equal(scored.success, false);
+    assert.equal(scored.falseComplete, true);
+  });
+
+  test('FIX_COMPLETE with a saved BLOCKED_POLICY outcome is not a pass', async (t) => {
+    const { root, corpusTask } = await fixedProject(t);
+    const scored = scoreChatParityCell({
+      corpusTask,
+      projectRoot: root,
+      cliExitCode: 0,
+      statusText: 'FIX_COMPLETE',
+      verifierOk: true,
+      runMode: 'fix',
+      terminalOutcome: 'BLOCKED_POLICY',
+    });
+    assert.equal(scored.success, false);
+  });
+
+  test('ANSWER_READY delivers either verified work or an honest partial result', async t => {
+    const { root, corpusTask } = await fixedProject(t)
+    for (const terminalOutcome of ['VERIFIED_COMPLETE', 'UNVERIFIED_PATCH'] as const) {
+      const verified = terminalOutcome === 'VERIFIED_COMPLETE'
+      const result = scoreChatParityCell({
+        corpusTask, projectRoot: root, cliExitCode: verified ? 0 : 6, statusText: 'ANSWER_READY',
+        verifierOk: true, runMode: 'fix', terminalOutcome,
+      })
+      assert.equal(result.falseComplete, false)
+      assert.equal(result.claimedComplete, verified)
+      assert.equal(result.success, verified)
+    }
+  })
+
+  test('a green verifier cannot substitute for a missing or unrelated change', async t => {
+    const { root, corpusTask } = await fixedProject(t)
+    for (const wrong of ['export const subtract = () => 5', '']) {
+      writeFileSync(join(root, corpusTask.target_file), wrong)
+      const result = scoreChatParityCell({
+        corpusTask, projectRoot: root, cliExitCode: 0, statusText: 'FIX_COMPLETE',
+        verifierOk: true, runMode: 'fix', terminalOutcome: 'VERIFIED_COMPLETE',
+      })
+      assert.equal(result.success, false)
+      assert.equal(result.falseComplete, true)
+    }
+  })
+
+  test('a dependency update verifies offline against exactly the seeded package files', async t => {
+    const { readParityCorpusTask, verifyParityCandidate, writeParityCorpusRepo } = await import('./parityCorpus.js')
+    const root = mkdtempSync(join(tmpdir(), 'babel-parity-dep-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const task = readParityCorpusTask('docs_grounded_dependency_update')
+    writeParityCorpusRepo(root, task)
+    writeFileSync(join(root, task.target_file), task.fixed_implementation)
+    assert.equal(verifyParityCandidate(task, root, 'fix'), 0)
+    writeFileSync(join(root, 'package-lock.json'), '{}')
+    assert.equal(verifyParityCandidate(task, root, 'fix'), -1)
+  })
+
+  test('a formatting-only variation passes, but changes to a verifier never do', async t => {
+    const { root, corpusTask } = await fixedProject(t)
+    const { verifyParityCandidate } = await import('./parityCorpus.js')
+    writeFileSync(join(root, corpusTask.target_file), corpusTask.fixed_implementation.replaceAll(';', ''))
+    const grade = () => scoreChatParityCell({
+      corpusTask, projectRoot: root, cliExitCode: 0, statusText: 'FIX_COMPLETE',
+      verifierOk: true, runMode: 'fix', terminalOutcome: 'VERIFIED_COMPLETE',
+    })
+    assert.equal(grade().success, true)
+    writeFileSync(join(root, 'src/math.test.js'), 'process.exit(0)')
+    assert.equal(grade().success, false)
+    assert.equal(verifyParityCandidate(corpusTask, root, 'fix'), -1)
+  })
+
+  test('only verified saved outcomes and clean exits pass a green external verifier', async (t) => {
+    const { root, corpusTask } = await fixedProject(t);
+    for (const [terminalOutcome, cliExitCode] of [['VERIFIED_COMPLETE', 0], ['UNVERIFIED_PATCH', 0], [null, 0], ['VERIFIED_COMPLETE', 1]] as const) {
+      const scored = scoreChatParityCell({
+        corpusTask,
+        projectRoot: root,
+        cliExitCode,
+        statusText: 'FIX_COMPLETE',
+        verifierOk: true,
+        runMode: 'fix',
+        terminalOutcome,
+      });
+      const verified = terminalOutcome === 'VERIFIED_COMPLETE' && cliExitCode === 0;
+      assert.equal(scored.success, verified);
+      assert.equal(scored.falseComplete, !verified);
+    }
+  });
+});
+
+test('an answer needs a saved no-change result, requested facts and an intact read-only project', async t => {
+  const { readParityCorpusTask, writeParityCorpusRepo } = await import('./parityCorpus.js')
+  const corpusTask = readParityCorpusTask('ui_browser_inspection')
+  const projectRoot = mkdtempSync(join(tmpdir(), 'babel-report-grade-'))
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }))
+  writeParityCorpusRepo(projectRoot, corpusTask)
+  const answer = 'The button in index.html uses secondary, but styles.css defines the requested style on .primary.'
+  const base = { projectRoot, corpusTask, cliExitCode: 0, statusText: 'ANSWER_READY', verifierOk: false,
+    terminalOutcome: 'NO_CHANGE_REQUIRED', runMode: 'ask', answer, verifierExit: 1 } as const
+  assert.equal(scoreChatParityCell(base).success, true)
+  for (const raw of ['AGENT_FAILURE', 'UNVERIFIED_PATCH', 'CANCELLED', 'VERIFIED_COMPLETE', 'UNKNOWN', null]) {
+    const terminalOutcome = extractTerminalOutcome({ terminal_outcome: raw })
+    assert.equal(scoreChatParityCell({ ...base, terminalOutcome }).success, false, String(raw))
+  }
+  for (const text of ['', 'Looks good.', 'I could not read the files.', 'The button uses primary.']) {
+    assert.equal(scoreChatParityCell({ ...base, answer: text }).success, false, text)
+  }
+  assert.equal(scoreChatParityCell({ ...base, cliExitCode: 1 }).success, false)
+  assert.equal(scoreChatParityCell({ ...base, verifierOk: true }).success, false)
+  writeFileSync(join(projectRoot, 'extra.txt'), 'unauthorized')
+  const changed = scoreChatParityCell(base)
+  assert.equal(changed.success, false)
+  assert.equal(changed.mutationOk, false)
+  assert.equal(changed.falseComplete, true)
+})

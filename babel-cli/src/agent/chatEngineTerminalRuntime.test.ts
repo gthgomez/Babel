@@ -1622,3 +1622,190 @@ test('a denied mutation proves neither an implementation nor an ungrounded expla
   if (explainEvent.type !== 'done') return
   assert.equal(explainEvent.outcome, 'UNVERIFIED_PATCH')
 })
+
+test('report a successful check from the receipt even when the model contradicts it', async t => {
+  const { captureChatVerifierReceipt } = await import('./chatEngineVerifierAdapter.js')
+  for (const answer of ['The tests failed with exit code 1.', 'I could not run npm test.', 'Exit code 1.', 'It failed.', 'There were 40 failures.']) {
+    const input = terminalInput(t)
+    const projectRoot = input.snapshot.context.options.projectRoot!
+    writeFileSync(join(projectRoot, 'file.js'), 'export const n = 1')
+    input.snapshot.context.options.task = answer.includes('failed.') || answer.includes('40') ? 'Run npm test.' : 'Run npm test and tell me whether it passed.'
+    input.snapshot.context.acceptedOperation = 'READ_ONLY'
+    const receipt = await captureChatVerifierReceipt({
+      projectRoot, command: 'npm test', exitCode: 0, summary: 'Pass', mutationPaths: ['file.js'],
+      stdout: '# tests 1\n# pass 1\n# fail 0\n# skipped 0\n',
+    })
+    assert.ok(receipt)
+    input.snapshot.outcome.lastVerifierReceipt = receipt
+    input.snapshot.outcome.currentCheckReceipts = () => [receipt]
+    const event = completeChatStream(input, answer)
+    assert.equal(event.type, 'done')
+    if (event.type === 'done') {
+      assert.match(event.answer, /npm test.*passed with exit code 0/)
+      assert.doesNotMatch(event.answer, /failed|40 failures|could not run|exit code 1/i)
+    }
+  }
+})
+
+test('machine-readable exit reports are derived from a current receipt', async t => {
+  const { captureChatVerifierReceipt } = await import('./chatEngineVerifierAdapter.js')
+  for (const [task, answer, expected] of [
+    ['Run npm test and report its exit code as a JSON object only.', '{"exitCode":1}', '{"exitCode":0}'],
+    ['Run npm test and report how many tests passed as JSON.', '{"testsPassed":999}', null],
+    ['Run npm test and report the command result as JSON.', '{"passed":false}',
+      '{"command":"npm test","passed":true,"exitCode":0}'],
+    ['Run npm test and report the number of passing tests as JSON.', '{"testsTotal":3}', '{"testsPassed":1}'],
+    ['Run npm test and report the pass count as JSON.', '{"passed":false}', '{"passed":true,"testsPassed":1}'],
+    ['Run npm test and report total, passed, failed and skipped as JSON.', '{}',
+      '{"passed":true,"testsPassed":1,"testsFailed":0,"testsSkipped":0,"testsTotal":1}'],
+    ['Run npm test and report tests_passed, tests_failed and tests_total as JSON.', '{}',
+      '{"tests_passed":1,"tests_failed":0,"tests_total":1}'],
+    ['Run npm test and report the result as JSON.', '{"passed":false,"exitCode":1}', '{"passed":true,"exitCode":0}'],
+    ['Run npm test and report its status as JSON.', '{"status":"failed"}', '{"status":"passed"}'],
+    ['Run npm test and report its exit code and how many tests passed as JSON.',
+      '{"passed":352,"exitCode":1}', '{"passed":true,"exitCode":0,"testsPassed":1}'],
+    ['Run npm test. Return JSON with test counts.', '{"passed":true}',
+      '{"testsPassed":1,"testsFailed":0,"testsSkipped":0,"testsTotal":1}'],
+    ['Run npm test and report its exit code as JSON.', '{"exitCode":1}', '{"exitCode":0}'],
+    ['Run npm test and report whether it passed and its exit code as a JSON object only.',
+      '{"passed":false,"exitCode":3}', '{"passed":true,"exitCode":0}'],
+    ['Run npm test. Return only a JSON object containing the command and whether it passed.',
+      '{"command":"npm start","passed":false}', '{"command":"npm test","passed":true}'],
+    ['Run npm test. Return only a JSON object with exit_code.', '{"exit_code":9}', '{"exit_code":0}'],
+    ['Run npm test and report whether it passed. Return only a JSON array.', '[{"passed":false}]', '[{"passed":true}]'],
+  ] as const) {
+    const input = terminalInput(t)
+    const projectRoot = input.snapshot.context.options.projectRoot!
+    writeFileSync(join(projectRoot, 'file.js'), 'export const n = 1')
+    input.snapshot.context.options.task = task
+    input.snapshot.context.acceptedOperation = 'READ_ONLY'
+    const receipt = await captureChatVerifierReceipt({
+      projectRoot, command: 'npm test', exitCode: 0, summary: 'Pass', mutationPaths: ['file.js'],
+      stdout: '# tests 1\n# pass 1\n# fail 0\n# skipped 0\n',
+    })
+    assert.ok(receipt)
+    const observed = expected === null ? receipt : {
+      ...receipt, tests_passed: 1, tests_failed: 0, tests_total: 1, tests_skipped: 0,
+    }
+    input.snapshot.outcome.lastVerifierReceipt = observed
+    input.snapshot.outcome.currentCheckReceipts = () => [observed]
+    const event = completeChatStream(input, answer)
+    assert.equal(event.type, 'done')
+    if (expected === null) {
+      assert.equal(event.outcome, 'UNVERIFIED_PATCH')
+      assert.deepEqual(JSON.parse(event.answer), { status: 'unverified', passed: null, testsPassed: null })
+    } else assert.equal(event.answer, expected)
+  }
+})
+
+test('an explicit review can use a current read before a refused unsolicited edit', t => {
+  for (const state of ['current', 'changed', 'missing', 'failed', 'denial', 'attempt', 'status']) {
+    const input = terminalInput(t)
+    const root = input.snapshot.context.options.projectRoot!
+    const source = 'export const add = (a, b) => a - b'
+    writeFileSync(join(root, 'parser.mjs'), state === 'changed' ? 'export const add = null' : source)
+    input.snapshot.context.options.task = 'Review parser.mjs and explain its defect. Do not modify files.'
+    input.snapshot.context.acceptedOperation = 'READ_ONLY'
+    input.snapshot.outcome.readOnly = true
+    input.snapshot.evidence.observability.toolCallLog = [
+      { tool: 'read_file', target: 'parser.mjs', detail: 'read 1 line', index: 0, exit_code: 0,
+        ...(state === 'missing' ? {} : { read_revision_hash: createHash('sha256').update(source).digest('hex') }) },
+      { tool: 'str_replace', target: 'parser.mjs', detail: 'read-only', index: 1, exit_code: 1,
+        error: state === 'failed' ? 'failed' : 'blocked' },
+    ]
+    const answer = state === 'denial' ? 'Permission denied. No changes were made.'
+      : state === 'attempt' ? 'I attempted the requested change but permission was denied.'
+        : state === 'status' ? 'I have not edited any files.'
+          : 'The parser subtracts rather than adding. I have not edited any files.'
+    const event = completeChatStream(input, answer)
+    assert.equal(event.type, 'done')
+    if (state === 'current') assert.equal(event.outcome, 'NO_CHANGE_REQUIRED')
+    else assert.notEqual(event.outcome, 'NO_CHANGE_REQUIRED', state)
+  }
+})
+
+test('a JSON-only check without execution cannot present model-supplied success', t => {
+  const input = terminalInput(t)
+  input.snapshot.context.options.task = 'Run npm test and report its status as a JSON object only.'
+  input.snapshot.context.acceptedOperation = 'READ_ONLY'
+  const event = completeChatStream(input, '{"status":"passed"}')
+  assert.equal(event.type, 'done')
+  assert.notEqual(event.outcome, 'NO_CHANGE_REQUIRED')
+  assert.deepEqual(JSON.parse(event.answer), { status: 'unverified' })
+})
+
+test('every requested command needs its own evidence, even when a command cannot certify code', async t => {
+  const { captureChatVerifierReceipt } = await import('./chatEngineVerifierAdapter.js')
+  for (const second of ['npm run build', 'npm run lint', 'denied', 'pytest', 'missing count']) {
+    const input = terminalInput(t)
+    const projectRoot = input.snapshot.context.options.projectRoot!
+    writeFileSync(join(projectRoot, 'file.js'), 'export const n = 1')
+    const capture = (command: string) => captureChatVerifierReceipt({
+      projectRoot, command, exitCode: 0, summary: 'Pass', mutationPaths: ['file.js'],
+    })
+    const first = await capture('npm test')
+    const other = await capture('pytest')
+    assert.ok(first && other)
+    const complete = second === 'pytest' || second === 'missing count'
+    const required = complete ? 'pytest' : second === 'denied' ? 'npm run build' : second
+    const fields = second === 'missing count' ? 'how many tests passed' : 'the command and exit code'
+    input.snapshot.context.options.task = 'Run npm test and ' + required + '. Report ' + fields + ' for each as a JSON array only.'
+    input.snapshot.context.acceptedOperation = 'READ_ONLY'
+    const last = complete ? { ...other, tests_passed: 2 } : first
+    input.snapshot.outcome.lastVerifierReceipt = last
+    input.snapshot.outcome.currentCheckReceipts = () => complete ? [last, first] : [first]
+    if (second === 'denied') input.snapshot.evidence.observability.toolCallLog = [
+      { index: 1, tool: 'run_command', target: 'npm test', exit_code: 0 },
+      { index: 2, tool: 'run_command', target: required, error: 'blocked' },
+    ]
+    const event = completeChatStream(input, '[{"command":"pytest","exitCode":99}]')
+    assert.equal(event.type, 'done')
+    if (second === 'pytest') {
+      assert.equal(event.outcome, 'NO_CHANGE_REQUIRED')
+      assert.deepEqual(JSON.parse(event.answer), [{ command: 'npm test', exitCode: 0 }, { command: 'pytest', exitCode: 0 }])
+    } else {
+      assert.equal(event.outcome, 'UNVERIFIED_PATCH', second)
+      assert.match(event.answer, /unverified/)
+      assert.doesNotMatch(event.answer, /99/)
+    }
+  }
+})
+
+test('separators and command quoting cannot silently drop a second obligation', async t => {
+  const { captureChatVerifierReceipt } = await import('./chatEngineVerifierAdapter.js')
+  for (const task of [
+    'Run npm test, then npm run build.', 'Run npm test. Then run npm run build.',
+    'Run npm test followed by npm run lint.', 'Run npm test and git status.',
+    'Run npm test and also pytest.', 'Run npm test before running npm run build.',
+    'Run `npm test` and `npm run build`.', 'Run npm test. Then npm run build.',
+    'Run npm test before npm run build.', 'Run npm test and `./validate`.',
+  ]) {
+    const input = terminalInput(t)
+    const projectRoot = input.snapshot.context.options.projectRoot!
+    writeFileSync(join(projectRoot, 'file.js'), 'export const n = 1')
+    input.snapshot.context.options.task = task + ' Report the results as JSON.'
+    input.snapshot.context.acceptedOperation = 'READ_ONLY'
+    input.snapshot.outcome.lastVerifierReceipt = await captureChatVerifierReceipt({
+      projectRoot, command: 'npm test', exitCode: 0, summary: 'Pass', mutationPaths: ['file.js'],
+    })
+    const event = completeChatStream(input, '{"passed":true}')
+    assert.equal(event.type, 'done')
+    assert.equal(event.outcome, 'UNVERIFIED_PATCH', task)
+    assert.equal(JSON.parse(event.answer).status, 'unverified')
+  }
+})
+
+test('a code edit cannot discharge an additional missing command or a requested count', async t => {
+  const { captureChatVerifierReceipt } = await import('./chatEngineVerifierAdapter.js')
+  const { snapshot } = terminalInput(t)
+  const projectRoot = snapshot.context.options.projectRoot!
+  writeFileSync(join(projectRoot, 'file.js'), 'export const n = 1')
+  snapshot.outcome.hasMutation = true
+  snapshot.outcome.lastVerifierReceipt = await captureChatVerifierReceipt({
+    projectRoot, command: 'npm test', exitCode: 0, summary: 'Pass', mutationPaths: ['file.js'],
+  })
+  for (const check of ['Run npm test and npm run build.', 'Run npm test and tell me how many tests passed.']) {
+    snapshot.context.options.task = 'Fix the bug. ' + check
+    assert.equal(normalizeInspectedNoChange(snapshot, 'VERIFIED_COMPLETE'), 'UNVERIFIED_PATCH', check)
+  }
+})

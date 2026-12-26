@@ -33,3 +33,14 @@ test('NSIS contract preserves silent success auto-close without a new completion
   assert.match(setupTest, /AutoCloseWindow true/);
   assert.doesNotMatch(setupTest, /completion dialog requirement/i);
 });
+
+test('installer qualification exercises the built renderer and all Desktop completion paths', () => {
+  const workflow = readFileSync(join(desktopRoot, '..', '.github/workflows/desktop-install.yml'), 'utf8');
+  const step = workflow.split(/^      - /m).find(section => section.includes('CHROMIUM_EXECUTABLE'));
+  assert.ok(step, 'Playwright must use the runner browser');
+  assert.match(step, /node babel-desktop\/scripts\/build\.mjs[\s\S]*node --test [^\r\n]*@desktopTests/);
+  const files = /\$desktopTests\s*=\s*@\(([^)]*)\)/.exec(step)?.[1];
+  for (const name of ['core', 'private-worker-run', 'sessions-history', 'renderer-event-truth']) {
+    assert.ok(files?.includes(`'babel-desktop/test/${name}.test.mjs'`), `Missing Desktop regression suite ${name}`);
+  }
+});

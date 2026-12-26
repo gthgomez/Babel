@@ -1,7 +1,3 @@
-import { createChatProviderAdapter } from '../runners/providerEngine.js'
-import { isProviderId } from '../runners/providerRegistry.js'
-import { resolveModelByKey } from '../modelPolicy.js'
-import type { ChatLlmRunner } from '../runners/base.js'
 /**
  * Thin observability helpers for ChatEngine terminal payloads (Tier A).
  * Keeps size pressure off chatEngine.ts — prefer growing this module.
@@ -147,6 +143,7 @@ export type ToolCallLogEntry = {
   effect_status?: MutationEffectStatus;
   effect_scope?: import('./mutationTools.js').MutationEffectScope;
   mutation_paths?: string[];
+  readCoverage?: import('../services/readDelivery.js').ReadObservationCoverage;
   /** `final-revision-v1`: raw-byte hash of the content this read delivered. */
   read_revision_hash?: string;
   delegatedSourceReads?: ReadonlyArray<{ path: string; digest: string }>;
@@ -1126,17 +1123,8 @@ export function pushProviderTurnMessages(input: {
   return turnToolCalls.map((tc) => tc.id);
 }
 
-// ─── Runner factory ──────────────────────────────────────────────────────
-
-/** Create the appropriate runner for a model name.
- *  Extracted from ChatEngine._makeRunner to keep chatEngine.ts under size ratchet. */
-export function makeChatRunner(modelName: string, primaryProvider?: string): ChatLlmRunner {
-  if (primaryProvider && isProviderId(primaryProvider)) return createChatProviderAdapter({ provider: primaryProvider, modelId: modelName })
-  const selected = resolveModelByKey({ key: modelName })
-  if (!isProviderId(selected.provider)) throw new Error('Unsupported phase route; select a provider explicitly.')
-  return createChatProviderAdapter({ provider: selected.provider, modelId: selected.providerModelId,
-    ...(selected.apiKeyEnvVar ? { apiKeyEnvVar: selected.apiKeyEnvVar } : {}), ...(selected.baseUrl ? { baseUrl: selected.baseUrl } : {}) })
-}
+// Retain the existing public import without coupling critics to transcript and tool schemas.
+export { makeChatRunner } from './chat-phase-runner.js'
 
 // ─── Transcript persistence ──────────────────────────────────────────────
 

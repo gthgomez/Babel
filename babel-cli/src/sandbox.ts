@@ -1,4 +1,4 @@
-import { formatFileReadContent, type ReadDeliveryWindow, type ReadByteCompleteness } from './services/readDelivery.js';
+import { formatFileReadContent, type ReadDeliveryWindow, type ReadByteCompleteness, type fileReadTail, type FileReadTail } from './services/readDelivery.js';
 import { createHash } from 'node:crypto';
 import { checkedFileBytes } from './utils/checkedFileRead.js';
 import { foregroundFileIdentity, stageForegroundFile } from './sandboxForegroundFile.js';
@@ -185,6 +185,7 @@ export interface ToolResult {
   output_completeness?: ReadByteCompleteness;
   /** Exact host-delivered coverage, independent of byte completeness. */
   read_window?: ReadDeliveryWindow;
+  [fileReadTail]?: FileReadTail;
   /** Current workspace path and digest from the same checked read. */
   workspace_read?: Readonly<{ path: string; digest: string }>;
   /**
@@ -1718,7 +1719,7 @@ export class SafeExecutor {
     if (signal?.aborted) return cancelledBeforeSpawnShellResult();
     const check = activeHostCheck();
     if (check) {
-      const staged = !capture && !this.shadowRoot && toolName === 'test_run'
+      const staged = !capture && !this.shadowRoot && toolName === (check.requestedTool === 'run_command' ? 'shell_exec' : 'test_run')
         ? stageHostCheck(check, prepared, processContext?.toolCallId) : undefined;
       if (!staged) return policyDeniedResult('host_check_unavailable', '[sandbox] Host check inputs or execution authority changed.', toolName, []);
       try {

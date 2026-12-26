@@ -9,6 +9,9 @@ import { normalizeReadCacheKey } from '../readThrashPolicy.js'
 import { compileObservation, formatCompiledObservation } from './observationCompiler.js'
 import { open, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
+import { observeLiteral } from './inspectionLiteral.js'
+import type { ToolResult } from '../../sandbox.js'
+import { fileReadTail, fileTailPreview, type ReadDeliveryWindow, type ReadObservationCoverage } from '../../services/readDelivery.js'
 
 /** Default first-window size when the model asks for an unbounded full read. */
 export const DEFAULT_READ_WINDOW_LINES = 200
@@ -383,6 +386,61 @@ export function formatReadObservation(
     body,
     '```',
   ].join('\n')
+}
+
+/** A full read is projected once for both the model and recovery bookkeeping. */
+export function projectFileRead(target: string, result: ToolResult, task = ''): {
+  observation: string
+  coverage: ReadObservationCoverage
+  window: ReadDeliveryWindow
+  digest: string
+} {
+  const head = selectReadWindow(result.stdout, { kind: 'full' })
+  const byteTruncated = result.output_completeness?.complete === false
+  const totalLines = result.read_window?.totalLines ?? head.totalLines
+  // A capped prefix is never a tail. Only the file reader can supply the end
+  // of that same snapshot. Do not open the path again to recover it.
+  const tail = byteTruncated ? result[fileReadTail] : head.truncated ? fileTailPreview(result.stdout) : undefined
+  const completeFile = !byteTruncated && !head.truncated && head.endLine === totalLines
+  const window = { startLine: head.startLine, endLine: head.endLine, totalLines, completeFile, byteTruncated }
+  const coverage: ReadObservationCoverage = { ...window, reachesEnd: completeFile }
+  let suffixLines: string[] | undefined
+  let observation = formatReadObservation('read_file', target, head, result.output_completeness)
+  if (tail && tail.lines.length && result.read_window?.totalLines !== undefined) {
+    const tailStart = totalLines - tail.lines.length + 1
+    const overlap = Math.max(0, head.endLine + 1 - tailStart)
+    // The source might consist of a single byte-clipped line. Keep its suffix
+    // clearly labelled as a fragment rather than displaying a second full line.
+    const skip = byteTruncated && head.endLine === totalLines ? Math.max(0, overlap - 1) : overlap
+    const lines = tail.lines.slice(skip)
+    const start = tailStart + skip
+    if (start > 0 && lines.length) {
+      const suffix = lines.map((line, i) =>
+        `${start + i}:${i === 0 && !skip && tail.firstLineClipped ? '…[earlier bytes omitted] ' : ''}${line}`
+      ).join('\n')
+      const clipped = !skip && tail.firstLineClipped
+      suffixLines = clipped ? lines.slice(1)
+        : start === head.endLine + 1 ? [...head.lines, ...lines] : lines
+      coverage.reachesEnd = true
+      coverage.tailStartLine = start
+      const omitted = start - head.endLine - 1
+      const hint = omitted > 0
+        ? `Lines ${head.endLine + 1}-${start - 1} omitted. Use read_range to inspect them.`
+        : 'Use read_range to inspect clipped or overlapping lines.'
+      observation = [
+        `### read_file ${target} ${head.startLine}-${head.endLine}`,
+        'exit_code: 0',
+        `Partial read of ${totalLines} lines${byteTruncated ? ' (source byte-capped)' : ''}. ${hint}`,
+        `End of file, lines ${start}-${totalLines}:`, '```', suffix, '```',
+        `Beginning, lines ${head.startLine}-${head.endLine}:`, '```', head.numberedText, '```',
+      ].join('\n')
+    }
+  }
+  observeLiteral(task, coverage, head.lines, suffixLines)
+  return {
+    observation, coverage, window,
+    digest: createHash('sha256').update(completeFile ? result.stdout : observation).digest('hex'),
+  }
 }
 
 /**

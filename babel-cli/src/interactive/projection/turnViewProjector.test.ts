@@ -343,7 +343,8 @@ describe('PR-C: Canonical Turn View Projection', () => {
 
     check();
     const current = projectTurnViewStateFromSessionEvents(log.events);
-    assert.equal(current.reviewCard.verifiedBadge, 'verified');
+    // The new check passed, but the kernel has not declared this turn complete.
+    assert.equal(current.reviewCard.verifiedBadge, 'unverified');
     assert.equal(current.reviewCard.verifierPassed, true);
     assert.doesNotMatch(renderProjectedReviewCard(current).body, /Previous check/);
   });
@@ -618,4 +619,43 @@ test('genuine budget exhaustion retains its distinct title', () => {
   }])
   assert.equal(view.reviewCard.title, 'Budget exhausted')
   assert.equal(view.statusBar.statusLabel, 'budget_exhausted')
+})
+
+test('a green attempt never overrides an adverse decision or terminal event', () => {
+  for (const conflict of ['cancel', 'denied', 'partial', 'untrusted', 'exit', 'status', 'new turn']) {
+    const log = createSessionEventLog('project-terminal')
+    const turnId = 'a'
+    recordMutationBatch(log, turnId, { paths: ['a.js'], status: 'applied' })
+    recordVerifierAttempt(log, {
+      turn_id: turnId, command_preview: 'npm test', exit_code: 0, authoritative: conflict !== 'untrusted',
+      receipt: { command: 'npm test', exit_code: conflict === 'exit' ? 1 : 0, stale: false, summary: 'ok' },
+    })
+    recordCompletionDecision(log, turnId, {
+      requestedOutcome: 'VERIFIED_COMPLETE', finalOutcome: conflict === 'partial' ? 'UNVERIFIED_PATCH' : 'VERIFIED_COMPLETE',
+      allowed: conflict !== 'denied', reason: 'test', evidenceRefs: [], policyVersion: 'v1',
+    })
+    recordTurnEnded(log, {
+      turn_id: turnId, outcome: conflict === 'cancel' ? 'CANCELLED' : 'VERIFIED_COMPLETE',
+      status: conflict === 'status' ? 'failed' : conflict === 'cancel' ? 'cancelled' : 'completed',
+    })
+    const state = conflict === 'new turn' ? projectTurnViewState([
+      { type: 'turn_terminal_resolved', outcome: 'VERIFIED_COMPLETE', timestamp: 1, status: 'completed', finalAnswer: 'OK' },
+      { type: 'turn_started', turnId: 'b', timestamp: 2, userInput: 'new', taskClass: 'default', model: 'test', modelId: 'test' },
+    ]) : projectTurnViewStateFromSessionEvents(log.events)
+    assert.notEqual(state.reviewCard.verifiedBadge, 'verified', conflict)
+    assert.notEqual(state.reviewCard.title, 'Verified complete', conflict)
+    assert.equal(renderProjectedReviewCard(state).looksLikeVerifiedSuccess, false, conflict)
+    if (conflict === 'new turn') assert.equal(state.isTerminal, false)
+  }
+})
+
+test('blocked and unsupported terminal events do not receive success titles', () => {
+  for (const outcome of ['NEEDS_HUMAN_DECISION', 'INVALID_TASK', 'VERIFIED_COMPLETE'] as const) {
+    const view = projectTurnViewState([{
+      type: 'turn_terminal_resolved', timestamp: 1000, outcome,
+      status: outcome === 'VERIFIED_COMPLETE' ? 'completed' : 'blocked', finalAnswer: '',
+    }])
+    assert.doesNotMatch(view.reviewCard.title, /^(Verified complete|Complete)$/)
+    assert.equal(renderProjectedReviewCard(view).looksLikeVerifiedSuccess, false)
+  }
 })

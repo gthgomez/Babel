@@ -96,6 +96,7 @@ export async function buildRepoMapPreamble(
       budgetTokens: budget,
       maxFiles: REPO_MAP_FILE_CAP,
       includeLegacyFallback: true,
+      allowTokenUpperBound: true,
       ...(options.seedFiles ? { seedFiles: options.seedFiles } : {}),
       ...(options.mentionedIdents ? { mentionedIdents: options.mentionedIdents } : {}),
       ...(options.signal ? { signal: options.signal } : {}),

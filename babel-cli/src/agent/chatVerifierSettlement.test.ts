@@ -466,3 +466,51 @@ test('an explicitly requested runner alone can settle a frozen const assertion a
     assert.equal(chatReceiptMatchesRequirement(exact, success), true)
   }
 })
+
+test('default test discovery still requires the original passing case and a unique implementation', async t => {
+  const root = createAssertionFixtureRoot('babel-discovered-export-')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'))
+  mkdirSync(join(root, 'test'))
+  const file = join(root, 'src/value.mjs')
+  const check = join(root, 'test/value.test.mjs')
+  const source = [
+    "import test from 'node:test'",
+    "import assert from 'node:assert/strict'",
+    "import { value } from '../src/value.mjs'",
+    "test('result', () => { assert.equal(value, 2) })",
+  ].join('\n')
+  writeFileSync(join(root, 'package.json'), JSON.stringify({
+    name: 'sample', type: 'module', scripts: { test: 'node --test' },
+  }))
+  writeFileSync(file, 'export const value = 1')
+  writeFileSync(check, source)
+  initializeAssertionFixtureGit(root, ['src/value.mjs', 'test/value.test.mjs'])
+  const task = 'Change value from 1 to 2. Keep the API and tests unchanged. Run npm test.'
+  const authority = resolveLiveSessionAuthority({ mode: 'chat', task, projectRoot: root, projectTestCommands: ['npm test'] })
+  const point = authority.taskContract.acceptance.find(item => item.description.startsWith('Change value'))
+  assert.ok(point?.verification.target)
+  assert.ok(authority.taskContract.protected_paths.includes('test/value.test.mjs'))
+  const red = await captureReceipt(root, authority, 1)
+  assert.ok(red)
+  assert.equal(red.target, undefined)
+
+  writeFileSync(file, 'export const value = 2')
+  const green = await captureReceipt(root, authority, 0, 'npm test', 1)
+  assert.ok(green)
+  assert.equal(green.target, point.verification.target)
+  assert.equal(chatReceiptMatchesRequirement(green, point), true)
+
+  const competing = join(root, 'src/other.mjs')
+  writeFileSync(competing, 'export const value = 9')
+  const ambiguous = await captureReceipt(root, authority, 0, 'npm test', 1)
+  assert.ok(ambiguous)
+  assert.equal(ambiguous.target, undefined)
+  rmSync(competing)
+
+  writeFileSync(file, 'export const value = 9')
+  writeFileSync(check, source.replace('assert.equal', 'if (value !== 2) return; assert.equal'))
+  const guarded = await captureReceipt(root, authority, 0, 'npm test', 1)
+  assert.ok(guarded)
+  assert.equal(guarded.target, undefined)
+})

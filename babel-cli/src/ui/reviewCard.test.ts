@@ -354,3 +354,20 @@ describe('review card — truthful terminal states', () => {
     assert.doesNotMatch(stripAnsi(cancelled.body), /\[Enter\] Continue/);
   });
 });
+
+it('does not reconstruct verified completion from a check or contradictory status fields', () => {
+  const check = { ran: true, passed: true, command: 'npm test', exitCode: 0 }
+  for (const input of [
+    {}, { outcome: 'other' }, { outcome: 'VERIFIED_COMPLETE', verifierReportedNoPasses: true },
+    ...[{ exitCode: 1 }, { status: 'failed' as const }, { status: 'blocked' as const },
+        { status: 'not_run' as const }, { historical: true }].map(fields => ({
+      outcome: 'VERIFIED_COMPLETE', verification: { ...check, ...fields },
+    })),
+  ]) {
+    const card = buildReviewCard({ status: 'completed', verification: check, ...input })
+    assert.equal(card.looksLikeVerifiedSuccess, false, JSON.stringify(input))
+    if ('verification' in input) assert.doesNotMatch(stripAnsi(card.body), /✓ npm test/)
+  }
+  const read = buildReviewCard({ outcome: 'UNVERIFIED_PATCH', verificationPolicy: 'none' })
+  assert.doesNotMatch(read.title, /Response complete/i)
+})

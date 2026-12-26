@@ -3,6 +3,7 @@ export function requestedChatJsonKind(userInput: string): 'object' | 'array' | n
   const request = userInput.replace(/```[\s\S]*?```/g, '').replace(/^\s*>.*$/gm, '')
     .replace(/["“][^"”]*["”]/g, '')
   const kind = /\b(?:return|respond|reply|output)\s+(?:with\s+)?only\s+(?:a\s+)?(?:valid\s+)?JSON\s+(object|array)\b/i.exec(request)?.[1]?.toLowerCase()
+    ?? /\b(?:as|return|output)\s+(?:a\s+)?(?:valid\s+)?JSON\s+(object|array)\s+only\b/i.exec(request)?.[1]?.toLowerCase()
   return kind === 'object' || kind === 'array' ? kind : null
 }
 /** Apply only an explicit current-user output contract; never extract or invent data. */

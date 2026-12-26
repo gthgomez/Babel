@@ -60,18 +60,28 @@ export function resolveChatModelPolicy(options: ChatModelPolicyOptions): {
   const desktopProvider = process.env['BABEL_DESKTOP_PROVIDER'];
   const desktopModel = process.env['BABEL_DESKTOP_MODEL_ROUTE'];
   const explicitModel = options.model ?? desktopModel;
-  // Exact legacy backend keys already identify direct DeepSeek. Do not bind
-  // them to whichever connection happens to be selected now.
-  const explicitEntry = explicitModel && Object.hasOwn(configuredModels, explicitModel)
-    ? configuredModels[explicitModel] : undefined;
+  const assertSelectedProvider = (provider: string): void => {
+    if (desktopProvider && provider !== desktopProvider) {
+      throw new Error('The requested model does not belong to the selected provider. Choose its provider in Desktop Settings before running this profile.');
+    }
+  };
+  // Exact configured policy keys name their own provider. Never bind one to a
+  // different selected connection: doing so would send a policy key or another
+  // provider's model ID through that account instead of resolving its route.
+  const explicitEntry = explicitModel && !explicitModel.startsWith('connection/') &&
+    Object.hasOwn(configuredModels, explicitModel) ? configuredModels[explicitModel] : undefined;
+  const explicitConnection = explicitEntry && !desktopProvider
+    ? resolveEffectiveSettings({ session: { model: explicitModel } }).connection.value : null;
   const directLegacyKey = !desktopProvider && explicitEntry?.provider === 'deepseek'
     && explicitEntry.model_id === explicitModel ? explicitModel : undefined;
-  const directConnection = directLegacyKey ? resolveEffectiveSettings({ session: { model: directLegacyKey } }).connection.value : null;
-  const canBindConnection = !directLegacyKey || directConnection?.provider === 'deepseek';
+  const canBindConnection = !explicitEntry || explicitConnection?.provider === explicitEntry.provider;
   const connectionSelector = explicitModel && !explicitModel.startsWith('connection/') && !desktopProvider && canBindConnection
     ? selectedConnectionModel({ model: explicitModel }) ?? explicitModel : explicitModel;
   const connectionPolicy = resolveConnectionModelPolicy(connectionSelector, { models: configuredModels });
   if (connectionPolicy) {
+    // A Desktop-selected provider is an exact boundary even when a saved
+    // connection selector resolved the policy. Never dispatch another provider.
+    assertSelectedProvider(connectionPolicy.provider);
     // A saved HTTPS connection must not survive an explicit offline request.
     // Reject with no dispatch rather than constructing a remote-shaped run.
     if (offline) assertOfflineProviderAllowed(connectionPolicy.provider, connectionPolicy.baseUrl);
@@ -102,11 +112,6 @@ export function resolveChatModelPolicy(options: ChatModelPolicyOptions): {
   if (offline && requestedBackendEntry?.provider === 'command-code') {
     throw new Error('Command Code is a remote API route and cannot be selected in offline mode.');
   }
-  const assertSelectedProvider = (provider: string): void => {
-    if (desktopProvider && provider !== desktopProvider) {
-      throw new Error('The requested model does not belong to the selected provider. Choose its provider in Desktop Settings before running this profile.');
-    }
-  };
   if (requestedBackendEntry) assertSelectedProvider(requestedBackendEntry.provider);
   const requestedModelIsBackendKey = Boolean(requestedBackendEntry);
   // Explicit opencode requests skip the DeepSeek-only live assertion: naming

@@ -1,6 +1,5 @@
 // License: Apache-2.0
 import {createHash} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
 import {lstat, mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -10,7 +9,7 @@ import {parseBuildMetadata} from '../../native/identity.mjs';
 import {HISTORY_SESSION_ID, assertAcceptanceSource, assertFixtureTaskReceipt, assertReadOnlyDenial, buildPackagedLaunchEnvironment, writePackagedAcceptanceProfile} from './packaged-fixture-lane.mjs';
 import {assertRepairBaseline, assertRepairComplete, assertRepairEvidence, REPAIR_TASK} from './packaged-repair-fixture.mjs';
 import {startScriptedProvider} from './scripted-provider.mjs';
-import {cleanupOwnedFixture} from './owned-cleanup.mjs';
+import {cleanupOwnedFixture, closeOwnedWindowsApp} from './owned-cleanup.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(scriptDir, '..', '..');
@@ -206,10 +205,7 @@ async function main() {
   let app;
   let window;
   let provider;
-  let launchProcess;
   let launchAttempted = false;
-  let launchExited = false;
-  let launchExit;
   let taskMayBeActive = false;
   let retainedProvider = null;
   let providerStartupFailure = null;
@@ -231,11 +227,6 @@ async function main() {
       args: [`--profile-dir=${profile}`],
       env:launchEnv,
       timeout: 120_000,
-    });
-    launchProcess = app.process();
-    launchExit = new Promise(resolveExit => {
-      if (launchProcess.exitCode !== null || launchProcess.signalCode !== null) { launchExited = true; resolveExit(); }
-      else launchProcess.once('exit', () => { launchExited = true; resolveExit(); });
     });
     stage = 'render';
     window = await app.firstWindow();
@@ -495,6 +486,7 @@ async function main() {
     }
   } finally {
     const cleanup = await cleanupOwnedFixture({
+      profile,
       startupFailure: providerStartupFailure,
       settleTurn: async () => {
         if (!taskMayBeActive) return;
@@ -508,19 +500,7 @@ async function main() {
             null, {timeout: 20_000});
         }
       },
-      terminateTree: async () => {
-        if (!app) return !launchAttempted;
-        // Never signal a PID after the captured launcher has already exited.
-        if (!launchProcess?.pid || launchExited || launchProcess.exitCode !== null || launchProcess.signalCode !== null) return false;
-        const windowsRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
-        const killed = spawnSync(join(windowsRoot, 'System32', 'taskkill.exe'), ['/PID', String(launchProcess.pid), '/T', '/F'],
-          {windowsHide: true, stdio: 'ignore', timeout: 10_000});
-        if (killed.status !== 0) return false;
-        let timer;
-        try {
-          return await Promise.race([launchExit.then(() => true), new Promise(resolveExit => { timer = setTimeout(() => resolveExit(false), 10_000); })]);
-        } finally { clearTimeout(timer); }
-      },
+      terminateTree: async () => app ? closeOwnedWindowsApp(app) : !launchAttempted,
       releaseProvider: async () => { if (provider) await provider.close(); },
       retainProvider: () => { if (provider) retainedProvider = provider.retain(); },
       removeProfile: async () => { if (profile) await rm(profile, {recursive: true, force: true}); },

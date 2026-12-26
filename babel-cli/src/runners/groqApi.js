@@ -44,6 +44,7 @@ export class GroqApiRunner {
     const apiKey = resolveProviderCredential('groq', options);
     if (apiKey === null) throw new Error('[groqApi] credential resolution failed');
     this.model = options.modelId ?? GROQ_MODEL;
+    this.requireExactModelId = options.requireExactModelId === true;
     this.maxTokens = options.maxTokens ?? MAX_TOKENS;
     this.temperature = options.temperature ?? 0;
     this.client = new Groq({ apiKey, fetch: (...args) => globalThis.fetch(...args) });
@@ -64,6 +65,9 @@ export class GroqApiRunner {
       throw new Error(
         `[groqApi] Groq API call failed: ` + `${err instanceof Error ? err.message : String(err)}`,
       );
+    }
+    if (this.requireExactModelId && completion.model !== this.model) {
+      throw new Error('[MODEL_ATTRIBUTION_FAILURE] Groq response did not identify the requested exact model.');
     }
     const text = completion.choices[0]?.message?.content ?? '';
     if (!text.trim()) {

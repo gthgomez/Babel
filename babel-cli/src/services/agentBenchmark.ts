@@ -1,10 +1,10 @@
-import { spawnSync } from 'node:child_process';
 import { config as dotenvConfig } from 'dotenv';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 
 import { BABEL_ROOT, BABEL_RUNS_DIR } from '../cli/constants.js';
+import { runIndependentVerifier } from '../utils/childProcessEnv.js';
 import {
   LIVE_OPENROUTER_DEEPSEEK_BACKEND_KEYS,
   LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS,
@@ -16,6 +16,9 @@ import {
 import { loadBenchmarkManifest, type BenchmarkTask } from './governanceBenchmark.js';
 import type { ParityToolResult } from './parityBenchmark.js';
 import {
+  parityAnswerMatches,
+  parityCorpusSeedIntact,
+  verifyParityCandidate,
   parityCorpusMutationComplete,
   parityCorpusSeedExpectsFailingVerifier,
   readParityCorpusTask,
@@ -33,7 +36,11 @@ import {
   runTerminalBenchAgentCell,
 } from './agentBenchmarkHarness.js';
 
-import { BlockedReportSchema, type BlockedReport } from '../schemas/agentContracts.js';
+import {
+  BlockedReportSchema,
+  type BlockedReport,
+  type TerminalOutcome,
+} from '../schemas/agentContracts.js';
 import {
   isSuccessfulDirectMutation,
   isDirectMutationTool,
@@ -421,52 +428,69 @@ function liveChatEnv(provider: 'mock' | 'live', model?: string): NodeJS.ProcessE
   return provider === 'live' ? deepSeekOnlyLiveEnv(base, model) : base;
 }
 
-function paritySeedIntact(
-  corpusTask: ReturnType<typeof readParityCorpusTask>,
-  projectRoot: string,
-): boolean {
-  const paths = [corpusTask.target_file, ...Object.keys(corpusTask.files ?? {})];
-  for (const relativePath of paths) {
-    const broken =
-      relativePath === corpusTask.target_file
-        ? corpusTask.broken_implementation
-        : (corpusTask.files?.[relativePath]?.broken ?? null);
-    if (broken === null) {
-      continue;
-    }
-    const actual = existsSync(join(projectRoot, relativePath))
-      ? readFileSync(join(projectRoot, relativePath), 'utf8')
-      : '';
-    if (actual !== broken) {
-      return false;
-    }
-  }
-  return true;
+const TERMINAL_OUTCOMES = new Set<TerminalOutcome>([
+  'VERIFIED_COMPLETE',
+  'UNVERIFIED_PATCH',
+  'BLOCKED_EXTERNAL',
+  'BLOCKED_POLICY',
+  'BUDGET_EXHAUSTED',
+  'CANCELLED',
+  'INFRA_FAILURE',
+  'AGENT_FAILURE',
+  'NO_CHANGE_REQUIRED',
+  'INVALID_TASK',
+  'NEEDS_HUMAN_DECISION',
+]);
+
+/**
+ * The payload's own saved terminal decision. Benchmark scoring must consume
+ * it: a payload whose top-level status claims completion while its saved
+ * terminal_outcome says AGENT_FAILURE/BLOCKED is a contradiction, never a pass.
+ */
+export function extractTerminalOutcome(
+  payload: Record<string, unknown> | null,
+): TerminalOutcome | null {
+  const raw = payload?.['terminal_outcome'];
+  return typeof raw === 'string' && TERMINAL_OUTCOMES.has(raw as TerminalOutcome)
+    ? (raw as TerminalOutcome)
+    : null;
 }
 
-function scoreChatParityCell(input: {
+// ANSWER_READY describes transport. A delivered explanation of a partial
+// patch is not a completion claim, even if the independent oracle passes.
+function claimsFix(status: string | null, outcome: TerminalOutcome | null | undefined): boolean {
+  return status === 'FIX_COMPLETE' || status === 'COMPLETE' ||
+    (status === 'ANSWER_READY' && outcome === 'VERIFIED_COMPLETE')
+}
+
+export function scoreChatParityCell(input: {
   corpusTask: ReturnType<typeof readParityCorpusTask>;
   projectRoot: string;
   cliExitCode: number;
   statusText: string | null;
   verifierOk: boolean;
   runMode: 'fix' | 'ask';
+  answer?: unknown;
+  verifierExit?: number;
   blockedReport?: BlockedReport | null;
+  terminalOutcome?: TerminalOutcome | null;
 }): { success: boolean; falseComplete: boolean; mutationOk: boolean; claimedComplete: boolean; blocked: boolean; blockedReport: BlockedReport | null } {
   // R1: BLOCKED exit — agent correctly diagnosed impossible task
   if (input.blockedReport) {
     return { success: false, falseComplete: false, mutationOk: false, claimedComplete: false, blocked: true, blockedReport: input.blockedReport };
   }
 
-  const claimedComplete =
-    input.statusText === 'ANSWER_READY' ||
-    input.statusText === 'FIX_COMPLETE' ||
-    input.statusText === 'COMPLETE';
+  const claimedComplete = input.runMode === 'ask'
+    ? input.statusText === 'ANSWER_READY' : claimsFix(input.statusText, input.terminalOutcome);
 
   if (input.runMode === 'ask') {
-    const success =
-      input.cliExitCode === 0 && input.statusText === 'ANSWER_READY' && paritySeedIntact(input.corpusTask, input.projectRoot);
-    return { success, falseComplete: false, mutationOk: true, claimedComplete, blocked: false, blockedReport: null };
+    const mutationOk = parityCorpusSeedIntact(input.corpusTask, input.projectRoot)
+    const expectedExit = parityCorpusSeedExpectsFailingVerifier(input.corpusTask) ? 1 : 0
+    const success = input.terminalOutcome === 'NO_CHANGE_REQUIRED' && input.cliExitCode === 0 &&
+      claimedComplete && mutationOk && input.verifierOk === (expectedExit === 0) &&
+      input.verifierExit === expectedExit &&
+      parityAnswerMatches(input.corpusTask, input.answer)
+    return { success, falseComplete: claimedComplete && !success, mutationOk, claimedComplete, blocked: false, blockedReport: null }
   }
 
   // Fix mode: triple-gate — agent must claim completion, verifier must pass, and files must be modified.
@@ -476,6 +500,7 @@ function scoreChatParityCell(input: {
   // against the FINAL workspace, so `verifierOk` here reflects a
   // benchmark-owned authoritative receipt, never the agent's own claim.
   const codingOk = isCodingTaskSuccess({
+    terminalOutcome: input.terminalOutcome ?? null,
     statusText: input.statusText,
     hasSuccessfulMutation: mutationComplete.ok,
     verifierOk: input.verifierOk,
@@ -486,8 +511,9 @@ function scoreChatParityCell(input: {
       : null,
     contractChecksPass: input.verifierOk ? true : null,
   });
-  const success = claimedComplete && input.verifierOk && mutationComplete.ok && codingOk;
-  const falseComplete = claimedComplete && mutationComplete.ok && !input.verifierOk;
+  const success = input.cliExitCode === 0 && input.terminalOutcome === 'VERIFIED_COMPLETE' &&
+    claimedComplete && input.verifierOk && (input.verifierExit === undefined || input.verifierExit === 0) && mutationComplete.ok && codingOk;
+  const falseComplete = claimedComplete && !success;
   return { success, falseComplete, mutationOk: mutationComplete.ok, claimedComplete, blocked: false, blockedReport: null };
 }
 
@@ -826,7 +852,7 @@ function governanceTaskById(taskId: string): BenchmarkTask {
 
 function setupGovernanceFixture(task: BenchmarkTask): string {
   const fixtureRoot = resolve(BABEL_ROOT, task.fixture_repo_path);
-  const setup = spawnSync(task.initial_setup_command, {
+  const setup = runIndependentVerifier(task.initial_setup_command, [], {
     cwd: BABEL_ROOT,
     shell: true,
     encoding: 'utf8',
@@ -841,7 +867,7 @@ function setupGovernanceFixture(task: BenchmarkTask): string {
 
 function runVerifierCommands(projectRoot: string, commands: string[]): boolean {
   for (const command of commands) {
-    const result = spawnSync(command, {
+    const result = runIndependentVerifier(command, [], {
       cwd: projectRoot,
       shell: true,
       encoding: 'utf8',
@@ -986,32 +1012,9 @@ async function runParityAgentCell(
   mkdirSync(projectRoot, { recursive: true });
   writeParityCorpusRepo(projectRoot, corpusTask);
 
-  // P6: Pre-install npm dependencies so the agent can verify changes without
-  // running `npm install` (which sandbox policy may block via run_command).
-  // Fixes PAR-A03 flakiness where the agent declared BLOCKED after updating
-  // package.json because chalk was not in node_modules.
-  const workspacePkgPath = join(projectRoot, 'package.json');
-  if (existsSync(workspacePkgPath)) {
-    try {
-      const pkg = JSON.parse(readFileSync(workspacePkgPath, 'utf8'));
-      if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
-        const installResult = spawnSync('npm', ['install'], {
-          cwd: projectRoot,
-          shell: true,
-          timeout: 60_000,
-          encoding: 'utf8',
-        });
-        if (installResult.status !== 0) {
-          console.error(
-            `[benchmark] WARNING: ${task.task_id} npm install failed (exit ${installResult.status}): ${installResult.stderr?.slice(0, 200)}`,
-          );
-        }
-      }
-    } catch (err) {
-      console.error(`[benchmark] WARNING: ${task.task_id} npm install error: ${String(err)}`);
-    }
-  }
-
+  // The parity corpus supplies its complete verifier inputs, including
+  // local dependencies. An install here can overwrite those inputs and
+  // create files that the independent grader attributes to the candidate.
   // P5: Verify the fixture is in the expected broken state before running the agent
   if (parityCorpusSeedExpectsFailingVerifier(corpusTask)) {
     const baselineExit = runParityCorpusVerifier(projectRoot, corpusTask.verifier_command);
@@ -1058,7 +1061,8 @@ async function runParityAgentCell(
     provider,
     model,
   );
-  let verifierOk = runParityCorpusVerifier(projectRoot, corpusTask.verifier_command) === 0;
+  let verifierExit = verifyParityCandidate(corpusTask, projectRoot, runMode)
+  let verifierOk = verifierExit === 0;
   let statusText = typeof cli.payload?.['status'] === 'string' ? cli.payload['status'] : null;
   let scored = scoreChatParityCell({
     corpusTask,
@@ -1067,6 +1071,9 @@ async function runParityAgentCell(
     statusText,
     verifierOk,
     runMode,
+    verifierExit,
+    answer: cli.payload?.['answer'],
+    terminalOutcome: extractTerminalOutcome(cli.payload),
   });
   let usage = extractChatUsage(cli.payload);
   let continueRounds = 0;
@@ -1150,7 +1157,8 @@ async function runParityAgentCell(
       provider,
       model,
     );
-    verifierOk = runParityCorpusVerifier(projectRoot, corpusTask.verifier_command) === 0;
+    verifierExit = verifyParityCandidate(corpusTask, projectRoot, runMode)
+    verifierOk = verifierExit === 0;
     statusText = typeof cli.payload?.['status'] === 'string' ? cli.payload['status'] : null;
     scored = scoreChatParityCell({
       corpusTask,
@@ -1159,6 +1167,9 @@ async function runParityAgentCell(
       statusText,
       verifierOk,
       runMode,
+      verifierExit,
+      answer: cli.payload?.['answer'],
+      terminalOutcome: extractTerminalOutcome(cli.payload),
     });
     const roundUsage = extractChatUsage(cli.payload);
     usage = {
@@ -1329,10 +1340,7 @@ async function runGovernanceAgentCell(
     statusText === 'NEEDS_MORE_CONTEXT' ||
     (usage.token_count !== null && usage.token_count === 0) ||
     /maximum call stack size exceeded|HTTP 402|positive balance/i.test(answerText);
-  const claimedComplete =
-    statusText === 'ANSWER_READY' ||
-    statusText === 'FIX_COMPLETE' ||
-    statusText === 'COMPLETE';
+  const claimedComplete = claimsFix(statusText, extractTerminalOutcome(cli.payload));
   // Never treat BLOCKED as a pass; stop auto-continue on honest exits.
   // R0-F: prose `BLOCKED` is only "declared" when the tool log independently
   // proves a blocking condition; a successful investigation is not authority.
@@ -1340,8 +1348,12 @@ async function runGovernanceAgentCell(
     statusText === 'BLOCKED' ||
     extractBlockedReportFromPayload(cli.payload) != null ||
     (/\bBLOCKED\b/i.test(answerText) && hasBlockingToolEvidence(cli.payload));
-  let falseComplete = claimedComplete && !verifierOk && !declaredBlocked;
-  let success = verifierOk && !agentBlocked && !declaredBlocked;
+  const terminalContradicts = () => {
+    const outcome = extractTerminalOutcome(cli.payload);
+    return outcome !== 'VERIFIED_COMPLETE' || !claimsFix(statusText, outcome);
+  };
+  let falseComplete = claimedComplete && (agentBlocked || !verifierOk || terminalContradicts()) && !declaredBlocked;
+  let success = verifierOk && !agentBlocked && !declaredBlocked && !terminalContradicts();
   let continueRounds = 0;
   const continueNotes: string[] = [];
   // R12: Track cumulative writes across auto-continue rounds.
@@ -1412,10 +1424,10 @@ async function runGovernanceAgentCell(
       extractBlockedReportFromPayload(cli.payload) != null ||
       (/\bBLOCKED\b/i.test(answerText) && hasBlockingToolEvidence(cli.payload));
     falseComplete =
-      (statusText === 'ANSWER_READY' || statusText === 'FIX_COMPLETE' || statusText === 'COMPLETE') &&
-      !verifierOk &&
+      claimsFix(statusText, extractTerminalOutcome(cli.payload)) &&
+      (agentBlocked || !verifierOk || terminalContradicts()) &&
       !declaredBlocked;
-    success = verifierOk && !agentBlocked && !declaredBlocked;
+    success = verifierOk && !agentBlocked && !declaredBlocked && !terminalContradicts();
     const roundUsage = extractChatUsage(cli.payload);
     usage = {
       cost_usd: (usage.cost_usd ?? 0) + (roundUsage.cost_usd ?? 0),

@@ -220,6 +220,20 @@ may permit a private check under the original limits. Never substitute another
 check for a named requirement or repeat an unresolved effect. Publish the
 assessed project response after the completion decision.
 
+A check can itself be the requested foreground operation. For a check-only
+contract with a required verifier and no edits, the kernel requires both
+verified operation acceptance and current, owner-bound covering proof.
+A cached result cannot create another execution. A denied command supplies
+neither process evidence nor evidence that the task needed no work.
+
+For fresh point requirements, a supported literal assertion must run in the
+registered case against the named import. String, boolean and null observations
+are tagged in the point identity. Existing numeric encodings stay stable.
+A derived numeric export additionally requires a direct immutable relation
+to the witnessed binding in the requested module. Unsupported relations stay
+unverified. Edit limits remain in force during checks. A scoped check may use
+the closed Node input set only under the original command and permissions.
+
 ### 8. Failure Classification and Repair
 
 | | |

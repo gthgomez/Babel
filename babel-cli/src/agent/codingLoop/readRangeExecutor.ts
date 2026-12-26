@@ -5,6 +5,7 @@ import {requireProjectRoot} from '../chatExecutionScope.js';
  * background-shell handlers in chatBackgroundShell.ts).
  */
 import { createHash } from "node:crypto";
+import { observeLiteral } from './inspectionLiteral.js'
 
 import { resolveChatRangePath } from "../chatReadOnly.js";
 import {
@@ -101,13 +102,22 @@ export async function executeReadRangeAction(
       observation: `### read_range ${target}\nError: start_line (${action.start_line}) exceeds file length (${evaluated.window.totalLines})`,
     };
   }
+  const readCoverage = {
+    startLine: evaluated.window.startLine, endLine: evaluated.window.endLine,
+    totalLines: evaluated.window.totalLines, byteTruncated: evaluated.window.byteTruncated === true,
+    reachesEnd: !evaluated.window.byteTruncated && evaluated.window.endLine === evaluated.window.totalLines,
+    completeFile: !evaluated.window.byteTruncated && evaluated.window.startLine === 1 &&
+      evaluated.window.endLine === evaluated.window.totalLines,
+  }
+  observeLiteral(host.options.task, readCoverage, evaluated.window.lines)
   host.toolCallLog.push({
     tool,
     target,
     detail: `${evaluated.window.lines.length} lines`,
     index: meta.index,
     exit_code: 0,
-    ...(revisionHash ? { read_revision_hash: revisionHash } : {}),
+    ...(revisionHash === rHash ? { read_revision_hash: revisionHash } : {}),
+    readCoverage,
   });
   ctx.callbacks?.onToolComplete?.(
     toolId,

@@ -218,8 +218,8 @@ function executionBlocked() {
 function renderStatus(status) {
   const msg = activeSession().messages.filter(m => m.role === 'assistant').at(-1);
   const s = status ?? (activeRun ? activeRun.terminalReceived ? 'finishing' : 'running' : msg?.status ?? 'ready');
-  const names={running:'Running',finishing:'Finishing',failed:'Failed',blocked:'Blocked',cancelled:'Stopped',complete:'Complete',plan_ready:'Plan ready',no_change:'No change',unverified:'Unverified',ready:'Ready'};
-  $('#main-status').textContent = !activeRun&&executionBlocked() ? (!nativeInfo&&!connectionError&&native?'Connecting':'Setup required') : msg?.historical&&s==='complete'?'Historical result':names[s] ?? 'Ready';
+  const names={running:'Running',finishing:'Finishing',failed:'Failed',blocked:'Blocked',cancelled:'Stopped',historical:'Historical result',complete:'Complete',plan_ready:'Plan ready',no_change:'No change',unverified:'Unverified',ready:'Ready'};
+  $('#main-status').textContent = !activeRun&&executionBlocked() ? (!nativeInfo&&!connectionError&&native?'Connecting':'Setup required') : names[s] ?? 'Ready';
   $('#main-status-dot').className = `status-dot ${['failed','blocked'].includes(s) ? s : ''}`;
   $('.status-main').className = `status-main ${['failed','blocked'].includes(s) ? s : ''}`;
   const changedNote = transport === 'live' && changedFiles.length ? ` ${changedFiles.length} changed file${changedFiles.length === 1 ? '' : 's'}.` : '';
@@ -298,10 +298,13 @@ function messageMarkup(m, index) {
   const canApprove=m.approval&&m.approval.run_id===activeRun?.runId&&Date.parse(m.approval.expires_at)>Date.now()&&!activeRun?.stopping;
   const approval = m.pendingApproval ? `<div class="approval-card"><p>${e(m.pendingApproval)}</p>${m.approvalCommand?`<p>Operation</p><pre class="tool-detail">${e(m.approvalCommand)}</pre>${m.approvalCwd?`<p>Working directory: ${e(m.approvalCwd)}</p>`:''}${m.approvalDetails?`<details><summary>Operation payload</summary><pre class="tool-detail">${e(m.approvalDetails)}</pre></details>`:''}`:'<p class="fine-print">Operation details unavailable. Deny this request and update the runtime before retrying.</p>'}${!canApprove?'<p class="fine-print">Approval identity is missing, expired or superseded. Update an older runtime before retrying this operation.</p>':''}<div class="dialog-actions"><button class="button primary" data-action="approve-run" ${canApprove&&m.approvalCommand?'':'disabled'}>Allow</button><button class="button" data-action="deny-run" ${canApprove?'':'disabled'}>Deny</button></div></div>` : '';
   const review = m.review?.reasons?.length ? `<section class="approval-card"><strong>${e(m.review.title || 'REVIEW')}</strong><ul>${m.review.reasons.map(reason=>`<li>${e(reason)}</li>`).join('')}</ul></section>` : '';
-  const delivery = m.status && m.status !== 'running' && (m.result?.delivery || m.historical) ? deliveryStatusLabels(m.result,{historical:m.historical===true}) : null;
+  // The CLI may still exit abnormally after sending its terminal frame.
+  const waiting=activeRun?.message===m && activeRun.terminalReceived;
+  const displayStatus=waiting && ['complete','no_change','plan_ready'].includes(m.status)?'finishing':m.status;
+  const delivery = m.status && m.status !== 'running' && (m.result?.delivery || m.historical) ? deliveryStatusLabels(m.result,{historical:m.historical===true,displayStatus:waiting?'finishing':displayStatus}) : null;
   const deliveryMarkup = delivery ? `<p class="fine-print">${e(delivery.review)} · ${e(delivery.behavior)}${delivery.historical?' · Historical evidence needs revalidation.':''}</p>` : '';
   const evidence = m.result && ['failed','blocked','unverified'].includes(m.status) ? `<details class="raw-result"><summary>CLI result / evidence</summary><pre class="tool-detail">${e(JSON.stringify(m.result,null,2))}</pre></details>` : '';
-  return `<article class="message assistant-message"${identity}><img class="assistant-avatar" src="${LOGO}" alt=""><div class="message-label">BABEL</div><div class="message-body">${assistantBody(m)}${liveLimit}${warnings}${expansion}${archiveInfo}${m.toolsTruncated?'<p class="fine-print">Tool preview limited to 100 entries. Complete retained details are available in message sections.</p>':''}${m.terminalConflict?'<p class="fine-print">Terminal records disagree. Refresh or inspect the session evidence.</p>':''}${review}${approval}${m.status && m.status !== 'running' ? `<div class="message-status ${e(m.status)}">${''}${e(({complete:'Response complete',plan_ready:'Plan ready · not applied',no_change:'No change required',failed:'Run failed',blocked:'Approval or environment action required',cancelled:'Response stopped',unverified:'Run ended · not verified'})[m.status] ?? m.status)}</div>` : ''}${deliveryMarkup}${evidence}</div><div class="message-actions"><button data-action="copy-message" data-index="${index}" ${!m.text || m.status === 'running' ? 'disabled' : ''}>${icon('copy')} Copy</button></div></article>`;
+  return `<article class="message assistant-message"${identity}><img class="assistant-avatar" src="${LOGO}" alt=""><div class="message-label">BABEL</div><div class="message-body">${assistantBody(m)}${liveLimit}${warnings}${expansion}${archiveInfo}${m.toolsTruncated?'<p class="fine-print">Tool preview limited to 100 entries. Complete retained details are available in message sections.</p>':''}${m.terminalConflict?'<p class="fine-print">Terminal records disagree. Refresh or inspect the session evidence.</p>':''}${review}${approval}${m.status && m.status !== 'running' ? `<div class="message-status ${e(displayStatus)}">${e(({finishing:'Waiting for CLI exit',historical:'Historical result',complete:'Response complete',plan_ready:'Plan ready · not applied',no_change:'No change required',failed:'Run failed',blocked:'Approval or environment action required',cancelled:'Response stopped',unverified:'Run ended · not verified'})[displayStatus] ?? displayStatus)}</div>` : ''}${deliveryMarkup}${evidence}</div><div class="message-actions"><button data-action="copy-message" data-index="${index}" ${!m.text || m.status === 'running' ? 'disabled' : ''}>${icon('copy')} Copy</button></div></article>`;
 }
 let conversationFrame = null;
 const conversationDom = createConversationDom($('#conversation'));
@@ -788,6 +791,7 @@ function upsertLiveTool(message, tool) {
   if (existing) {
     // A delayed/duplicate start cannot erase the operation's completion evidence.
     if (tool.status === 'running' && existing.status !== 'running') return;
+    if (tool.status === 'complete' && ['failed','cancelled','blocked'].includes(existing.status)) return;
     Object.assign(existing, tool);
     const block = message.blocks.find(item => item.kind === 'tool' && item.tool.id === tool.id);
     if (block) block.tool = existing;
@@ -855,11 +859,11 @@ function handleNativeEvent(packet) {
   const run=activeRun;const message=run.message;
   if(packet.kind==='exit') {
     const poisoned = Boolean(run.transportError || packet.displayLimited);
-    if(packet.code!==0 && !(run.terminalReceived && message.status==='cancelled' && !poisoned)){
+    if(packet.code!==0 && !['cancelled','blocked','failed','unverified'].includes(message.status)){
       if(message.status==='running' && !message.text) appendLiveText(message,'\n\nThe CLI exited before Babel reported a result.');
       message.status='failed';
       settleTools(message,'failed');
-    } else if(poisoned && ['running','complete','plan_ready'].includes(message.status)){
+    } else if(poisoned && ['running','complete','no_change','plan_ready'].includes(message.status)){
       message.status='unverified';
       settleTools(message,'unverified');
       message.streamWarning="The event stream was incomplete. Inspect Babel's run evidence before trusting completion.";
@@ -875,7 +879,7 @@ function handleNativeEvent(packet) {
     message.stopping=false;
     activeRun=null;
   } else if(packet.kind==='transport-error') {
-    run.transportError=true;message.transportWarning=`Transport: ${String(packet.error).slice(0,4000)}`;
+    run.transportError=true;message.status=verifiedStatus(message.status,true);message.transportWarning=`Transport: ${String(packet.error).slice(0,4000)}`;
   } else if(packet.kind==='event') {
     const ev=normalizeEvent(packet.event);
     if (packet.event?.type === 'file.changed') {
@@ -886,6 +890,7 @@ function handleNativeEvent(packet) {
       if (row && !message.tools?.includes(row)) upsertLiveTool(message, row);
     }
     if(ev.kind==='delta'){
+      if(run.terminalReceived)return;
       appendLiveText(message,ev.text);
       // Keep every chunk in state; paint bursts once per frame. Other events
       // render immediately, including approvals, terminal evidence and exit.
@@ -917,20 +922,35 @@ function handleNativeEvent(packet) {
       }
     }
     else if(ev.kind==='transport'){
-      if(run.terminalReceived)return;
       appendNote(message, ev.text);
-      if(!ev.recoverable)run.transportError=true;
+      if(!ev.recoverable){
+        run.transportError=true;
+        message.status=verifiedStatus(message.status,true);
+      }
     }
     else if(ev.kind==='terminal') {
-      // Replayed success cannot erase a terminal failure, block or cancellation.
-      if(run.terminalReceived && ['failed','blocked','cancelled'].includes(message.status) && ev.status!=='failed')return;
+      // A second success cannot repair a failure or an incomplete stream.
+      if(run.terminalReceived){
+        if(['failed','blocked','cancelled'].includes(message.status))return;
+        if(message.status!==ev.status || (ev.text && message.text && !message.text.includes(ev.text)))message.terminalConflict=true;
+      }
       run.terminalReceived = true;
       message.pendingApproval='';
       message.approval=null;
-      const status = verifiedStatus(ev.status, run.transportError);
+      const status = verifiedStatus(ev.status, run.transportError || message.terminalConflict);
       message.status=status;
       // Terminal task evidence is not evidence that each outstanding tool succeeded.
       settleTools(message, status==='cancelled'?'cancelled':'unverified');
+      // A corrected final answer supersedes streamed draft prose. Retain
+      // the draft in labelled details without copying it as the final answer.
+      if(ev.text && message.text && !ev.text.startsWith(message.text) &&
+          (typeof ev.raw?.answer==='string' || typeof ev.raw?.answer?.answer==='string')){
+        for(const block of message.blocks)if(block.kind==='text'){
+          block.kind='note';block.label='Earlier response before final result';
+        }
+        message.text='';
+        message.liveTextTruncated=false;
+      }
       if(ev.text && !message.text.includes(ev.text)){
         const missingText=ev.text.startsWith(message.text)?ev.text.slice(message.text.length):`${message.text?'\n\n':''}${ev.text}`;
         appendLiveText(message,missingText);

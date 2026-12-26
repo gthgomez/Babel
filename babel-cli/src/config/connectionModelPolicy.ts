@@ -80,12 +80,22 @@ export function resolveConnectionModelPolicy(
   if (spec.authorityConformance !== 'certified' || !providerSupportsOperation(connection.provider, 'native_tool_stream')) {
     throw new Error(`UNSUPPORTED_OPERATION: ${connection.provider} coding tools are not qualified. Your connection is saved; use provider status for its capabilities.`)
   }
-  const metadata = Object.values(options.models ?? {}).find(entry => entry.provider === connection.provider && entry.model_id === model)
-  const key = connectionModelSelector(connection.id, model)
+  // Keep the original selector for replay. An explicit flexible alias can
+  // share its transport ID with an exact route. Older profiles sometimes
+  // store only that ID, so recover its pinned contract when configured.
+  const routes = Object.entries(options.models ?? {}).filter(([, entry]) =>
+    entry.provider === connection.provider && entry.model_id === model)
+  const selected = routes.find(([name]) => name === requestedModel)
+  const metadata = (selected ?? routes[0])?.[1]
+  const exact = connection.provider === 'openrouter' && (selected
+    ? selected[0].startsWith('openrouter/')
+    : routes.some(([name]) => name.startsWith('openrouter/')))
+  const attribution = exact ? { requireExactModelId: true } : {}
+  const key = connectionModelSelector(connection.id, requestedModel)
   const contextWindow = connection.contextWindow ?? metadata?.context_window
   const maxOutputTokens = connection.maxOutputTokens ?? metadata?.max_output_tokens
   const entry = {
-    backendKey: key, provider: connection.provider, providerModelId: model, tier: 'standard' as const,
+    ...attribution, backendKey: key, provider: connection.provider, providerModelId: model, tier: 'standard' as const,
     expensive: false, enabled: true, experimental: false,
     ...(contextWindow ? { contextWindow } : {}), ...(maxOutputTokens ? { maxOutputTokens } : {}),
     ...(metadata?.native_tool_use !== undefined && metadata.native_tool_use_unverified !== true ? { nativeToolUse: metadata.native_tool_use } : {}),
@@ -94,7 +104,7 @@ export function resolveConnectionModelPolicy(
     ...(metadata?.estimated_cost_per_1m_output !== undefined ? { estimatedCostPer1MOutput: metadata.estimated_cost_per_1m_output } : {}),
   }
   return {
-    connectionId: connection.id,
+    ...attribution, connectionId: connection.id, requestedModelId: requestedModel,
     ...(connection.maxOutputTokens ? { requestedOutputTokens: connection.maxOutputTokens } : {}),
     ...(connection.authentication ? { authentication: connection.authentication } : {}),
     ...(connection.apiKeyEnvVar ? { apiKeyEnvVar: connection.apiKeyEnvVar } : {}),

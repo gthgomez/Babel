@@ -30,6 +30,24 @@ describe('completionGatePolicy', () => {
     assert.equal(taskAsksForVerifier('just fix the typo'), false);
   });
 
+  test('grounded green verifier requires positive execution evidence in the log entry', () => {
+    const base = { tool: 'test_run', target: 'npm test', exit_code: 0 };
+    assert.equal(groundedGreenRequiredVerifiersInToolLog(['npm test'], [base]), false,
+      'undefined processExecuted proves nothing');
+    assert.equal(groundedGreenRequiredVerifiersInToolLog(['npm test'], [
+      { ...base, processExecuted: false, processCompleted: true },
+    ]), false);
+    assert.equal(groundedGreenRequiredVerifiersInToolLog(['npm test'], [
+      { ...base, processExecuted: true, processCompleted: true, simulated: true },
+    ]), false, 'simulated execution never grounds a green verifier');
+    assert.equal(groundedGreenRequiredVerifiersInToolLog(['npm test'], [
+      { ...base, processExecuted: true, processCompleted: true },
+    ]), true);
+    assert.equal(groundedGreenRequiredVerifiersInToolLog(['npm test'], [
+      { ...base, verifierExecuted: true },
+    ]), true, 'authoritative executor flag still grounds the entry');
+  });
+
   test('requiresGreenVerifier (legacy) from class or task', () => {
     assert.equal(
       requiresGreenVerifier({ requireGreenVerifierClass: true, task: 'fix x' }),

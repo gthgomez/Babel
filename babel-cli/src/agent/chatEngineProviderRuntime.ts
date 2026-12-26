@@ -1,3 +1,4 @@
+import { connectionModelSelector } from '../config/connectionModelPolicy.js'
 import { createProviderRunner, ProviderEngine } from '../runners/providerEngine.js'
 import { chatToolTransportForProvider, isProviderId, providerSupportsOperation } from '../runners/providerRegistry.js'
 import type { ChatLlmRunner } from '../runners/base.js'
@@ -9,6 +10,8 @@ import { CommandCodeApiRunner } from '../runners/commandCodeApi.js'
 import type { ProviderMessage, RunnerCallbacks } from '../runners/base.js'
 import {
   assertLiveModelId,
+  isExactOpenRouterRoute,
+  resolveModelByKey,
   LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS,
   LIVE_OPENROUTER_MODEL_ID,
   resolveOpenRouterDeepSeekModelId,
@@ -59,12 +62,6 @@ export type ChatProviderUsageEffects = {
 }
 const TURN_TIMEOUT_MS = 120_000
 
-/** Preserve explicit OpenRouter routes and the retained exact campaign contract. */
-function isExactOpenRouterRoute(policy: ResolvedModelPolicy | undefined): boolean {
-  return policy?.provider === 'openrouter' &&
-    (policy.providerModelId === LIVE_OPENROUTER_MODEL_ID || policy.resolvedBackendKey?.startsWith('openrouter/') === true)
-}
-
 /** Resolve the selected route once; configuration failures never choose another provider. */
 export function resolveChatDeliberationRunner(
   current: ChatProviderRunner | null,
@@ -72,7 +69,9 @@ export function resolveChatDeliberationRunner(
   goOptions?: OpenCodeGoRunnerOptions,
   conversationId?: string,
 ): ChatProviderRunner {
-  if (!modelPolicy?.providerModelId || !isProviderId(modelPolicy.provider)) {
+  const requireExactModelId = isExactOpenRouterRoute(modelPolicy)
+  if (!modelPolicy?.providerModelId?.trim() || !isProviderId(modelPolicy.provider)) {
+    if (requireExactModelId) throw new Error('[MODEL_ATTRIBUTION_FAILURE] Missing requested model ID.')
     if (current) return current // explicit embedding owns its injected runner
     throw new Error('SETUP_REQUIRED: Select a provider connection and model with babel-harness setup.')
   }
@@ -80,6 +79,7 @@ export function resolveChatDeliberationRunner(
   const modelId = modelPolicy.providerModelId
   if (current instanceof ProviderEngine) {
     if (current.provider === provider && current.modelId === modelId &&
+      (provider !== 'openrouter' || current.explicitlyRequiresExactModelId === requireExactModelId) &&
       (!goOptions?.budget || current.usesBudget(goOptions.budget))) return current
   } else if (current) {
     // Trusted embedding runners remain usable; exact vendor routes must still match.
@@ -88,9 +88,9 @@ export function resolveChatDeliberationRunner(
         (!goOptions?.budget || current.usesBudget(goOptions.budget))) return current
     } else if (provider === 'command-code') {
       if (current instanceof CommandCodeApiRunner && current.getPinnedModelId() === modelId) return current
-    } else if (isExactOpenRouterRoute(modelPolicy)) {
-      if (current instanceof OpenRouterApiRunner && current.getPinnedModelId() === modelId) return current
-    } else return current
+    } else if (provider === 'openrouter' && current instanceof OpenRouterApiRunner) {
+      if (current.getPinnedModelId() === modelId && current.explicitlyRequiresExactModelId === requireExactModelId) return current
+    } else if (!requireExactModelId) return current
   }
   if (provider === 'opencode-go' && !isChatOpenCodeGoRoute(modelPolicy)) {
     throw new Error('[LIVE_MODEL_POLICY] Chat requires the qualified explicit OpenCode Go route.')
@@ -105,7 +105,7 @@ export function resolveChatDeliberationRunner(
       ? { sessionId: JSON.stringify([conversationId, modelPolicy.connectionId ?? null]) } : {}),
     ...(modelPolicy.apiKeyEnvVar ? { apiKeyEnvVar: modelPolicy.apiKeyEnvVar } : {}),
     ...(modelPolicy.baseUrl ? { baseUrl: modelPolicy.baseUrl } : {}),
-    requireExactModelId: isExactOpenRouterRoute(modelPolicy),
+    requireExactModelId,
   })
 }
 
@@ -124,6 +124,15 @@ export function resolveChatFallbackRunner(
     return target === (modelPolicy?.providerModelId ?? options.model) ? options.providerRunner : null
   }
   if (!modelPolicy) return null
+  if (modelPolicy.provider === 'openrouter' && modelPolicy.connectionId) {
+    // A flexible primary can name an exact fallback. Resolve its own policy
+    // without letting a selection change move this turn to a different account.
+    const key = target.startsWith('connection/') ? target : connectionModelSelector(modelPolicy.connectionId, target)
+    const fallback = resolveModelByKey({ key })
+    if (fallback.provider !== modelPolicy.provider || fallback.connectionId !== modelPolicy.connectionId ||
+        fallback.apiKeyEnvVar !== modelPolicy.apiKeyEnvVar || fallback.baseUrl !== modelPolicy.baseUrl) return null
+    return resolveChatDeliberationRunner(current, fallback)
+  }
   if (current) return current
   return resolveChatDeliberationRunner(null, { ...modelPolicy, providerModelId: target })
 }

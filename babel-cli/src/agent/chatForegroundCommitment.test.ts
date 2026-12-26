@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { resolve } from 'node:path'
+import { resolveTaskShape } from '../config/chatTaskClass.js'
 import { availableChatToolNames } from './chatToolAvailability.js'
 import { captureForegroundCommitments, chatProcessRestrictions, foregroundRestrictionProse, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import { taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
@@ -135,5 +136,59 @@ test('requirements and lists preserve the same process restrictions as standalon
       const prose = foregroundRestrictionProse('Fix checkout.\n' + prefix + directive)
       assert.equal(taskProhibitsRequestedCommand(prose, 'npm test', root), true, prefix + directive)
     }
+  }
+})
+
+test('preview-only scope withholds edits and commands even when the requested process is known', () => {
+  for (const request of [
+    'Preview only. Change the export and run npm test.',
+    'Run npm test. Preview only.',
+    'Only preview the change. Fix main.mjs. Run npm test.',
+    'Change the export and run npm test, preview only.',
+    'Preview: change foo.js. Run npm test.',
+    'I only want a preview. Change foo.js.',
+    'Give me a preview only. Modify foo.js.',
+    'Show the diff only. Change foo.js.',
+    'Change foo.js (preview only).',
+    'Only show a diff. Change foo.js.',
+    'Show only the diff. Change foo.js.',
+    'Give me only a preview. Set x to 2.',
+    'Change the export for preview only.',
+    'Fix it. Actually, just tell me how.',
+    'Set x to 3 and run npm test. Don’t do it yet.',
+    'Set x to 3. Leave it alone.',
+    'Dry run only. Change foo.js. Run npm test.',
+    'Change foo.js. Wait for my approval before doing anything.',
+    'Change value from 1 to 2. Wait for permission to proceed.',
+    'Change value from 1 to 2. Wait for permission before you do anything.',
+    'Change foo.js and get my permission to proceed.',
+    'Change foo.js. Ask for approval to proceed.',
+    'Set x to 2 but wait for my explicit approval to proceed with the change.',
+    'Fix foo.js. Please wait until I confirm the plan.',
+    'Change foo.js. Hold off for our confirmation of the next step.',
+    'Set x to 2. Wait for approval before applying the edits.',
+    'Please hold off until I approve. Change foo.js. Run npm test.',
+    'Change foo.js. Ask me before proceeding.',
+    'Please preview: change foo.js. Run npm test.',
+    '## Preview only\nChange foo.js. Run npm test.',
+  ]) {
+    const shape = resolveTaskShape(request, 'CHANGE')
+    assert.equal(shape.operation, 'READ_ONLY', request)
+    const prose = foregroundRestrictionProse(request)
+    assert.equal(taskProhibitsRequestedCommand(prose, 'npm test', root), true, request)
+    assert.deepEqual(availableChatToolNames(tools, {
+      operation: shape.operation, processRestrictions: chatProcessRestrictions(prose),
+      requiredVerifiers: ['npm test'], foregroundCommands: ['npm test'], env: {},
+    }), ['read_file'], request)
+  }
+  for (const request of [
+    'Fix the "preview only" label. Run npm test.',
+    'Fix the preview. Show the diff. Run npm test.',
+    'Fix the wizard. Show me the diff only after all tests pass.',
+    'The docs say “check it. Preview only.” Change this.',
+    'Modify the renderer.\nExamples:\nPreview only. Run npm test.',
+  ]) {
+    assert.notEqual(resolveTaskShape(request).operation, 'READ_ONLY', request)
+    assert.equal(chatProcessRestrictions(foregroundRestrictionProse(request)).commands, false, request)
   }
 })

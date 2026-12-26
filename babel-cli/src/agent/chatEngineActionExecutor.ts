@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util'
+import { activeHostCheck, pinHostCheckRoot, withHostCheck } from '../sandboxHostCheck.js'
+import { readLocalNodeCheck } from './safe-node-check.js'
 import { isSocialTurn } from './chatEngineTaskIntent.js'
 import { taskEditDenial } from './task-edit-constraints.js'
 import { VerificationAssetScope } from './verificationAssetScope.js'
@@ -23,11 +26,10 @@ import {
   applyWorkingStateEvent,
   decideReadInjection,
   formatReadFailureObservation,
-  formatReadObservation,
+  projectFileRead,
   invalidateReadCacheForPath,
   recordControllerRecoveryStrategy,
   sameRecoveryBinding,
-  selectReadWindow,
 } from "./codingLoop/index.js";
 import {
   rememberFullReadWindow,
@@ -244,6 +246,27 @@ export class ChatEngineActionExecutor {
     const dispatchTurnId = this.host.parity.turnId;
     const toolCallId = meta.idempotencyKey ?? this.host._streamNativeToolCallIds[meta.index] ??
       `tool_call_${this.host._turnIndex}_${meta.index}`;
+    // An explicit check may coexist with an edit-only scope. Keep the original
+    // tool, identity and permission path, but require a private, closed tree.
+    // If we cannot confine the process, the normal path denial still applies.
+    if (!activeHostCheck() && !this.host.options.toolExecutorForTesting && turnRuntime &&
+        (action.type === 'test_run' || (action.type === 'run_command' && !action.background && !action.detached)) &&
+        taskContract?.frozen && taskContract.verifier_requirements.includes(action.command) &&
+        taskContract.provenance.records.some(row => row.ref.startsWith('babel:edit-preservation:v1:')) &&
+        matchesForegroundCommandLimit(action.command, action.command, projectRoot, action.cwd) &&
+        taskEditDenial(this.host.getForegroundRestrictionProse(), action, projectRoot, () => false)?.detail === 'task-path-limit') {
+      const pinned = pinHostCheckRoot(projectRoot)
+      const capture = () => pinned && readLocalNodeCheck(pinned.root, action.command, { pathLimited: true })
+      const inputs = capture()
+      if (pinned && inputs) {
+        const current = () => this.host.isSubmissionCurrent(ownerGeneration) && pinned.current() &&
+          this.host.parity.liveAuthority?.taskContract.contract_hash === taskContractHash &&
+          isDeepStrictEqual(inputs, capture())
+        return withHostCheck({ id: toolCallId, root: pinned.root, requestedRoot: projectRoot, command: action.command,
+          files: inputs.files, current, requestedTool: action.type }, () =>
+          this.executeOneAction(action, toolContext, callbacks, { ...meta, ownerGeneration }))
+      }
+    }
     toolContext = { ...toolContext, toolCallId };
     // R0-10: indices restart each round. Match this invocation's index only
     // in rows appended to its dispatch log after this baseline.
@@ -793,7 +816,6 @@ export class ChatEngineActionExecutor {
             detail: "cached",
             index: meta.index,
             exit_code: 0,
-            ...(readRevisionHash ? { read_revision_hash: readRevisionHash } : {}),
           });
           callbacks?.onToolComplete?.(toolId, "cached", undefined, 0);
           return {
@@ -1558,13 +1580,12 @@ export class ChatEngineActionExecutor {
       }
 
       const obsParts: string[] = [];
+      let readProjection: ReturnType<typeof projectFileRead> | undefined;
       for (const r of result.results) {
         if (action.type === "read_file") {
           if (r.exit_code === 0) {
-            const window = selectReadWindow(r.stdout ?? "", { kind: "full" });
-            obsParts.push(
-              formatReadObservation("read_file", target, window, r.output_completeness),
-            );
+            readProjection = projectFileRead(target, r, this.host.options.task);
+            obsParts.push(readProjection.observation);
           } else {
             obsParts.push(
               formatReadFailureObservation({
@@ -1588,6 +1609,9 @@ export class ChatEngineActionExecutor {
       const lastResult = result.results[result.results.length - 1];
       observedToolExecution = lastResult !== undefined && lastResult.simulated !== true &&
         !result.policyBlocked && !result.notStarted && result.preDispatchNoEffect !== true;
+      const deliveredRead = observedToolExecution && readProjection &&
+        result.results.every(entry => entry.exit_code === 0 && !entry.denial && !entry.simulated)
+        ? readProjection : undefined;
       if (lastResult) {
         if (
           lastResult.exit_code !== 0 ||
@@ -1772,9 +1796,11 @@ export class ChatEngineActionExecutor {
         } : {}),
         ...(verifierSemanticSignature ? { verifierSemanticSignature } : {}),
         ...(settledForegroundEffect ? { foregroundEffect: settledForegroundEffect } : {}),
-        ...(readRevisionHash && !result.policyBlocked && result.results.length > 0 &&
-          result.results.every(entry => entry.exit_code === 0 && !entry.denial) && !toolError
-          ? { read_revision_hash: readRevisionHash }
+        ...(deliveredRead && lastResult
+          ? { readCoverage: deliveredRead.coverage,
+            ...(lastResult.workspace_read ? { read_revision_hash: lastResult.workspace_read.digest }
+              : readRevisionHash === deliveredRead.digest && deliveredRead.coverage.completeFile
+                ? { read_revision_hash: readRevisionHash } : {}) }
           : {}),
         detail: executionDenial ?? detail,
         index: meta.index,
@@ -1936,8 +1962,7 @@ export class ChatEngineActionExecutor {
         // B2: Update read cache after successful read_file execution
         if (
           action.type === "read_file" &&
-          lastResult &&
-          lastResult.exit_code === 0 &&
+          deliveredRead && lastResult &&
           lastResult.output_completeness?.complete !== false &&
           fileReadCacheHash
         ) {
@@ -1945,7 +1970,7 @@ export class ChatEngineActionExecutor {
           rememberFullReadWindow(
             this.host.readCache,
             pathKey,
-            fileReadCacheHash,
+            lastResult.workspace_read?.digest ?? fileReadCacheHash,
             lastResult.stdout ?? "",
             this.host.readContextEpoch,
           );
@@ -1974,7 +1999,7 @@ export class ChatEngineActionExecutor {
           action.type === "semantic_search";
         if (
           inspectionAction &&
-          !result.policyBlocked &&
+          observedToolExecution && (action.type !== "read_file" || deliveredRead) &&
           lastResult && !lastResult.denial && lastResult.simulated !== true &&
           lastResult.exit_code === 0 &&
           this.host.isSubmissionCurrent(ownerGeneration)
@@ -1987,8 +2012,8 @@ export class ChatEngineActionExecutor {
             this.host.workingState.recoveryGate
               ? this.host.currentRecoveryBinding()
               : null,
-            createHash("sha256").update(lastResult.stdout).digest("hex"),
-            lastResult.read_window,
+            deliveredRead?.digest ?? createHash("sha256").update(lastResult.stdout).digest("hex"),
+            deliveredRead?.window,
             recoveryReadBindingBefore,
           );
           this.host.workingState = applyWorkingStateEvent(

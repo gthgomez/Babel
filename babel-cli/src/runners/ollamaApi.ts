@@ -46,6 +46,7 @@ export class OllamaApiRunner extends OpenAiCompatibleRunner {
         explicitCredential: 'ollama-no-auth',
         ...(options.contextWindowTokens ? { contextWindowTokens: options.contextWindowTokens } : {}),
         ...(options.env ? { env: options.env } : {}),
+        ...(options.requireExactModelId ? { requireExactModelId: true } : {}),
       },
     );
     this.configuredBaseUrl = options.baseUrl;

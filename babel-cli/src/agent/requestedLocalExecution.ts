@@ -1,3 +1,4 @@
+import { isVerifierCommand } from '../services/terminalStatus.js'
 import { maskQuotedOperands, oneTimeOperationParts } from '../utils/oneTimeProcess.js'
 import { lstatSync } from 'node:fs'
 import { basename, relative, resolve } from 'node:path'
@@ -45,7 +46,11 @@ export type MissingLocalExecutionAuthority = 'no_lease' | 'missing_capability' |
 /** A fresh owner's literal process and one-time limit name one governed effect. */
 function parseOneTimeOperation(clause: string, request: string): { argv: string[]; observedOutputPath?: string | null } | null {
   const operation = oneTimeOperationParts(clause)
-  if (!operation || hasExplicitEditDenial(request) || isReadOnlyTaskFrame(request)) return null
+  if (!operation) return null
+  // A read-only edit policy must not erase a count on a check. Capturing
+  // its effect identity neither grants command access nor permits outputs.
+  if ((operation.purpose || !isVerifierCommand(formatArgvAsCommand(operation.argv))) &&
+      (hasExplicitEditDenial(request) || isReadOnlyTaskFrame(request))) return null
   const { argv, purpose } = operation
   if (purpose !== undefined && PURPOSE_QUALIFIER.test(maskQuotedOperands(purpose))) return null
   return { argv, ...(purpose !== undefined ? { observedOutputPath: exactObservedOutput(purpose) } : {}) }
@@ -114,9 +119,18 @@ export function requestedLocalExecutionAcceptance(input: {
   const refs = new Set<string>()
 
   const declaredScripts = [...new Set(clauses.flatMap(clause => DECLARED_SCRIPT.exec(clause)?.[1] ?? []))]
-  // Only a sole operation proves that no independent work remains.
-  const scope = !input.amendment && clauses.length === 1 && input.request.trim().replace(/[.!]$/, '') === clauses[0]
-    ? 'standalone' : 'mixed'
+  // A restriction on edits is independently enforced at dispatch. For a
+  // counted verifier it is not a second deliverable. Keep actual report
+  // requests and any unparsed prose as separate obligations.
+  const literal = input.request.trim().replace(/[.!]$/, '')
+  const otherThanEditBan = clauses.filter(line =>
+    !/^(?:please )?(?:do not|don['’]t|never) (?:edit|change|modify|touch)(?: (?:any |the )?files)?$/i.test(line))
+  const sole = otherThanEditBan.length === 1 ? otherThanEditBan[0] : undefined
+  const once = sole && oneTimeOperationParts(sole)
+  const countedCheck = once && !once.purpose && isVerifierCommand(formatArgvAsCommand(once.argv)) &&
+    literal.split(/[.!;]\s+/).every(clause => clauses.includes(clause))
+  const scope = !input.amendment && !(once && once.report) &&
+    ((clauses.length === 1 && literal === clauses[0]) || countedCheck) ? 'standalone' : 'mixed'
   const sourceDigest = sha256Canonical(input.request)
   // Existing amendment descriptors retain their original hashed operations.
   const prohibits = input.replayV3 ? v3TaskProhibitsCommand : taskProhibitsCommand
@@ -145,8 +159,10 @@ export function requestedLocalExecutionAcceptance(input: {
     if (input.amendment && input.existingCriteria.some(item =>
       item.required && item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND && item.description === baseDescription)) continue
     for (const digest of operations) refs.add(executionRef(2, scope, digest))
-    if (exactArgv && coveredByExactVerifier(exactArgv, input.existingCriteria)) continue
-    if (!input.amendment && exactArgv && input.requiredRoutineChecks?.includes(formatArgvAsCommand(exactArgv))) continue
+    // A bound behavior check covers the command, but cannot retire its execution limit.
+    const limited = !input.amendment && oneTimeOperationParts(clause) !== null
+    if (!limited && exactArgv && coveredByExactVerifier(exactArgv, input.existingCriteria)) continue
+    if (!limited && !input.amendment && exactArgv && input.requiredRoutineChecks?.includes(formatArgvAsCommand(exactArgv))) continue
 
     const clauseDigest = sha256Canonical(clause)
     const identity = sha256Canonical({ sourceDigest, clauseDigest, operations })

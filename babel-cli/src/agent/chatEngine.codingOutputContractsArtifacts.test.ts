@@ -289,6 +289,73 @@ describe('Chat coding output contracts (artifacts)', { concurrency: false }, () 
     } finally { close(); }
   });
 
+  test('file reads expose a bounded, current end of file without claiming coverage of the gap', async () => {
+    const storage = mkdtempSync(join(tmpdir(), 'babel-read-ends-'))
+    cleanup.push(storage)
+    const projectRoot = join(storage, 'project')
+    const runDir = join(storage, 'run')
+    mkdirSync(projectRoot)
+    mkdirSync(runDir)
+    const controls: HostControls = { ownerGeneration: 1, taskAllowance: allowance('owner', 'task') }
+    const { host, close } = makeHost(storage, projectRoot, runDir, controls)
+    try {
+      const executor = new ChatEngineActionExecutor(host)
+      const path = 'run.log'
+      for (const marker of ['problem-alpha', 'problem-beta']) {
+        const text = 'warning-first\n' + 'ordinary progress\n'.repeat(4000) +
+          'hidden-middle\n' + 'ordinary progress\n'.repeat(4000) + marker + '\n'
+        writeFileSync(join(projectRoot, path), text)
+        const read = await dispatch(executor, projectRoot, runDir, { type: 'read_file', path }, 1, marker)
+        assert.match(read.observation, /1:warning-first/)
+        assert.ok(read.observation.includes(`8003:${marker}`))
+        assert.doesNotMatch(read.observation, /hidden-middle|complete file/)
+        assert.match(read.observation, /read_range/)
+        assert.deepEqual(host.toolCallLog.at(-1)?.readCoverage, {
+          startLine: 1, endLine: 200, totalLines: 8003,
+          byteTruncated: true, completeFile: false, reachesEnd: true, tailStartLine: 7980,
+        })
+      }
+      const range = await dispatch(executor, projectRoot, runDir, {
+        type: 'read_range', file_path: path, start_line: 4002, end_line: 4002,
+      }, 1, 'middle')
+      assert.match(range.observation, /4002:hidden-middle/)
+      assert.doesNotMatch(range.observation, /problem-(alpha|beta)/)
+      assert.equal(host.toolCallLog.at(-1)?.readCoverage?.reachesEnd, false)
+    } finally { close() }
+  })
+
+  test('the cache tracks the read snapshot and a skipped read cannot replace inspection evidence', async () => {
+    const storage = mkdtempSync(join(tmpdir(), 'babel-read-snapshot-'))
+    cleanup.push(storage)
+    const projectRoot = join(storage, 'project')
+    const runDir = join(storage, 'run')
+    mkdirSync(projectRoot)
+    mkdirSync(runDir)
+    const { host, close } = makeHost(storage, projectRoot, runDir,
+      { ownerGeneration: 1, taskAllowance: allowance('owner', 'task') })
+    try {
+      const executor = new ChatEngineActionExecutor(host)
+      const path = 'summary.txt'
+      const read = (id: string) => dispatch(executor, projectRoot, runDir, { type: 'read_file', path }, 1, id)
+      writeFileSync(join(projectRoot, path), 'initial')
+      const hash = host.hashFilePath
+      host.hashFilePath = async target => {
+        const before = await hash(target)
+        writeFileSync(join(projectRoot, path), 'replacement')
+        return before
+      }
+      assert.match((await read('first')).observation, /replacement/)
+      host.hashFilePath = hash
+      assert.equal(host.toolCallLog.at(-1)?.read_revision_hash, await hash(path))
+      assert.match((await read('second')).observation, /Skipping re-injection/)
+      assert.equal(host.toolCallLog.at(-1)?.read_revision_hash, undefined)
+      assert.equal(host.toolCallLog.at(-1)?.readCoverage, undefined)
+      writeFileSync(join(projectRoot, path), 'initial')
+      assert.match((await read('third')).observation, /initial/)
+      assert.equal(host.toolCallLog.at(-1)?.read_revision_hash, await hash(path))
+    } finally { close() }
+  })
+
   test('read_file uses production Chat wrapper: byte cap and full-read accounting on repeat (no readCache claim)', async () => {
     const storage = mkdtempSync(join(tmpdir(), 'babel-read-wrapper-'));
     cleanup.push(storage);

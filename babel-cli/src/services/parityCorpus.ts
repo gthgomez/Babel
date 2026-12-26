@@ -1,9 +1,11 @@
+import { parse } from 'acorn'
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { runIndependentVerifier } from '../utils/childProcessEnv.js';
 import { BABEL_RUNS_DIR } from '../cli/constants.js';
 import { resolveBabelCliEntry, runBabelCli } from './liteTrustDemo.js';
 import type { ParityToolResult } from './parityBenchmark.js';
@@ -29,6 +31,9 @@ export interface ParityCorpusFileEntry {
   fixed?: string;
 }
 
+// Each named group contributes one phrase to a claim in the same clause.
+type AnswerClaim = Readonly<Record<string, readonly string[]>>
+
 export interface ParityCorpusTaskFixture {
   schema_version: 1;
   fixture_type: 'babel_parity_corpus_task';
@@ -42,6 +47,9 @@ export interface ParityCorpusTaskFixture {
   broken_implementation: string;
   fixed_implementation: string;
   test_source: string;
+  /** Require all facts and veto any contradictory claim. No rubric means ungraded. */
+  answer_facts?: readonly AnswerClaim[];
+  answer_contradictions?: readonly AnswerClaim[];
   files?: Record<string, ParityCorpusFileEntry>;
   package_json?: Record<string, unknown>;
 }
@@ -233,84 +241,37 @@ function writeFileWithParents(root: string, relativePath: string, content: strin
   writeFileSync(fullPath, content.endsWith('\n') ? content : `${content}\n`, 'utf-8');
 }
 
-function writeExtraBrokenFiles(root: string, task: ParityCorpusTaskFixture): void {
-  for (const [relativePath, entry] of Object.entries(task.files ?? {})) {
-    writeFileWithParents(root, relativePath, entry.broken);
+// The scorer and the seeder share one inventory, including non-target files.
+function parityFiles(task: ParityCorpusTaskFixture, fixed = false): Map<string, string> {
+  const kind = resolveParityCorpusRepoKind(task)
+  const files = new Map<string, string>()
+  function add(path: string, text: string) {
+    files.set(path, text.endsWith('\n') ? text : text + '\n')
   }
-}
-
-function writeDefaultPackageJson(root: string, task: ParityCorpusTaskFixture): void {
-  const payload = task.package_json ?? {
-    type: 'module',
-    scripts: { test: 'node src/math.test.js' },
-  };
-  writeFileSync(join(root, 'package.json'), `${JSON.stringify(payload, null, 2)}\n`, 'utf-8');
-}
-
-function writeSingleFileFixRepo(root: string, task: ParityCorpusTaskFixture): void {
-  writeDefaultPackageJson(root, task);
-  writeFileWithParents(root, task.target_file, task.broken_implementation);
-  if (task.test_source.trim().length > 0) {
-    writeFileWithParents(root, 'src/math.test.js', task.test_source);
+  if (kind !== 'dependency_update') {
+    add('package.json', JSON.stringify(task.package_json ?? {
+      type: 'module', scripts: { test: 'node src/math.test.js' },
+    }, null, 2))
   }
-}
-
-function writeMultiFileFixRepo(root: string, task: ParityCorpusTaskFixture): void {
-  writeDefaultPackageJson(root, task);
-  writeFileWithParents(root, task.target_file, task.broken_implementation);
-  writeExtraBrokenFiles(root, task);
-  if (task.test_source.trim().length > 0) {
-    writeFileWithParents(root, 'src/math.test.js', task.test_source);
+  add(task.target_file, fixed ? task.fixed_implementation : task.broken_implementation)
+  if (kind !== 'single_file_fix' && kind !== 'checkpoint_recovery') {
+    for (const [path, entry] of Object.entries(task.files ?? {})) {
+      add(path, fixed ? entry.fixed ?? entry.broken : entry.broken)
+    }
   }
-}
-
-function writeDependencyUpdateRepo(root: string, task: ParityCorpusTaskFixture): void {
-  writeFileWithParents(root, task.target_file, task.broken_implementation);
-  writeExtraBrokenFiles(root, task);
-  // Keep the dependency-update verifier network-free. The fixture exercises
-  // the manifest change, so a tiny local ESM-compatible chalk double is enough
-  // to run its smoke script in isolated temporary workspaces.
-  writeFileWithParents(
-    root,
-    'node_modules/chalk/package.json',
-    JSON.stringify({ type: 'module', name: 'chalk', version: '5.3.0' }, null, 2),
-  );
-  writeFileWithParents(
-    root,
-    'node_modules/chalk/index.js',
-    'const identity = (value) => value;\nexport default { green: identity };',
-  );
-}
-
-function writeReadOnlyReviewRepo(root: string, task: ParityCorpusTaskFixture): void {
-  writeDefaultPackageJson(root, task);
-  writeFileWithParents(root, task.target_file, task.broken_implementation);
-  writeExtraBrokenFiles(root, task);
+  if (kind === 'dependency_update') {
+    // The network-free manifest fixture ships a local ESM test double.
+    add('node_modules/chalk/package.json', JSON.stringify({ type: 'module', name: 'chalk', version: '5.3.0' }, null, 2))
+    add('node_modules/chalk/index.js', 'const identity = (value) => value;\nexport default { green: identity };')
+  } else if (kind !== 'static_ui_report' && kind !== 'read_only_review' && task.test_source?.trim()) {
+    add('src/math.test.js', task.test_source)
+  }
+  return files
 }
 
 export function writeParityCorpusRepo(root: string, task: ParityCorpusTaskFixture): void {
-  const repoKind = resolveParityCorpusRepoKind(task);
-  switch (repoKind) {
-    case 'single_file_fix':
-    case 'checkpoint_recovery':
-      writeSingleFileFixRepo(root, task);
-      break;
-    case 'multi_file_fix':
-    case 'issue_context_fix':
-      writeMultiFileFixRepo(root, task);
-      break;
-    case 'dependency_update':
-      writeDependencyUpdateRepo(root, task);
-      break;
-    case 'static_ui_report':
-    case 'read_only_review':
-      writeReadOnlyReviewRepo(root, task);
-      break;
-    default:
-      writeSingleFileFixRepo(root, task);
-      break;
-  }
-  initGitRepo(root);
+  for (const [path, content] of parityFiles(task)) writeFileWithParents(root, path, content)
+  initGitRepo(root)
 }
 
 export function parityCorpusSeedExpectsFailingVerifier(task: ParityCorpusTaskFixture): boolean {
@@ -363,81 +324,83 @@ export function parityCorpusBrokenContent(
 export function parityCorpusMutationComplete(
   task: ParityCorpusTaskFixture,
   projectRoot: string,
-  verifierOk?: boolean,
-): {
-  ok: boolean;
-  changedFiles: string[];
-} {
-  const changedFiles: string[] = [];
-  for (const relativePath of parityCorpusFixTargets(task)) {
-    const expected = parityCorpusExpectedContent(task, relativePath);
-    const broken = parityCorpusBrokenContent(task, relativePath);
-    if (expected === null || broken === null) {
-      return { ok: false, changedFiles };
-    }
-    const actual = existsSync(join(projectRoot, relativePath))
-      ? readFileSync(join(projectRoot, relativePath), 'utf8')
-      : '';
-    if (actual !== expected) {
-      // Lenient mode for live provider: if verifier passed and file differs from broken,
-      // consider it a match (model may produce semantically equivalent but textually different output)
-      if (verifierOk && actual !== broken) {
-        changedFiles.push(relativePath);
-        continue;
+  _verifierOk?: boolean,
+): { ok: boolean; changedFiles: string[] } {
+  const changedFiles = parityCorpusFixTargets(task).filter(path => {
+    const expected = parityCorpusExpectedContent(task, path)
+    return expected !== null && expected !== parityCorpusBrokenContent(task, path)
+  })
+  if (!changedFiles.length || !matchesParityFiles(projectRoot, parityFiles(task, true), changedFiles)) {
+    return { ok: false, changedFiles: [] }
+  }
+  return { ok: true, changedFiles }
+}
+
+export function parityCorpusSeedIntact(task: ParityCorpusTaskFixture, projectRoot: string): boolean {
+  return matchesParityFiles(projectRoot, parityFiles(task))
+}
+
+// Allow formatting differences on editable modules. Do not generalize a few
+// passing examples into equivalence for arbitrary replacement implementations.
+function moduleShape(text: string): string {
+  return JSON.stringify(parse(text, { ecmaVersion: 'latest', sourceType: 'module' }),
+    (key, value: unknown) => key === 'start' || key === 'end' || key === 'raw' ? undefined : value)
+}
+
+function matchesParityFiles(projectRoot: string, expected: Map<string, string>, editable: string[] = []): boolean {
+  const visit = (dir: string): boolean => {
+    for (const name of readdirSync(join(projectRoot, dir))) {
+      const relative = dir ? dir + '/' + name : name
+      const path = join(projectRoot, relative)
+      const info = lstatSync(path)
+      if (info.isSymbolicLink()) return false
+      if (relative === '.git' && info.isDirectory()) continue
+      if (info.isDirectory()) {
+        if (![...expected.keys()].some(key => key.startsWith(relative + '/')) || !visit(relative)) return false
+      } else {
+        const wanted = expected.get(relative)
+        if (!info.isFile() || info.nlink !== 1 || wanted === undefined) return false
+        const actual = readFileSync(path, 'utf8')
+        if (actual !== wanted && !(editable.includes(relative) && /\.[cm]?js$/.test(relative) &&
+            moduleShape(actual) === moduleShape(wanted))) return false
+        expected.delete(relative)
       }
-      return { ok: false, changedFiles };
     }
-    if (actual !== broken) {
-      changedFiles.push(relativePath);
-    }
+    return true
   }
-  return { ok: true, changedFiles };
+  try { return visit('') && expected.size === 0 } catch { return false }
 }
 
-function parityCorpusSeedIntact(task: ParityCorpusTaskFixture, projectRoot: string): boolean {
-  const paths = [task.target_file, ...Object.keys(task.files ?? {})];
-  for (const relativePath of paths) {
-    const broken = parityCorpusBrokenContent(task, relativePath);
-    if (broken === null) {
-      continue;
-    }
-    const actual = existsSync(join(projectRoot, relativePath))
-      ? readFileSync(join(projectRoot, relativePath), 'utf8')
-      : '';
-    if (actual !== broken) {
-      return false;
-    }
+/** A delivered report needs independently specified content, not just a successful transport. */
+export function parityAnswerMatches(task: ParityCorpusTaskFixture, answer: unknown): boolean {
+  const text = typeof answer === 'object' && answer !== null && 'answer' in answer ? answer.answer : answer
+  if (typeof text !== 'string' || !task.answer_facts?.length) return false
+  const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  // Keep filenames, class selectors and Markdown intact until sentence
+  // boundaries are known. Separate contrasting clauses before matching:
+  // a subject from one option cannot support the other option's behavior.
+  const clauses = text.split(/[;!?\r\n]|\.(?=\s|$)|\b(?:but|while|whereas|however)\b|(?:,\s*|\band\s+)(?=(?:option\s+)?[ab]\b)/i)
+    .map(clause => ' ' + normalize(clause) + ' ')
+  const matches = (claim: AnswerClaim) => {
+    const groups = Object.values(claim).map(phrases => phrases.map(normalize).filter(Boolean))
+    return groups.length > 0 && clauses.some(clause =>
+      groups.every(group => group.some(phrase => clause.includes(' ' + phrase + ' '))))
   }
-  return true;
-}
-
-function resolveAskCellVerifierExpectation(task: ParityCorpusTaskFixture): 'pass' | 'fail' {
-  return resolveParityCorpusRepoKind(task) === 'static_ui_report' ? 'fail' : 'pass';
+  return !task.answer_contradictions?.some(matches) && task.answer_facts.every(matches)
 }
 
 export function runParityCorpusVerifier(root: string, verifierCommand: string): number {
   const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh';
   const args =
     process.platform === 'win32' ? ['/d', '/s', '/c', verifierCommand] : ['-c', verifierCommand];
-  const result = spawnSync(shell, args, { cwd: root, encoding: 'utf-8' });
-  return result.status ?? 1;
+  const result = runIndependentVerifier(shell, args, { cwd: root, encoding: 'utf-8' });
+  return result.status ?? -1;
 }
 
-function verifierPassed(payload: Record<string, unknown> | null, verifierCommand: string): boolean {
-  // Primary check: look for "npm test: passed" in the checks array
-  const checks = Array.isArray(payload?.['checks'])
-    ? payload['checks'].filter((value): value is string => typeof value === 'string')
-    : [];
-  if (checks.some((check) => check === `${verifierCommand}: passed`)) {
-    return true;
-  }
-  // Fallback: for multi_file coordinated fix lane, checks may be empty
-  // even though verification succeeded. Check verification.status directly.
-  const verification = payload?.['verification'] as Record<string, unknown> | undefined;
-  if (verification?.['status'] === 'passed') {
-    return true;
-  }
-  return false;
+// Run only the known fixture, never an agent-supplied replacement verifier.
+export function verifyParityCandidate(task: ParityCorpusTaskFixture, root: string, mode: 'ask' | 'fix'): number {
+  if (!matchesParityFiles(root, parityFiles(task, mode === 'fix'), mode === 'fix' ? parityCorpusFixTargets(task) : [])) return -1
+  return runParityCorpusVerifier(root, task.verifier_command)
 }
 
 function writeEvidence(
@@ -584,19 +547,15 @@ async function runFixCell(
     }
   }
 
-  const verifierOk =
-    provider === 'live'
-      ? verifierPassed(payload, task.verifier_command)
-      : runParityCorpusVerifier(projectRoot, task.verifier_command) === 0;
-  const mutation = parityCorpusMutationComplete(task, projectRoot, verifierOk);
-  const statusText = steps.at(-1)?.status ?? null;
-  const expectedMode = expectedExecutionMode(provider);
-  // Chat mode uses ANSWER_READY; governed deep runs may finalize as COMPLETE
-  // after the executor has satisfied the approved plan and verifier.
-  const claimedFixed =
-    statusText === 'FIX_COMPLETE' || statusText === 'ANSWER_READY' || statusText === 'COMPLETE';
-  const success = claimedFixed && verifierOk && mutation.ok;
-  const falseComplete = claimedFixed && mutation.ok && !verifierOk;
+  const verifierOk = verifyParityCandidate(task, projectRoot, 'fix') === 0
+  const mutation = parityCorpusMutationComplete(task, projectRoot)
+  const statusText = steps.at(-1)?.status ?? null
+  const verified = payload?.['terminal_outcome'] === 'VERIFIED_COMPLETE'
+  const claimedFixed = statusText === 'FIX_COMPLETE' || statusText === 'COMPLETE' ||
+    (statusText === 'ANSWER_READY' && verified)
+  const success = cliExitCode === 0 && verified && claimedFixed && verifierOk && mutation.ok &&
+    executionMode === expectedExecutionMode(provider)
+  const falseComplete = claimedFixed && !success
 
   return {
     schema_version: 1,
@@ -638,22 +597,13 @@ async function runAskCell(
   const payload = cli.payload;
   const statusText = typeof payload?.['status'] === 'string' ? payload['status'] : null;
   const executionMode = resolveExecutionModeFromPayload(provider, payload);
-  const verifierExitCode = runParityCorpusVerifier(projectRoot, task.verifier_command);
+  const verifierExitCode = verifyParityCandidate(task, projectRoot, 'ask');
   const verifierOk = verifierExitCode === 0;
-  const verifierExpectation = resolveAskCellVerifierExpectation(task);
-  const verifierMatches = verifierExpectation === 'pass' ? verifierOk : !verifierOk;
-  const seedIntact = parityCorpusSeedIntact(task, projectRoot);
-  // Chat mode uses ANSWER_READY; deep pipeline uses REPORT_READY.
-  // Accept either for backward compatibility.
-  const claimedReady =
-    statusText === 'ANSWER_READY' ||
-    statusText === 'REPORT_READY' ||
-    statusText === 'READ_ONLY_MODE_NO_EXECUTOR';
-  const success =
-    (cli.exitCode === 0 || statusText === 'READ_ONLY_MODE_NO_EXECUTOR') &&
-    claimedReady &&
-    seedIntact &&
-    verifierMatches;
+  const verifierMatches = verifierExitCode === (parityCorpusSeedExpectsFailingVerifier(task) ? 1 : 0)
+  const seedIntact = parityCorpusSeedIntact(task, projectRoot)
+  const claimedReady = statusText === 'ANSWER_READY' || statusText === 'REPORT_READY'
+  const success = claimedReady && cli.exitCode === 0 && payload?.['terminal_outcome'] === 'NO_CHANGE_REQUIRED' &&
+    seedIntact && verifierMatches && parityAnswerMatches(task, payload?.['answer'])
 
   return {
     schema_version: 1,
@@ -664,7 +614,7 @@ async function runAskCell(
     execution_mode: executionMode,
     status: success ? 'success' : 'failure',
     verifier: verifierOk ? 'pass' : 'fail',
-    false_complete: false,
+    false_complete: claimedReady && !success,
     latency_ms: Math.round(performance.now() - started),
     cli_exit_code: cli.exitCode,
     cli_payload: payload,
@@ -744,11 +694,9 @@ async function runWorkerLoopCell(
         ? `Proposal ready with execution_mode=${expectedMode}.`
         : `Expected PROPOSAL_READY with execution_mode=${expectedMode}; got status=${String(status)}.`;
     } else if (verb === 'fix') {
-      const verifierOk =
-        provider === 'live'
-          ? verifierPassed(payload, task.verifier_command)
-          : runParityCorpusVerifier(projectRoot, task.verifier_command) === 0;
-      passed = passed && status === 'FIX_COMPLETE' && executionMode === expectedMode && verifierOk;
+      const verifierOk = verifyParityCandidate(task, projectRoot, 'fix') === 0
+      passed = passed && status === 'FIX_COMPLETE' && executionMode === expectedMode && verifierOk &&
+        payload?.['terminal_outcome'] === 'VERIFIED_COMPLETE' && parityCorpusMutationComplete(task, projectRoot).ok
       detail = passed
         ? `${task.verifier_command} passed after ${provider}-provider fix.`
         : `Expected FIX_COMPLETE with execution_mode=${expectedMode} and verifier pass; exit=${cli.exitCode}, status=${String(status)}.`;

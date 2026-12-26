@@ -27,6 +27,7 @@ export interface NativeRunnerOptions {
   baseUrl?: string
   contextWindowTokens?: number
   authentication?: 'api-key' | 'none'
+  requireExactModelId?: boolean
 }
 export interface NativeStreamState {
   model: string | null
@@ -53,6 +54,7 @@ export abstract class NativeMessagesRunner implements ChatLlmRunner {
   protected readonly baseUrl: string | undefined
   private readonly contextWindowTokens: number | undefined
   private readonly environment: NodeJS.ProcessEnv | undefined
+  private readonly requireExactModelId: boolean
   private metadata: RunnerInvocationMetadata | null = null
 
   constructor(protected readonly provider: 'gemini' | 'anthropic', defaultModel: string, options: NativeRunnerOptions = {}) {
@@ -65,6 +67,24 @@ export abstract class NativeMessagesRunner implements ChatLlmRunner {
     this.baseUrl = options.baseUrl
     this.contextWindowTokens = options.contextWindowTokens
     this.environment = options.env
+    this.requireExactModelId = options.requireExactModelId === true
+  }
+
+  protected observeModel(state: NativeStreamState, value: unknown): void {
+    if (typeof value !== 'string' || !value.trim()) return
+    if (state.model !== null && state.model !== value) throw new Error('[MODEL_ATTRIBUTION_FAILURE] Conflicting response model IDs.')
+    this.validateObservedModelId(value)
+    state.model = value
+  }
+
+  /** Exact routes fail closed before any tool call from a substituted model is delivered. */
+  protected validateObservedModelId(observedModelId: string | null): void {
+    if (this.requireExactModelId && observedModelId !== this.model) {
+      throw new Error(
+        `[MODEL_ATTRIBUTION_FAILURE] ${this.provider} response model "${observedModelId ?? 'UNKNOWN'}" ` +
+        `does not match the requested exact model "${this.model}"; refusing silent model substitution.`,
+      )
+    }
   }
 
   protected abstract endpoint(stream: boolean): string
@@ -218,6 +238,7 @@ export abstract class NativeMessagesRunner implements ChatLlmRunner {
         if (chunk.done) break
       }
       if (!state.complete || !state.finishReason) throw new Error(`[${this.provider}] Stream closed before a terminal event.`)
+      this.validateObservedModelId(state.model)
       this.metadata = buildInvocationMetadata(this.provider, this.model, Date.now() - startedAt,
         { ...(state.inputTokens !== null ? { prompt_tokens: state.inputTokens } : {}), ...(state.outputTokens !== null ? { completion_tokens: state.outputTokens } : {}) },
         null, null, null, state.model, null, null, state.finishReason, this.maxTokens)

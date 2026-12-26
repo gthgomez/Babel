@@ -41,6 +41,25 @@ jobs:
           npm --prefix babel-cli ci --ignore-scripts
       - name: Check packaged acceptance entrypoints
         run: node --test babel-desktop/test/packaged-acceptance-path.test.mjs
+      - name: Check Desktop completion and history in the built renderer
+        shell: pwsh
+        run: |
+          $chrome = @(
+            (Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe')
+            (Join-Path ${env:ProgramFiles(x86)} 'Google/Chrome/Application/chrome.exe')
+          ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $chrome) { throw 'The runner must have Chrome installed for Desktop renderer tests.' }
+          $env:CHROMIUM_EXECUTABLE = $chrome
+          node babel-desktop/scripts/build.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $desktopTests = @(
+            'babel-desktop/test/core.test.mjs'
+            'babel-desktop/test/private-worker-run.test.mjs'
+            'babel-desktop/test/sessions-history.test.mjs'
+            'babel-desktop/test/renderer-event-truth.test.mjs'
+          )
+          node --test --test-concurrency=1 @desktopTests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Download pinned Node runtime archive
         shell: pwsh
         run: |

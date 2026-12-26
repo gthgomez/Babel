@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
+  buildFullRereadSkipObservation,
   buildReadThrashFuseMessage,
   isExplorationBudgetTool,
   isReadExplorationTool,
@@ -53,6 +54,13 @@ describe('readThrashPolicy', () => {
       false,
     );
   });
+
+  test('a read limit conveys missing evidence without implying an edit is authorized', () => {
+    const message = buildFullRereadSkipObservation('report.txt', 2, 2)
+    assert.match(message, /no new evidence/)
+    assert.match(message, /read_range/)
+    assert.doesNotMatch(message, /str_replace|have the content/)
+  })
 
   test('full reread skip after max', () => {
     assert.equal(shouldSkipFullReread({ fullReadCount: 2, maxFullReads: 2 }), true);

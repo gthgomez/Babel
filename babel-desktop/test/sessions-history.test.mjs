@@ -223,3 +223,17 @@ test('readSavedChat pages earlier windows without duplicating the tail', async (
   assert.ok(older.messages.some(message => message.text === 'msg-0'));
   await rm(root, {recursive: true, force: true});
 });
+
+test('duplicate terminal events cannot promote a failed or cancelled archived turn',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'babel-session-conflict-'));
+  try {
+    const session=join(root,'runs','chat-sessions','disputed');
+    await mkdir(session,{recursive:true});
+    await writeFile(join(session,'transcript.jsonl'),JSON.stringify({turn_id:1,role:'assistant',content:'Retained answer'})+'\n');
+    const ended=outcome=>JSON.stringify({kind:'turn_ended',turn_id:1,outcome});
+    await writeFile(join(session,'session-events.jsonl'),[ended('CANCELLED'),ended('VERIFIED_COMPLETE'),''].join('\n'));
+    const saved=await readSavedChat(root,'disputed',{runsDir:join(root,'runs')});
+    assert.equal(saved.messages[0].status,'unverified');
+    assert.equal(saved.messages[0].terminalConflict,true);
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
