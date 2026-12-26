@@ -18,8 +18,10 @@ import { isFatalWindowsProcessExit } from './verifierFailFast.js'
 import { makeFailureCapsule } from './taskContract.js'
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import {
+  ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
   acceptanceCriterionPoint,
   frozenVerificationMatchesTrustedCommand,
+  revalidateAssertionWitnessTarget,
 } from './taskAcceptanceExecutableBinding.js'
 import { POINT_TARGET_PREFIX, revalidatePointVerifierWitness, type PointVerifierWitness } from './pointVerifierWitness.js'
 
@@ -76,25 +78,27 @@ export async function settleChatVerifierResult(input: {
     : input.executionBackend ?? resultBackend
   const projectRoot = requireProjectRoot(host.options)
   const pointWitnesses = new Map<string, PointVerifierWitness>()
+  const assertionWitnessTargets: string[] = []
   const authority = host.parity.liveAuthority
   const requirements = authority?.taskContract.acceptance ?? []
   if (started && dispatch?.owner && dispatch.identity.cwd === dispatch.owner.workspaceRoot &&
     executionBackend === 'host-process' && lastResult.process_termination === 'exited' && lastResult.exit_code === 0) {
     for (const requirement of requirements) {
       const boundTarget = requirement.verification.target
-      if (!boundTarget?.startsWith(POINT_TARGET_PREFIX) ||
-        !frozenVerificationMatchesTrustedCommand(requirement.verification, target)) continue
-      const point = acceptanceCriterionPoint(requirement)
-      if (!point) continue
-      const witness = revalidatePointVerifierWitness(projectRoot, target, point, boundTarget)
-      if (witness?.target === boundTarget) pointWitnesses.set(boundTarget, witness)
+      if (!boundTarget || !frozenVerificationMatchesTrustedCommand(requirement.verification, target)) continue
+      if (boundTarget.startsWith(POINT_TARGET_PREFIX)) {
+        const point = acceptanceCriterionPoint(requirement)
+        if (!point) continue
+        const witness = revalidatePointVerifierWitness(projectRoot, target, point, boundTarget)
+        if (witness?.target === boundTarget) pointWitnesses.set(boundTarget, witness)
+      } else if (boundTarget.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) {
+        const verified = revalidateAssertionWitnessTarget({
+          projectRoot, command: target, criterion: requirement, frozenTarget: boundTarget,
+          stdout: lastResult.stdout ?? '',
+        })
+        if (verified && !assertionWitnessTargets.includes(boundTarget)) assertionWitnessTargets.push(boundTarget)
+      }
     }
-    // Generic source matching proves only that a test file contains a relevant
-    // assertion. The native aggregate footer proves that some tests ran, but
-    // does not identify which registered case ran. Until a runner receipt can
-    // bind the frozen assertion to an executed passing case, do not publish an
-    // assertion-witness target. Exact point witnesses below carry that case-
-    // level evidence and remain supported.
   }
   try {
     receipt = await captureAndRecordVerifierReceipt({
@@ -115,6 +119,7 @@ export async function settleChatVerifierResult(input: {
       ...(lastResult.stderr !== undefined ? { stderr: lastResult.stderr } : {}),
       ...(executionBackend ? { executionBackend } : {}),
       ...(pointWitnesses.size > 0 ? { pointWitnesses: [...pointWitnesses.values()] } : {}),
+      ...(assertionWitnessTargets.length > 0 ? { assertionWitnessTargets } : {}),
       mutationPaths: mutationPathsFromSessionEvents(
         host.parity.sessionEvents.events,
         host.recoveredTaskMutationPaths(),

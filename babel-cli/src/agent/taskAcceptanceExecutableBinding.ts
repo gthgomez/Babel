@@ -10,10 +10,10 @@ import {
 import type { AcceptanceRequirementV1, AcceptanceRequirementType, VerificationSpecV1 } from './taskContract.js'
 import { MAX_CRITERIA, MAX_CRITERION_CHARS, POSITIVE_SUCCESS_SUFFIX, isQuantifiedArithmeticBehavior, labeledBehavioralGoalText, type AcceptanceMeaningSource, type TaskAcceptanceMeaning } from './taskAcceptanceMeaning.js'
 import { finiteCallConjunction, inlinePointCheck, taskBehaviorPoint, taskBehaviorPointForVerification } from './taskBehaviorPoint.js'
-import { discoveredPointInputs, POINT_TARGET_PREFIX, pointVerifierWitness } from './pointVerifierWitness.js'
+import { discoveredPointInputs, POINT_TARGET_PREFIX, pointVerifierWitness, nodePointReport } from './pointVerifierWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
-import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
+import { assertionEvidenceMatches, stripJsComments, stripSkippedRegistrations } from './verifierBehaviorEvidence.js'
 import { markAdvisoryDocsGoals } from './advisoryDocsGoal.js'
 import {
   isPublicApiPreservationStatement,
@@ -717,6 +717,65 @@ export function assertionWitnessTarget(input: {
     },
     witnesses,
   })
+}
+
+/**
+ * Re-attest a frozen assertion-witness target against the actual settled run.
+ *
+ * A green exit alone cannot prove that a specific pre-existing assertion ran:
+ * the complete runner report must name every registered test case as passing,
+ * with no skipped, failed, or unregistered case, and the current input bytes
+ * must still produce the exact frozen witness digest. This never admits a new
+ * target; it only releases one admission already froze.
+ */
+export function revalidateAssertionWitnessTarget(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  frozenTarget: string
+  stdout: string
+  fs?: VerifierCommandInputOverrides
+}): boolean {
+  const boundTarget = input.frozenTarget
+  if (!boundTarget.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) return false
+  if (!frozenVerificationMatchesTrustedCommand(input.criterion.verification, input.command)) return false
+  const recomputed = assertionWitnessTarget({
+    projectRoot: input.projectRoot,
+    command: input.command,
+    criterion: input.criterion,
+    fs: input.fs ?? {},
+  })
+  if (recomputed !== boundTarget) return false
+  const spec = relevanceSpec(input.criterion.description)
+  if (!spec || spec.fragment === null) return false
+  const inputFiles = verifierCommandInputFiles(input.projectRoot, input.command, input.fs ?? {})
+    .filter(file => file !== 'package.json' && RELEVANT_PATH_EXTENSION.test(file) && /\.(?:[cm]?[jt]sx?)$/i.test(file))
+  if (inputFiles.length === 0) return false
+  const registered = new Set<string>()
+  for (const file of inputFiles) {
+    const content = readVerifierCommandInput(input.projectRoot, file, input.fs ?? {})
+    if (content === null) return false
+    const active = stripJsComments(stripSkippedRegistrations(content))
+    for (const match of active.matchAll(/\b(?:test|it)\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g)) {
+      registered.add(match[2]!)
+    }
+  }
+  if (registered.size === 0) return false
+  let npmEntry: string | undefined
+  const npmScript = /^npm\s+(?:run\s+)?([\w:.-]+)$/.exec(input.command)
+  if (npmScript) {
+    const packageText = readVerifierCommandInput(input.projectRoot, 'package.json', input.fs ?? {})
+    if (packageText === null) return false
+    try {
+      const scripts = (JSON.parse(packageText) as { scripts?: Record<string, unknown> }).scripts
+      npmEntry = typeof scripts?.[npmScript[1]!] === 'string' ? scripts[npmScript[1]!] as string : undefined
+    } catch { return false }
+    if (npmEntry === undefined) return false
+  }
+  const passed = nodePointReport(input.stdout, npmEntry)
+  return Boolean(passed && passed.length === registered.size &&
+    new Set(passed).size === passed.length &&
+    passed.every(name => registered.has(name)))
 }
 
 function relevantTrustedCommands(input: {

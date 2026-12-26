@@ -418,6 +418,8 @@ export async function captureAndRecordVerifierReceipt(input: {
   executionBackend?: 'docker-container' | 'host-process';
   /** Frozen witnesses to reconcile with this attempt's actual runner report. */
   pointWitnesses?: readonly PointVerifierWitness[];
+  /** Assertion-witness targets revalidated against the settled runner report. */
+  assertionWitnessTargets?: readonly string[];
   /** Host failure history for the same started invocation, even with a bound receipt. */
   failedExecution?: import('./codingLoop/failedVerifierExecution.js').SettledFailedVerifierExecution
   /** The command was not started. A synthetic exit must not enter the ledger. */
@@ -440,6 +442,10 @@ export async function captureAndRecordVerifierReceipt(input: {
       .map(({ target, case: testCase, modulePath, point }) => [target, { target, case: testCase, modulePath, point }] as const)).values()]
     : [];
   const pointTarget = cases[0]?.target;
+  // An assertion-witness target is emitted only when no point target claims this
+  // physical attempt, so the ledger never carries conflicting target projections.
+  const assertionWitnessTarget = !pointTarget && input.assertionWitnessTargets?.length === 1
+    ? input.assertionWitnessTargets[0] : undefined;
   const receipt = await captureChatVerifierReceipt({
     projectRoot: input.projectRoot,
     command: input.command,
@@ -468,6 +474,8 @@ export async function captureAndRecordVerifierReceipt(input: {
       ...(input.executionBackend ? { environment_policy: input.executionBackend } : {}),
       ...(pointTarget
         ? { target: pointTarget }
+        : assertionWitnessTarget
+        ? { target: assertionWitnessTarget }
         : commandIdentity?.scope === 'targeted' && commandIdentity.targetSelectors.length > 0
         ? { target: commandIdentity.targetSelectors.join(',') }
         : {}),
