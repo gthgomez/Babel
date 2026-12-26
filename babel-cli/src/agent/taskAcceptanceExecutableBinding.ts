@@ -13,7 +13,12 @@ import { finiteCallConjunction, inlinePointCheck, taskBehaviorPoint, taskBehavio
 import { discoveredPointInputs, POINT_TARGET_PREFIX, pointVerifierWitness } from './pointVerifierWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
-import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
+import { assertionEvidenceMatches, assertionEvidenceTestNames, stripJsComments } from './verifierBehaviorEvidence.js'
+import {
+  EXPORT_ADDITION_WITNESS_MARKER,
+  exportAdditionFreezeRef,
+  freezeExportAdditionWitness,
+} from './exportAdditionWitness.js'
 import { markAdvisoryDocsGoals } from './advisoryDocsGoal.js'
 import {
   isPublicApiPreservationStatement,
@@ -531,7 +536,7 @@ function relevanceSpec(description: string): RelevanceSpec | null {
       callPattern = new RegExp(`\\b${symbol}\\s*\\(`)
     }
   }
-  const resultVerb = /\b(?:returns?|equals?|is|becomes?|outputs?|produces?|exports?)\b/gi
+  const resultVerb = /\b(?:returns?|equals?|is|becomes?|outputs?|produces?|exports?)\b|(?<=(?:should|must|shall|needs?\s+to|ought\s+to|to)\s)be\b/gi
   const verbMatches = [...description.matchAll(resultVerb)]
   const lastVerb = verbMatches.at(-1)
   const designatedSuffix = DESIGNATED_PRESERVATION_TEST_SUFFIX.exec(description)
@@ -546,6 +551,10 @@ function relevanceSpec(description: string): RelevanceSpec | null {
     .replace(/^(?:the\s+)?(?:value|result|output|length|count|size|number)\s+(?=\S)/i, '')
     .replace(/^[\`"']/, '')
     .replace(/[\`"']$/, '')
+    // "value should be 2 in src/value.mjs please": the stated result is the
+    // leading literal; the trailing location/framing is not part of it.
+    .replace(/^((?:-?\d+(?:\.\d+)?|'[^']*'|"[^"]*"))\s+(?:in|at|on)\s+[\w./-]+(?:\s+please)?$/i, '$1')
+    .replace(/\s+please$/i, '')
   const fragment = resultTail
     ? normalizeFragment(resultTail)
     : assignmentTail
@@ -663,14 +672,7 @@ function specMatchesContent(input: {
   // assertion must also use a binding imported from the goal's target module;
   // an unrelated value that happens to equal the fragment is not evidence.
   if (input.spec.fragment === null) return false
-  const codeTargets = input.spec.targetPaths.filter(path => RELEVANT_PATH_EXTENSION.test(path) && /\.(?:[cm]?[jt]sx?)$/i.test(path))
-  const dataTargets = input.spec.targetPaths.filter(path => !codeTargets.includes(path))
-  const requiredSymbols = input.spec.callPattern
-    ? []
-    : [
-        ...importedSymbolsForTarget(code, input.inputFile, codeTargets),
-        ...dataTargets,
-      ]
+  const requiredSymbols = specRequiredSymbols(input.spec, code, input.inputFile)
   if (!input.spec.callPattern && requiredSymbols.length === 0) return false
   return assertionEvidenceMatches(
     code,
@@ -678,6 +680,16 @@ function specMatchesContent(input: {
     input.spec.fragment,
     { requiredSymbols },
   )
+}
+
+function specRequiredSymbols(spec: RelevanceSpec, code: string, inputFile: string): string[] {
+  if (spec.callPattern) return []
+  const codeTargets = spec.targetPaths.filter(path => RELEVANT_PATH_EXTENSION.test(path) && /\.(?:[cm]?[jt]sx?)$/i.test(path))
+  const dataTargets = spec.targetPaths.filter(path => !codeTargets.includes(path))
+  return [
+    ...importedSymbolsForTarget(code, inputFile, codeTargets),
+    ...dataTargets,
+  ]
 }
 
 /**
@@ -717,6 +729,44 @@ export function assertionWitnessTarget(input: {
     },
     witnesses,
   })
+}
+
+/**
+ * Settlement-time revalidation of a frozen assertion witness: recompute the
+ * target from the current verifier inputs and collect the registered case
+ * names enclosing each matching live assertion. Returns null when the frozen
+ * inputs changed, no case encloses the assertion, or the spec no longer
+ * matches — settlement must then publish no target for this criterion.
+ */
+export function assertionWitnessTestNames(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  fs?: VerifierCommandInputOverrides
+}): { target: string; testNames: string[] } | null {
+  const fs = input.fs ?? {}
+  const target = assertionWitnessTarget({ ...input, fs })
+  if (!target) return null
+  const spec = relevanceSpec(input.criterion.description)
+  if (!spec || spec.fragment === null) return null
+  const names = new Set<string>()
+  for (const path of verifierCommandInputFiles(input.projectRoot, input.command, fs)) {
+    if (path === 'package.json') continue
+    const content = readVerifierCommandInput(input.projectRoot, path, fs)
+    if (content === null || !specMatchesContent({
+      projectRoot: input.projectRoot,
+      inputFile: path,
+      content,
+      spec,
+      fs,
+    })) continue
+    const code = stripJsComments(content)
+    for (const name of assertionEvidenceTestNames(content, spec.callPattern, spec.fragment, {
+      requiredSymbols: specRequiredSymbols(spec, code, path),
+    })) names.add(name)
+  }
+  if (names.size === 0) return null
+  return { target, testNames: [...names].sort() }
 }
 
 function relevantTrustedCommands(input: {
@@ -1105,6 +1155,36 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
         }).slice(0, 32)}`,
       })
       return bound
+    })
+  }
+
+  // An explicitly requested additive export whose name deterministically
+  // derives from the file's single numeric literal ("add a doubled export")
+  // has no pre-existing assertion to bind. Freeze a host-evaluated witness
+  // instead: completion re-checks the literal and observes the candidate
+  // value, so a wrong derived value cannot borrow the suite's green result.
+  if (trusted.length > 0 && input.projectRoot && input.meaning.interpretation_version >= 3) {
+    const projectRoot = input.projectRoot
+    relevanceBound = relevanceBound.map((criterion) => {
+      if (!criterion.required || !criterion.verification.verifier_id.startsWith('meaning:')) return criterion
+      const witness = freezeExportAdditionWitness({ projectRoot, task: criterion.description })
+      if (!witness) return criterion
+      const named = trusted.filter(command => criterionExplicitlyNamesTrustedCommand(criterion.description, command))
+      const command = named.length === 1 ? named[0]! : trusted.length === 1 ? trusted[0]! : undefined
+      if (!command) return criterion
+      const verification = materializeExecutableVerification(
+        command,
+        input.defaultWorkingDirectory,
+        input.existingVerifierInputFiles,
+      )
+      if (!verification) return criterion
+      bindingProvenance.push({ kind: 'derived_acceptance', ref: exportAdditionFreezeRef(witness) })
+      return {
+        ...criterion,
+        type: requirementTypeForCommand(command),
+        verification_strategy: `The task requests an additive export whose name deterministically derives from the file's frozen numeric literal; this is the ${EXPORT_ADDITION_WITNESS_MARKER} for the requirement, settled only when the frozen command passes on the candidate, the literal and export surface are intact, and a fresh host import observes the derived value.`,
+        verification: { ...verification, target: witness.target },
+      }
     })
   }
 

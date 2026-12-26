@@ -15,7 +15,7 @@ import { API_SURFACE_OBJECT } from './api-surface.js'
 import { autonomyClassFromEnv, autonomyTaskClassFor } from './autonomyPolicy.js';
 import { Marked, type Token, type Tokens } from 'marked';
 import { findOpeningLabeledGoal, inferFreshTaskAcceptance } from '../agent/taskAcceptanceMeaning.js';
-import { isDeclarativeBehaviorPoint } from '../agent/taskBehaviorPoint.js';
+import { isDeclarativeBehaviorPoint, isDeclarativeDesiredState } from '../agent/taskBehaviorPoint.js';
 import { isNamedOutputRequest } from '../utils/named-output-request.js';
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
 import { GENERAL_COMMANDS, TESTS, prohibitedArgv, prohibitedCommandTargets } from '../utils/commandDenialProse.js';
@@ -1004,8 +1004,9 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean, sc
   const firstProseLine = taskText.split(/\r?\n/).find(line => line.trim());
   const declarativePoint = allowDeclarativePoint && !hasExplicitEditDenial(taskText, scopeAppSelection) && (
     goal?.operative
-      ? isDeclarativeBehaviorPoint(goal.text)
-      : firstProseLine !== undefined && /^ {0,3}\S/.test(firstProseLine) && isDeclarativeBehaviorPoint(firstProseLine)
+      ? (isDeclarativeBehaviorPoint(goal.text) || isDeclarativeDesiredState(goal.text))
+      : firstProseLine !== undefined && /^ {0,3}\S/.test(firstProseLine) &&
+        (isDeclarativeBehaviorPoint(firstProseLine) || isDeclarativeDesiredState(firstProseLine))
   );
   const activeProse = allowDeclarativePoint && /\b(?:run|execute)\s+/i.test(taskText)
     ? inferFreshTaskAcceptance(taskText).activeProse : [];

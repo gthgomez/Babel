@@ -2,7 +2,7 @@ import { splitProse } from '../utils/commandDenialProse.js'
 import { isNamedOutputRequest } from '../utils/named-output-request.js'
 import { sha256Canonical } from '../acceptance/canonical.js'
 import type { AcceptanceRequirementV1, TaskContractProvenanceRecord, TaskContractV1 } from './taskContract.js'
-import { taskBehaviorPoint, withoutPointImplementationFraming } from './taskBehaviorPoint.js'
+import { isDeclarativeDesiredState, taskBehaviorPoint, withoutPointImplementationFraming } from './taskBehaviorPoint.js'
 
 /** Frozen replay / amendments recorded under v1 provenance. */
 export const ACCEPTANCE_MEANING_REF_V1 = 'task-acceptance-meaning:v1'
@@ -181,6 +181,7 @@ function requestsOutcome(body: string, includeDirective: boolean): boolean {
 function isCurrentBehavioralGoal(body: string, includeDirect: boolean, includeDirective: boolean): boolean {
   return !NON_OPERATIVE_GOAL_QUALIFIER.test(body) &&
     (taskBehaviorPoint(withoutPointImplementationFraming(body)) !== undefined || DECLARATIVE_BEHAVIOR.test(body) ||
+      (includeDirective && isDeclarativeDesiredState(body)) ||
       (includeDirect && requestsOutcome(body, includeDirective)))
 }
 

@@ -1041,9 +1041,11 @@ test('green verifier guidance distinguishes explicit executable checks from infe
   }).taskContract
   const mixedReview = formatWorkingStateBlock(verifierResult, mixed)
   const behavior = mixedReview.split('    - criterion_id:').find(block => block.includes("add() returns 'RED'"))!
-  assert.match(behavior, /verifier_binding: unsupported_witness/)
-  assert.match(behavior, /frozen_command_cannot_produce_this_assertion_witness/)
-  assert.doesNotMatch(behavior, /run_or_review_the_exact_frozen_verifier|proof_plan_next: review_current_check_cases/)
+  // Assertion witnesses settle when their cases appear in the passed-case
+  // report, so the frozen command is the exact executable check to run.
+  assert.match(behavior, /verifier_binding: exact_executable/)
+  assert.match(behavior, /run_or_review_the_exact_frozen_verifier/)
+  assert.doesNotMatch(behavior, /frozen_command_cannot_produce_this_assertion_witness|proof_plan_next: review_current_check_cases/)
   assert.match(mixedReview, /run_or_review_the_exact_frozen_verifier/, 'the command-only criterion is still runnable')
 
   const semanticTask = 'Normalize decimal separators and preserve the original scale.'

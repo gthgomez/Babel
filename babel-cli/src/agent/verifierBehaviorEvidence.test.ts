@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { assertionEvidenceMatches } from './verifierBehaviorEvidence.js'
+import { assertionEvidenceMatches, assertionEvidenceTestNames } from './verifierBehaviorEvidence.js'
 
 const call = /\bparseSum\s*\(\s*2\s*,\s*3\s*\)/
 const testBody = (body: string): string => [
@@ -70,6 +70,53 @@ test('a skipped registration is not evidence', () => {
     '',
   ].join('\n')
   assert.equal(assertionEvidenceMatches(content, call, '5'), false)
+})
+
+test('executed-case names come only from live matching assertions', () => {
+  assert.deepEqual(
+    assertionEvidenceTestNames(testBody('  assert.equal(parseSum(2, 3), 5)'), call, '5'),
+    ['parseSum'],
+  )
+  assert.deepEqual(
+    assertionEvidenceTestNames(testBody('  return\n  assert.equal(parseSum(2, 3), 5)'), call, '5'),
+    [],
+  )
+  assert.deepEqual(
+    assertionEvidenceTestNames(testBody('  try {\n    assert.equal(parseSum(2, 3), 5)\n  } catch {}'), call, '5'),
+    [],
+  )
+  assert.deepEqual(
+    assertionEvidenceTestNames(testBody('  assert.equal((parseSum(2, 3), 5), 5)'), call, '5'),
+    [],
+  )
+  const skipped = [
+    "import test from 'node:test'",
+    "import assert from 'node:assert/strict'",
+    "import { parseSum } from '../parser.js'",
+    '',
+    "test.skip('parseSum', () => {",
+    '  assert.equal(parseSum(2, 3), 5)',
+    '})',
+    '',
+  ].join('\n')
+  assert.deepEqual(assertionEvidenceTestNames(skipped, call, '5'), [])
+})
+
+test('a collection-literal expected result matches by normalized source text', () => {
+  const content = [
+    "import test from 'node:test'",
+    "import assert from 'node:assert/strict'",
+    "import { list } from '../src/list.mjs'",
+    '',
+    "test('list', () => {",
+    '  assert.deepEqual(list(), [1, 2])',
+    '})',
+    '',
+  ].join('\n')
+  const listCall = /\blist\s*\(/ 
+  assert.equal(assertionEvidenceMatches(content, listCall, '[1, 2]'), true)
+  assert.equal(assertionEvidenceMatches(content, listCall, '[1, 3]'), false)
+  assert.deepEqual(assertionEvidenceTestNames(content, listCall, '[1, 2]'), ['list'])
 })
 
 test('a required symbol must be the observed operand', () => {

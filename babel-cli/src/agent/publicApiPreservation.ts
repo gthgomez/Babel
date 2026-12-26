@@ -125,8 +125,8 @@ function clausePattern(...forms: string[]): RegExp {
 const EXACT_PRESERVATION = clausePattern(
   String.raw`${NEGATION}\s+(?:change|modify|edit|alter|touch|remove|rename)\s+${SURFACE}`,
   String.raw`without\s+(?:changing|modifying|editing|altering|touching|removing|renaming)\s+${SURFACE}`,
-  String.raw`${INVARIANT}(?:unchanged|stable|intact|untouched)`,
-  String.raw`(?:preserve|maintain|keep)\s+${SURFACE}`,
+  String.raw`${INVARIANT}(?:unchanged|stable|intact|untouched|alone)`,
+  String.raw`(?:preserve|maintain|keep|leave)\s+${SURFACE}`,
   String.raw`${NO_CHANGE}\s+(?:${SURFACE}\s+changes?|(?:changes?|edits?|modifications?)\s+to\s+${SURFACE})`,
 )
 const COMPATIBLE_PRESERVATION = clausePattern(
@@ -134,6 +134,9 @@ const COMPATIBLE_PRESERVATION = clausePattern(
   String.raw`without\s+breaking\s+${SURFACE}`,
   String.raw`${INVARIANT}(?:backwards?[-\s]?)?compatible`,
   String.raw`${NO_CHANGE}\s+${SURFACE}\s+breaks?`,
+  // "keeping all exports working as before" forbids breaking existing exports
+  // while permitting the requested change itself; additions stay allowed.
+  String.raw`(?:keeping|preserving|maintaining|leaving)\s+(?:(?:all|the|its|existing|current|our|your)\s+)?(?:exports?|${SURFACE})\s+(?:working(?:\s+as\s+before)?|compatible|unchanged|intact)`,
 )
 
 // With one verb governing multiple protected objects, freeze the API but
@@ -229,7 +232,7 @@ function clauseText(sentence: string, match: { start: number; end: number }): st
   return `${sentence.slice(match.start, match.end).trim()}${terminal}`
 }
 
-const CLAUSE_STARTER = String.raw`(?:please\s+)?(?:${NEGATION}|${KEEP}|without|no\s+(?:${SURFACE}|changes?\s+to))`
+const CLAUSE_STARTER = String.raw`(?:please\s+)?(?:${NEGATION}|(?:preserve|maintain|keep|leave|preserving|maintaining|keeping|leaving)|without|no\s+(?:${SURFACE}|changes?\s+to))`
 const CLAUSE_SEPARATOR = new RegExp(
   String.raw`\s*(?:(?:[,;]\s*)?(?:and|but)\b\s+|[,;]\s+)(?=${CLAUSE_STARTER})`,
   'gi',

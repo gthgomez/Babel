@@ -794,6 +794,26 @@ describe('chatTaskClass', () => {
     assert.equal(resolveChatTaskClass({ env, autoClassify: false }), 'governance');
   });
 
+  test('ordinary desired-state statements request mutation; facts and questions stay read-only', () => {
+    for (const task of [
+      'value should be 2 in src/value.mjs please',
+      'We need value in src/value.mjs to be 2',
+      'I want src/value.mjs to export value 2',
+      'src/value.mjs should export value 2.',
+    ]) {
+      assert.equal(analyzeTaskShape(task).operation, 'MUTATING', task);
+    }
+    for (const task of [
+      'value is 2 in src/value.mjs',
+      'src/value.mjs exports value 1',
+      'What does src/value.mjs export?',
+      'Explain what src/value.mjs exports without editing the repository.',
+      'Should src/value.mjs export value 2?',
+    ]) {
+      assert.equal(analyzeTaskShape(task).operation, 'READ_ONLY', task);
+    }
+  });
+
   test('malformed BABEL_AUTONOMY_CLASS rejects instead of silent fallback', () => {
     assert.throws(
       () =>

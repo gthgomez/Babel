@@ -545,13 +545,24 @@ function liveNestingAllowed(prefix: string, emptyArrays: ReadonlySet<string>): b
  * literal guards, name-only tests, unrelated arithmetic and negated assertions
  * are not evidence.
  */
-export function assertionEvidenceMatches(
+/** One live assertion that observes the goal, with its enclosing test span when inside a registration. */
+interface MatchingAssertion {
+  index: number
+  span: { start: number; end: number } | undefined
+}
+
+function normalizedLiteralText(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+}
+
+function collectMatchingAssertions(
   content: string,
   callPattern: RegExp | null,
   fragment: string,
   options: { requiredSymbols?: readonly string[] } = {},
-): boolean {
-  if (fragment.length === 0) return false
+): MatchingAssertion[] {
+  const matches: MatchingAssertion[] = []
+  if (fragment.length === 0) return matches
   const code = stripDeadLiteralGuards(stripSkippedRegistrations(stripJsComments(content)))
   const spans = executableTestSpans(code)
   const hasRegistrations = spans.length > 0
@@ -572,7 +583,12 @@ export function assertionEvidenceMatches(
       const callOperand = leftCall ? candidate.left : candidate.right
       if (discardsSequenceValue(callOperand)) continue
       const expected = leftCall ? candidate.right : candidate.left
-      if (valuesEqual(evaluateOperand(expected, constants), fragment)) return true
+      // Collection literals (arrays/objects) have no scalar evaluation; compare
+      // their whitespace-normalized source text against the stated fragment.
+      if (valuesEqual(evaluateOperand(expected, constants), fragment) ||
+        normalizedLiteralText(expected) === normalizedLiteralText(fragment)) {
+        matches.push({ index: candidate.index, span })
+      }
       continue
     }
     const symbols = options.requiredSymbols ?? []
@@ -585,8 +601,53 @@ export function assertionEvidenceMatches(
       return symbols.some(symbol =>
         new RegExp(`\\b${symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(resolved))
     }
-    if (referencesSymbol(candidate.left) && valuesEqual(evaluateOperand(candidate.right, constants), fragment)) return true
-    if (referencesSymbol(candidate.right) && valuesEqual(evaluateOperand(candidate.left, constants), fragment)) return true
+    if (referencesSymbol(candidate.left) && valuesEqual(evaluateOperand(candidate.right, constants), fragment)) {
+      matches.push({ index: candidate.index, span })
+      continue
+    }
+    if (referencesSymbol(candidate.right) && valuesEqual(evaluateOperand(candidate.left, constants), fragment)) {
+      matches.push({ index: candidate.index, span })
+    }
   }
-  return false
+  return matches
+}
+
+export function assertionEvidenceMatches(
+  content: string,
+  callPattern: RegExp | null,
+  fragment: string,
+  options: { requiredSymbols?: readonly string[] } = {},
+): boolean {
+  return collectMatchingAssertions(content, callPattern, fragment, options).length > 0
+}
+
+/** Literal name of the test/it registration enclosing `spanStart`, or undefined when dynamic/absent. */
+function registeredTestName(code: string, spanStart: number): string | undefined {
+  const match = /^\b(?:test|it)(?:\.only)?\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/.exec(code.slice(spanStart))
+  if (!match) return undefined
+  const name = match[2]!.replace(/\\(.)/gs, '$1').trim()
+  return name.length > 0 ? name : undefined
+}
+
+/**
+ * Names of the registered cases containing a live assertion that observes the
+ * goal. Settlement can require these exact names in the runner's passed-case
+ * report, binding the frozen assertion to an executed passing case instead of
+ * trusting source text alone. Top-level script assertions contribute no name
+ * and therefore cannot settle through this path.
+ */
+export function assertionEvidenceTestNames(
+  content: string,
+  callPattern: RegExp | null,
+  fragment: string,
+  options: { requiredSymbols?: readonly string[] } = {},
+): string[] {
+  const code = stripDeadLiteralGuards(stripSkippedRegistrations(stripJsComments(content)))
+  const names = new Set<string>()
+  for (const match of collectMatchingAssertions(content, callPattern, fragment, options)) {
+    if (!match.span) continue
+    const name = registeredTestName(code, match.span.start)
+    if (name !== undefined) names.add(name)
+  }
+  return [...names]
 }

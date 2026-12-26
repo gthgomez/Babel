@@ -246,6 +246,19 @@ test('frozen acceptance enforces a surface constraint even when it shares an obj
   }
 })
 
+test('ordinary preservation paraphrases freeze and split without swallowing the goal', () => {
+  assert.deepEqual(
+    splitPublicApiPreservationStatement('Fix src/value.mjs so value is 2. Leave the public interface alone.'),
+    { behaviors: ['Fix src/value.mjs so value is 2.'], preservations: ['Leave the public interface alone.'] },
+  )
+  assert.equal(publicApiPreservationMode('Leave the public interface alone.'), 'exact')
+  assert.deepEqual(
+    splitPublicApiPreservationStatement('Please make value in src/value.mjs equal 2, keeping all exports working as before.'),
+    { behaviors: ['make value in src/value.mjs equal 2'], preservations: ['keeping all exports working as before.'] },
+  )
+  assert.equal(publicApiPreservationMode('keeping all exports working as before.'), 'compatible')
+})
+
 test('keep unsplit restrictions mandatory and only split owner prose at its original offset', () => {
   for (const clause of ['Do not edit the API or the tests.', 'Do not change tests or the API.']) {
     assert.equal(splitPublicApiPreservationStatement(clause), null, clause)

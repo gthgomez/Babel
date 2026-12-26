@@ -15,6 +15,12 @@ import {
   ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
 } from '../agent/taskAcceptanceExecutableBinding.js'
 import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
+import {
+  EXPORT_ADDITION_TARGET_PREFIX,
+  exportAdditionBehaviorObserved,
+  frozenExportAdditionWitness,
+} from '../agent/exportAdditionWitness.js'
+import { publicApiPreservationViolation } from '../agent/publicApiPreservation.js'
 import type { TaskContractV1 } from '../agent/taskContract.js'
 import type { TaskModeHistoryV2 } from '../agent/taskAcceptanceRevision.js'
 import {
@@ -132,7 +138,8 @@ function hasSoundReceiptBasis(requirement: TaskContractV1['acceptance'][number])
       commandOnlySuccessCriterion(requirement.description, command))) return true
   const target = requirement.verification.target
   return target?.startsWith(POINT_TARGET_PREFIX) === true ||
-    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+    target?.startsWith(EXPORT_ADDITION_TARGET_PREFIX) === true
 }
 
 function commandOnlySuccessCriterion(description: string, command: string): boolean {
@@ -257,7 +264,7 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   const foregroundSha = input.foreground ? publishForegroundObservations({
     ...input, ...input.foreground,
   }) : null
-  const ledger = [
+  let ledger = [
     ...(input.receipts ?? []),
     ...(input.receipt ? [input.receipt] : []),
   ].filter((entry, index, all) => all.indexOf(entry) === index)
@@ -269,6 +276,36 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   const repository = realpathSync.native(input.projectRoot)
   const required = input.contract.acceptance.filter(item => item.required)
   if (required.length === 0) return foregroundSha
+
+  // Export-addition witnesses settle by host observation of the candidate
+  // module, not by the suite alone: the frozen literal must be intact, the
+  // frozen export surface must hold, and a fresh import must observe the
+  // derived value. Project the frozen command's green receipt onto the
+  // witness target only then, so the ordinary candidate-bound dispatch
+  // below decides evidence on this exact revision.
+  const exportRequirements = required.filter(item =>
+    item.verification.target?.startsWith(EXPORT_ADDITION_TARGET_PREFIX) === true)
+  if (exportRequirements.length > 0 && input.candidateSha) {
+    const witness = frozenExportAdditionWitness(input.contract.provenance.records)
+    // Only a green receipt that would project onto the witness target lets
+    // the host import run at all; a containerized receipt never spawns one.
+    const projectable = witness !== null && ledger.some(receipt =>
+      receipt.target === undefined && receipt.exit_code === 0 &&
+      exportRequirements.some(item => chatReceiptMatchesRequirement({ ...receipt, target: witness.target }, item)))
+    if (witness && projectable && exportRequirements.every(item => item.verification.target === witness.target) &&
+        publicApiPreservationViolation({
+          records: input.contract.provenance.records,
+          projectRoot: repository,
+          requestedExports: witness.additions.map(item => item.name),
+        }) === null &&
+        exportAdditionBehaviorObserved({ witness, projectRoot: repository })) {
+      ledger = ledger.map(receipt => {
+        if (receipt.target !== undefined || receipt.exit_code !== 0) return receipt
+        const projected = { ...receipt, target: witness.target }
+        return exportRequirements.some(item => chatReceiptMatchesRequirement(projected, item)) ? projected : receipt
+      })
+    }
+  }
 
   const dispatches: Array<{
     requirement: TaskContractV1['acceptance'][number]

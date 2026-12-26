@@ -510,11 +510,18 @@ export function settledNodePointReport(stdout: string): string[] | undefined {
   return nodePointReport(stdout, npmEntry)?.map(name => sha256Canonical(name))
 }
 
+const ASSERTION_WITNESS_TARGET_PREFIX = 'babel:assertion-witness:v1:'
+
+function isRetainedWitnessTarget(target: string | undefined): boolean {
+  return target?.startsWith(POINT_TARGET_PREFIX) === true ||
+    target?.startsWith(ASSERTION_WITNESS_TARGET_PREFIX) === true
+}
+
 /** A later same-scope run without this case must not inherit an earlier case result. */
 export function retainCurrentPointReceipts(receipts: readonly BoundChatVerifierReceipt[]): BoundChatVerifierReceipt[] {
   const currentReceipts = receipts.filter(receipt => {
     if (isLegacyPointTarget(receipt.target)) return false
-    if (!receipt.target?.startsWith(POINT_TARGET_PREFIX)) return true
+    if (!isRetainedWitnessTarget(receipt.target)) return true
     const order = receipt.order
     const command = verifierExecutionFingerprint(receipt.command)
     if (!order || !command) return false
@@ -526,15 +533,26 @@ export function retainCurrentPointReceipts(receipts: readonly BoundChatVerifierR
     )
   })
   return currentReceipts.flatMap(receipt => {
-    if (!receipt.target?.startsWith(POINT_TARGET_PREFIX) ||
-        !Array.isArray(receipt.additionalPointTargets) || receipt.exit_code !== 0) return [receipt]
+    if (receipt.exit_code !== 0) return [receipt]
     // Only project cases after selecting the current physical attempt. The
     // event, disposition, execution context and revision remain the same.
-    const targets = new Set(receipt.additionalPointTargets.filter(target =>
-      typeof target === 'string' && target.startsWith(POINT_TARGET_PREFIX) &&
-      /^[a-f0-9]{64}$/.test(target.slice(POINT_TARGET_PREFIX.length)),
-    ))
-    targets.delete(receipt.target)
-    return [receipt, ...[...targets].map(target => ({ ...receipt, target }))]
+    const projected: BoundChatVerifierReceipt[] = [receipt]
+    if (receipt.target?.startsWith(POINT_TARGET_PREFIX) && Array.isArray(receipt.additionalPointTargets)) {
+      const targets = new Set(receipt.additionalPointTargets.filter(target =>
+        typeof target === 'string' && target.startsWith(POINT_TARGET_PREFIX) &&
+        /^[a-f0-9]{64}$/.test(target.slice(POINT_TARGET_PREFIX.length)),
+      ))
+      targets.delete(receipt.target)
+      for (const target of targets) projected.push({ ...receipt, target })
+    }
+    if (receipt.target?.startsWith(ASSERTION_WITNESS_TARGET_PREFIX) && Array.isArray(receipt.additionalAssertionTargets)) {
+      const targets = new Set(receipt.additionalAssertionTargets.filter(target =>
+        typeof target === 'string' && target.startsWith(ASSERTION_WITNESS_TARGET_PREFIX) &&
+        /^[a-f0-9]{64}$/.test(target.slice(ASSERTION_WITNESS_TARGET_PREFIX.length)),
+      ))
+      targets.delete(receipt.target)
+      for (const target of targets) projected.push({ ...receipt, target })
+    }
+    return projected
   })
 }

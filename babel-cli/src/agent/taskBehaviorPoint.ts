@@ -63,6 +63,27 @@ export function isDeclarativeBehaviorPoint(text: string): boolean {
   return DECLARATIVE.test(text.trim()) && !!taskBehaviorPoint(withoutPointImplementationFraming(text.trim()))
 }
 
+const DESIRED_STATE_SUBJECT = String.raw`(?:${SYMBOL}(?:\s+in\s+[\w./-]+)?|[\w./-]+\.[cm]?[jt]sx?)`
+const DESIRED_STATE_MODAL = String.raw`(?:should|must|shall|needs?\s+to|ought\s+to)`
+const DESIRED_STATE_VERB = String.raw`(?:be|equal(?:\s+to)?|exports?|returns?|produces?|includes?|have)`;
+const DESIRED_STATE = new RegExp(
+  `^${DESIRED_STATE_SUBJECT}\\s+${DESIRED_STATE_MODAL}\\s+${DESIRED_STATE_VERB}\\b`, 'i')
+const DESIRED_STATE_NEED_WANT = new RegExp(
+  String.raw`^(?:we|i)\s+(?:need|want)(?:\s+you\s+to)?\s+(?:[\w./\x60-]+\s+){0,6}to\s+(?:be|equal|exports?|returns?|produces?|includes?)\b`, 'i')
+
+/**
+ * An ordinary desired-state statement about a named file or exported symbol
+ * ("value should be 2 in src/value.mjs", "src/value.mjs should export value
+ * 2", "We need value in src/value.mjs to be 2") requests that state in a
+ * coding session. Present-tense facts ("src/value.mjs exports value 1") and
+ * questions carry no modal, so they stay informational.
+ */
+export function isDeclarativeDesiredState(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || /\?\s*$/.test(trimmed)) return false
+  return DESIRED_STATE.test(trimmed) || DESIRED_STATE_NEED_WANT.test(trimmed)
+}
+
 /**
  * Split only an entire conjunction of numeric calls to the same function.
  * Each point must parse independently. Keep the original module qualifier on
