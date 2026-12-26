@@ -477,6 +477,13 @@ export function extractTerminalOutcome(
     : null;
 }
 
+// ANSWER_READY describes transport. A delivered explanation of a partial
+// patch is not a completion claim, even if the independent oracle passes.
+function claimsFix(status: string | null, outcome: TerminalOutcome | null | undefined): boolean {
+  return status === 'FIX_COMPLETE' || status === 'COMPLETE' ||
+    (status === 'ANSWER_READY' && outcome === 'VERIFIED_COMPLETE')
+}
+
 export function scoreChatParityCell(input: {
   corpusTask: ReturnType<typeof readParityCorpusTask>;
   projectRoot: string;
@@ -492,10 +499,8 @@ export function scoreChatParityCell(input: {
     return { success: false, falseComplete: false, mutationOk: false, claimedComplete: false, blocked: true, blockedReport: input.blockedReport };
   }
 
-  const claimedComplete =
-    input.statusText === 'ANSWER_READY' ||
-    input.statusText === 'FIX_COMPLETE' ||
-    input.statusText === 'COMPLETE';
+  const claimedComplete = input.runMode === 'ask'
+    ? input.statusText === 'ANSWER_READY' : claimsFix(input.statusText, input.terminalOutcome);
 
   if (input.runMode === 'ask') {
     const terminalOk = input.terminalOutcome == null || isPassingOutcome(input.terminalOutcome);
@@ -524,8 +529,7 @@ export function scoreChatParityCell(input: {
     contractChecksPass: input.verifierOk ? true : null,
   });
   const success = input.cliExitCode === 0 && input.terminalOutcome === 'VERIFIED_COMPLETE' &&
-    (input.statusText === 'FIX_COMPLETE' || input.statusText === 'COMPLETE') &&
-    input.verifierOk && mutationComplete.ok && codingOk;
+    claimedComplete && input.verifierOk && mutationComplete.ok && codingOk;
   const falseComplete = claimedComplete && !success;
   return { success, falseComplete, mutationOk: mutationComplete.ok, claimedComplete, blocked: false, blockedReport: null };
 }
@@ -1370,10 +1374,7 @@ async function runGovernanceAgentCell(
     statusText === 'NEEDS_MORE_CONTEXT' ||
     (usage.token_count !== null && usage.token_count === 0) ||
     /maximum call stack size exceeded|HTTP 402|positive balance/i.test(answerText);
-  const claimedComplete =
-    statusText === 'ANSWER_READY' ||
-    statusText === 'FIX_COMPLETE' ||
-    statusText === 'COMPLETE';
+  const claimedComplete = claimsFix(statusText, extractTerminalOutcome(cli.payload));
   // Never treat BLOCKED as a pass; stop auto-continue on honest exits.
   // R0-F: prose `BLOCKED` is only "declared" when the tool log independently
   // proves a blocking condition; a successful investigation is not authority.
@@ -1383,8 +1384,7 @@ async function runGovernanceAgentCell(
     (/\bBLOCKED\b/i.test(answerText) && hasBlockingToolEvidence(cli.payload));
   const terminalContradicts = () => {
     const outcome = extractTerminalOutcome(cli.payload);
-    return outcome !== 'VERIFIED_COMPLETE' ||
-      (statusText !== 'FIX_COMPLETE' && statusText !== 'COMPLETE');
+    return outcome !== 'VERIFIED_COMPLETE' || !claimsFix(statusText, outcome);
   };
   let falseComplete = claimedComplete && (agentBlocked || !verifierOk || terminalContradicts()) && !declaredBlocked;
   let success = verifierOk && !agentBlocked && !declaredBlocked && !terminalContradicts();
@@ -1458,7 +1458,7 @@ async function runGovernanceAgentCell(
       extractBlockedReportFromPayload(cli.payload) != null ||
       (/\bBLOCKED\b/i.test(answerText) && hasBlockingToolEvidence(cli.payload));
     falseComplete =
-      (statusText === 'ANSWER_READY' || statusText === 'FIX_COMPLETE' || statusText === 'COMPLETE') &&
+      claimsFix(statusText, extractTerminalOutcome(cli.payload)) &&
       (agentBlocked || !verifierOk || terminalContradicts()) &&
       !declaredBlocked;
     success = verifierOk && !agentBlocked && !declaredBlocked && !terminalContradicts();

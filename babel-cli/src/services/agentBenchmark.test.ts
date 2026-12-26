@@ -682,6 +682,20 @@ describe('parity scoring honors the saved terminal decision', () => {
     assert.equal(scored.success, false);
   });
 
+  test('ANSWER_READY delivers either verified work or an honest partial result', async t => {
+    const { root, corpusTask } = await fixedProject(t)
+    for (const terminalOutcome of ['VERIFIED_COMPLETE', 'UNVERIFIED_PATCH'] as const) {
+      const verified = terminalOutcome === 'VERIFIED_COMPLETE'
+      const result = scoreChatParityCell({
+        corpusTask, projectRoot: root, cliExitCode: verified ? 0 : 6, statusText: 'ANSWER_READY',
+        verifierOk: true, runMode: 'fix', terminalOutcome,
+      })
+      assert.equal(result.falseComplete, false)
+      assert.equal(result.claimedComplete, verified)
+      assert.equal(result.success, verified)
+    }
+  })
+
   test('only verified saved outcomes and clean exits pass a green external verifier', async (t) => {
     const { root, corpusTask } = await fixedProject(t);
     for (const [terminalOutcome, cliExitCode] of [['VERIFIED_COMPLETE', 0], ['UNVERIFIED_PATCH', 0], [null, 0], ['VERIFIED_COMPLETE', 1]] as const) {

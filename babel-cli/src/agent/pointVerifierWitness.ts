@@ -216,6 +216,29 @@ function matchesDeclaredEntry(projectRoot: string, target: string, fs: VerifierC
   return typeof entry === 'string' && posix.normalize(entry) === target
 }
 
+// Other modules may use the same word in comments or local parameters.
+// Only rule them out when their named exports are statically enumerable.
+// Dynamic, CommonJS, wildcard and unsupported declarations stay ambiguous.
+function unrelatedModule(source: string, symbol: string): boolean {
+  if (!source.includes(symbol) && !/\\u|\bexport\s*\*/.test(source)) return true
+  if (source.length > 256_000) return false
+  try {
+    const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
+    return ast.body.every(statement => {
+      if (statement.type === 'ImportDeclaration') return true
+      if (statement.type !== 'ExportNamedDeclaration') return false
+      const declaration = statement.declaration
+      if (!declaration) return statement.specifiers.every(({ exported }) =>
+        (exported.type === 'Identifier' ? exported.name : exported.value) !== symbol)
+      if (declaration.type === 'FunctionDeclaration' || declaration.type === 'ClassDeclaration') {
+        return declaration.id?.name !== symbol
+      }
+      return declaration.type === 'VariableDeclaration' && declaration.declarations.every(({ id }) =>
+        id.type === 'Identifier' && id.name !== symbol)
+    })
+  } catch { return false }
+}
+
 function uniquelyNamedTarget(
   projectRoot: string,
   testPaths: readonly string[],
@@ -229,7 +252,7 @@ function uniquelyNamedTarget(
   for (const path of closure.paths) {
     if (testPaths.includes(path) || path === targetPath || !/\.[cm]?[jt]sx?$/i.test(path)) continue
     const source = readVerifierCommandInput(projectRoot, path, fs)
-    if (source === null || source.includes(symbol)) return false
+    if (source === null || !unrelatedModule(source, symbol)) return false
   }
   return true
 }

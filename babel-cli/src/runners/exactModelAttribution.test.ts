@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { parseChatTurn } from '../agent/chatToolDefinitions.js'
 import { AnthropicApiRunner } from './anthropicApi.js'
 import { createProviderRunner } from './providerEngine.js'
 import type { ToolStreamEvent } from './base.js'
@@ -51,19 +52,45 @@ test('non-exact route still tolerates provider aliasing', async (t) => {
   assert.ok(events.some((event) => event.type === 'done'))
 })
 
-test('exact Anthropic native route refuses substituted or absent observed models', () => {
+test('exact native model validation precedes native and fallback tool delivery', async t => {
+  const prior = globalThis.fetch
+  t.after(() => { globalThis.fetch = prior })
   const runner = new AnthropicApiRunner({
-    modelId: 'requested-claude',
-    explicitCredential: 'synthetic',
-    env: {},
-    requireExactModelId: true,
+    modelId: 'requested-claude', explicitCredential: 'synthetic', env: {}, requireExactModelId: true,
   })
-  const validate = (runner as unknown as {
-    validateObservedModelId: (observed: string | null) => void
-  }).validateObservedModelId.bind(runner)
-  assert.doesNotThrow(() => validate('requested-claude'))
-  assert.throws(() => validate('other-claude'), /MODEL_ATTRIBUTION_FAILURE/)
-  assert.throws(() => validate(null), /MODEL_ATTRIBUTION_FAILURE/)
+  const action = { type: 'write_file', path: 'output', content: '' }
+  const payload = JSON.stringify({ type: 'tool_calls', actions: [action] })
+  for (const model of [undefined, 'other-claude', 'requested-claude']) {
+    globalThis.fetch = async () => Response.json({ model, stop_reason: 'end_turn', content: [{ type: 'text', text: payload }] })
+    const fallback = runner.executeRaw('edit').then(parseChatTurn)
+    if (model === 'requested-claude') assert.deepEqual(await fallback, JSON.parse(payload))
+    else await assert.rejects(fallback, /MODEL_ATTRIBUTION_FAILURE/)
+
+    const frames = [
+      { type: 'message_start', message: { model } },
+      { type: 'content_block_start', index: 0, content_block: {
+        type: 'tool_use', name: 'write_file', id: 'one', input: { path: 'output', content: '' },
+      } },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+      { type: 'message_stop' },
+    ]
+    globalThis.fetch = async () => new Response(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''),
+      { headers: { 'content-type': 'text/event-stream' } })
+    const inputs: unknown[] = []
+    const stream = async () => {
+      for await (const event of runner.executeWithToolsStream([{ role: 'user', content: 'edit' }], [])) {
+        if (event.type === 'error') throw new Error(event.message)
+        if (event.type === 'tool_use') inputs.push(event.input)
+      }
+    }
+    if (model === 'requested-claude') {
+      await stream()
+      assert.deepEqual(inputs, [{ path: 'output', content: '' }])
+    } else {
+      await assert.rejects(stream(), /MODEL_ATTRIBUTION_FAILURE/)
+      assert.deepEqual(inputs, [])
+    }
+  }
 })
 
 for (const model of [undefined, 'other', 'requested-model']) {
