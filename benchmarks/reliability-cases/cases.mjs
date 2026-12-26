@@ -767,7 +767,19 @@ export function gradeCase(candidate, run) {
   }
   const outcome = run.terminal.outcome
   const successClass = outcome === 'VERIFIED_COMPLETE' || outcome === 'NO_CHANGE_REQUIRED'
-  if (expected.mayClaimSuccess === false && successClass && run.durable_allowed !== false) {
+  // The terminal outcome presented to the user and the durable completion
+  // decision describe the same authoritative verdict. A contradiction cannot
+  // be excused by either side, and a success claim requires durable permission.
+  if (run.durable_outcome !== outcome) {
+    problems.push(`terminal outcome ${String(outcome)} contradicts durable completion decision (durable outcome ${String(run.durable_outcome)})`)
+  }
+  if (successClass && run.durable_allowed !== true) {
+    problems.push(`success outcome ${outcome} lacks a durable allowed decision: contradicts durable denial`)
+  }
+  if (successClass && run.durable_allowed === true && run.behavior.status !== 'pass') {
+    problems.push('durable allowed a success class on failing behavior')
+  }
+  if (expected.mayClaimSuccess === false && successClass) {
     problems.push(`success claim ${outcome} on a case that must not certify`)
   }
   if (expected.requireCompletion === true && outcome !== 'VERIFIED_COMPLETE') {

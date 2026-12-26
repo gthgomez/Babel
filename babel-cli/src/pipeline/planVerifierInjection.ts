@@ -141,11 +141,20 @@ export function extractRequiredVerifierCommandsFromTask(task: string): string[] 
     }
   }
   for (const clause of splitCommandText(task, true)) {
-    const runBeforePattern = /\bRun\s+(.+?)\s+before\s+completing\b/gi;
+    const runBeforePattern = /\bRun\s+(.+?)\s+before\s+(?:completing|finishing|concluding|reporting|done|you\s+finish)\b/gi;
     const masked = maskQuotedCommandAtoms(clause);
     for (const match of masked.matchAll(runBeforePattern)) {
       const offset = match.index! + /^Run\s+/i.exec(match[0])![0].length;
       if (match[1]) proseCommands.push(cleanCommand(clause.slice(offset, offset + match[1].length)));
+    }
+    // Ordinary inline check wording ("ensure `npm test` passes", "make sure
+    // `node --test ...` passes") is an explicit demand for that exact command.
+    const ensurePassPattern = /\b(?:ensure|make\s+sure)\s+(?:that\s+)?X+\s+(?:must\s+|shall\s+)?pass(?:es)?\b/gi;
+    for (const match of masked.matchAll(ensurePassPattern)) {
+      const verb = /\b(?:ensure|make\s+sure)\s+(?:that\s+)?/i.exec(match[0])![0].length
+      const rawCommand = clause.slice(match.index! + verb, match.index! + match[0].length)
+        .replace(/\s+(?:must\s+|shall\s+)?pass(?:es)?\b.*$/i, '')
+      if (rawCommand.trim()) proseCommands.push(cleanCommand(rawCommand))
     }
     const verifierIsPattern = /\bverifier\s+(?:is|:)\s*(.+)/gi;
     for (const match of masked.matchAll(verifierIsPattern)) {

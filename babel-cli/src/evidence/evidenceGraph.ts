@@ -229,7 +229,7 @@ function requirementAcceptsNode(
     security: ["security_result", "ci_result", "verifier_receipt"],
     policy: ["policy_result", "ci_result", "verifier_receipt"],
     runtime: ["runtime_observation"],
-    custom: ["command_result", "test_result", "ci_result", "verifier_receipt"],
+    custom: ["command_result", "test_result", "ci_result", "verifier_receipt", "policy_result"],
     manual: [],
   };
   return matrix[requirementType]?.includes(type) ?? false;

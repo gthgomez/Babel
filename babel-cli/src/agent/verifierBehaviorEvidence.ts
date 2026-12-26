@@ -11,6 +11,8 @@
  * limitation, not a claim that every dead path is detected.
  */
 
+import { sha256Canonical } from '../acceptance/canonical.js'
+
 /** Replace comments with spaces without touching string/template contents. */
 export function stripJsComments(source: string): string {
   let out = ''
@@ -61,7 +63,7 @@ export function stripJsComments(source: string): string {
   return out
 }
 
-function closingParen(source: string, openIndex: number): number | null {
+export function closingParen(source: string, openIndex: number): number | null {
   let depth = 0
   let quote = ''
   for (let index = openIndex; index < source.length; index += 1) {
@@ -84,7 +86,7 @@ function closingParen(source: string, openIndex: number): number | null {
   return null
 }
 
-function closingBrace(source: string, openIndex: number): number | null {
+export function closingBrace(source: string, openIndex: number): number | null {
   let depth = 0
   let quote = ''
   for (let index = openIndex; index < source.length; index += 1) {
@@ -162,6 +164,34 @@ function executableTestSpans(code: string): Array<{ start: number; end: number }
     const open = code.indexOf('(', match.index!)
     const end = open >= 0 ? closingParen(code, open) : null
     if (end !== null) spans.push({ start: match.index!, end })
+  }
+  return spans
+}
+
+/** Named executable test registrations with their exact callback body. */
+export function testCaseSpans(code: string): Array<{ name: string; start: number; end: number; body: string }> {
+  const spans: Array<{ name: string; start: number; end: number; body: string }> = []
+  for (const match of code.matchAll(/\b(?:test|it)(?:\.only)?\s*\(/g)) {
+    const open = code.indexOf('(', match.index!)
+    const argsEnd = open >= 0 ? closingParen(code, open) : null
+    if (argsEnd === null) continue
+    const args = code.slice(open + 1, argsEnd)
+    const parts = splitTopLevel(args, ',')
+    const name = unquote(parts?.[0] ?? '')
+    if (name === null || !parts || parts.length < 2) continue
+    const callback = parts.slice(1).join(',')
+    let body = callback
+    const braceStart = /=>\s*\{/.exec(callback)?.index
+    const openBrace = braceStart !== undefined
+      ? callback.indexOf('{', braceStart)
+      : callback.trimStart().startsWith('{')
+        ? callback.indexOf('{')
+        : -1
+    if (openBrace >= 0) {
+      const closeBrace = closingBrace(callback, openBrace)
+      if (closeBrace !== null) body = callback.slice(openBrace + 1, closeBrace)
+    }
+    spans.push({ name, start: match.index!, end: argsEnd, body })
   }
   return spans
 }
@@ -268,7 +298,7 @@ function unquote(value: string): string | null {
   return trimmed.slice(1, -1).replace(/\\([\\'"`])/g, '$1')
 }
 
-function splitTopLevel(value: string, separator: string): string[] | null {
+export function splitTopLevel(value: string, separator: string): string[] | null {
   const parts: string[] = []
   let depth = 0
   let quote = ''
@@ -438,10 +468,24 @@ function localConstants(
   return constants
 }
 
+/** Canonicalize a bounded pure JSON-like array/object literal (no identifiers or calls). */
+export function canonicalLiteral(value: string): string | null {
+  const trimmed = value.trim()
+  if (/^(?:\[[\s\S]*\]|\{[\s\S]*\})$/.test(trimmed)) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed.replace(/'/g, '"').replace(/,\s*([}\]])/g, '$1'))
+      return sha256Canonical(parsed)
+    } catch { return null }
+  }
+  return null
+}
+
 function evaluateOperand(raw: string, constants: ReadonlyMap<string, string>): string | null {
   const value = stripOuterParens(raw)
   const quoted = unquote(value)
   if (quoted !== null) return quoted
+  const literal = canonicalLiteral(value)
+  if (literal !== null) return literal
   if (/^[A-Za-z_$][\w$]*$/.test(value)) return constants.get(value) ?? null
   if (/^[-+]?\d+(?:\.\d+)?$/.test(value)) return String(Number(value))
   const parts = splitTopLevel(value, '+')

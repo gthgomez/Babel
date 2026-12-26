@@ -13,7 +13,8 @@ import { finiteCallConjunction, inlinePointCheck, taskBehaviorPoint, taskBehavio
 import { discoveredPointInputs, POINT_TARGET_PREFIX, pointVerifierWitness } from './pointVerifierWitness.js'
 import { legacyTaskProhibitsCommand, taskProhibitsCommand, v3TaskProhibitsCommand } from './taskCommandProhibitions.js'
 import { analyzeVerifierIdentity } from '../services/verifierIdentity.js'
-import { assertionEvidenceMatches, stripJsComments } from './verifierBehaviorEvidence.js'
+import { assertionEvidenceMatches, canonicalLiteral, splitTopLevel, stripDeadLiteralGuards, stripJsComments, stripSkippedRegistrations, testCaseSpans } from './verifierBehaviorEvidence.js'
+import { nodeTestPassingCases } from './pointVerifierWitness.js'
 import { markAdvisoryDocsGoals } from './advisoryDocsGoal.js'
 import {
   isPublicApiPreservationStatement,
@@ -177,7 +178,7 @@ function requirementTypeForCommand(command: string): AcceptanceRequirementType {
   return 'custom'
 }
 
-function materializeExecutableVerification(
+export function materializeExecutableVerification(
   command: string,
   defaultWorkingDirectory?: string,
   existingVerifierInputFiles?: readonly string[],
@@ -519,9 +520,10 @@ function relevanceSpec(description: string): RelevanceSpec | null {
     const symbol = escapeRegex(call[1]!)
     const args = call[2]!.trim()
     if (args) {
-      const tokens = args
-        .split(/[^A-Za-z0-9_$.-]+/)
+      const tokens = (splitTopLevel(args, ',') ?? [args])
         .map(token => token.trim())
+        .filter(token => token.length > 0)
+        .map(token => (/^(?:'[^']*'|"[^"]*")$/.test(token) ? token : token.replace(/[^A-Za-z0-9_$.-]+/g, '')))
         .filter(token => token.length > 0)
         .map(escapeRegex)
       callPattern = tokens.length
@@ -538,14 +540,32 @@ function relevanceSpec(description: string): RelevanceSpec | null {
   const resultEnd = designatedSuffix?.index !== undefined && designatedSuffix.index >= (lastVerb?.index ?? 0)
     ? designatedSuffix.index
     : description.length
+  // Trailing demands appended in the same sentence ("and ensure `npm test`
+  // passes", "Run `node --test ...` before finishing") are separate
+  // obligations; they are not part of the stated expected result.
+  const trailingObligation = new RegExp([
+    String.raw`\s+(?:and\s+)?(?:then\s+)?(?:please\s+)?(?:ensure|make\s+sure)\s+` + '`?' + String.raw`[\w./:\s-]+?` + '`?' + String.raw`\s+(?:must\s+|shall\s+)?pass(?:es)?\b`,
+    String.raw`\s+(?:and\s+)?(?:then\s+)?(?:please\s+)?(?:run|execute)\s+` + '`?' + String.raw`(?:npm|npx|pnpm|yarn|node|pytest|go|cargo|make)\b`,
+    String.raw`\s+(?:please\s+)?(?:do\s+not|don['’]?t|never|must\s+not|should\s+not)\s+(?:change|modify|edit|alter)\s+`,
+    String.raw`\s+only\s+edit\s+`,
+  ].join('|'), 'i')
+  const cleanResultTail = (value: string): string => value
+    .split(trailingObligation)[0]!
+    .split(';')[0]!
+    .trim()
+    .replace(/[.;]+$/, '')
+    .trim()
   const resultTail = lastVerb && description.length - (lastVerb.index! + lastVerb[0].length) <= 200
-    ? description.slice(lastVerb.index! + lastVerb[0].length, resultEnd).split(';')[0]!.trim().replace(/[.;]+$/, '').trim()
+    ? cleanResultTail(description.slice(lastVerb.index! + lastVerb[0].length, resultEnd))
     : undefined
   const assignmentTail = description.match(/=\s*([^.;\n]{1,120})/)?.[1]?.trim()
-  const normalizeFragment = (value: string): string => value
-    .replace(/^(?:the\s+)?(?:value|result|output|length|count|size|number)\s+(?=\S)/i, '')
-    .replace(/^[\`"']/, '')
-    .replace(/[\`"']$/, '')
+  const normalizeFragment = (value: string): string => {
+    const cleaned = cleanResultTail(value)
+      .replace(/^(?:the\s+)?(?:value|result|output|length|count|size|number)\s+(?=\S)/i, '')
+      .replace(/^[\`"']/, '')
+      .replace(/[\`"']$/, '')
+    return canonicalLiteral(cleaned) ?? cleaned
+  }
   const fragment = resultTail
     ? normalizeFragment(resultTail)
     : assignmentTail
@@ -719,6 +739,65 @@ export function assertionWitnessTarget(input: {
   })
 }
 
+/**
+ * Named test cases whose frozen body contains the relevance-matched assertion
+ * for a frozen assertion-witness target. Returns null when the frozen inputs
+ * changed or the assertion is not in any executable named test case.
+ */
+export function assertionWitnessCaseNames(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  fs: VerifierCommandInputOverrides
+}): string[] | null {
+  const target = input.criterion.verification.target
+  if (!target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) return null
+  if (assertionWitnessTarget(input) !== target) return null
+  const spec = relevanceSpec(input.criterion.description)
+  if (!spec || spec.fragment === null) return null
+  const codeTargets = spec.targetPaths.filter(path => RELEVANT_PATH_EXTENSION.test(path) && /\.(?:[cm]?[jt]sx?)$/i.test(path))
+  const dataTargets = spec.targetPaths.filter(path => !codeTargets.includes(path))
+  const names = new Set<string>()
+  for (const path of verifierCommandInputFiles(input.projectRoot, input.command, input.fs)) {
+    if (path === 'package.json') continue
+    const content = readVerifierCommandInput(input.projectRoot, path, input.fs)
+    if (content === null || !specMatchesContent({
+      projectRoot: input.projectRoot, inputFile: path, content, spec, fs: input.fs,
+    })) continue
+    const code = stripDeadLiteralGuards(stripSkippedRegistrations(stripJsComments(content)))
+    const symbols = spec.callPattern
+      ? []
+      : [...importedSymbolsForTarget(code, path, codeTargets), ...dataTargets]
+    for (const span of testCaseSpans(code)) {
+      if (assertionEvidenceMatches(span.body, spec.callPattern, spec.fragment, { requiredSymbols: symbols })) {
+        names.add(span.name)
+      }
+    }
+  }
+  return names.size > 0 ? [...names].sort() : null
+}
+
+/**
+ * Reconcile a frozen assertion witness with a complete passing Node runner
+ * report. A green aggregate footer alone never publishes the witness target.
+ */
+export function assertionWitnessExecuted(input: {
+  projectRoot: string
+  command: string
+  criterion: AcceptanceRequirementV1
+  stdout: string
+  fs: VerifierCommandInputOverrides
+}): { target: string; cases: string[] } | null {
+  const target = input.criterion.verification.target
+  if (!target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX)) return null
+  if (!frozenVerificationMatchesTrustedCommand(input.criterion.verification, input.command)) return null
+  const cases = assertionWitnessCaseNames(input)
+  if (!cases || cases.length === 0) return null
+  const report = nodeTestPassingCases(input.stdout)
+  if (!report || !cases.every(name => report.includes(name))) return null
+  return { target, cases }
+}
+
 function relevantTrustedCommands(input: {
   criterion: AcceptanceRequirementV1
   trusted: readonly string[]
@@ -735,11 +814,16 @@ function relevantTrustedCommands(input: {
   if (input.meaningVersion >= 6 && explicitCriterionVerifierLink(input.criterion)) return []
   if (point) {
     const requested = input.preferredPointVerifiers
-    return input.trusted.flatMap(command => {
+    const pointMatches = input.trusted.flatMap(command => {
       if (!requested.every(preferred => commandsMatchForExecutableBinding(preferred, command))) return []
       const witness = pointVerifierWitness(input.projectRoot, command, point, input.fs)
       return witness ? [{ command, target: witness.target, modulePath: witness.modulePath }] : []
     })
+    if (pointMatches.length > 0) return pointMatches
+    // A stated literal goal whose verifier does not carry its exact typed
+    // point assertion stays unbound. Only an explicit verifier link
+    // ("verified by: `node --test ...` must pass") retains its own command.
+    if (!explicitCriterionVerifierLink(input.criterion)) return []
   }
   const spec = relevanceSpec(input.criterion.description)
   // A lexical call match does not establish which implementation was tested.
@@ -875,6 +959,8 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
   defaultWorkingDirectory?: string
   /** Existing test input paths frozen at session admission; new tests cannot self-certify. */
   existingVerifierInputFiles?: readonly string[]
+  /** Operator-declared exact verifier commands that authorize an explicit criterion link. */
+  explicitVerifierRequirementCommands?: readonly string[]
   /**
    * Live project root. When present, an inferred behavioral goal may bind a
    * trusted verifier only if that verifier's frozen inputs actually exercise
@@ -968,7 +1054,9 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
         const pointWitness = point && input.projectRoot
           ? pointVerifierWitness(input.projectRoot, command, point, input.relevanceFs ?? {})
           : undefined
-        if (!pointWitness && !input.replayBinding && currentBinding &&
+        const explicitOperatorRequired = Boolean(explicit &&
+          input.explicitVerifierRequirementCommands?.includes(command))
+        if (!pointWitness && !input.replayBinding && currentBinding && !explicitOperatorRequired &&
             (point || isNumericCallRelevance(relevanceSpec(behavior)) ||
               (input.projectRoot && requiresPointEvidence(behavior)))) continue
         const explicitObservation = !pointWitness ? explicitVerifierObservesStatedResult({

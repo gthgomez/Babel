@@ -773,6 +773,7 @@ export function recordVerifierAttempt(
     tool_call_id?: string;
     receipt?: BoundChatVerifierReceipt;
     point_execution?: Extract<SessionEvent, { kind: 'verifier_attempt' }>['point_execution'];
+    assertion_execution?: Extract<SessionEvent, { kind: 'verifier_attempt' }>['assertion_execution'];
     failed_execution?: import('./codingLoop/failedVerifierExecution.js').SettledFailedVerifierExecution;
   },
 ): SessionEvent {
@@ -785,6 +786,7 @@ export function recordVerifierAttempt(
     ...(input.tool_call_id !== undefined ? { tool_call_id: input.tool_call_id } : {}),
     ...(input.receipt !== undefined ? { receipt: structuredClone(input.receipt) } : {}),
     ...(input.point_execution !== undefined ? { point_execution: structuredClone(input.point_execution) } : {}),
+    ...(input.assertion_execution !== undefined ? { assertion_execution: structuredClone(input.assertion_execution) } : {}),
     ...(input.failed_execution !== undefined ? { failed_execution: structuredClone(input.failed_execution) } : {}),
   });
 }

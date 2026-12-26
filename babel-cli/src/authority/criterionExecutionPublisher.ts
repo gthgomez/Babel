@@ -15,6 +15,12 @@ import {
   ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
 } from '../agent/taskAcceptanceExecutableBinding.js'
 import { POINT_TARGET_PREFIX } from '../agent/pointVerifierWitness.js'
+import {
+  EXPORT_ADDITION_WITNESS_TARGET_PREFIX,
+  exportAdditionBehaviorObserved,
+  freezeExportAdditionWitness,
+} from '../agent/exportAdditionWitness.js'
+import { BASELINE_RED_VERIFIER_TARGET_PREFIX } from '../agent/baselineRedVerifierWitness.js'
 import type { TaskContractV1 } from '../agent/taskContract.js'
 import type { TaskModeHistoryV2 } from '../agent/taskAcceptanceRevision.js'
 import {
@@ -132,7 +138,9 @@ function hasSoundReceiptBasis(requirement: TaskContractV1['acceptance'][number])
       commandOnlySuccessCriterion(requirement.description, command))) return true
   const target = requirement.verification.target
   return target?.startsWith(POINT_TARGET_PREFIX) === true ||
-    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true
+    target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+    target?.startsWith(EXPORT_ADDITION_WITNESS_TARGET_PREFIX) === true ||
+    target?.startsWith(BASELINE_RED_VERIFIER_TARGET_PREFIX) === true
 }
 
 function commandOnlySuccessCriterion(description: string, command: string): boolean {
@@ -149,8 +157,14 @@ function samePhysicalPointReceipt(left: BoundChatVerifierReceipt, right: BoundCh
   const { target: leftTarget, ...leftPhysical } = left
   const { target: rightTarget, ...rightPhysical } = right
   return Boolean(left.receiptId) && left.receiptId === right.receiptId &&
-    leftTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
-    rightTarget?.startsWith(POINT_TARGET_PREFIX) === true &&
+    (leftTarget?.startsWith(POINT_TARGET_PREFIX) === true ||
+      leftTarget?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+      leftTarget?.startsWith(EXPORT_ADDITION_WITNESS_TARGET_PREFIX) === true ||
+      leftTarget?.startsWith(BASELINE_RED_VERIFIER_TARGET_PREFIX) === true) &&
+    (rightTarget?.startsWith(POINT_TARGET_PREFIX) === true ||
+      rightTarget?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX) === true ||
+      rightTarget?.startsWith(EXPORT_ADDITION_WITNESS_TARGET_PREFIX) === true ||
+      rightTarget?.startsWith(BASELINE_RED_VERIFIER_TARGET_PREFIX) === true) &&
     JSON.stringify(leftPhysical) === JSON.stringify(rightPhysical)
 }
 
@@ -257,7 +271,7 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   const foregroundSha = input.foreground ? publishForegroundObservations({
     ...input, ...input.foreground,
   }) : null
-  const ledger = [
+  let ledger = [
     ...(input.receipts ?? []),
     ...(input.receipt ? [input.receipt] : []),
   ].filter((entry, index, all) => all.indexOf(entry) === index)
@@ -269,6 +283,52 @@ export function publishCriterionEvidenceFromChatExecution(input: {
   const repository = realpathSync.native(input.projectRoot)
   const required = input.contract.acceptance.filter(item => item.required)
   if (required.length === 0) return foregroundSha
+
+  // Export-addition witnesses are settled by a host behavioral observation of
+  // the candidate module: the requested export must exist with its derived
+  // expected value, frozen literals must be intact, preservation must hold,
+  // and the frozen verifier must pass on this exact candidate revision.
+  // Project the frozen command receipt onto the witness target only then, so
+  // the ordinary criterion evidence path carries the behavioral proof.
+  const exportRequirements = required.filter(item =>
+    item.verification.target?.startsWith(EXPORT_ADDITION_WITNESS_TARGET_PREFIX) === true)
+  if (exportRequirements.length > 0 && input.candidateSha) {
+    const witness = freezeExportAdditionWitness({
+      records: input.contract.provenance.records,
+      projectRoot: repository,
+      task: input.contract.user_request,
+    })
+    if (witness && exportRequirements.every(item => item.verification.target === witness.target) &&
+        exportAdditionBehaviorObserved({
+          witness,
+          records: input.contract.provenance.records,
+          projectRoot: repository,
+        })) {
+      ledger = ledger.map(receipt => {
+        if (receipt.target !== undefined || receipt.exit_code !== 0) return receipt
+        const projected = { ...receipt, target: witness.target }
+        const matches = exportRequirements.filter(requirement =>
+          chatReceiptMatchesRequirement(projected, requirement))
+        return matches.length === 1 ? projected : receipt
+      })
+    }
+  }
+
+  const baselineRedRequirements = required.filter(item =>
+    item.verification.target?.startsWith(BASELINE_RED_VERIFIER_TARGET_PREFIX) === true)
+  if (baselineRedRequirements.length > 0 && input.candidateSha) {
+    ledger = ledger.map(receipt => {
+      if (receipt.target !== undefined || receipt.exit_code !== 0) return receipt
+      const matches = baselineRedRequirements.filter(requirement => {
+        const target = requirement.verification.target
+        if (target === undefined) return false
+        return chatReceiptMatchesRequirement({ ...receipt, target }, requirement)
+      })
+      if (matches.length !== 1) return receipt
+      const target = matches[0]!.verification.target
+      return target === undefined ? receipt : { ...receipt, target }
+    })
+  }
 
   const dispatches: Array<{
     requirement: TaskContractV1['acceptance'][number]
