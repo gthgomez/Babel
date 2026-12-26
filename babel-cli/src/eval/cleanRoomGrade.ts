@@ -3,7 +3,6 @@
  * Agent-mutated trees are never the grader tree.
  */
 
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -11,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { normalizeSandboxFixturePermissions } from './sandboxFixturePermissions.js'
 import { buildBenchmarkContainerCommand, isHostIsolationEscalationAllowed } from '../config/benchmarkContainer.js'
 import { validateDockerIsolationArgs } from '../config/dockerIsolationArgs.js'
+import { runIndependentVerifier } from '../utils/childProcessEnv.js'
 
 export interface CleanRoomFile {
   relativePath: string
@@ -103,7 +103,7 @@ export function gradeInCleanRoom(input: CleanRoomGradeInput): CleanRoomGradeResu
     }) : null
     const executable = container?.executable ?? cmd ?? process.execPath
     const executionArgs = container ? [...container.args, ...args] : args
-    const result = spawnSync(executable, executionArgs, {
+    const result = runIndependentVerifier(executable, executionArgs, {
       cwd: graderRoot,
       encoding: 'utf8',
       windowsHide: true,

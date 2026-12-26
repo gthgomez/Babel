@@ -21,7 +21,7 @@ import {
   type ChatToolAction,
 } from './chatToolDefinitions.js';
 import { isConfirmedMutation, type MutationEffectScope, type MutationEffectStatus } from './mutationTools.js';
-import { normalizeModelToolName } from './canonicalToolMapping.js';
+import { normalizeModelToolName, normalizeNativeToolArguments } from './canonicalToolMapping.js';
 import { invalidateReadCacheForPath } from './codingLoop/index.js';
 import type { ChatEngineActionExecutorHost } from './chatEngineContracts.js';
 
@@ -97,9 +97,12 @@ export function nativeToolUseToChatAction(
   if (canonicalName === 'finish') {
     return { type: 'finish' };
   }
-  // The provider's advertised tool name owns identity. Input fields cannot
-  // replace it, and incomplete arguments must fail before action dispatch.
-  return ChatToolActionSchema.parse({ ...input, type: canonicalName });
+  // The provider's advertised tool name owns identity. Known provider field
+  // aliases are translated, but incomplete arguments still fail before dispatch.
+  return ChatToolActionSchema.parse({
+    ...normalizeNativeToolArguments(canonicalName, input),
+    type: canonicalName,
+  });
 }
 
 /**

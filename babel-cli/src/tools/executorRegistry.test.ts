@@ -63,6 +63,42 @@ describe('executor tool registry', () => {
     assert.equal(snapshots[0]?.name, 'file_read');
     assert.equal('handler' in (snapshots[0] ?? {}), false);
   });
+  it('rejects missing required arguments without invoking the handler', async () => {
+    let calls = 0;
+    const definition = makeDefinition('file_write');
+    definition.input.required = ['path', 'content'];
+    definition.handler = () => { calls++; return { exit_code: 0, stdout: 'wrote', stderr: '' }; };
+    const registry = createExecutorToolRegistry([definition]);
+
+    const missingPath = await registry.dispatch(
+      { tool: 'file_write', content: 'x' } as unknown as ToolCallRequest,
+      context,
+    );
+    assert.equal(missingPath.exit_code, 1);
+    assert.match(missingPath.stderr, /\[TOOL_CALL_ERROR\] Missing required argument\(s\) for file_write: path/);
+
+    for (const fields of [{ path: 42 }, { path: 'out.txt', file_path: 'other.txt' }, { path: 'out.txt', content: 3 }]) {
+      const result = await registry.dispatch(
+        { tool: 'file_write', content: 'x', ...fields } as unknown as ToolCallRequest, context)
+      assert.equal(result.exit_code, 1)
+    }
+
+    const missingContent = await registry.dispatch(
+      { tool: 'file_write', path: 'out.txt' } as unknown as ToolCallRequest,
+      context,
+    );
+    assert.equal(missingContent.exit_code, 1);
+    assert.match(missingContent.stderr, /content/);
+    assert.equal(calls, 0, 'handler must not run when required arguments are absent');
+
+    const emptyContent = await registry.dispatch(
+      { tool: 'file_write', path: 'out.txt', content: '' },
+      context,
+    );
+    assert.equal(emptyContent.exit_code, 0, 'empty content is a legitimate file_write value');
+    assert.equal(calls, 1);
+  });
+
   it('turns malformed shell output into a typed failure instead of success evidence', async () => {
     const definition = makeDefinition('shell_exec');
     definition.handler = () => ({ exit_code: 0, stdout: 42, stderr: '' }) as unknown as never;

@@ -32,19 +32,14 @@ export function groundedGreenVerifierInToolLog(
   requiredCommand: string,
   log: readonly GateToolLogEntry[],
 ): boolean {
-  return log.some((entry) => (
-    (entry.tool === 'run_command' || entry.tool === 'test_run')
-    && (entry.exit_code ?? 1) === 0
-    && entry.error !== 'blocked'
-    && entry.error !== 'error'
-    && satisfiesVerifierRequirement(requiredCommand, entry.target)
-    && (entry as { processExecuted?: boolean }).processExecuted !== false
-    && (entry as { processCompleted?: boolean }).processCompleted !== false
-    && (
-      entry.verifierExecuted === true
-      || isAuthoritativeVerifierCommand(entry.target, [requiredCommand])
-    )
-  ));
+  const entry = [...log].reverse().find(row =>
+    (row.tool === 'run_command' || row.tool === 'test_run') &&
+    satisfiesVerifierRequirement(requiredCommand, row.target))
+  if (!entry || entry.exit_code !== 0 || entry.error || entry.simulated || entry.preDispatchNoEffect ||
+      entry.processExecuted === false || entry.processCompleted === false) return false
+  return entry.verifierExecuted === true ||
+    (entry.processExecuted === true && entry.processCompleted === true &&
+      isAuthoritativeVerifierCommand(entry.target, [requiredCommand]))
 }
 
 /** All frozen required commands have grounded green host execution in the tool log. */
@@ -800,6 +795,8 @@ export function evaluateExecuteCompletionHonesty(opts: {
   hasWrite: boolean;
   /** Only non-certified no-change completion may use successful inspection instead of a mutation. */
   allowInspectedNoChange?: boolean;
+  /** The kernel has verified a process-only contract. Still require the usual owned verifier evidence. */
+  verifiedForegroundCheck?: boolean;
   policy: VerificationPolicy;
   lastVerifierReceipt?: VerifierReceipt | import('../executor/contracts.js').ExecutorVerifierReceipt | null;
   toolCallLog: GateToolLogEntry[];
@@ -818,7 +815,7 @@ export function evaluateExecuteCompletionHonesty(opts: {
   unplannedAttemptEnvironmentFingerprint?: string;
   proofSelection?: CompletionProofSelection;
 }): { allow: boolean; reason: CompletionGateRejectReason } {
-  if (!opts.hasWrite && !(opts.allowInspectedNoChange && hasInspectedNoChangeEvidence(opts.toolCallLog))) {
+  if (!opts.hasWrite && !opts.verifiedForegroundCheck && !(opts.allowInspectedNoChange && hasInspectedNoChangeEvidence(opts.toolCallLog))) {
     return { allow: false, reason: 'no_writes' };
   }
 

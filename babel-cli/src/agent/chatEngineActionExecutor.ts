@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util'
+import { activeHostCheck, withHostCheck } from '../sandboxHostCheck.js'
+import { readLocalNodeCheck } from './safe-node-check.js'
 import { isSocialTurn } from './chatEngineTaskIntent.js'
 import { taskEditDenial } from './task-edit-constraints.js'
 import { VerificationAssetScope } from './verificationAssetScope.js'
@@ -244,6 +247,26 @@ export class ChatEngineActionExecutor {
     const dispatchTurnId = this.host.parity.turnId;
     const toolCallId = meta.idempotencyKey ?? this.host._streamNativeToolCallIds[meta.index] ??
       `tool_call_${this.host._turnIndex}_${meta.index}`;
+    // An explicit check may coexist with an edit-only scope. Keep the original
+    // tool, identity and permission path, but require a private, closed tree.
+    // If we cannot confine the process, the normal path denial still applies.
+    if (!activeHostCheck() && !this.host.options.toolExecutorForTesting && turnRuntime &&
+        (action.type === 'test_run' || (action.type === 'run_command' && !action.background && !action.detached)) &&
+        taskContract?.frozen && taskContract.verifier_requirements.includes(action.command) &&
+        taskContract.provenance.records.some(row => row.ref.startsWith('babel:edit-preservation:v1:')) &&
+        matchesForegroundCommandLimit(action.command, action.command, projectRoot, action.cwd) &&
+        taskEditDenial(this.host.getForegroundRestrictionProse(), action, projectRoot, () => false)?.detail === 'task-path-limit') {
+      const capture = () => readLocalNodeCheck(projectRoot, action.command, { pathLimited: true })
+      const inputs = capture()
+      if (inputs) {
+        const current = () => this.host.isSubmissionCurrent(ownerGeneration) &&
+          this.host.parity.liveAuthority?.taskContract.contract_hash === taskContractHash &&
+          isDeepStrictEqual(inputs, capture())
+        return withHostCheck({ id: toolCallId, root: projectRoot, command: action.command,
+          files: inputs.files, current, requestedTool: action.type }, () =>
+          this.executeOneAction(action, toolContext, callbacks, { ...meta, ownerGeneration }))
+      }
+    }
     toolContext = { ...toolContext, toolCallId };
     // R0-10: indices restart each round. Match this invocation's index only
     // in rows appended to its dispatch log after this baseline.

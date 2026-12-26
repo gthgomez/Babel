@@ -74,11 +74,15 @@ export interface ProviderEngineOptions {
 
 export function createProviderAdapter(options: ProviderEngineOptions): RawLlmRunner {
   assertOfflineProviderAllowed(options.provider, options.baseUrl, options.env)
+  const requireExactModelId = options.requireExactModelId === true
+    || options.executionEnvelope?.mode === 'benchmark_strict'
+  if (requireExactModelId && !options.modelId?.trim()) throw new Error('[MODEL_ATTRIBUTION_FAILURE] Missing requested model ID.')
   const credential = {
     ...(options.contextWindowTokens ? { contextWindowTokens: options.contextWindowTokens } : {}),
     ...(options.explicitCredential ? { explicitCredential: options.explicitCredential } : {}),
     ...(options.env ? { env: options.env } : {}),
     ...(options.executionEnvelope ? { executionEnvelope: options.executionEnvelope } : {}),
+    ...(requireExactModelId ? { requireExactModelId: true } : {}),
   }
   const runtimeOptions = {
     modelId: options.modelId,
@@ -149,6 +153,7 @@ export function createProviderAdapter(options: ProviderEngineOptions): RawLlmRun
       return new GeminiApiRunner(runtimeOptions)
     case 'ollama':
       return new OllamaApiRunner(options.modelId, {
+        requireExactModelId,
         ...options.sampling,
         ...(options.contextWindowTokens ? { contextWindowTokens: options.contextWindowTokens } : {}),
         ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),

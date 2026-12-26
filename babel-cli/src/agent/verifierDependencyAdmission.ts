@@ -1,3 +1,4 @@
+import { preservedEditsMatch } from './edit-preservation.js'
 /**
  * Admission-side custody for accepted verification inputs. Project discovery
  * supplies diagnostic tools; discovery alone does not make a test immutable.
@@ -122,5 +123,6 @@ export function contractPreservationErrors(
     requestedExports: requestedExportNames(contract.user_request),
   });
   if (publicApi) errors.push(publicApi);
+  if (!preservedEditsMatch(contract, projectRoot)) errors.push('Files protected by the task changed or could not be rechecked.')
   return errors;
 }

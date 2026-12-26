@@ -128,17 +128,22 @@ function appendCapped(current: string, chunk: string, label: 'stdout' | 'stderr'
   );
 }
 
-/** Truncate text for model observations (not for job storage). */
+/** Truncate text for model observations (not for job storage). Keeps head and tail so
+ * late failures past the cap stay visible instead of a green-looking prefix. */
 export function capObservationText(
   text: string,
   maxChars: number = OBSERVATION_OUTPUT_CAP_CHARS,
 ): string {
   if (text.length <= maxChars) return text;
-  const omitted = text.length - maxChars;
-  return (
-    text.slice(0, maxChars) +
-    `\n[truncated — ${omitted} more chars omitted from observation; full output retained on job record]`
-  );
+  const marker = (omitted: number): string =>
+    `\n[truncated — ${omitted} chars omitted from observation; full output retained on job record]\n`;
+  if (maxChars <= 0) return '';
+  if (maxChars <= marker(text.length).length) return text.slice(-maxChars);
+  const budget = maxChars - marker(text.length).length;
+  const headChars = Math.ceil(budget / 2);
+  const tailChars = budget - headChars;
+  const omitted = text.length - budget;
+  return text.slice(0, headChars) + marker(omitted) + (tailChars > 0 ? text.slice(-tailChars) : '');
 }
 
 function activeCount(): number {

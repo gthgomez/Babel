@@ -54,7 +54,7 @@ export class GeminiApiRunner extends NativeMessagesRunner {
 
   protected consume(frame: Record<string, unknown>, state: NativeStreamState): ToolStreamEvent[] {
     if (frame['error']) throw new Error('[gemini] Provider stream error.')
-    if (typeof frame['modelVersion'] === 'string') state.model = frame['modelVersion']
+    this.observeModel(state, frame['modelVersion'])
     const usage = frame['usageMetadata'] ? nativeRecord(frame['usageMetadata']) : null
     if (usage) {
       if (typeof usage['promptTokenCount'] === 'number') state.inputTokens = usage['promptTokenCount']

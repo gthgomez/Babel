@@ -34,7 +34,6 @@ export interface OpenRouterRoutingPolicy extends ProviderRoutingPolicy {}
 
 export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
   private readonly environment: NodeJS.ProcessEnv;
-  private readonly requireExactModelId: boolean;
   private readonly explicitReasoningEffort: string | undefined;
   private legacyReasoningEffort: ResolvedReasoningEffort | null = null;
   private lastReasoningEffortReceipt: ReturnType<typeof reasoningEffortReceiptFields> | null = null;
@@ -65,9 +64,9 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
         : {}),
       ...(credential.env ? { env: credential.env } : {}),
       ...(credential.executionEnvelope ? { executionEnvelope: credential.executionEnvelope } : {}),
+      ...(credential.requireExactModelId ? { requireExactModelId: true } : {}),
     });
     this.environment = credential.env ?? process.env;
-    this.requireExactModelId = credential.requireExactModelId === true;
     this.explicitReasoningEffort = credential.reasoningEffort;
   }
 

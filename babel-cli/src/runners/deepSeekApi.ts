@@ -81,7 +81,7 @@ export function resolveDeepSeekRequestPolicy(env: NodeJS.ProcessEnv = process.en
 export class DeepSeekApiRunner extends OpenAiCompatibleRunner {
   constructor(
     model = 'deepseek-v4-flash',
-    credential: ResolveCredentialOptions & { maxTokens?: number; contextWindowTokens?: number } = {},
+    credential: ResolveCredentialOptions & { maxTokens?: number; contextWindowTokens?: number; requireExactModelId?: boolean } = {},
   ) {
     const key = resolveProviderCredential('deepseek', credential)
     if (key === null) throw new Error('[deepSeekApi] credential resolution failed')
@@ -96,6 +96,7 @@ export class DeepSeekApiRunner extends OpenAiCompatibleRunner {
       explicitCredential: key,
       ...(credential.env ? { env: credential.env } : {}),
       ...(credential.contextWindowTokens !== undefined ? { contextWindowTokens: credential.contextWindowTokens } : {}),
+      ...(credential.requireExactModelId ? { requireExactModelId: true } : {}),
     })
   }
 

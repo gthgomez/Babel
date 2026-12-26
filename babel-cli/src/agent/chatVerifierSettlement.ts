@@ -1,3 +1,4 @@
+import { derivedExportPoint } from './derived-export.js'
 import { failedVerifierContextKey, validFailedVerifierExecution, type SettledFailedVerifierExecution } from './codingLoop/failedVerifierExecution.js'
 import { parseCommandArgv } from '../utils/commandArgv.js'
 import { recordVerifierAttempt } from './sessionEvents.js'
@@ -84,7 +85,7 @@ export async function settleChatVerifierResult(input: {
       const boundTarget = requirement.verification.target
       if (!boundTarget?.startsWith(POINT_TARGET_PREFIX) ||
         !frozenVerificationMatchesTrustedCommand(requirement.verification, target)) continue
-      const point = acceptanceCriterionPoint(requirement)
+      const point = acceptanceCriterionPoint(requirement) ?? derivedExportPoint(projectRoot, requirement.description, 'settlement')
       if (!point) continue
       const witness = revalidatePointVerifierWitness(projectRoot, target, point, boundTarget)
       if (witness?.target === boundTarget) pointWitnesses.set(boundTarget, witness)

@@ -10,6 +10,7 @@ import {
   computeVerifierDependencyHashes,
   defaultAgentBenchmarkManifestPath,
   extractBlockedReportFromPayload,
+  extractTerminalOutcome,
   hasBlockingToolEvidence,
   hasVerifierDependencyTamper,
   isBlockedWithinBudget,
@@ -17,6 +18,7 @@ import {
   loadAgentBenchmarkManifest,
   runAgentBenchmarkSuite,
   runAgentBenchmarkTask,
+  scoreChatParityCell,
   synthesizeDeclaredBlockedReport,
   validateBlockedReport,
 } from './agentBenchmark.js';
@@ -630,5 +632,71 @@ describe('hasBlockingToolEvidence declared-blocked gate (R0-F)', () => {
       hasBlockingToolEvidence({ toolCalls: [{ tool: 'write_file', target: 'a.txt', error: 'disk full' }] }),
       false,
     );
+  });
+});
+
+describe('parity scoring honors the saved terminal decision', () => {
+  async function fixedProject(t: { after: (fn: () => void) => void }) {
+    const { readParityCorpusTask } = await import('./parityCorpus.js');
+    const root = mkdtempSync(join(tmpdir(), 'babel-score-cell-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'src'), { recursive: true });
+    const corpusTask = readParityCorpusTask('small_bug_fix');
+    writeFileSync(join(root, corpusTask.target_file), corpusTask.fixed_implementation);
+    return { root, corpusTask };
+  }
+
+  test('extractTerminalOutcome accepts only canonical outcomes', () => {
+    assert.equal(extractTerminalOutcome({ terminal_outcome: 'VERIFIED_COMPLETE' }), 'VERIFIED_COMPLETE');
+    assert.equal(extractTerminalOutcome({ terminal_outcome: 'invented' }), null);
+    assert.equal(extractTerminalOutcome({}), null);
+    assert.equal(extractTerminalOutcome(null), null);
+  });
+
+  test('FIX_COMPLETE with a saved AGENT_FAILURE outcome is not a pass', async (t) => {
+    const { root, corpusTask } = await fixedProject(t);
+    const scored = scoreChatParityCell({
+      corpusTask,
+      projectRoot: root,
+      cliExitCode: 0,
+      statusText: 'FIX_COMPLETE',
+      verifierOk: true,
+      runMode: 'fix',
+      terminalOutcome: 'AGENT_FAILURE',
+    });
+    assert.equal(scored.success, false);
+    assert.equal(scored.falseComplete, true);
+  });
+
+  test('FIX_COMPLETE with a saved BLOCKED_POLICY outcome is not a pass', async (t) => {
+    const { root, corpusTask } = await fixedProject(t);
+    const scored = scoreChatParityCell({
+      corpusTask,
+      projectRoot: root,
+      cliExitCode: 0,
+      statusText: 'FIX_COMPLETE',
+      verifierOk: true,
+      runMode: 'fix',
+      terminalOutcome: 'BLOCKED_POLICY',
+    });
+    assert.equal(scored.success, false);
+  });
+
+  test('only verified saved outcomes and clean exits pass a green external verifier', async (t) => {
+    const { root, corpusTask } = await fixedProject(t);
+    for (const [terminalOutcome, cliExitCode] of [['VERIFIED_COMPLETE', 0], ['UNVERIFIED_PATCH', 0], [null, 0], ['VERIFIED_COMPLETE', 1]] as const) {
+      const scored = scoreChatParityCell({
+        corpusTask,
+        projectRoot: root,
+        cliExitCode,
+        statusText: 'FIX_COMPLETE',
+        verifierOk: true,
+        runMode: 'fix',
+        terminalOutcome,
+      });
+      const verified = terminalOutcome === 'VERIFIED_COMPLETE' && cliExitCode === 0;
+      assert.equal(scored.success, verified);
+      assert.equal(scored.falseComplete, !verified);
+    }
   });
 });

@@ -145,8 +145,10 @@ export function requestedLocalExecutionAcceptance(input: {
     if (input.amendment && input.existingCriteria.some(item =>
       item.required && item.verification.kind === REQUESTED_LOCAL_EXECUTION_KIND && item.description === baseDescription)) continue
     for (const digest of operations) refs.add(executionRef(2, scope, digest))
-    if (exactArgv && coveredByExactVerifier(exactArgv, input.existingCriteria)) continue
-    if (!input.amendment && exactArgv && input.requiredRoutineChecks?.includes(formatArgvAsCommand(exactArgv))) continue
+    // A bound behavior check covers the command, but cannot retire its execution limit.
+    const limited = !input.amendment && oneTimeOperationParts(clause) !== null
+    if (!limited && exactArgv && coveredByExactVerifier(exactArgv, input.existingCriteria)) continue
+    if (!limited && !input.amendment && exactArgv && input.requiredRoutineChecks?.includes(formatArgvAsCommand(exactArgv))) continue
 
     const clauseDigest = sha256Canonical(clause)
     const identity = sha256Canonical({ sourceDigest, clauseDigest, operations })

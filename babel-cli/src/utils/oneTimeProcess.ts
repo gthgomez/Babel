@@ -1,6 +1,6 @@
 import { parseForegroundCommandClause } from './commandArgv.js'
 
-const ONE_TIME_COUNT = /(?<!\S)(?:(?:exactly|only|just)\s+)?(?:once|one\s+time)(?=\s|$)/gi
+const ONE_TIME_COUNT = /(?<!\S)(?:(?:exactly|only|just|at\s+most)\s+)?(?:once|one\s+time)(?=\s|$)/gi
 const LOCAL_ARTIFACT_PURPOSE = /\s+to\s+(?:create|generate|produce|write(?:\s+to)?)\s+/i
 
 /** Keep offsets while excluding literal argv and path operands from prose grammar. */

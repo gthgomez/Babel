@@ -122,6 +122,24 @@ for (const taskId of ALL_TASK_IDS) {
   });
 }
 
+test('nested node --test verifier does not pass vacuously under NODE_TEST_CONTEXT', () => {
+  const task = readParityCorpusTask('small_bug_fix');
+  const root = mkdtempSync(join(tmpdir(), 'babel-parity-nested-'));
+  const previous = process.env['NODE_TEST_CONTEXT'];
+  try {
+    writeParityCorpusRepo(root, task);
+    // Broken seed: add/subtract return 0. Under an inherited test-runner
+    // context a nested `node --test` exits 0 without asserting; the verifier
+    // must run as a fresh process and report the failure.
+    process.env['NODE_TEST_CONTEXT'] = 'child-v8';
+    assert.notEqual(runParityCorpusVerifier(root, 'node --test src/math.test.js'), 0);
+  } finally {
+    if (previous === undefined) delete process.env['NODE_TEST_CONTEXT'];
+    else process.env['NODE_TEST_CONTEXT'] = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('parity corpus task paths resolve under fixtures', () => {
   const path = resolveParityCorpusTaskPath('small_bug_fix');
   assert.match(path, /parity-corpus[\\/]small_bug_fix\.json$/);

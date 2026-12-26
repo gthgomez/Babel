@@ -31,7 +31,7 @@ import { readMcpServers } from '../config/mcpServers.js';
 import type { ToolCallRequest, ToolResult } from '../localTools.js';
 import { targetBasename } from '../services/targetResolver.js';
 import { trimForPrompt } from '../services/liteProjectContext.js';
-import { normalizeModelToolName } from './canonicalToolMapping.js';
+import { normalizeModelToolName, normalizeNativeToolArguments } from './canonicalToolMapping.js';
 import { conversationHasUncommittedCompactionCandidate } from './compactionCandidateGuard.js';
 import { RecoveryPlanProposalSchema } from './codingLoop/recoveryPlan.js';
 import {
@@ -722,10 +722,27 @@ export class ChatTurnParseError extends Error {
   }
 }
 
+/** Translate provider spelling aliases in legacy JSON tool envelopes. */
+function normalizeRawChatTurn(parsed: unknown): unknown {
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
+  const record = parsed as Record<string, unknown>;
+  if (record['type'] !== 'tool_calls' || !Array.isArray(record['actions'])) return parsed;
+  return {
+    ...record,
+    actions: record['actions'].map(action => {
+      if (action === null || typeof action !== 'object' || Array.isArray(action)) return action;
+      const raw = action as Record<string, unknown>;
+      if (typeof raw['type'] !== 'string') return action;
+      const name = normalizeModelToolName(raw['type']);
+      return { ...normalizeNativeToolArguments(name, raw), type: name };
+    }),
+  };
+}
+
 export function parseChatTurn(rawText: string): ChatTurn {
   let parsed: unknown;
   try {
-    parsed = extractJson(rawText);
+    parsed = normalizeRawChatTurn(extractJson(rawText));
   } catch (err) {
     throw new ChatTurnParseError(
       `Failed to extract JSON from model response: ${err instanceof Error ? err.message : String(err)}`,

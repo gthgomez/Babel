@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { runIndependentVerifier } from '../utils/childProcessEnv.js';
 import { BABEL_RUNS_DIR } from '../cli/constants.js';
 import { resolveBabelCliEntry, runBabelCli } from './liteTrustDemo.js';
 import type { ParityToolResult } from './parityBenchmark.js';
@@ -419,7 +420,7 @@ export function runParityCorpusVerifier(root: string, verifierCommand: string): 
   const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh';
   const args =
     process.platform === 'win32' ? ['/d', '/s', '/c', verifierCommand] : ['-c', verifierCommand];
-  const result = spawnSync(shell, args, { cwd: root, encoding: 'utf-8' });
+  const result = runIndependentVerifier(shell, args, { cwd: root, encoding: 'utf-8' });
   return result.status ?? 1;
 }
 

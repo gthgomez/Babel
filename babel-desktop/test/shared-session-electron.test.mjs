@@ -1,3 +1,4 @@
+import { installFixtureTrustService } from './lib/fixture-trust-service.mjs'
 // Production shared-session path: Electron IPC → SharedProtocolRun → `babel remote host-run` (not `babel run`).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -190,6 +191,7 @@ test('shared-session Electron run uses host-run child and preserves thread acros
     const project = join(root, 'project');
     const profile = join(root, 'profile');
     const config = join(profile, 'engine', 'config');
+    await installFixtureTrustService(root)
     const entry = join(root, 'shared-cli-shim.mjs');
     const hostRunReceipt = join(root, 'host-run-receipt.jsonl');
     const legacyRunReceipt = join(root, 'legacy-run-receipt.txt');

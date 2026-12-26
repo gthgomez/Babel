@@ -258,7 +258,13 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
         receipts: input.executedVerifierLedger ?? (input.lastVerifierReceipt ? [input.lastVerifierReceipt] : []),
       })
     : undefined
+  const acceptance = requiresAcceptance
+    ? evaluateCriterionCompletionV1(input.acceptance) : undefined;
   const gate = evaluateExecuteCompletionHonesty({
+    verifiedForegroundCheck: input.requestedOutcome === 'VERIFIED_COMPLETE' && !input.hasWrite &&
+      acceptance?.verified === true && isForegroundOnlyAcceptance(input.acceptance?.contract) &&
+      ownedRequiredSelection?.selectedCoveringReceipts.length === 1 &&
+      input.requiredVerifierCommands?.length === 1 && input.requiredVerifiers?.length === 1,
     ...(ownedRequiredSelection ? { proofSelection: ownedRequiredSelection } : {}),
     hasWrite: input.hasWrite,
     // A checked no-change conclusion is valid evidence only when it is not
@@ -276,8 +282,6 @@ function decideCompletion(input: ExecutorCompletionInput): CompletionDecision {
     executedVerifierLedger: input.executedVerifierLedger ?? null,
     verifierEvidenceErrors: input.verifierEvidenceErrors ?? null,
   });
-  const acceptance = requiresAcceptance
-    ? evaluateCriterionCompletionV1(input.acceptance) : undefined;
   const finalRevisionStale = finalRevision?.status === 'stale';
   const effectUnproven = finalRevision?.reason?.startsWith('effect_unproven') === true;
   const unresolvedEffects = input.toolCallLog.some(hasUnresolvedOperationEffect);

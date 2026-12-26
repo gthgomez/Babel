@@ -1,3 +1,4 @@
+import { installFixtureTrustService } from './lib/fixture-trust-service.mjs'
 // License: Apache-2.0
 // Actual Electron main, preload and renderer; an owned child fixture never invokes a provider.
 import test from 'node:test';
@@ -20,7 +21,8 @@ for(const [width,height] of [[1200,680],[960,700]])test(`Electron empty guidance
     await mkdir(archive,{recursive:true});
     await writeFile(join(archive,'transcript.jsonl'),Array.from({length:60},(_,index)=>JSON.stringify({role:index%2?'assistant':'user',content:index===0?'Archived fixture history':`Retained fixture message ${index}`})).join('\n')+'\n');
     for(const directory of [project,second])await writeFile(join(directory,'README.md'),'Synthetic project for empty-state verification.');
-    await writeFile(entry,`if(process.argv.includes('--desktop-capabilities')){console.log(JSON.stringify({schemaVersion:1,credentialEnvironment:'native-resolved-v1'}));process.exit(0);}import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(receipt)},'unexpected execution');process.exit(1);`);
+    await writeFile(entry,`if(process.argv[2]==='doctor'&&process.argv[3]==='--json'){console.log('{}');process.exit(0);}if(process.argv.includes('--desktop-capabilities')){console.log(JSON.stringify({schemaVersion:1,credentialEnvironment:'native-resolved-v1'}));process.exit(0);}import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(receipt)},'unexpected execution');process.exit(1);`);
+    await installFixtureTrustService(root)
     await writeFile(join(profile,'ui-connection.json'),JSON.stringify({projectRoot:null,cliEntry:entry}));
     saveProviderRoute({configDirectory:config,provider:'openrouter',model:'deepseek-v4-pro-openrouter'});
     const bootstrap=join(root,'bootstrap.cjs');
@@ -78,7 +80,11 @@ for(const [width,height] of [[1200,680],[960,700]])test(`Electron empty guidance
     await page.locator('#composer-input').fill('Retained draft before trust');
     await trust(true);
     assert.equal(await page.locator('#composer-input').inputValue(),'Retained draft before trust');
-    await page.locator('.empty-actions [data-action="draft"]').click();
+    const starter = page.locator('.empty-actions [data-action="draft"]')
+    await starter.click()
+    assert.equal(await page.locator('#composer-input').inputValue(), 'Retained draft before trust')
+    await page.locator('#composer-input').fill('')
+    await starter.click()
     assert.match(await page.locator('#composer-input').inputValue(),/^Using this repository's README and code/);
     assert.equal(await page.evaluate(()=>document.activeElement?.id),'composer-input');
     assert.equal(await page.locator('#conversation .message').count(),0);
@@ -86,7 +92,10 @@ for(const [width,height] of [[1200,680],[960,700]])test(`Electron empty guidance
     await trust(false);
     assert.equal(await page.locator('.empty-actions [data-action="draft"]').count(),0);
     assert.match(await page.locator('#composer-input').inputValue(),/^Using this repository's README and code/);
-    await assert.rejects(()=>page.evaluate(()=>window.babelDesktop.readFile('README.md')),/trust/i);
+    // Inspection of the selected physical root does not reinstate execution trust.
+    const read = await page.evaluate(()=>window.babelDesktop.readFile('README.md'))
+    assert.equal(read.text, 'Synthetic project for empty-state verification.')
+    await assert.rejects(()=>page.evaluate(()=>window.babelDesktop.readFile('../fixture.mjs')))
     await assert.rejects(()=>page.evaluate(()=>window.babelDesktop.run({runId:'revoked-empty-state',mode:'chat',task:'Must be denied'})),/trust/i);
     await screenshot('revoked');
     await choose(second);

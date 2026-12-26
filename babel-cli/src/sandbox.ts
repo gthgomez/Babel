@@ -1718,7 +1718,7 @@ export class SafeExecutor {
     if (signal?.aborted) return cancelledBeforeSpawnShellResult();
     const check = activeHostCheck();
     if (check) {
-      const staged = !capture && !this.shadowRoot && toolName === 'test_run'
+      const staged = !capture && !this.shadowRoot && toolName === (check.requestedTool === 'run_command' ? 'shell_exec' : 'test_run')
         ? stageHostCheck(check, prepared, processContext?.toolCallId) : undefined;
       if (!staged) return policyDeniedResult('host_check_unavailable', '[sandbox] Host check inputs or execution authority changed.', toolName, []);
       try {

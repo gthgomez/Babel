@@ -8,11 +8,21 @@ import { describe, test } from 'node:test'
 import { formatChatToolObservation } from '../chatToolDefinitions.js'
 import {
   compileObservation,
+  parseStructuredFailures,
   formatCompiledObservation,
   formatVerifierReceiptSummary,
 } from './observationCompiler.js'
 
 describe('observation compiler (shipped formatChatToolObservation path)', () => {
+  test('a long token before a late failure preserves the diagnostic', () => {
+    const prefix = 'x'.repeat(100_000) + '\n'
+    for (const diagnostic of ['src/io.ts(8,3): error TS1234: late failure',
+      'main.go:9:4: late failure', 'other.c:11:3: late failure']) {
+      const result = parseStructuredFailures(prefix + diagnostic, '')
+      assert.match(JSON.stringify(result.failures), /late failure/)
+    }
+  })
+
   test('bare Node TS test module-resolution failure suggests the configured loader without claiming environment failure', () => {
     const error = "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/app/src/helper.js' imported from /app/src/helper.test.ts"
     const bare = formatChatToolObservation({ type: 'run_command', command: 'node --test src/helper.test.ts' },

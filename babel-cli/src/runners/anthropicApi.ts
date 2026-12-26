@@ -48,7 +48,7 @@ export class AnthropicApiRunner extends NativeMessagesRunner {
     if (type === 'error') throw new Error('[anthropic] Provider stream error.')
     if (type === 'message_start') {
       const message = nativeRecord(frame['message'])
-      if (typeof message['model'] === 'string') state.model = message['model']
+      this.observeModel(state, message['model'])
       const usage = message['usage'] ? nativeRecord(message['usage']) : {}
       if (typeof usage['input_tokens'] === 'number') state.inputTokens = usage['input_tokens']
       if (typeof usage['output_tokens'] === 'number') state.outputTokens = usage['output_tokens']

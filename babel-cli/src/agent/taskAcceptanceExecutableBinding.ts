@@ -1,3 +1,5 @@
+import { derivedExportPoint } from './derived-export.js'
+import { splitProse } from '../utils/commandDenialProse.js'
 import { existsSync, statSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { canonicalJson, sha256Canonical } from '../acceptance/canonical.js'
@@ -271,6 +273,26 @@ export function explicitCriterionVerifierLink(
   return { behavior, command }
 }
 
+// Project only complete, unconditional instructions. Keep the original prose
+// for permission checks and replay. A correction must name the very same target.
+function directPointInstructions(description: string): string[] | undefined {
+  const parts = splitProse(description, /(?<=[.!?;])\s+|\s+(?:and|then)\s+(?=(?:please\s+)?(?:run|execute)\s+)/i)
+  const check = /^(?:please\s+)?(?:run|execute)\s+`?(npm (?:run )?test)`?(?:\s+(?:exactly |only |at most )?once)?[.!?]?$/i.exec(parts.at(-1) ?? '')
+  if (!check) return
+  if (parts.length === 1) return ['`' + check[1] + '` must pass.']
+  parts.pop()
+  const first = taskBehaviorPointForVerification(parts[0]!)
+  if (!first) return
+  const correction = /^actually,?\s+(.+?)\s+instead[.!]?$/i.exec(parts[1] ?? '')?.[1]
+  if (correction) {
+    const next = taskBehaviorPointForVerification(correction)
+    if (next?.symbol !== first.symbol || next.modulePath !== first.modulePath ||
+        next.property !== first.property || canonicalJson(next.args) !== canonicalJson(first.args)) return
+    parts.splice(0, 2, correction)
+  }
+  return [...parts, '`' + check[1] + '` must pass.']
+}
+
 /**
  * Fresh executable projection only. Each child retains its parent source span.
  * Stored contracts and amendment descriptors keep their original row shape.
@@ -283,9 +305,12 @@ export function projectFreshPointRequirements(meaning: TaskAcceptanceMeaning, re
     const check = row.description === request.trim() ? inlinePointCheck(row.description) : undefined
     const link = explicitCriterionVerifierLink(row)
     const suffix = link ? row.description.slice(link.behavior.length) : ''
+    const pointContext = meaning.criteria.some(other => other !== row && acceptanceCriterionPoint(other)) ||
+      (row.description === request.trim() && !/^(?:please )?(?:run|execute) /i.test(row.description))
+    const direct = !check && !link && pointContext ? directPointInstructions(row.description) : undefined
     const descriptions = check
       ? [...(finiteCallConjunction(check.goal) ?? [check.goal]), `\`${check.command}\` must pass.`]
-      : finiteCallConjunction(link?.behavior ?? row.description)?.map(text => text + suffix)
+      : direct ?? finiteCallConjunction(link?.behavior ?? row.description)?.map(text => text + suffix)
     const source = meaning.sources.find(item => item.criterion_id === row.id)
     if (!descriptions || !source || !row.required || descriptions.some(text => text.length > MAX_CRITERION_CHARS)) {
       if (source) sources.push(source)
@@ -293,7 +318,7 @@ export function projectFreshPointRequirements(meaning: TaskAcceptanceMeaning, re
     }
     return descriptions.map((description, index) => {
       const id = `${row.id}:point:${index + 1}`
-      const status = check && index === descriptions.length - 1 ? 'explicit' : source.status
+      const status = (check || direct) && index === descriptions.length - 1 ? 'explicit' : source.status
       sources.push({ ...source, status, criterion_id: id })
       provenance.push({ kind: 'derived_acceptance', ref: `babel:point-projection:v1:${id}:${sha256Canonical(description)}` })
       return {
@@ -302,7 +327,7 @@ export function projectFreshPointRequirements(meaning: TaskAcceptanceMeaning, re
       }
     })
   })
-  return criteria.length > MAX_CRITERIA || criteria.length === meaning.criteria.length
+  return criteria.length > MAX_CRITERIA || provenance.length === meaning.provenance.length
     ? meaning : { ...meaning, criteria, sources, provenance }
 }
 
@@ -729,7 +754,8 @@ function relevantTrustedCommands(input: {
 }): { command: string; target?: string; modulePath?: string }[] {
   if (isUnresolvedCriterion(input.criterion)) return []
   if (!input.criterion.verification.verifier_id.startsWith('meaning:')) return []
-  const point = input.meaningVersion >= 6 ? acceptanceCriterionPoint(input.criterion) : undefined
+  const point = input.meaningVersion >= 6 ? acceptanceCriterionPoint(input.criterion) ??
+    derivedExportPoint(input.projectRoot, input.criterion.description, 'admission') : undefined
   // Explicit point links already went through the per-behavior conflict
   // check. Retrying them one at a time would bypass that decision.
   if (input.meaningVersion >= 6 && explicitCriterionVerifierLink(input.criterion)) return []

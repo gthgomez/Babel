@@ -7,6 +7,7 @@ import { resolveHonestyRequiredVerifiers } from './completionGatePolicy.js'
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
 import {
   ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX,
+  assertionWitnessTarget,
   bindExecutableVerifiersToTaskAcceptance,
   canonicalCommandFromFrozenVerification,
   commandsMatchForExecutableBinding,
@@ -1039,7 +1040,20 @@ test('green verifier guidance distinguishes explicit executable checks from infe
     mode: 'chat', task: "Fix math.js so add() returns 'RED'.\nRequirements:\n- npm test must pass",
     projectRoot, projectTestCommands: ['npm test'],
   }).taskContract
-  const mixedReview = formatWorkingStateBlock(verifierResult, mixed)
+  const check = mixed.acceptance.find(row => row.description.includes("add() returns 'RED'"))!
+  assert.ok(check.verification.target?.startsWith(POINT_TARGET_PREFIX))
+  const live = formatWorkingStateBlock(verifierResult, mixed)
+  const current = live.split('    - criterion_id:').find(block => block.includes("add() returns 'RED'"))!
+  assert.match(current, /verifier_binding: exact_executable/)
+  assert.match(current, /criterion_evidence_status: awaiting_host_evaluation/)
+
+  // An already frozen assertion-only target cannot inherit the new point proof.
+  const legacy = structuredClone(mixed)
+  const old = legacy.acceptance.find(row => row.id === check.id)!
+  const target = assertionWitnessTarget({ projectRoot, command: 'npm test', criterion: old, fs: {} })
+  assert.ok(target?.startsWith(ACCEPTANCE_ASSERTION_WITNESS_TARGET_PREFIX))
+  old.verification.target = target!
+  const mixedReview = formatWorkingStateBlock(verifierResult, legacy)
   const behavior = mixedReview.split('    - criterion_id:').find(block => block.includes("add() returns 'RED'"))!
   assert.match(behavior, /verifier_binding: unsupported_witness/)
   assert.match(behavior, /frozen_command_cannot_produce_this_assertion_witness/)

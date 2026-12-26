@@ -370,9 +370,11 @@ function parsePytest(text: string): CompiledFailure[] {
   return uniqueFailures(failures)
 }
 
+// Start unanchored path matches only at a token boundary. Retrying every
+// suffix of a long, unbroken log line makes each diagnostic parser quadratic.
 function parseTsc(text: string): CompiledFailure[] {
   const failures: CompiledFailure[] = []
-  const re = /(\S+\.tsx?)\((\d+),(\d+)\):\s+error\s+(TS\d+):\s+(.+)/g
+  const re = /(?<!\S)(\S+\.tsx?)\((\d+),(\d+)\):\s+error\s+(TS\d+):\s+(.+)/g
   let match: RegExpExecArray | null
   while ((match = re.exec(text)) !== null) {
     failures.push({
@@ -420,7 +422,7 @@ function parseGo(text: string): CompiledFailure[] {
     if (loc[1]) failures[0].file = loc[1]
     failures[0].line = Number(loc[2])
   }
-  const build = /(\S+\.go):(\d+):(\d+):\s+(.+)/.exec(text)
+  const build = /(?<!\S)(\S+\.go):(\d+):(\d+):\s+(.+)/.exec(text)
   if (failures.length === 0 && build && /#\s|undefined:|declared and not used/i.test(text)) {
     failures.push({
       file: build[1]!,
@@ -478,7 +480,7 @@ function parseStylishLint(text: string): CompiledFailure[] {
 
 function parseGenericFileLine(text: string): CompiledFailure[] {
   const failures: CompiledFailure[] = []
-  const re = /(\S+\.[A-Za-z0-9]+):(\d+)(?::(\d+))?:[ \t]*(.+)/g
+  const re = /(?<!\S)(\S+\.[A-Za-z0-9]+):(\d+)(?::(\d+))?:[ \t]*(.+)/g
   let match: RegExpExecArray | null
   while ((match = re.exec(text)) !== null) {
     const file = match[1]!

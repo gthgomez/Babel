@@ -2961,10 +2961,18 @@ export class ChatEngine {
     const request = service?.currentRequest()
     if (!service || !request || this.executionProfile === 'plan' ||
         !request.contract.allowed_effects.includes('non_idempotent_local_effect') || this.verifierTampered ||
-        this.verifierInputsUnfrozen || verifier.requiredVerifierCommands.length || verifier.requiredVerifiers.length ||
-        verifier.verifierEvidenceErrors?.length || verifier.proofSelection.integrityFindings.length ||
+        this.verifierInputsUnfrozen || verifier.verifierEvidenceErrors?.length || verifier.proofSelection.integrityFindings.length ||
         contractPreservationErrors(request.contract, this.options.projectRoot).length) return
     const foregroundOnly = isForegroundOnlyAcceptance(request.contract)
+    if (verifier.requiredVerifierCommands.length || verifier.requiredVerifiers.length) {
+      // A requested check can itself be the only deliverable. Require both
+      // the current owned verifier receipt and the physical operation witness.
+      const selection = verifier.proofSelection
+      if (!foregroundOnly || this.hasAnyWrites() || verifier.requiredVerifierCommands.length !== 1 ||
+          verifier.requiredVerifiers.length !== 1 || selection.evidenceErrors.length ||
+          selection.missingRequirements.length || selection.unresolvedRelevantFailures.length ||
+          verifier.selectedChatReceipts.length !== 1 || !selection.selectedCoveringReceipts.every(greenProof)) return
+    }
     if (foregroundOnly) {
       service.refreshPrivateEvidence({
         proof: { compliant: false }, allowPartialEvidence: true, receipts: verifier.criterionChatReceipts,

@@ -12,6 +12,7 @@ export interface HostCheck {
   id: string
   files: ReadonlyMap<string, string>
   tap?: true
+  requestedTool?: 'test_run' | 'run_command'
   current: () => boolean
 }
 
@@ -83,7 +84,7 @@ export function stageHostCheck(
   if (parent.includes(delimiter) || dirname(node.path).includes(delimiter) ||
       !(isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith('..' + sep))) return
   const stage = mkdtempSync(join(parent, 'babel-node-check-'))
-  const remove = () => rmSync(stage, { recursive: true, force: true })
+  const remove = () => rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   try {
     const cwd = join(stage, 'project')
     for (const [name, contents] of check.files) {

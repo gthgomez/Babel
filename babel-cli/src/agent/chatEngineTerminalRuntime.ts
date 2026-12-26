@@ -379,6 +379,9 @@ function formatTerminalAnswerForOutcome(
   const unverifiedTerminal = input.status === 'completed' && input.outcome === 'UNVERIFIED_PATCH'
   const blockedRecovery = input.status === 'blocked' && input.outcome === 'BLOCKED_POLICY'
   const decisionDeferral = input.outcome === 'NEEDS_HUMAN_DECISION'
+  if (input.outcome === 'BLOCKED_POLICY' && !input.hasMutation && onlyDeniedCommands(input.toolCallLog)) {
+    return 'The requested operation was denied before execution. Babel recorded no workspace changes.'
+  }
   if (!input.answer.trim() || satisfiesRequestedBareJsonAnswer(input.answer, input.task)) {
     return input.answer
   }
@@ -731,6 +734,11 @@ function implementationRequested(snapshot: ChatTerminalSnapshot): boolean {
     requestsImplementation(options.task)
 }
 
+function onlyDeniedCommands(log: TerminalAnswerInput['toolCallLog']): boolean {
+  return log.every(row => row.error === 'blocked') &&
+    log.some(row => row.tool === 'run_command' || row.tool === 'test_run')
+}
+
 function hasDeniedEdit(log: TerminalAnswerInput['toolCallLog']): boolean {
   return log.some(entry => entry.error === 'blocked' && isDirectMutationTool(entry.tool))
 }
@@ -748,6 +756,11 @@ export function normalizeInspectedNoChange(
   const conditional = condition !== undefined
   const implementation = implementationRequested(snapshot)
   const log = snapshot.evidence.observability.toolCallLog
+  // A denied operation is not an inspection proving that no work is needed.
+  // Keep a subsequent successful recovery eligible for ordinary settlement.
+  if (onlyDeniedCommands(log)) {
+    return 'BLOCKED_POLICY'
+  }
   if (!conditional && implementation && hasDeniedEdit(log)) return 'BLOCKED_POLICY'
   if (outcome !== 'NO_CHANGE_REQUIRED' && !conditional) return outcome
 

@@ -132,6 +132,9 @@ for (const scenario of ['process', 'file', 'missing', 'failed', 'stale', 'empty'
 }
 
 for (const [task, requestedCommand] of [
+  ['Run npm test exactly once.', 'npm test'],
+  ['Run npm test at most once.', 'npm test'],
+  ['Do not run npm test.', 'npm test'],
   ['Run npm run tally once to create "counts.csv".', command],
   ["Run npm run tally once to create 'counts.csv'.", command],
   ['Run `npm run tally` exactly once to create `counts.csv`.', command],
@@ -146,14 +149,24 @@ for (const [task, requestedCommand] of [
       npm_config_offline: 'true', npm_config_update_notifier: 'false', npm_config_audit: 'false',
       BABEL_AUTONOMY_LEASE: JSON.stringify({
         version: 2, leaseId: 'synthetic-once-grammar', scope: { repository: 'fixture', objective: task },
-        allowedCapabilities: ['run_arbitrary_code', 'run_local_command', 'edit_task_files', 'inspect_repository'],
+        allowedCapabilities: ['run_tests', 'run_arbitrary_code', 'run_local_command', 'edit_task_files', 'inspect_repository'],
       }),
     })
+    process.env['BABEL_ALLOW_HOST_FALLBACK'] = '1'
+    const marker = join(projectRoot, '..', 'external-count')
+    writeFileSync(join(projectRoot, 'package.json'), JSON.stringify({ scripts: { test: 'node --test tally.mjs', tally: 'node tally.mjs' } }))
     writeFileSync(join(projectRoot, 'user.txt'), 'preexisting user work\n')
     writeFileSync(join(projectRoot, 'tally.mjs'), [
       "import { appendFileSync, writeFileSync } from 'node:fs'",
-      "appendFileSync('starts.txt', '1')",
-      "writeFileSync('counts.csv', 'qty\\n3\\n')",
+      "appendFileSync(" + JSON.stringify(marker) + ", 'X')",
+      ...(requestedCommand === 'npm test' ? [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "test('sum', () => assert.equal(1 + 1, 2))",
+      ] : [
+        "appendFileSync('starts.txt', '1')",
+        "writeFileSync('counts.csv', 'qty\\n3\\n')",
+      ]),
     ].join('\n'))
     let calls = 0
     const runner = {
@@ -176,6 +189,18 @@ for (const [task, requestedCommand] of [
     const events = []
     for await (const event of engine.submitMessageStream(task)) events.push(event)
     const final = events.at(-1) as { outcome?: string; reason_code?: string }
+    if (task.startsWith('Do not')) {
+      assert.equal(existsSync(marker), false)
+      assert.match((final as { answer: string }).answer, /denied|blocked/i)
+      assert.notEqual(final.outcome, 'VERIFIED_COMPLETE')
+      assert.notEqual(final.outcome, 'NO_CHANGE_REQUIRED')
+      return
+    }
+    assert.equal(readFileSync(marker, 'utf8'), 'X', JSON.stringify(final))
+    if (requestedCommand === 'npm test') {
+      assert.equal(final.outcome, 'VERIFIED_COMPLETE', JSON.stringify(final))
+      return
+    }
     assert.equal(readFileSync(join(projectRoot, 'starts.txt'), 'utf8'), '1', JSON.stringify(final))
     assert.equal(engine.getParityRuntime().sessionEvents.events.filter(event =>
       event.kind === 'tool_started' && event.target_summary === requestedCommand).length, 1)

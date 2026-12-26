@@ -1,3 +1,4 @@
+import { freezeEditPreservation } from './edit-preservation.js'
 /**
  * liveSessionBridge.ts — H2 live wiring for InstructionManifestV1 + LiveSession.
  *
@@ -384,8 +385,11 @@ export function resolveLiveSessionAuthority(input: {
     inferredMeaning.criteria.length === 1 ? singleProcessObservationCommand(input.task) : null;
   const observedVerifier = observation === null ? undefined : resolvedTaskVerifiers.find(command =>
     isBareBuiltInVerifier(command) && commandsMatchForExecutableBinding(command, observation));
+  const declaredChecks = input.verifierRequirements?.length ? [] : declaredVerifiers.filter(command =>
+    isBareBuiltInVerifier(command) && (resolvedTaskVerifiers.some(required => sameVerifierArgv(required, command)) ||
+      command === 'npm test' && inferredMeaning.provenance.some(record => record.ref.startsWith('babel:point-projection:v1:'))))
   const trustedVerifierCommands = mergeTrustedVerifierCommands({
-    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...resolvedPointVerifiers,
+    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...declaredChecks, ...resolvedPointVerifiers,
       ...(observedVerifier ? [observedVerifier] : [])],
     projectTestCommands: input.projectTestCommands ?? [],
   }).filter(command => !taskProhibitsRequestedCommand(inferredMeaning.activeProse, command, input.projectRoot))
@@ -409,6 +413,7 @@ export function resolveLiveSessionAuthority(input: {
     publicApiFrozen: publicApiRecords.length > 0,
     ...(input.projectRoot ? { defaultWorkingDirectory: '.', projectRoot: input.projectRoot } : {}),
   });
+  if (input.projectRoot) freezeEditPreservation(meaning, input.projectRoot)
   // A designated regression witness makes the already-present tests and their
   // script definitions protected inputs, enforced by the execution gate from
   // admission through completion. A relevance-bound inferred goal freezes the

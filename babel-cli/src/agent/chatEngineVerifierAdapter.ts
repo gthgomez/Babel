@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { sha256Canonical } from '../acceptance/canonical.js';
-import { nodePointExecuted, POINT_TARGET_PREFIX, pointTargetForCase,
+import { journaledPointTargetForCase, nodePointExecuted, POINT_TARGET_PREFIX,
   type ExecutedPointClaim, type PointVerifierWitness } from './pointVerifierWitness.js';
 import { canonicalizeContained } from '../bridge/workspaceBound.js';
 import { shouldUseDockerSandbox } from '../config/benchmarkContainer.js';
@@ -316,7 +316,7 @@ export function attestChatPointReceipt(log: SessionEventLog, receipt: BoundChatV
   let targets: string[];
   try {
     const observed = completed.verifier_passed_case_digests;
-    if (!Array.isArray(observed) || !proof.cases.every(claim => claim.target === pointTargetForCase(claim.case, claim.modulePath, claim.point) &&
+    if (!Array.isArray(observed) || !proof.cases.every(claim => claim.target === journaledPointTargetForCase(claim.case, claim.modulePath, claim.point) &&
         observed.includes(sha256Canonical(claim.case.test)))) return withoutPoint;
     targets = proof.cases.map(claim => claim.target);
     if (new Set(targets).size !== targets.length ||
