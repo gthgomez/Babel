@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test, { type TestContext } from 'node:test'
@@ -50,12 +50,11 @@ test('session-event restore retains already admitted verifier hashes and detects
   assert.match(host.checkVerifierTamper('parser.test.mjs') ?? '', /VERIFIER INTEGRITY/)
 })
 
-test('cold resume restores durable verifier custody and detects test tampering', async t => {
+test('cold resume withholds accepted verifier proof until a fresh objective admits current inputs', async t => {
   const { root, options } = fixture(t)
   const runId = 'cold-custody-fixture'
   const initial = new ChatEngine({ ...options, runId })
-  const original = new Map((initial as unknown as CustodyHost).verifierDependencyHashes)
-  assert.ok(original.has('parser.test.mjs'))
+  assert.ok((initial as unknown as CustodyHost).verifierDependencyHashes.has('parser.test.mjs'))
   initial.closeAdmissionStore()
   const directory = chatSessionDir(runId)
   mkdirSync(directory, { recursive: true })
@@ -68,42 +67,20 @@ test('cold resume restores durable verifier custody and detects test tampering',
   const restored = await ChatEngine.restore(runId, options)
   t.after(() => restored.closeAdmissionStore())
   const host = restored as unknown as CustodyHost
-  assert.equal(restored.getVerifierCustodyWarning(), null)
-  assert.deepEqual(host.verifierDependencyHashes, original)
-  assert.deepEqual(host.buildVerifierInput().verifierEvidenceErrors, [])
-  assert.match(host.checkVerifierTamper('parser.test.mjs') ?? '', /VERIFIER INTEGRITY/)
+  assert.equal(host.verifierDependencyHashes.size, 0)
+  assert.match(restored.getVerifierCustodyWarning() ?? '', /Original verifier inputs could not be authenticated/)
+  assert.deepEqual(host.buildVerifierInput().verifierEvidenceErrors, [restored.getVerifierCustodyWarning()])
+  restored.reseedVerifierGuardAfterFreshIsolation()
+  assert.equal(host.verifierDependencyHashes.size, 0, 'a reseed cannot adopt bytes under the old objective')
+  assert.deepEqual(await submit(restored, 'Continue'), [{
+    type: 'failed', error: restored.getVerifierCustodyWarning(), reason_code: 'context_preparation_failed',
+    reason_detail: 'verifier_custody_unavailable', cause_class: 'harness',
+  }])
   restored.admitUserSubmission({ userInput: 'Fix the new parser bug. Requirements:\n- `npm test` must pass.' }, { model: 'fixture', provider: 'ollama' })
   assert.equal(restored.getVerifierCustodyWarning(), null)
   assert.ok(host.verifierDependencyHashes.has('parser.test.mjs'))
   writeFileSync(join(root, 'parser.test.mjs'), '/* changed after new admission */\n')
   assert.match(host.checkVerifierTamper('parser.test.mjs') ?? '', /VERIFIER INTEGRITY/)
-})
-
-test('cold resume without a durable custody record stays fail-closed', async t => {
-  const { root, options } = fixture(t)
-  const runId = 'cold-custody-missing-fixture'
-  const initial = new ChatEngine({ ...options, runId })
-  assert.ok((initial as unknown as CustodyHost).verifierDependencyHashes.has('parser.test.mjs'))
-  const runDir = chatSessionDir(runId)
-  unlinkSync(join(runDir, 'verifier-custody.json'))
-  initial.closeAdmissionStore()
-  const directory = chatSessionDir(runId)
-  await persistThreadEventLog(directory, createThreadEventLog(runId))
-  writeFileSync(join(directory, 'transcript.jsonl'), JSON.stringify({ role: 'user', content: options.task }) + '\n')
-  const events = createSessionEventLog(runId)
-  recordUserSubmitted(events, { turn_id: 'restore-turn', task: options.task, model: 'fixture', provider: 'fixture', projectRoot: root })
-  flushSessionEventLogStrict(directory, events)
-  const restored = await ChatEngine.restore(runId, options)
-  t.after(() => restored.closeAdmissionStore())
-  const host = restored as unknown as CustodyHost
-  assert.equal(host.verifierDependencyHashes.size, 0)
-  assert.match(restored.getVerifierCustodyWarning() ?? '', /Original verifier inputs could not be authenticated/)
-  restored.reseedVerifierGuardAfterFreshIsolation()
-  assert.equal(host.verifierDependencyHashes.size, 0)
-  assert.deepEqual(await submit(restored, 'Continue'), [{
-    type: 'failed', error: restored.getVerifierCustodyWarning(), reason_code: 'context_preparation_failed',
-    reason_detail: 'verifier_custody_unavailable', cause_class: 'harness',
-  }])
 })
 
 test('an active engine with authenticated verifier hashes can still continue the same task', async t => {

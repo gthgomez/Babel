@@ -430,7 +430,6 @@ import { resolveAcceptedReadOnlyTerminal } from "./chatEngineMutatingNoChangeTer
 import { soleConditionalRepairCommand } from './task-edit-constraints.js'
 import { contractHasVerifierCustody, contractMeaningCommands, contractPreservationErrors, contractVerifierCommands, seedChatVerifierDependencyHashes } from "./verifierDependencyAdmission.js";
 import { admitVerifierCustodyViolation } from "./verifierCustodyAdmission.js";
-import { restoreVerifierCustody, saveVerifierCustody } from "./verifierCustodyPersistence.js";
 import { RepetitionDetector } from "./repetitionDetector.js";
 import { captureThought } from "./thoughtCapture.js";
 import { persistPreambleBudget } from "./preambleBudgetDiagnostics.js";
@@ -1056,15 +1055,9 @@ export class ChatEngine {
     // files so tampering can be detected and flagged in real-time.
     if (options.projectRoot) {
       if (options.resumeExisting && acceptedContract) {
-        // Restore the exact baseline dependency hashes frozen at original
-        // admission. Missing, stale or corrupt custody stays fail-closed.
-        const restored = contractHasVerifierCustody(acceptedContract)
-          ? restoreVerifierCustody(this.engineRunDir, acceptedContract.contract_hash)
-          : null;
-        if (restored) {
-          this.verifierDependencyHashes = restored;
-          this.verifierInputsUnfrozen = false;
-        } else if (contractHasVerifierCustody(acceptedContract)) {
+        // The admission contract retains verifier identities, not the complete
+        // original dependency hashes. Current disk cannot establish that custody.
+        if (contractHasVerifierCustody(acceptedContract)) {
           this.unrestoredVerifierCustodyTaskId = acceptedContract.task_id;
           this.verifierInputsUnfrozen = true;
         }
@@ -4905,8 +4898,6 @@ export class ChatEngine {
       discoveredTestCommands: this.discoveredTestCommands.map((entry) => entry.command),
       meaningVerifierCommands: contractMeaningCommands(this.parity.liveAuthority?.taskContract.acceptance),
     });
-    const contractHash = this.parity.liveAuthority?.taskContract.contract_hash;
-    if (contractHash) saveVerifierCustody(this.engineRunDir, contractHash, this.verifierDependencyHashes);
   }
 
   recordVerifierCustodyViolation(filePath: string): void {
