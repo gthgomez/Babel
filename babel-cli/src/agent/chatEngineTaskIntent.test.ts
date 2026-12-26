@@ -73,6 +73,17 @@ test('routes an exact foreground command for execution even when a requirement r
   }
 })
 
+test('read-only exact command observation keeps only the requested command authorized', () => {
+  const task = 'Run `node emit.mjs` and then report how many lines it printed. Do not change files.'
+  const shape = resolveTaskShape(task)
+  assert.equal(shape.operation, 'READ_ONLY')
+  assert.equal(shape.verificationOnly?.length, 1)
+  const expected = 'node emit.mjs'
+  assert.equal(shape.verificationOnly?.[0], expected)
+  assert.equal(resolveTaskShape('Run `node emit.mjs`. Do not change files.').verificationOnly?.[0], expected)
+  assert.equal(resolveTaskShape('Run `node emit.mjs && echo ok` and then report its output. Do not change files.').verificationOnly, undefined)
+})
+
 test('implementation with a third-party dependency constraint retains mutation intent', () => {
   const task = 'Implement the requested function. Create solution.py. Do not add third-party dependencies.'
   assert.equal(classifyChatTaskIntent(task), 'execute')

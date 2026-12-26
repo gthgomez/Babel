@@ -4,6 +4,7 @@ import { discoverProjectTestCommands } from '../agent/projectTestDiscovery.js';
 import { isLocalVerificationCommand } from '../agent/verificationTask.js';
 import { chatProcessRestrictions, foregroundRestrictionProse, prohibitsForegroundCommand } from '../agent/chatForegroundCommitment.js';
 import { stripVerifierWorkspaceQualifier, unwrapVerifierCommandAtom } from '../utils/processObservationRequest.js';
+import { parseSingleProcessArgv } from '../utils/commandArgv.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -141,11 +142,46 @@ export function extractRequiredVerifierCommandsFromTask(task: string): string[] 
     }
   }
   for (const clause of splitCommandText(task, true)) {
-    const runBeforePattern = /\bRun\s+(.+?)\s+before\s+completing\b/gi;
     const masked = maskQuotedCommandAtoms(clause);
+    const runBeforePattern = /\bRun\s+(.+?)\s+before\s+(?:completing|finishing|concluding|reporting|done|you\s+finish)\b/gi;
     for (const match of masked.matchAll(runBeforePattern)) {
       const offset = match.index! + /^Run\s+/i.exec(match[0])![0].length;
       if (match[1]) proseCommands.push(cleanCommand(clause.slice(offset, offset + match[1].length)));
+    }
+    const standaloneQuotedRun = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:Please\s+)?(?:Run|Execute)\s+(X+)(?=\s*(?:[.!?;]|$))/i;
+    const standaloneMatch = standaloneQuotedRun.exec(masked);
+    if (standaloneMatch) {
+      const offset = standaloneMatch.index + /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:Please\s+)?(?:Run|Execute)\s+/i.exec(standaloneMatch[0])![0].length;
+      const length = standaloneMatch[1]?.length ?? 0;
+      if (length > 0) proseCommands.push(cleanCommand(clause.slice(offset, offset + length)));
+    }
+    const optionalAfter = (index: number, length: number) =>
+      /^\s+(?:if|when)\s+(?:possible|available|feasible)\b/i.test(clause.slice(index + length));
+    const runToVerifyPattern = /\b(?:Run|Execute)\s+(.+?)\s+to\s+(?:verify|check|confirm|validate)\b/gi;
+    for (const match of masked.matchAll(runToVerifyPattern)) {
+      if (optionalAfter(match.index!, match[0].length)) continue;
+      const offset = match.index! + /^(?:Run|Execute)\s+/i.exec(match[0])![0].length;
+      if (match[1]) proseCommands.push(cleanCommand(clause.slice(offset, offset + match[1].length)));
+    }
+    const verifyByRunningPattern = /\b(?:Verify|Check|Validate|Confirm)\s+by\s+(?:running|executing)\s+(.+?)(?=[.!?;]|$)/gi;
+    for (const match of masked.matchAll(verifyByRunningPattern)) {
+      const offset = match.index! + /^(?:Verify|Check|Validate|Confirm)\s+by\s+(?:running|executing)\s+/i.exec(match[0])![0].length;
+      if (match[1]) proseCommands.push(cleanCommand(clause.slice(offset, offset + match[1].length)));
+    }
+    const runAndSurePattern = /\b(?:Run|Execute)\s+(.+?)\s+(?:and\s+)?(?:make\s+sure|ensure)\s+(?:it|they|(?:the\s+)?(?:tests?|suite|check|checks|everything))\s+(?:pass(?:es)?|succeed)\b/gi;
+    for (const match of masked.matchAll(runAndSurePattern)) {
+      if (optionalAfter(match.index!, match[0].length)) continue;
+      const offset = match.index! + /^(?:Run|Execute)\s+/i.exec(match[0])![0].length;
+      if (match[1]) proseCommands.push(cleanCommand(clause.slice(offset, offset + match[1].length)));
+    }
+    // Ordinary inline check wording ("ensure `npm test` passes", "make sure
+    // `node --test ...` passes") is an explicit demand for that exact command.
+    const ensurePassPattern = /\b(?:ensure|make\s+sure)\s+(?:that\s+)?X+\s+(?:must\s+|shall\s+)?pass(?:es)?\b/gi;
+    for (const match of masked.matchAll(ensurePassPattern)) {
+      const verb = /\b(?:ensure|make\s+sure)\s+(?:that\s+)?/i.exec(match[0])![0].length
+      const rawCommand = clause.slice(match.index! + verb, match.index! + match[0].length)
+        .replace(/\s+(?:must\s+|shall\s+)?pass(?:es)?\b.*$/i, '')
+      if (rawCommand.trim()) proseCommands.push(cleanCommand(rawCommand))
     }
     const verifierIsPattern = /\bverifier\s+(?:is|:)\s*(.+)/gi;
     for (const match of masked.matchAll(verifierIsPattern)) {
@@ -153,9 +189,13 @@ export function extractRequiredVerifierCommandsFromTask(task: string): string[] 
       if (match[1]) proseCommands.push(cleanCommand(clause.slice(offset, offset + match[1].length)));
     }
   }
+  const parseable = (command: string): boolean => {
+    if (parseSingleProcessArgv(command) === null) return false
+    return !/(?:^|[\s\\/])\.\.(?:[\\/]|$)/.test(command)
+  }
   return uniqueVerifierCommands([
-    ...acceptanceCommands.filter((command) => isAcceptanceSectionBoundCommand(command)),
-    ...proseCommands.filter(isDeclaredVerifierCommand),
+    ...acceptanceCommands.filter((command) => isAcceptanceSectionBoundCommand(command) && parseable(command)),
+    ...proseCommands.filter(isDeclaredVerifierCommand).filter(parseable),
   ]);
 }
 

@@ -9,6 +9,7 @@ import type { TaskOperation } from '../config/chatTaskClass.js';
 import type { ChatToolAction } from './chatToolDefinitions.js';
 import { getScopedExecutionProfile } from '../config/executionPolicySelection.js';
 import { isLocalVerificationCommand } from './verificationTask.js';
+import { sameProcessArgvText } from '../utils/commandArgv.js';
 
 export interface VerificationTaskScope { readonly allowNewFiles: boolean }
 
@@ -84,7 +85,7 @@ export function deniesReadOnlyTaskAction(
     // extra commands. The existing executor still applies profile/grant policy.
     if (action.type === 'run_command' && matchesForegroundEffect) return false;
     if (verification && isLocalVerificationCommand(action.command)) return false;
-    return !requiredVerifiers.some(command => command.trim() === action.command.trim());
+    return !requiredVerifiers.some(command => sameProcessArgvText(command, action.command));
   }
   if (action.type === 'write_file' && verification?.allowNewFiles && createsVerificationAsset) return false;
   return !allowsReadOnlyTaskTool(action.type, requiredVerifiers);

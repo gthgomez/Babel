@@ -18,7 +18,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import {normalizeChatExecutionScope} from './chatExecutionScope.js';
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js';
-import { explicitNodeTestFileArgs, isBareBuiltInVerifier, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
+import { explicitNodeTestFileArgs, isAuthoritativeVerifierCommand, isBareBuiltInVerifier, resolveHonestyRequiredVerifiers } from './completionGatePolicy.js';
 import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js';
 import { singleProcessObservationCommand } from '../utils/processObservationRequest.js';
 import { sameVerifierArgv, uniqueVerifierCommands } from '../services/verifierIdentity.js'
@@ -43,6 +43,16 @@ import {
   publicApiPreservationMode,
 } from './publicApiPreservation.js';
 import { join } from 'node:path';
+import { sha256Canonical } from '../acceptance/canonical.js';
+import { acceptanceCriterionPoint, canonicalCommandFromFrozenVerification, materializeExecutableVerification, requirementTypeForCommand } from './taskAcceptanceExecutableBinding.js';
+import { pointVerifierWitness } from './pointVerifierWitness.js';
+import { isDeclaredVerifierCommand } from '../pipeline/planVerifierInjection.js';
+import { readVerifierCommandInput, verifierCommandInputFiles } from './verifierCommandInputs.js';
+import { stripJsComments } from './verifierBehaviorEvidence.js';
+import {
+  freezeExportAdditionWitness,
+  requestedExportAdditions,
+} from './exportAdditionWitness.js';
 import {
   buildInstructionManifestV1,
   validateInstructionManifestV1,
@@ -357,7 +367,12 @@ export function resolveLiveSessionAuthority(input: {
   const inferred = inferFreshTaskAcceptance(input.task)
   const inferredMeaning = input.projectRoot ? projectFreshPointRequirements(inferred, input.task) : inferred
   const declaredVerifiers = explicitCriterionVerifierCommands(inferredMeaning)
-  const resolvedTaskVerifiers = resolveHonestyRequiredVerifiers({ task: input.task });
+  const resolvedTaskVerifiers = resolveHonestyRequiredVerifiers({
+    task: input.task,
+    ...(input.projectTestCommands && input.projectTestCommands.length > 0
+      ? { projectTestCommands: input.projectTestCommands }
+      : {}),
+  });
   const foregroundVerifiers = foregroundTaskClauses(inferredMeaning.activeProse).flatMap(clause => {
     const argv = parseForegroundCommandClause(clause);
     return argv ? [formatArgvAsCommand(argv)] : [];
@@ -384,9 +399,10 @@ export function resolveLiveSessionAuthority(input: {
     inferredMeaning.criteria.length === 1 ? singleProcessObservationCommand(input.task) : null;
   const observedVerifier = observation === null ? undefined : resolvedTaskVerifiers.find(command =>
     isBareBuiltInVerifier(command) && commandsMatchForExecutableBinding(command, observation));
+  const trustedTaskVerifiers = input.verifierRequirements?.length ? [] : resolvedTaskVerifiers;
   const trustedVerifierCommands = mergeTrustedVerifierCommands({
-    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...resolvedPointVerifiers,
-      ...(observedVerifier ? [observedVerifier] : [])],
+    requiredVerifierCommands: [...(input.verifierRequirements ?? []), ...trustedTaskVerifiers,
+      ...resolvedPointVerifiers, ...(observedVerifier ? [observedVerifier] : [])],
     projectTestCommands: input.projectTestCommands ?? [],
   }).filter(command => !taskProhibitsRequestedCommand(inferredMeaning.activeProse, command, input.projectRoot))
   const existingVerifierInputFiles = input.projectRoot
@@ -407,8 +423,107 @@ export function resolveLiveSessionAuthority(input: {
     existingVerifierInputFiles,
     ...(observedVerifier ? { freshProcessObservation: observedVerifier } : {}),
     publicApiFrozen: publicApiRecords.length > 0,
+    ...(input.verifierRequirements?.length
+      ? { explicitVerifierRequirementCommands: input.verifierRequirements }
+      : {}),
     ...(input.projectRoot ? { defaultWorkingDirectory: '.', projectRoot: input.projectRoot } : {}),
   });
+  // Bind a criterion whose whole text is an imperative command observation
+  // ("Run `npm test`." / "Please run `npm test`.") to the exact frozen
+  // verifier. It is a command obligation, not an unprovable prose goal, and
+  // its receipt remains the normal governed verifier receipt.
+  if (input.projectRoot) {
+    for (const criterion of meaning.criteria) {
+      if (!criterion.required || !criterion.verification.verifier_id.startsWith('meaning:')) continue;
+      const observed = singleProcessObservationCommand(criterion.description);
+      if (!observed || taskProhibitsRequestedCommand(inferredMeaning.activeProse, observed, input.projectRoot)) continue;
+      const matching = trustedVerifierCommands.filter(command => commandsMatchForExecutableBinding(command, observed));
+      if (matching.length !== 1) continue;
+      const verification = materializeExecutableVerification(
+        matching[0]!, '.', existingVerifierInputFiles,
+      );
+      if (!verification) continue;
+      criterion.verification = verification;
+      criterion.type = requirementTypeForCommand(matching[0]!);
+      criterion.verification_strategy =
+        'The task explicitly asks to run this exact frozen verifier command.';
+    }
+  }
+  // An explicitly demanded imperative verifier (e.g. "Run `node --test
+  // test/math.test.mjs` before finishing.") that itself carries the frozen
+  // point assertion binds the goal to that exact command. Requirements-section
+  // bullets and prohibited/optional commands never use this path.
+  const imperativeVerifier = resolvedTaskVerifiers.length === 1 && !input.verifierRequirements?.length
+    ? resolvedTaskVerifiers[0]! : undefined
+  if (imperativeVerifier && input.projectRoot && isDeclaredVerifierCommand(imperativeVerifier) &&
+      new RegExp(String.raw`(?:run|execute)\s+` + '`?' + imperativeVerifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`?' +
+        String.raw`(?:(?!if\s+possible|&&|\.\./)[\s\S])*?\b(?:before\s+(?:completing|finishing|concluding|reporting|done|you\s+finish)|and\s+make\s+sure\s+it\s+passes)\b`, 'i')
+        .test(input.task)) {
+    for (const criterion of meaning.criteria) {
+      if (!criterion.required || !criterion.verification.verifier_id.startsWith('meaning:')) continue
+      const point = acceptanceCriterionPoint(criterion)
+      if (!point) continue
+      const witness = pointVerifierWitness(input.projectRoot, imperativeVerifier, point, {})
+      if (!witness) continue
+      const verification = materializeExecutableVerification(
+        imperativeVerifier, '.', verifierCommandInputFiles(input.projectRoot, imperativeVerifier),
+      )
+      if (!verification) continue
+      criterion.verification = { ...verification, target: witness.target }
+      criterion.type = 'unit_test'
+      criterion.verification_strategy =
+        'The task demands this exact verifier, and its frozen inputs contain an exact assertion for the stated behavior.'
+    }
+  }
+  // A stated additive export with a deterministic derivation from the frozen
+  // surface is certified by a host behavioral observation of the candidate
+  // module (see exportAdditionWitness). Unobservable or ambiguous additions
+  // remain unbound and honest partial.
+  if (input.projectRoot && publicApiRecords.length > 0) {
+    const witness = freezeExportAdditionWitness({
+      records: publicApiRecords,
+      projectRoot: input.projectRoot,
+      task: input.task,
+    })
+    if (witness) {
+      const requested = new Set(witness.additions.map(item => item.name))
+      const matchingCommands = trustedVerifierCommands.filter(command =>
+        verifierCommandInputFiles(input.projectRoot!, command)
+          .some(file => witness.additions.some(addition =>
+            file === addition.file ||
+            (() => {
+              const content = readVerifierCommandInput(input.projectRoot!, file)
+              return content !== null && stripJsComments(content).includes(addition.file)
+            })()),
+        ),
+      )
+      const command = matchingCommands.length === 1 ? matchingCommands[0]! : undefined
+      let bound = false
+      if (command) {
+        for (const criterion of meaning.criteria) {
+          if (!criterion.required || !criterion.verification.verifier_id.startsWith('meaning:')) continue
+          if (!requestedExportAdditions(criterion.description).some(item => requested.has(item.name))) continue
+          // Reuse the exact frozen verification already bound to this command
+          // so receipt matching stays identical to the command-only criterion.
+          const frozenCommandCriterion = meaning.criteria.find(item =>
+            canonicalCommandFromFrozenVerification(item.verification) === command &&
+            !item.verification.verifier_id.startsWith('meaning:'))
+          if (!frozenCommandCriterion) continue
+          criterion.verification = { ...structuredClone(frozenCommandCriterion.verification), target: witness.target }
+          criterion.type = frozenCommandCriterion.type
+          criterion.verification_strategy =
+            'The requested additive export is settled by a host behavioral observation of its derived value and intact frozen exports on a passing frozen verifier.'
+          bound = true
+        }
+      }
+      if (bound) {
+        meaning.provenance.push({
+          kind: 'derived_acceptance',
+          ref: `babel:export-addition-binding:v1:${sha256Canonical(witness.target).slice(0, 32)}`,
+        })
+      }
+    }
+  }
   // A designated regression witness makes the already-present tests and their
   // script definitions protected inputs, enforced by the execution gate from
   // admission through completion. A relevance-bound inferred goal freezes the
@@ -450,6 +565,7 @@ export function resolveLiveSessionAuthority(input: {
         ...(input.projectRoot ? { projectRoot: input.projectRoot } : {}),
         existingCriteria: meaning.criteria,
         requiredRoutineChecks: routineChecks.filter(command => requiredVerifierCommands.some(required => sameVerifierArgv(required, command))),
+        existingVerifierCommands: uniqueVerifierCommands([...requiredVerifierCommands, ...trustedTaskVerifiers]),
       })
     : { criteria: [], provenance: [] };
   const replacesUnresolvedCommandMeaning = requestedExecution.criteria.length === 1 &&

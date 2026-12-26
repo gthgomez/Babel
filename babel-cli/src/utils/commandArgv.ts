@@ -57,13 +57,24 @@ export function foregroundTaskClauses(
 
 /** Identify one process and its arguments. Execution policy still owns authorization. */
 export function parseSingleProcessArgv(command: string): string[] | null {
-  if (/[;&|<>$`%^!\r\n\0]/.test(command)) return null
   try {
-    const argv = parseCommandArgv(command)
+    // Reject shell operators only outside quotes: a literal `;` or `&&`
+    // inside a quoted argument (for example `node -e "a; b"`) belongs to the
+    // program argument, not to command composition. Native execution remains
+    // shell-free, and every unquoted operator still fails closed.
+    const argv = parseCommandArgv(command, process.platform, { rejectUnquotedOperators: true })
     return argv[0] && !argv[0].includes('=') ? argv : null
   } catch {
     return null
   }
+}
+
+/** Compare two command lines by native argv identity when both are parseable. */
+export function sameProcessArgvText(left: string, right: string): boolean {
+  const leftArgv = parseSingleProcessArgv(left)
+  const rightArgv = parseSingleProcessArgv(right)
+  if (leftArgv && rightArgv) return JSON.stringify(leftArgv) === JSON.stringify(rightArgv)
+  return left.trim() === right.trim()
 }
 
 /**

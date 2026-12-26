@@ -63,6 +63,18 @@ test('mock chat benchmark exercises the real ChatEngine tool protocol without a 
     assert.equal(result.status, 'success', result.notes.join('\n'));
     assert.equal(result.verifier, 'pass');
     assert.ok(result.changed_files.includes('src/math.js'));
+    // A changed file is not a correct file: execute the produced module and
+    // assert its actual exported behavior.
+    const produced = JSON.parse(
+      readFileSync(join(evidenceDir, 'PAR-A01-scripted.json'), 'utf8'),
+    ) as { project_root: string };
+    const { pathToFileURL } = await import('node:url');
+    const math = (await import(pathToFileURL(join(produced.project_root, 'src', 'math.js')).href)) as {
+      add: (a: number, b: number) => number;
+      subtract: (a: number, b: number) => number;
+    };
+    assert.equal(math.add(1, 2), 3);
+    assert.equal(math.subtract(9, 5), 4);
 
     const notes = result.notes.join('\n');
     assert.match(notes, /status=completed outcome=UNVERIFIED_PATCH/);
@@ -156,6 +168,69 @@ test('a scripted control that halts after writing the expected files fails close
     assert.equal(cell.engineStatus, 'failed');
     assert.equal(cell.parityResult.status, 'failure');
     assert.equal(cell.parityResult.false_complete, false);
+  } finally {
+    if (testContext !== undefined) process.env['NODE_TEST_CONTEXT'] = testContext;
+    rmSync(evidenceDir, { recursive: true, force: true });
+  }
+});
+
+test('a scripted write with a wrong export fails closed even when the file changed', async () => {
+  const evidenceDir = mkdtempSync(join(tmpdir(), 'babel-scripted-wrong-export-'));
+  const testContext = process.env['NODE_TEST_CONTEXT'];
+  delete process.env['NODE_TEST_CONTEXT'];
+  try {
+    const { loadAgentBenchmarkManifest } = await import('./agentBenchmark.js');
+    const { runScriptedParityChatCell } = await import('./agentBenchmarkScriptedChat.js');
+    const { readParityCorpusTask } = await import('./parityCorpus.js');
+    const manifest = loadAgentBenchmarkManifest();
+    const task = manifest.tasks.find((entry) => entry.task_id === 'PAR-A01');
+    assert.ok(task);
+    const corpus = readParityCorpusTask('small_bug_fix');
+    // add is correct but subtract silently returns a sum: the file changed,
+    // the export exists, and only executing it exposes the wrong behavior.
+    const wrongExport = 'export const add = (a, b) => a + b;\nexport const subtract = (a, b) => a + b;\n';
+    const cell = await runScriptedParityChatCell({
+      task,
+      parityTaskId: 'small_bug_fix',
+      surface: 'chat',
+      evidenceDir,
+      runId: `scripted-wrong-export-${Date.now()}`,
+      runnerFactory() {
+        let turn = 0;
+        return {
+          async *executeWithToolsStream() {
+            const current = turn++;
+            if (current === 0) {
+              yield { type: 'tool_use', id: 'read', name: 'read_file', input: { path: corpus.target_file } };
+              yield { type: 'done', finishReason: 'tool_calls' };
+              return;
+            }
+            if (current === 1) {
+              yield { type: 'tool_use', id: 'write', name: 'write_file', input: { path: corpus.target_file, content: wrongExport } };
+              yield { type: 'done', finishReason: 'tool_calls' };
+              return;
+            }
+            if (current === 2) {
+              yield { type: 'tool_use', id: 'verify', name: 'test_run', input: { command: corpus.verifier_command } };
+              yield { type: 'done', finishReason: 'tool_calls' };
+              return;
+            }
+            yield { type: 'text_delta', text: 'Applied the change.' };
+            yield { type: 'done', finishReason: 'stop' };
+          },
+          async execute() { return { type: 'completion', answer: 'wrong export' }; },
+          async executeRaw() { return 'wrong export'; },
+          getLastInvocationMetadata() { return null; },
+          buildNativeToolsWireBody(messages: unknown[], tools: unknown[]) {
+            return JSON.stringify({ model: 'synthetic-scripted-wrong-export', messages, tools });
+          },
+          getNativeRequestReservedCompletionTokens() { return 4096; },
+        };
+      },
+    });
+    assert.equal(cell.expectedChangesApplied, false, 'wrong bytes must not count as the expected fix');
+    assert.equal(cell.verifierOk, false, 'host verifier must observe the wrong subtract behavior');
+    assert.equal(cell.parityResult.status, 'failure');
   } finally {
     if (testContext !== undefined) process.env['NODE_TEST_CONTEXT'] = testContext;
     rmSync(evidenceDir, { recursive: true, force: true });

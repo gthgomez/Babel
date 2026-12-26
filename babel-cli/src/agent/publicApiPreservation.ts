@@ -44,7 +44,7 @@ export interface PublicApiSurface {
   digest: string
 }
 
-function exportNames(content: string): string[] {
+export function exportNames(content: string): string[] {
   const code = stripJsComments(content)
   const names = new Set<string>()
   const declaration =
@@ -305,6 +305,13 @@ function unreadableFreeze(): FrozenPublicApi {
   return { digest: null, paths: [], mode: 'exact', files: null, corrupt: true }
 }
 
+/** Read the frozen surface recorded in contract provenance (for owned witnesses). */
+export function frozenPublicApiSurfaceForWitness(
+  records: readonly TaskContractProvenanceRecord[],
+): { digest: string | null; paths: string[]; mode: PublicApiPreservationMode; files: Record<string, string[]> | null; corrupt?: boolean } | null {
+  return frozenPublicApiSurface(records)
+}
+
 function frozenPublicApiSurface(records: readonly TaskContractProvenanceRecord[]): FrozenPublicApi | null {
   const v2 = records.find(item => item.ref.startsWith(PUBLIC_API_FREEZE_REF_PREFIX_V2))
   if (v2) {
@@ -341,7 +348,7 @@ function frozenPublicApiSurface(records: readonly TaskContractProvenanceRecord[]
   }
 }
 
-function listMembers(entry: string): string[] | null {
+export function listMembers(entry: string): string[] | null {
   if (entry.startsWith('list:')) {
     return entry.slice('list:'.length)
       .replace(/^\{|\}$/g, '')
@@ -358,7 +365,7 @@ function listMembers(entry: string): string[] | null {
   return null
 }
 
-function exportedName(entry: string): string | null {
+export function exportedName(entry: string): string | null {
   if (entry.startsWith('name:')) return entry.slice('name:'.length)
   if (entry.startsWith('cjs:')) return entry.slice('cjs:'.length)
   return null

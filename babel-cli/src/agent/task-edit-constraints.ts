@@ -2,6 +2,7 @@ import { activeHostCheck } from '../sandboxHostCheck.js'
 import { lstatSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { foregroundTaskClauses, parseForegroundCommandClause } from '../utils/commandArgv.js'
+import { resolveHonestyRequiredVerifiers } from './completionGatePolicy.js'
 import { physicalWorkspacePath, resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { canonicalScopedCommand, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import type { ChatToolAction } from './chatToolDefinitions.js'
@@ -102,6 +103,24 @@ export function soleConditionalRepairCommand(prose: readonly string[]): string |
 // directive narrows writes. Multiple directives intersect, including amendments.
 type PathLimit = { paths: string[], exclude: boolean }
 
+/** A preserved symbol/export name is not a file operand merely because it is quoted. */
+function isPathLikePreservedTarget(raw: string): boolean {
+  const trimmed = raw.trim().replace(/^[`"']+|[`"']+$/g, '')
+  if (!trimmed || /\s/.test(trimmed)) return false
+  if (/^(?:README|CHANGELOG|LICENSE|Makefile|Dockerfile)$/.test(trimmed)) return true
+  if (trimmed.split(/[\\/]/).includes('..')) return false
+  return /[./\\]/.test(trimmed)
+}
+
+function preservedPathText(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed || /[\r\n]/.test(trimmed)) return null
+  const operands = trimmed.replace(/^(?:the\s+)?files?\s+/i, '')
+    .split(/,\s*(?:and\s+)?|\s+(?:and|or)\s+/i)
+  const paths = operands.map(operand => operand.trim().replace(/^[`"']+|[`"']+$/g, '')).filter(Boolean)
+  return paths.length > 0 && paths.every(isPathLikePreservedTarget) ? trimmed : null
+}
+
 function pathLimits(prose: readonly string[], includeNamedPreservations: boolean): PathLimit[] {
   const limits: PathLimit[] = relativeEditLimits(prose).map(limit => ({ paths: limit.paths, exclude: false }))
   for (const clause of foregroundTaskClauses(prose, true, 'keep-prefix')) {
@@ -119,9 +138,12 @@ function pathLimits(prose: readonly string[], includeNamedPreservations: boolean
       }
     }
     const preserved = [...scopedEditProhibitions(directive, includeNamedPreservations)][0]?.object
-    const text = match?.[1] ?? match?.[2] ?? pathBan.exec(directive)?.[1] ?? preserved ??
+    const rawText = match?.[1] ?? match?.[2] ?? pathBan.exec(directive)?.[1] ?? preserved ??
       /^(?:no changes? to |keep )(.+?)(?: unchanged| intact)?$/i.exec(directive)?.[1]
-    if (!text || (!/^(?:README|CHANGELOG|LICENSE|Makefile|Dockerfile)$/.test(text) && !/[./\\`]/.test(text))) continue
+    // Strip surrounding quoting once so `add` (a symbol/export) is not mistaken
+    // for a path, while `src/code.ts` and known root files stay protected.
+    const text = rawText && preservedPathText(rawText)
+    if (!text) continue
     const targets = text.replace(/^(?:the\s+)?files?\s+/i, '').replace(/\s+to\s+.+$/i, '').split(/,\s*(?:and\s+)?|\s+(?:and|or)\s+/i)
     const paths = targets.map(target => /^(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\p{L}\p{N}_.\/\\-]+))$/u.exec(target.trim())?.slice(1).find(Boolean))
     const valid = paths.every((p): p is string => !!p && !p.split(/[\\/]/).includes('..'))
@@ -168,7 +190,16 @@ export function taskEditDenial(
   // whose foreground process routes already apply their own custody rules.
   const limits = pathLimits(prose, !process || confinePreservationChecks)
   const snapshot = action.type === 'test_run' ? activeHostCheck() : undefined
-  if (limits.length && !(snapshot && action.type === 'test_run' && snapshot.command === action.command && snapshot.root === root)) {
+  // A verifier command the user explicitly demanded ("Run npm test before
+  // completing") is authorized by that demand itself; an include-only edit
+  // limit ("Only edit src/math.js") scopes writes, it does not repeal the
+  // requested check. Preservation (exclude) limits still confine processes.
+  const proseText = prose.join('\n')
+  const demandedVerifier = process && limits.length > 0 && limits.every(limit => !limit.exclude) &&
+    !/\b(?:only|exactly)\s+once\b/i.test(proseText) &&
+    resolveHonestyRequiredVerifiers({ task: proseText })
+      .some(command => matchesForegroundCommandLimit(command, action.command, root, action.cwd))
+  if (limits.length && !demandedVerifier && !(snapshot && action.type === 'test_run' && snapshot.command === action.command && snapshot.root === root)) {
     const targets = direct ? directEditTargets(action) : []
     if (!targets.length || targets.some(target => !inScope(root, target.path, limits))) {
       return { detail: 'task-path-limit', observation: 'This action cannot be confined to the requested files. Nothing started. Inspect the permitted paths or explain the scope conflict.' }

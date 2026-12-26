@@ -23,6 +23,10 @@ export function extractVerifierCommand(task: string | undefined): string | null 
   const declared = extractRequiredVerifierCommandsFromTask(task);
   if (declared.length) return declared[0]!;
   const active = mandatoryVerifierProse(task, 'active_commands');
+  // An optional completion qualifier attached to a verification instruction
+  // cannot become a mandatory verifier obligation.
+  if (/\b(?:make\s+sure|ensure)\b[^.!?;\n]*\b(?:if|when)\s+(?:possible|available|feasible)\b/i.test(active) ||
+      /\bto\s+(?:verify|check|confirm|validate)\s+(?:if|when)\s+(?:possible|available|feasible)\b/i.test(active)) return null;
   // A command mentioned in documentation is not an execution requirement.
   // Only a direct imperative can supply the legacy single-command fallback.
   for (const clause of splitProse(active, /(?<!\.)[.!?;](?=\s|$)|\s+(?:and(?:\s+then)?|then)\s+/)) {
@@ -31,13 +35,14 @@ export function extractVerifierCommand(task: string | undefined): string | null 
     const mask = maskQuotedOperands(instruction);
     const explicitArguments = hasArgumentSeparator(mask);
     const proseEnd = explicitArguments ? undefined
-      : /\s+(?:to verify|to check|after making changes|before completing)\b.*$/i.exec(mask)?.index;
+      : /\s+(?:to verify|to check|after making changes|before (?:completing|finishing|concluding|reporting|done|you finish))\b.*$/i.exec(mask)?.index;
     const operand = stripVerifierWorkspaceQualifier(instruction.slice(0, proseEnd).trimEnd());
     const argv = explicitArguments ? parseSingleProcessArgv(unwrapVerifierCommandAtom(operand))
       : oneTimeOperationParts(clause)?.argv ?? parseForegroundCommandClause('Run ' + operand);
     if (!argv) continue;
     const command = formatArgvAsCommand(argv);
-    if (/^(?:npm (?:test|run [\w:.-]+)|pytest|go test(?:\s+\S+)*|cargo test|make test|npx (?:jest|mocha))(?:\s+[^;]+)?$/i.test(command)) return command;
+    if (/(?:^|[\s\\/])\.\.(?:[\\/]|$)/.test(command)) continue;
+    if (/^(?:npm (?:test|run [\w:.-]+)|pytest|go test(?:\s+\S+)*|cargo test|node(?:\.exe)?\s+--test\b[^;]*|make test|npx (?:jest|mocha))(?:\s+[^;]+)?$/i.test(command)) return command;
   }
   return null;
 }

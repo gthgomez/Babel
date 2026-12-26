@@ -87,6 +87,37 @@ test('named input preservation protects direct edits alongside a separately gove
     'task-path-limit')
 })
 
+test('an explicitly demanded verifier runs under an include-only edit limit, other commands do not', t => {
+  const root = workspace(t)
+  const prose = foregroundRestrictionProse('Fix the failing Node test. Only edit src/code.ts. Run npm test before completing.')
+  assert.equal(taskEditDenial(prose, { type: 'test_run', command: 'npm test' }, root, () => false), undefined)
+  assert.equal(taskEditDenial(prose, { type: 'run_command', command: 'npm test' }, root, () => false), undefined)
+  assert.equal(taskEditDenial(prose, { type: 'test_run', command: 'node alter.mjs' }, root, () => false)?.detail, 'task-path-limit')
+  assert.equal(taskEditDenial(prose, { type: 'run_command', command: 'node alter.mjs' }, root, () => false)?.detail, 'task-path-limit')
+  // Preservation limits still confine even a demanded check.
+  const preservation = ['Run npm test. Leave warehouse.json unchanged.']
+  assert.equal(taskEditDenial(preservation, { type: 'test_run', command: 'npm test' }, root, () => false, true)?.detail, 'task-path-limit')
+  // A once-only demanded check is owned by the engine's one-time verifier
+  // path; a second direct process cannot bypass the include-only edit limit.
+  const once = foregroundRestrictionProse('Fix the bug. Only edit rate.js. Run npm test only once.')
+  assert.equal(taskEditDenial(once, { type: 'run_command', command: 'npm test' }, root, () => false)?.detail, 'task-path-limit')
+})
+
+test('a preserved symbol name is not a path ceiling that blocks the demanded verifier', t => {
+  const root = workspace(t)
+  const prose = foregroundRestrictionProse(
+    'Add a `subtract(a, b)` export to src/other.ts and a test for it. Keep `add` unchanged. Run `npm test`.',
+  )
+  assert.equal(taskEditDenial(prose, write('src/code.ts'), root, () => false), undefined)
+  assert.equal(taskEditDenial(prose, { type: 'run_command', command: 'npm test' }, root, () => false), undefined)
+  assert.equal(taskEditDenial(prose, { type: 'test_run', command: 'npm test' }, root, () => false), undefined)
+
+  // A real preserved file remains protected.
+  const pathProse = foregroundRestrictionProse('Keep `src/code.ts` unchanged.')
+  assert.ok(taskEditDenial(pathProse, write('src/code.ts'), root, () => false))
+  assert.equal(taskEditDenial(pathProse, write('src/other.ts'), root, () => false), undefined)
+})
+
 test('scope cannot be widened with a physical alias or a hard link', t => {
   const root = workspace(t)
   if (process.platform !== 'win32') {

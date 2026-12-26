@@ -1113,7 +1113,13 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean, sc
   const advisory = guidance && !foreground &&
     !SEPARATE_COMMAND.test(stripQuotedTaskEvidence(stripFencedCodeBodies(taskText)))
   const shape: TaskShape = { operation, complexity, ...(advisory ? { advisory: true } : {}) }
-  if (!implementation && foreground && commands.every(check => check.testLike)) {
+  // An explicit no-change task may still authorize one exact observed command
+  // (for example "Run `node -e ...` and report how many lines it printed.
+  // Do not change files."). The parser admitted only one exact process plus an
+  // observation/no-edit suffix; keep terminal/read-only checks AND expose that
+  // exact command as the sole shell operation instead of denying it as a
+  // generic process.
+  if (!implementation && foreground && (operation === 'READ_ONLY' || commands.every(check => check.testLike))) {
     shape.operation = 'READ_ONLY'
     shape.verificationOnly = commands.map(check => check.command)
   }

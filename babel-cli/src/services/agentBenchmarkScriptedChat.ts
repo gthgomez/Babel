@@ -51,7 +51,7 @@ function expectedReads(task: ParityCorpusTaskFixture): string[] {
   return [...new Set([task.target_file, ...Object.keys(task.files ?? {})])];
 }
 
-function buildScriptedRunner(task: ParityCorpusTaskFixture, _verifierCommand: string, projectRoot: string) {
+function buildScriptedRunner(task: ParityCorpusTaskFixture, verifierCommand: string, projectRoot: string) {
   const writes = expectedWrites(task);
   const reads = expectedReads(task);
   // A second independent read (the visible test file when the fixture has one)
@@ -84,9 +84,20 @@ function buildScriptedRunner(task: ParityCorpusTaskFixture, _verifierCommand: st
         return;
       }
       if (current === 2 && !readOnly && writes.length > 0) {
-        // Observe the written bytes before finishing. This is the same
-        // read-after-write order a coding agent uses and keeps the completion
-        // gate from treating the final tool call as an unverified claim.
+        // Execute the exact verifier through the real tool protocol after the
+        // writes, the same evidence order a live model is instructed to use.
+        // The engine can only bind this receipt to the frozen criterion; a
+        // scripted read-back alone never earns verified completion.
+        yield {
+          type: 'tool_use' as const,
+          id: 'scripted-verifier-run',
+          name: 'test_run',
+          input: { command: verifierCommand },
+        };
+        yield { type: 'done' as const, finishReason: 'tool_calls' };
+        return;
+      }
+      if (current === 3 && !readOnly && writes.length > 0) {
         yield {
           type: 'tool_use' as const,
           id: 'scripted-post-write-read',
@@ -202,8 +213,13 @@ export async function runScriptedParityChatCell(input: {
       corpusTask.verifier_command,
       projectRoot,
     );
+    // Mirror the live parity prompt exactly: the scripted control must face
+    // the same words (and therefore the same frozen contract) as a live cell.
+    const engineTask = runMode === 'ask'
+      ? corpusTask.task
+      : `Fix the issue in this repository. Run ${corpusTask.verifier_command} before completing.\n\n${corpusTask.task}`;
     const engine = new ChatEngine({
-      task: corpusTask.task,
+      task: engineTask,
       projectRoot,
       runId: input.runId,
       providerRunner: runner as never,
@@ -211,7 +227,7 @@ export async function runScriptedParityChatCell(input: {
       model: 'synthetic-scripted-control',
       maxTurns: 8,
     });
-    const terminal = await engine.submitMessage(corpusTask.task, {
+    const terminal = await engine.submitMessage(engineTask, {
       onAnswerChunk(chunk: string) {
         answer += chunk;
       },

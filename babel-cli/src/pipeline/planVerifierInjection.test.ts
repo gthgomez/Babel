@@ -379,3 +379,26 @@ test('prose delimiters inside quoted selectors never terminate the required comm
     assert.deepEqual(extractRequiredVerifierCommandsFromTask(`Run ${command} before completing.`),[command])
   }
 })
+
+test('trailing verification imperatives and bare quoted commands extract exact checks', () => {
+  assert.deepEqual(
+    extractRequiredVerifierCommandsFromTask('Fix src/calc.mjs so add(2, 3) returns 5. Run `node --test test/calc.test.mjs` to verify.'),
+    ['node --test test/calc.test.mjs'],
+  )
+  assert.deepEqual(
+    extractRequiredVerifierCommandsFromTask('Add a subtract export to src/calc.mjs. Run `npm test`.'),
+    ['npm test'],
+  )
+  assert.deepEqual(
+    extractRequiredVerifierCommandsFromTask('Fix the parser. Verify by running `npm test`.'),
+    ['npm test'],
+  )
+  assert.deepEqual(
+    extractRequiredVerifierCommandsFromTask('Fix the parser. Run `npm test` and make sure the suite passes.'),
+    ['npm test'],
+  )
+  assert.deepEqual(
+    extractRequiredVerifierCommandsFromTask('Explain why the docs say run `npm test`.'),
+    [],
+  )
+})

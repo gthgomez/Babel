@@ -8,7 +8,9 @@ import {
   foregroundTaskClauses,
   parseCommandArgv,
   parseForegroundCommandClause,
+  parseSingleProcessArgv,
   quoteWindowsCommandArg,
+  sameProcessArgvText,
 } from './commandArgv.js';
 
 test('foreground argv does not depend on Markdown or executable vocabulary', () => {
@@ -85,6 +87,20 @@ test('native invocation admission preserves quoted code but rejects shell compos
     'node helper.cjs ＆ echo later', 'node "unterminated',
     'node -e "nul\0payload"',
   ]) assert.throws(() => parseCommandArgv(command, 'linux', options), CommandArgvParseError, command);
+});
+
+test('single process argv preserves quoted metacharacters and rejects unquoted composition', () => {
+  assert.deepEqual(parseSingleProcessArgv('node -e "for (let i=0;i<3;i++) console.log(i)"'), [
+    'node', '-e', 'for (let i=0;i<3;i++) console.log(i)',
+  ]);
+  assert.deepEqual(parseSingleProcessArgv(`node -e 'console.log("a; b")'`), [
+    'node', '-e', 'console.log("a; b")',
+  ]);
+  assert.equal(parseSingleProcessArgv('node a.mjs; echo ok'), null);
+  assert.equal(parseSingleProcessArgv('node a.mjs && echo ok'), null);
+  assert.equal(parseSingleProcessArgv('node a.mjs > out.txt'), null);
+  assert.equal(sameProcessArgvText('node -e "a; b"', "node -e 'a; b'"), true);
+  assert.equal(sameProcessArgvText('node a.mjs', 'node b.mjs'), false);
 });
 
 test('native invocation admission preserves Windows native argv without admitting command-shell operators', () => {

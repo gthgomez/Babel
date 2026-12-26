@@ -111,6 +111,20 @@ function terminalInput(t: TestContext): ChatTerminalInput {
   }
 }
 
+test('a blocked explicit observation command cannot certify a no-change answer', t => {
+  const input = terminalInput(t)
+  input.snapshot.context.options.task =
+    'Run `node emit.mjs` and then report how many lines it printed. Do not change files.'
+  const log = input.snapshot.evidence.observability.toolCallLog
+  log.push({
+    tool: 'run_command', target: 'node emit.mjs', index: 0, detail: 'blocked',
+    error: 'blocked', exit_code: 1, preDispatchNoEffect: true,
+  })
+  assert.equal(normalizeInspectedNoChange(input.snapshot, 'NO_CHANGE_REQUIRED'), 'UNVERIFIED_PATCH')
+  log.push({ tool: 'run_command', target: 'node emit.mjs', index: 1, detail: 'exit 0', exit_code: 0 })
+  assert.equal(normalizeInspectedNoChange(input.snapshot, 'NO_CHANGE_REQUIRED'), 'NO_CHANGE_REQUIRED')
+})
+
 test('named inspection requires observations of every requested file', t => {
   const input = terminalInput(t)
   input.snapshot.context.options.task = 'Check sales.xlsx and explain its totals.'

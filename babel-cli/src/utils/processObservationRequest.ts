@@ -7,7 +7,14 @@ const edit = String.raw`(?:modify|edit|change|create|delete|write(?:\s+to)?)`
 const noEdit = new RegExp(String.raw`^(?:(?:do not|don['’]t|never|must not)\s+${edit}(?:(?:,\s*(?:(?:or|and)\s+)?|\s+(?:or|and)\s+)${edit})*\s+${fileObject}|no file changes)$`, 'i')
 const preserve = new RegExp(String.raw`^(?:keep|leave)\s+${fileObject}\s+(?:unchanged|untouched|intact)$`, 'i')
 const withoutEdit = new RegExp(String.raw`^(.+?)\s+without\s+(?:modifying|editing|changing|writing(?:\s+to)?)\s+${fileObject}$`, 'i')
-const observation = /^(?:report|show|summari[sz]e)\s+(?:(?:the|its|actual|observed)\s+)*(?:(?:exit\s+)?(?:status|code)|output|results?|outcome|failure\s+if\s+one\s+appears|whether\s+(?:it|the\s+(?:command|process|check))\s+(?:passes|passed|succeeds|succeeded))$/i
+const observation = new RegExp([
+  String.raw`^(?:please\s+)?(?:(?:report|show|summari[sz]e|tell|say|state)(?:\s+(?:me|us))?|let\s+me\s+know)\s+`,
+  String.raw`(?:(?:the|its|their|actual|observed|exact|full|complete|test|command|process|check)\s+)*`,
+  String.raw`(?:`,
+  String.raw`(?:exit\s+)?(?:status|code)|output|results?|outcome|failure\s+if\s+one\s+appears`,
+  String.raw`|whether\s+.*|if\s+.*|how\s+(?:many|much)\b.*|what\b.*`,
+  String.raw`)$`,
+].join(''), 'i')
 
 /** The selected cwd is context. Quoted commands and operands after `--` are data. */
 export function stripVerifierWorkspaceQualifier(operand: string, allowNamedDirectory = false): string {
@@ -43,7 +50,7 @@ export function parseProcessObservationRequest(clause: string): string[] | null 
   if (exact) return exact
   const constrained = withoutEdit.exec(clause)
   if (constrained) return parseProcessObservationRequest(constrained[1]!)
-  const parts = splitProse(clause, /,?\s+(?:and|then)\s+/)
+  const parts = splitProse(clause, /,?\s+(?:and\s+then|and|then)\s+/)
   if (parts.length !== 2 || !observation.test(parts[1]!)) return null
   return parseObservedProcess(parts[0]!)
 }

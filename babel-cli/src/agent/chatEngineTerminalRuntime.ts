@@ -57,6 +57,8 @@ import {
   terminalReasonFromVerifierFailure,
   type TerminalReason,
 } from './chatTerminalReason.js'
+import { singleProcessObservationCommand } from '../utils/processObservationRequest.js'
+import { sameProcessArgvText } from '../utils/commandArgv.js'
 import {
   buildPromptFingerprint,
   buildStreamDone,
@@ -647,10 +649,15 @@ function hasSuccessfulSourceRead(
 ): boolean {
   const reads = log.filter(
     (entry) =>
-      (entry.tool === 'read_file' || entry.tool === 'read_range') &&
       !entry.error &&
-      (entry.exit_code === undefined || entry.exit_code === 0),
-  ).map(entry => entry.target)
+      (entry.exit_code === undefined || entry.exit_code === 0) &&
+      (entry.tool === 'read_file' || entry.tool === 'read_range' ||
+        (entry.tool === 'grep' && !/^0\s+matches\b/.test(entry.detail ?? ''))),
+  ).flatMap(entry => {
+    if (entry.tool !== 'grep') return [entry.target]
+    const separator = entry.target.lastIndexOf(' @ ')
+    return separator > 0 ? [entry.target.slice(separator + 3)] : []
+  })
   for (const read of log.flatMap(delegatedInspectionReads)) {
     if (hashFinalRevisionFile(projectRoot, read.path) === read.digest) reads.push(read.path)
   }
@@ -783,6 +790,24 @@ export function normalizeInspectedNoChange(
     // criterion graph. Neither an inspection nor a bare green is that proof.
     if (!snapshot.context.taskContract?.frozen || snapshot.outcome.verifierTampered) return 'UNVERIFIED_PATCH'
     return outcome
+  }
+  // A read-only request to run one exact command and report its result is
+  // governed by the process observation, not by file-read inspection targets
+  // mentioned inside the command itself. A blocked/denied process cannot
+  // certify an answer about its output; successful execution (even a truthful
+  // non-zero report) keeps the normal no-change outcome.
+  const observationRequested = outcome === 'NO_CHANGE_REQUIRED' &&
+    /\b(?:report|show|summari[sz]e|tell(?:\s+me)?|let\s+me\s+know|say|state)\b/i.test(task)
+    ? singleProcessObservationCommand(task) : null
+  if (projectRoot && observationRequested) {
+    const receipt = snapshot.outcome.lastVerifierReceipt
+    const observedByReceipt = receipt?.authority === true && receipt.exit_code === 0 &&
+      receipt.stale === false && typeof receipt.command === 'string' &&
+      sameProcessArgvText(receipt.command, observationRequested)
+    const observedByTool = log.some(entry =>
+      (entry.tool === 'run_command' || entry.tool === 'test_run') &&
+      !entry.error && sameProcessArgvText(entry.target ?? '', observationRequested))
+    return observedByReceipt || observedByTool ? outcome : 'UNVERIFIED_PATCH'
   }
   const inspection = projectRoot && repositoryInspectionTargets(task, requestedCheck !== undefined)
   if (projectRoot && inspection && !hasSuccessfulSourceRead(log, inspection, projectRoot))
