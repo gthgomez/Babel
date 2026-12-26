@@ -505,7 +505,10 @@ export function resolveLiveSessionAuthority(input: {
   if (input.projectRoot && scope.kind === 'project' &&
       resolvedTaskVerifiers.length === 1 && meaning.criteria.some(item =>
         item.required && item.verification.verifier_id.startsWith('meaning:')) &&
-      /\b(?:fix|repair|resolve)\b/i.test(input.task)) {
+      /\b(?:fix|repair|resolve)\b/i.test(input.task) &&
+      // Open-ended investigation goals are not certified merely because a
+      // demanded check turned green; their diagnosis stays unverified.
+      !/\b(?:investigate|diagnose|find\s+out\s+why|figure\s+out\s+why|root[- ]cause)\b/i.test(input.task)) {
     const command = resolvedTaskVerifiers[0]!
     if (trustedVerifierCommands.includes(command) &&
         !taskProhibitsRequestedCommand(inferredMeaning.activeProse, command, input.projectRoot) &&
