@@ -3,6 +3,11 @@ import { Marked, type Token, type Tokens } from 'marked'
 const markdown = new Marked()
 const instruction = /\b(?:run|execute|verify|verifier\s+(?:commands?|is))\b/i
 const commandStart = /^(?:npm|npx|pnpm|yarn|node|pytest|python\d*|go|cargo|make|bash|sh|pwsh)\b/i
+/** Lexical recognition only. A request does not confer execution or proof authority. */
+export function startsWithCommand(text: string): boolean {
+  return commandStart.test(text)
+}
+
 export const VERIFY_USING_TESTS_SOURCE =
   String.raw`verify(?:\s+(?:it|this|the\s+(?:change|fix|repair|result)))?\s+(?:with|via|using|by\s+running)`
 

@@ -481,6 +481,9 @@ describe('verification-only terminal evidence', () => {
     t.after(() => rmSync(root, { recursive: true, force: true }));
     execFileSync('git', ['init', '-q'], { cwd: root });
     writeFileSync(join(root, 'one.test.js'), 'export {}');
+    // A question about how many tests passed needs a real runner identity
+    // and its full count footer. An exit code alone cannot answer it.
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
     for (const [task, command, expected] of [
       ['Run the test suite.', 'npm test', 'NO_CHANGE_REQUIRED'],
       ['Run the test suite.', 'node --test one.test.js', 'UNVERIFIED_PATCH'],
@@ -507,7 +510,7 @@ describe('verification-only terminal evidence', () => {
       snapshot.outcome.lastVerifierReceipt = await captureChatVerifierReceipt({
         projectRoot: root, command, exitCode: 0, summary: 'fixture pass',
         mutationPaths: [], allowRepositoryScopeForGreenNoChange: true,
-        stdout: '# tests 2\n# pass 2\n# fail 0\n# skipped 0\n',
+        stdout: '# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n',
       });
       assert.equal(normalizeInspectedNoChange(snapshot, 'NO_CHANGE_REQUIRED'), expected, task + ' / ' + command);
     }

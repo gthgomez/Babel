@@ -4,9 +4,9 @@ import { deliveryForOutcome } from '../executor/deliveryStatus.js'
 import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
-import { formatArgvAsCommand } from '../utils/commandArgv.js'
+import { formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js'
 import { splitProse } from '../utils/commandDenialProse.js'
-import { classifyVerifierScope, verifierExecutionFingerprint } from '../services/verifierIdentity.js'
+import { classifyVerifierScope, satisfiesVerifierRequirement, verifierExecutionFingerprint } from '../services/verifierIdentity.js'
 import {
   TerminalReasonCodeSchema,
   type BlockedReport,
@@ -110,8 +110,9 @@ import {
   stripTaskRequestPrefix,
 } from '../config/chatTaskClass.js'
 import { isSessionEventPersistenceFailure } from './sessionEventDiagnostics.js'
-import { mandatoryVerifierProse, requestsBehaviorVerification, requestsProjectTests } from '../config/verifierIntent.js'
-import { areAllRequiredVerifiersSatisfied, hasInspectedNoChangeEvidence, isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
+import { mandatoryVerifierProse, requestsBehaviorVerification, requestsProjectTests, startsWithCommand } from '../config/verifierIntent.js'
+import { classifyCommandSegment } from './commandSemantics.js'
+import { hasInspectedNoChangeEvidence, isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import { refreshChatVerifierReceiptStalenessSync } from '../evidence/chatRevisionBinding.js'
 import {
   collectConfirmedMutationArtifactPaths,
@@ -120,7 +121,7 @@ import {
 import { requestedChatJsonKind } from './chatResponseContract.js'
 import { describeUnverifiedVerifierStatus } from './unverifiedFileDelivery.js'
 import { matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
-import { requiredLocalExecutionBlock } from './requestedLocalExecution.js'
+import { isReadOnlyForegroundQuery, requiredLocalExecutionBlock } from './requestedLocalExecution.js'
 
 export const SESSION_EVENT_PERSISTENCE_FINALIZE_MESSAGE =
   'session event persistence failed before terminal evidence could be durably recorded'
@@ -291,6 +292,7 @@ type TerminalAnswerInput = {
   implementation: boolean
   toolCallLog: ChatTerminalSnapshot['evidence']['observability']['toolCallLog']
   verifierReceipt?: BoundChatVerifierReceipt | null | undefined
+  currentCheckReceipts?: ChatTerminalSnapshot['outcome']['currentCheckReceipts'] | undefined
   selectedVerifierReceipts?: readonly BoundChatVerifierReceipt[]
   preservedUnverifiedCandidate?: {
     candidate: string
@@ -375,55 +377,102 @@ function describeSelectedVerifierResults(
   return { status: messages.join(' '), focusedVerificationNeeded }
 }
 
-// Select the requested report shape independently of the model's values.
-// Only host receipts can fill the fields of a machine-readable check result.
+const COUNT_KEYS = { passed: 'tests_passed', failed: 'tests_failed', skipped: 'tests_skipped', total: 'tests_total' } as const
+type TestCount = keyof typeof COUNT_KEYS
+const countTerms: Record<TestCount, RegExp> = {
+  passed: /\bpass(?:es|ed|ing)?\b/i,
+  failed: /\bfail(?:s|ed|ing|ures?)?\b/i,
+  skipped: /\bskip(?:s|ped|ping)?\b/i,
+  total: /\btotal\b/i,
+}
+const testCountFields = Object.keys(COUNT_KEYS) as TestCount[]
+
+/** A count is an independent fact. Success alone cannot supply a number. */
+function requestedTestCounts(task: string): readonly TestCount[] {
+  const request = task.replace(/\btests?[_-]?(passed|failed|skipped|total)\b/gi, 'count $1')
+  if (!/\b(?:tests?|checks?|passed|failed|skipped|suite)\b/i.test(request)) return []
+  const requested = testCountFields.filter(name => countTerms[name].test(request))
+  if (requested.length < 2 &&
+      !/\b(?:how many|counts?|number of|totals|total (?:tests?|checks?)|tests? total|statistics|stats|breakdown)\b/i.test(request)) return []
+  if (requested.length) return requested
+  return /\b(?:counts|statistics|stats|breakdown)\b/i.test(request) ? testCountFields : ['total']
+}
+
 function checkReportFields(task: string, answer: string) {
   const kind = requestedChatJsonKind(task)
   const array = kind === 'array' || /\bjson\s+array\b/i.test(task)
-  const machineReadable = kind || /\b(?:as|in|output|return|report|respond with)\s+(?:an?\s+)?(?:valid\s+)?json\b/i.test(task)
   const code = /\bexit[_ -]?(?:code|status)\b/i.test(task)
-  const pass = /\b(?:passed|pass|failed|fail|test results?|test status|success|successful)\b/i.test(task)
+  const pass = /\b(?:passed|pass|failed|fail|success|successful)\b/i.test(task)
+  const status = /\bstatus\b/i.test(task.replace(/\bexit status\b/gi, ''))
   const command = /\bcommand\b/i.test(task)
-  if (!machineReadable && !(/^\s*(?:\[|\{)/.test(answer) && (code || pass))) return
-  if (!code && !pass && !command) return
-  return { array, code, pass, command, snake: /\bexit_code\b/i.test(task) }
+  const counts = requestedTestCounts(task)
+  const json = Boolean(kind || /(?<![.\w])json\b/i.test(task) || /^\s*(?:\[|\{)/.test(answer))
+  const generic = !code && !pass && !status && !counts.length
+  return { array, json, code: code || generic, pass: pass || generic, command, status,
+    counts, snake: /\b(?:exit_code|tests_(?:total|passed|failed|skipped))\b/i.test(task) }
 }
 
-function renderCheckReport(
-  fields: NonNullable<ReturnType<typeof checkReportFields>>,
-  result: { command: string, exitCode: number },
-) {
-  const report = {
-    ...(fields.command ? { command: redactSecrets(result.command) } : {}),
-    ...(fields.pass ? { passed: result.exitCode === 0 } : {}),
-    ...(fields.code ? { [fields.snake ? 'exit_code' : 'exitCode']: result.exitCode } : {}),
-  }
-  return JSON.stringify(fields.array ? [report] : report)
+type CheckResult =
+  | { command: string, exitCode: number, receipt?: BoundChatVerifierReceipt }
+  | { command: null, exitCode: null, receipt?: never, status: 'unverified' | 'blocked' | 'cancelled' }
+
+/** Rebuild check reports from known fields. No model-supplied result is copied. */
+function renderCheckReport(fields: ReturnType<typeof checkReportFields>, results: CheckResult[]) {
+  const rows = results.map(result => {
+    const { command, exitCode, receipt } = result
+    const passed = exitCode === null ? null : exitCode === 0
+    const row: Record<string, string | boolean | number | null> = {}
+    if (fields.command || results.length > 1) row.command = command === null ? null : redactSecrets(command)
+    if (result.exitCode === null) row.status = result.status
+    else if (fields.status) row.status = passed ? 'passed' : 'failed'
+    if (fields.pass) row.passed = passed
+    if (fields.code) row[fields.snake ? 'exit_code' : 'exitCode'] = exitCode
+    for (const count of fields.counts) {
+      const name = fields.snake ? 'tests_' + count : 'tests' + count[0]!.toUpperCase() + count.slice(1)
+      row[name] = receipt?.[COUNT_KEYS[count]] ?? null
+    }
+    return row
+  })
+  return JSON.stringify(fields.array || rows.length > 1 ? rows : rows[0])
 }
 
 // Model prose is not a receipt. When reporting a check result, answer
 // from the same current host evidence used to settle the turn.
 function observedCheckAnswer(input: TerminalAnswerInput): string | undefined {
   const fields = checkReportFields(input.task, input.answer)
-  if (fields && input.outcome === 'AGENT_FAILURE' && input.requiredVerifierFailure) {
-    return renderCheckReport(fields, input.requiredVerifierFailure)
+  if (fields.json && input.outcome === 'AGENT_FAILURE' && input.requiredVerifierFailure) {
+    const result = input.requiredVerifierFailure
+    const receipt = input.verifierReceipt
+    const current = receipt?.command === result.command && receipt.exit_code === result.exitCode &&
+      receipt.authority === true && receipt.stale === false
+    return renderCheckReport(fields, [{ ...result, ...(current ? { receipt } : {}) }])
   }
   if (input.outcome !== 'VERIFIED_COMPLETE' && input.outcome !== 'NO_CHANGE_REQUIRED') return
-  const selected = input.selectedVerifierReceipts?.length ? input.selectedVerifierReceipts :
-    input.verifierReceipt ? [input.verifierReceipt] : []
+  const check = requestedCheckReport(input.task)
+  const selected = check?.commands.length && input.currentCheckReceipts
+    ? selectRequestedChecks(check.commands, input.currentCheckReceipts())
+    : input.selectedVerifierReceipts?.length ? input.selectedVerifierReceipts :
+      input.verifierReceipt ? [input.verifierReceipt] : []
   if (!selected.length || selected.some(receipt => receipt.authority !== true || receipt.stale !== false ||
       !receipt.boundRevision || receipt.exit_code !== 0 || receipt.tests_failed || receipt.tests_passed === 0 ||
       receipt.tests_total === 0 || (receipt.tests_total !== undefined && receipt.tests_total === receipt.tests_skipped))) return
-  if (fields) return renderCheckReport(fields, { command: selected.map(r => r.command).join(', '), exitCode: 0 })
+  if (fields.json && (!input.hasMutation || requestedCheckReport(input.task))) {
+    return renderCheckReport(fields, selected.map(receipt => ({ command: receipt.command, exitCode: receipt.exit_code, receipt })))
+  }
   if (satisfiesRequestedBareJsonAnswer(input.answer, input.task)) return
   const contradictsCheck = /\b(?:tests?|suite|checks?|verification|npm test) (?:have )?(?:failed|did(?: not|n['’]t) (?:run|pass))\b|\bexit(?:ed)?(?: with)?(?: code| status)?\s*[:=]?\s*-?[1-9]\d*\b|\b(?:could(?: not|n['’]t)|did(?: not|n['’]t)|unable to) (?:run|verify|test|execute)\b/i.test(input.answer)
   const contradictsEdit = input.hasMutation &&
     /\b(?:no (?:edits?|changes?|files?) (?:were |was )?(?:made|modified|changed)|(?:did not|didn['’]t|could not) (?:edit|change|modify|update|fix))\b/i.test(input.answer)
-  const resultOnly = !input.hasMutation &&
-    /\b(?:tell me|report|show|say|return) (?:its |the )?(?:exit (?:status|code)|whether (?:it|they|the tests?) pass(?:ed)?)[.!?]?$/i.test(input.task.trim())
+  // Plain execution requests are also host reports. Preserve a separate
+  // explanation or review when one was requested.
+  const resultOnly = !input.hasMutation && requestedCheckReport(input.task) &&
+    !/\b(?:why|diagnose|explain|review|describe|investigate|analyze|inspect|compare|recommend|suggest|which|where|cause)\b/i.test(input.task)
   if (!resultOnly && !contradictsCheck && !contradictsEdit) return
-  const facts = selected.map(receipt =>
-    JSON.stringify(singleLineEvidence(redactSecrets(receipt.command), 160)) + ' passed with exit code 0.')
+  const facts = selected.map(receipt => {
+    const summary = JSON.stringify(singleLineEvidence(redactSecrets(receipt.command), 160)) + ' passed with exit code 0.'
+    const counts = fields.counts.map(count => count + ': ' + (receipt[COUNT_KEYS[count]] ?? 'unavailable'))
+    return counts.length ? summary + ' Test counts — ' + counts.join(', ') + '.' : summary
+  })
   if (input.hasMutation) {
     const paths = [...new Set(input.toolCallLog.flatMap(confirmedMutationPaths))]
     const labels = paths.slice(0, 20).map(path => JSON.stringify(singleLineEvidence(redactSecrets(path))))
@@ -439,11 +488,20 @@ function formatTerminalAnswerForOutcome(
   const unverifiedTerminal = input.status === 'completed' && input.outcome === 'UNVERIFIED_PATCH'
   const blockedRecovery = input.status === 'blocked' && input.outcome === 'BLOCKED_POLICY'
   const decisionDeferral = input.outcome === 'NEEDS_HUMAN_DECISION'
+  const observed = observedCheckAnswer(input)
+  if (observed) return observed
+  // A client may display the bare JSON without our envelope. No claimed
+  // success may leak through that path when the verifier never ran.
+  const report = checkReportFields(input.task, input.answer)
+  if (report.json && requestedCheckReport(input.task)) {
+    return renderCheckReport(report, [{
+      command: null, exitCode: null,
+      status: input.outcome === 'CANCELLED' ? 'cancelled' : input.status === 'blocked' ? 'blocked' : 'unverified',
+    }])
+  }
   if (input.outcome === 'BLOCKED_POLICY' && !input.hasMutation && onlyDeniedCommands(input.toolCallLog)) {
     return 'The requested operation was denied before execution. Babel recorded no workspace changes.'
   }
-  const observed = observedCheckAnswer(input)
-  if (observed) return observed
   if (!input.answer.trim() || satisfiesRequestedBareJsonAnswer(input.answer, input.task)) {
     return input.answer
   }
@@ -503,7 +561,7 @@ function formatTerminalAnswerForOutcome(
         )
       : input.answer
   }
-  if (unverifiedTerminal && !input.hasMutation && requestedReadOnlyCheck(input.task) &&
+  if (unverifiedTerminal && !input.hasMutation && requestedCheckReport(input.task) &&
       !input.answer.startsWith(UNVERIFIED_COMPLETION_MARKER)) {
     const facts = [
       UNVERIFIED_COMPLETION_MARKER,
@@ -776,16 +834,22 @@ function repositoryInspectionTargets(task: string, hasCheckedResults: boolean): 
 /** Shared wording projection for completion evidence. Execution uses its own admission path. */
 function verificationRequestParts(clause: string): string[] | undefined {
   const directive = stripTaskRequestPrefix(clause.trim().replace(/^(?:[-*+•]|\d+[.)])\s+/, ''))
-  const list = /^(?:run|execute|verify(?:\s+.{1,120}?)?\s+(?:by running|with|via|using|that))\s+(.+)$/i.exec(directive)?.[1]
-  return list ? splitProse(list, /,\s+|\s+(?:and(?:\s+then)?|then|&&)\s+/i) : undefined
+  const list = /^(?:(?:then|also|finally)\s+)?(?:run|execute|verify(?:\s+.{1,120}?)?\s+(?:by running|with|via|using|that))\s+(.+)$/i.exec(directive)?.[1]
+  return list ? splitProse(list, /,\s+|\s+(?:and|then|followed by|&&)\s+/i) : undefined
 }
 
 function verifierCommandInPart(part: string): { command?: string; followUp?: string } | undefined {
-  const text = part.replace(/^(?:run|execute)\s+/i, '')
+  const text = part.replace(/^(?:(?:and|also|then|finally)\s+)*(?:(?:run|execute|running|executing)\s+)?/i, '')
   const [head, ...tail] = splitProse(text, /\s+(?=(?:before|after|to verify|pass(?:es)?)\b)/i)
   if (!head) return undefined
   const command = head.replace(/^`([^`]+)`$/, '$1')
-  const exact = isAuthoritativeVerifierCommand(command)
+  // Retain explicit commands such as a package build as obligations even
+  // if they are inadmissible or cannot prove a code change.
+  const commandShape = head !== command || startsWithCommand(command) ||
+    /^(?:echo|printf|pwd|cd|type)\b|^(?:\.{1,2})?\/|\s--?\w/i.test(command) ||
+    classifyCommandSegment(command) !== 'unrecognized'
+  const exact = isAuthoritativeVerifierCommand(command) ||
+    (commandShape && parseForegroundCommandClause('run ' + head) !== null)
   if (!exact && !requestsProjectTests(`Run ${command}`)) return undefined
   const followUp = /^(?:before|after)\s+(.+)$/i.exec(tail.join(' '))?.[1]
   return { ...(exact ? { command } : {}), ...(followUp ? { followUp } : {}) }
@@ -795,17 +859,43 @@ function verifierCommandInPart(part: string): { command?: string; followUp?: str
  * A request to perform a check is different from a question about that check.
  * This projection can only withhold success. It never authorizes execution.
  */
-function requestedReadOnlyCheck(task: string): { commands: string[], fullSuite: boolean } | undefined {
-  const prose = mandatoryVerifierProse(task, 'intent')
+function requestedCheckReport(task: string): { commands: string[], fullSuite: boolean } | undefined {
+  const prose = mandatoryVerifierProse(task, 'active_commands')
   const commands: string[] = []
-  for (const clause of splitProse(prose, /\n|[;.!?](?=\s|$)|,\s+then\s+/i)) {
-    for (const part of verificationRequestParts(clause) ?? []) {
+  for (const clause of splitProse(prose, /\n|[;.!?](?=\s|$)/i)) {
+    // Ellipsis in a coordinated list inherits the directive, including
+    // across "then" and "followed by". A reporting clause is not a command.
+    const parts = verificationRequestParts(clause) ??
+      (/^(?:then|also|finally)\s+/i.test(clause) && commands.length ? [clause] : [])
+    for (const part of parts) {
       const verifier = verifierCommandInPart(part)
       if (verifier?.command) commands.push(verifier.command)
+      if (verifier?.followUp) {
+        const next = verifierCommandInPart(verifier.followUp)
+        if (next?.command) commands.push(next.command)
+      }
     }
   }
-  const fullSuite = requestsProjectTests(prose)
+  const fullSuite = requestsProjectTests(mandatoryVerifierProse(task, 'intent'))
+  // The standalone native query is settled by its foreground criterion.
+  // A query in a list must not erase the remaining command obligations.
+  if (!fullSuite && commands.length === 1 &&
+      isReadOnlyForegroundQuery(parseForegroundCommandClause('run ' + commands[0]) ?? [])) return undefined
   return commands.length || fullSuite || requestsBehaviorVerification(task) ? { commands, fullSuite } : undefined
+}
+
+/** Use the same directional command identity for settlement and reporting.
+ * Select the latest matching evidence in request order, excluding incidental probes. */
+function selectRequestedChecks(commands: string[], receipts: readonly BoundChatVerifierReceipt[]) {
+  if (!commands.length) return receipts
+  const selected = new Set<BoundChatVerifierReceipt>()
+  const newestFirst = [...receipts].reverse()
+  for (const command of commands) {
+    const receipt = newestFirst.find(row => satisfiesVerifierRequirement(command, row.command))
+    if (!receipt) return []
+    selected.add(receipt)
+  }
+  return [...selected]
 }
 
 function implementationRequested(snapshot: ChatTerminalSnapshot): boolean {
@@ -826,6 +916,38 @@ function hasDeniedEdit(log: TerminalAnswerInput['toolCallLog']): boolean {
   return log.some(entry => entry.error === 'blocked' && isDirectMutationTool(entry.tool))
 }
 
+function hasRequestedCheckEvidence(
+  snapshot: ChatTerminalSnapshot,
+  requestedCheck: ReturnType<typeof requestedCheckReport>,
+  counts: readonly TestCount[],
+  condition?: ChatTerminalSnapshot['context']['conditionalRepairCommand'],
+): boolean {
+  const { projectRoot } = snapshot.context.options
+  const verifier = snapshot.outcome.lastVerifierReceipt
+  if (projectRoot) refreshChatVerifierReceiptStalenessSync(projectRoot, verifier)
+  const greenCurrentVerifier = verifier?.authority === true && verifier.exit_code === 0 && verifier.stale === false
+  // A command counts only for its owner and the current revision. A last
+  // receipt is a compatibility fallback for hosts without ledger selection.
+  if (!projectRoot || !greenCurrentVerifier || snapshot.outcome.verifierTampered) return false
+  const receipts = snapshot.outcome.currentCheckReceipts?.() ?? [verifier]
+  const passed = receipts.filter(receipt => {
+    if (receipt !== verifier) refreshChatVerifierReceiptStalenessSync(projectRoot, receipt)
+    return receipt.authority === true && receipt.exit_code === 0 && receipt.stale === false &&
+      receipt.boundRevision && receipt.tests_total !== 0 && receipt.tests_passed !== 0 &&
+      !receipt.tests_failed && (receipt.tests_total === undefined || receipt.tests_total !== receipt.tests_skipped)
+  })
+  if (condition !== undefined && (!condition || !passed.some(receipt =>
+    matchesForegroundCommandLimit(condition, receipt.command, projectRoot, receipt.working_directory)))) {
+    return false
+  }
+  const selected = selectRequestedChecks(requestedCheck?.commands ?? [], passed)
+  if (!selected.length || selected.some(row => counts.some(count => !Number.isSafeInteger(row[COUNT_KEYS[count]]))) ||
+      (requestedCheck?.fullSuite && !passed.some(row => classifyVerifierScope(row.command) === 'full'))) {
+    return false
+  }
+  return true
+}
+
 /** No-edit work still needs positive evidence for its requested deliverable. */
 export function normalizeInspectedNoChange(
   snapshot: ChatTerminalSnapshot,
@@ -833,10 +955,19 @@ export function normalizeInspectedNoChange(
   answer?: string,
 ): TerminalOutcome {
   const { projectRoot, task } = snapshot.context.options
-  if (snapshot.context.presentationOnly || snapshot.context.executionProfile === 'plan' ||
-      snapshot.outcome.hasMutation) return outcome
+  if (snapshot.context.presentationOnly || snapshot.context.executionProfile === 'plan') return outcome
   const condition = snapshot.context.conditionalRepairCommand
   if (outcome !== 'VERIFIED_COMPLETE' && outcome !== 'UNVERIFIED_PATCH' && outcome !== 'NO_CHANGE_REQUIRED') return outcome
+  const request = requestedCheckReport(task)
+  const counts = requestedTestCounts(task)
+  // The kernel already checks implementation proof. A separate request for
+  // multiple runs or counts also needs evidence for each displayed result.
+  const extraReport = request && (request.commands.length > 1 || counts.length > 0)
+  if (snapshot.outcome.hasMutation) {
+    if (outcome === 'VERIFIED_COMPLETE' && extraReport &&
+        !hasRequestedCheckEvidence(snapshot, request, counts)) return 'UNVERIFIED_PATCH'
+    return outcome
+  }
   const conditional = condition !== undefined
   const implementation = implementationRequested(snapshot)
   const log = snapshot.evidence.observability.toolCallLog
@@ -868,35 +999,17 @@ export function normalizeInspectedNoChange(
       return 'UNVERIFIED_PATCH'
     }
   }
-  if (outcome !== 'NO_CHANGE_REQUIRED' && !conditional) return outcome
+  const requestedCheck = conditional || !implementation || extraReport ? request : undefined
+  if (outcome !== 'NO_CHANGE_REQUIRED' && !conditional && !requestedCheck) return outcome
 
-  const requestedCheck = conditional || !implementation ? requestedReadOnlyCheck(task) : undefined
-  if (projectRoot && (implementation || requestedCheck || conditional))
-    refreshChatVerifierReceiptStalenessSync(projectRoot, snapshot.outcome.lastVerifierReceipt)
-  const verifier = snapshot.outcome.lastVerifierReceipt
-  const greenCurrentVerifier = verifier?.authority === true && verifier.exit_code === 0 && verifier.stale === false
   if (requestedCheck || conditional) {
-    // A command counts only for its owner and the current revision. A last
-    // receipt is a compatibility fallback for hosts without ledger selection.
-    if (!projectRoot || !greenCurrentVerifier || snapshot.outcome.verifierTampered) return 'UNVERIFIED_PATCH'
-    const receipts = snapshot.outcome.currentCheckReceipts?.() ?? [verifier]
-    const passed = receipts.filter(receipt => {
-      refreshChatVerifierReceiptStalenessSync(projectRoot, receipt)
-      return receipt.authority === true && receipt.exit_code === 0 && receipt.stale === false &&
-        receipt.boundRevision && receipt.tests_total !== 0 && receipt.tests_passed !== 0 &&
-        !receipt.tests_failed && (receipt.tests_total === undefined || receipt.tests_total !== receipt.tests_skipped)
-    })
-    if (conditional && (!condition || !passed.some(receipt =>
-      matchesForegroundCommandLimit(condition, receipt.command, projectRoot, receipt.working_directory)))) {
-      return 'UNVERIFIED_PATCH'
-    }
-    const commands = passed.map(receipt => receipt.command)
-    if (passed.length === 0 ||
-        (requestedCheck?.fullSuite && !commands.some(command => classifyVerifierScope(command) === 'full')) ||
-        !areAllRequiredVerifiersSatisfied(requestedCheck?.commands, commands)) return 'UNVERIFIED_PATCH'
+    if (!hasRequestedCheckEvidence(snapshot, requestedCheck, counts, condition)) return 'UNVERIFIED_PATCH'
     if (conditional) return 'NO_CHANGE_REQUIRED'
   }
   if (implementation) {
+    const verifier = snapshot.outcome.lastVerifierReceipt
+    if (projectRoot && !requestedCheck) refreshChatVerifierReceiptStalenessSync(projectRoot, verifier)
+    const greenCurrentVerifier = verifier?.authority === true && verifier.exit_code === 0 && verifier.stale === false
     if (!hasInspectedNoChangeEvidence(log) && !greenCurrentVerifier) return 'AGENT_FAILURE'
     // Only the kernel can confirm a frozen contract against the current
     // criterion graph. Neither an inspection nor a bare green is that proof.
@@ -1097,6 +1210,7 @@ export function completeChatStream(
     ...(requiredExecution ? { requiredExecutionBlocked: true } : {}),
     requiredVerifierFailure: decision.requiredVerifierFailure,
     verifierReceipt: snapshot.outcome.lastVerifierReceipt,
+    currentCheckReceipts: snapshot.outcome.currentCheckReceipts,
     ...(preservedUnverifiedCandidate !== undefined && !requiredExecution
       ? { preservedUnverifiedCandidate }
       : {}),
@@ -1665,6 +1779,7 @@ export function assembleChatResult(
         implementation,
         toolCallLog: snapshot.evidence.observability.toolCallLog,
         verifierReceipt: snapshot.outcome.lastVerifierReceipt,
+        currentCheckReceipts: snapshot.outcome.currentCheckReceipts,
         checkReview: checkFollowUp(snapshot.evidence.sessionEvents.events.filter(event => event.turn_id === snapshot.context.turnId)),
         ...(snapshot.context.taskContract ? { contract: snapshot.context.taskContract } : {}),
         requiredVerifierFailure: kernelDecision?.requiredVerifierFailure,
