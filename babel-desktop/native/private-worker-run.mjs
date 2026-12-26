@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { isAbsolute } from 'node:path'
-import { scopedApproval, scopedApprovalReply, terminalStatus } from '../src/core.mjs'
+import { observedExitCode, observedProblem, scopedApproval, scopedApprovalReply, terminalStatus } from '../src/core.mjs'
 import { productionNodeCliArgv } from './cli-launch.mjs'
 
 /** Worker credential names. They must never be inherited by the worker process. */
@@ -57,19 +57,23 @@ export function workerEventToDesktop(event, {threadId, unverified = false} = {})
     case 'thinking': return { type: 'progress', message: 'Thinking' }
     case 'tool_start': return { type: 'tool.started', item: { id: String(event.toolCallId ?? ''), tool: String(event.tool ?? 'tool'), target: String(event.target ?? '') } }
     case 'tool_complete':
-    case 'tool_failed': return {
-      type: event.type === 'tool_complete' ? 'tool.completed' : 'tool.failed',
-      item: {
-        id: String(event.toolCallId ?? ''), tool: String(event.tool ?? 'tool'), target: String(event.target ?? ''),
-        detail: String(event.detail ?? event.error ?? '').slice(0, 4_000),
-        ...(Number.isInteger(event.exitCode) ? { exit_code: event.exitCode } : {}),
-        ...(event.simulated || event.stale ? {status:'unverified'} : {}),
-      },
+    case 'tool_failed': {
+      const exitCode = observedExitCode(event)
+      const problem = observedProblem(event)
+      return {
+        type: event.type === 'tool_complete' ? 'tool.completed' : 'tool.failed',
+        item: {
+          id: String(event.toolCallId ?? ''), tool: String(event.tool ?? 'tool'), target: String(event.target ?? ''),
+          detail: String(event.detail ?? event.error ?? '').slice(0, 4_000),
+          ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
+          ...(problem ? { status: problem } : {}),
+        },
+      }
     }
     case 'file_changed': return { type: 'file.changed', item: { path: String(event.path ?? 'file'), additions: Number(event.additions) || 0, deletions: Number(event.deletions) || 0 } }
     case 'done': {
       // Only transfer the verdict, never additional verifier or process data.
-      const status=terminalStatus({...event,exit_code:event.exitCode??event.exit_code,verifier_receipt:event.verifierReceipt??event.verifier_receipt});
+      const status=terminalStatus(event);
       const verification=['failed','cancelled','blocked'].includes(status) ? status :
         unverified || status==='unverified' ? 'unverified' : undefined;
       return {

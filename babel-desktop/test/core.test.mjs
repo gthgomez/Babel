@@ -178,6 +178,8 @@ test('contradictory status, delivery, verifier and execution facts can only revo
   const success={terminal_outcome:'VERIFIED_COMPLETE',delivery:{schema_version:1,revision:'b'.repeat(64),ready_for_review:true,behavior_verified:true}};
   const terminal=result=>normalizeEvent({type:'turn.completed',result}).status;
   assert.equal(terminal(success),'complete');
+  const positive={exit_code:0,exitCode:0,tests_total:3,tests_passed:2,tests_skipped:1,tests_failed:0};
+  assert.equal(terminal({...success,verifier_receipt:positive}),'complete');
   assert.equal(deliveryStatusLabels(success).behavior,'Behavior verified');
   assert.equal(deliveryStatusLabels(success,{displayStatus:'failed'}).behavior,'Behavior verification not established');
   for(const [extra,expected] of [
@@ -189,6 +191,14 @@ test('contradictory status, delivery, verifier and execution facts can only revo
     [{verification:{status:'passed',passed:false}},'failed'], [{verifier_receipt:{exit_code:7}},'failed'],
     [{completion_verification:{status:'fail'}},'failed'], [{verifier_receipt:{tests_failed:1,exit_code:0}},'failed'],
     [{verifier_receipt:{exit_code:0,tests_passed:0}},'unverified'], [{completion_decision:{allowed:false}},'unverified'],
+    [{verifier_receipt:{exit_code:0,tests_total:1,tests_skipped:1}},'unverified'],
+    [{verifier_receipt:{exit_code:0,tests_total:2,tests_skipped:1,tests_passed:2}},'unverified'],
+    [{verifier_receipt:{exit_code:0,tests_total:1,tests_skipped:-1}},'unverified'],
+    [{verifier_receipt:{exit_code:0,tests_total:'1'}},'unverified'],
+    [{verifier_receipt:{exit_code:0,exitCode:1}},'failed'], [{verifier_receipt:{exit_code:1,exitCode:0}},'failed'],
+    [{verifier_receipt:{exit_code:0,exitCode:'0'}},'unverified'], [{verifier_receipt:{tests_passed:1}},'unverified'],
+    [{verifier_receipt:positive,verifierReceipt:{exit_code:1}},'failed'],
+    [{verifierReceipt:{exit_code:0,processUnsettled:true}},'unverified'],
     [{errors:['An operation failed.']},'failed'], [{exit_code:1},'failed'], [{exit_code:'0'},'unverified'],
   ]) {
     const result={...success,...extra};
@@ -212,6 +222,9 @@ test('simulated, failed, or incomplete commands never produce green tool rows',a
     [{exit_code:0},'complete'], [{},'unverified'], [{exit_code:0,simulated:true},'unverified'],
     [{exit_code:0,denied:true},'blocked'], [{exit_code:0,process_started:false},'unverified'],
     [{exit_code:0,error:'cancelled'},'failed'], [{exit_code:9},'failed'],
+    [{exit_code:0,exitCode:7},'failed'], [{exit_code:7,exitCode:0},'failed'],
+    [{exit_code:0,tests_total:2,tests_skipped:2},'unverified'],
+    [{exit_code:0,tests_total:2,tests_skipped:1,tests_passed:1},'complete'],
   ]){
     const call={tool:'run_command',target:'test',...item};
     assert.equal(normalizeEvent({type:'tool.completed',item:call}).status,expected);

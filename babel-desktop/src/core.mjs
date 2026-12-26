@@ -209,9 +209,10 @@ export function toolsFromResult(result, existing) {
     rows.push(row);
     have.push(row);
   }
-  const verifier = result?.verifier_receipt;
+  const verifier = result?.verifier_receipt ?? result?.verifierReceipt;
   const command = typeof verifier?.command === 'string' ? verifier.command.trim() : '';
   if (command) {
+    const exitCode = observedExitCode(verifier);
     const row = {
       id: `verify:${command}`.slice(0, 300),
       action: 'run',
@@ -219,7 +220,7 @@ export function toolsFromResult(result, existing) {
       label: `run ${command}`.slice(0, 520),
       status: toolStatus(verifier, 'run'),
       detail: typeof verifier.summary === 'string' ? verifier.summary.slice(0, 4000) : '',
-      meta: Number.isInteger(verifier.exit_code) ? `exit ${verifier.exit_code}` : '',
+      meta: exitCode === undefined ? '' : `exit ${exitCode}`,
     };
     if (!have.some(tool => tool.id === row.id || sameWork(tool, row)) && have.length + rows.length < 100) rows.push(row);
   }
@@ -247,21 +248,38 @@ export function statusFromTerminalOutcome(outcome) {
   };
   return Object.hasOwn(states,outcome) ? states[outcome] : 'unverified';
 }
+// The worker and the stream protocol use different exit-code spellings.
+// A nonzero observation takes precedence over a contradictory zero.
+export function observedExitCode(record) {
+  const codes = [record?.exit_code, record?.exitCode].filter(code => code !== undefined);
+  const failed = codes.find(code => Number.isInteger(code) && code !== 0);
+  return failed ?? (codes.length && codes.every(code => code === 0) ? 0 : undefined);
+}
+
+function invalidTestCounts({tests_total:total, tests_passed:passed, tests_failed:failed, tests_skipped:skipped}) {
+  if ([total, passed, failed, skipped].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 0))) return true;
+  if (passed === 0 || total === 0) return true;
+  if (total === undefined) return false;
+  if (skipped >= total || (passed ?? 0) + (skipped ?? 0) > total) return true;
+  return passed !== undefined && skipped !== undefined && passed + skipped !== total;
+}
+
 // A terminal outcome can grant success. Independent observations can only
 // downgrade it. An earlier failed tool is not the verdict on a later retry.
-function observedProblem(record) {
+export function observedProblem(record) {
   if (!record || typeof record!=='object') return;
+  const exitCode=observedExitCode(record);
   const status=typeof record.status==='string'?record.status.toLowerCase():'';
   if (record.cancelled || status==='cancelled') return 'cancelled';
   if (record.denied || record.denial || record.approval_required || ['blocked','denied'].includes(status)) return 'blocked';
   if (record.error || ['fail','failed','executor_halted','verifier_failed'].includes(status) || record.passed===false ||
       record.timed_out || record.signal || record.tests_failed>0 ||
-      (Number.isInteger(record.exit_code) && record.exit_code!==0)) return 'failed';
+      (exitCode!==undefined && exitCode!==0)) return 'failed';
   if (record.simulated || record.stale || record.historical || record.preDispatchNoEffect ||
-      record.processExecuted===false || record.processCompleted===false || record.process_started===false ||
+      record.processExecuted===false || record.processCompleted===false || record.processUnsettled || record.process_started===false ||
       record.freshness==='stale' || record.authority===false || record.authoritative===false ||
-      record.tests_passed===0 || record.tests_total===0 || record.ran===false && status!=='not_required' ||
-      (record.exit_code!==undefined && !Number.isInteger(record.exit_code)) ||
+      invalidTestCounts(record) || record.ran===false && status!=='not_required' ||
+      (exitCode===undefined && (record.exit_code!==undefined || record.exitCode!==undefined)) ||
       ['simulated','stale','partial','skipped','not_verified','unverified','not_run','incomplete'].includes(status)) return 'unverified';
 }
 
@@ -275,8 +293,9 @@ export function terminalStatus(result={}) {
   const states=claims.map(statusFromTerminalOutcome);
   const status=!claims.length && result?.command==='plan' && result.status==='PLAN_READY' &&
     Array.isArray(result.changed_files) && result.changed_files.length===0 ? 'plan_ready' : states[0]??'unverified';
+  const receipts=[result?.verifier_receipt,result?.verifierReceipt].filter(receipt=>receipt!=null);
   const problems=[...states,observedProblem(result),observedProblem({status:result?.user_status}),
-    observedProblem(result?.verification),observedProblem(result?.verifier_receipt),
+    observedProblem(result?.verification),...receipts.map(receipt=>toolStatus(receipt,'run')),
     observedProblem(result?.completion_verification),observedProblem(result?.completion_verification?.verification)];
   if (problems.includes('cancelled')) return 'cancelled';
   if (problems.includes('blocked')) return 'blocked';
@@ -315,9 +334,8 @@ export function normalizeEvent(event) {
   if (event.type === 'tool.started' || event.type === 'tool.completed' || event.type === 'tool.failed') {
     const item = event.item ?? {};
     const presented = presentTool(item.tool, item.target);
-    const failed = event.type === 'tool.failed' || (Number.isInteger(item.exit_code) && item.exit_code !== 0);
-    const status = event.type === 'tool.started' ? 'running' : failed ? 'failed' : toolStatus(item,presented.action);
-    const exitCode = Number.isInteger(item.exit_code) ? item.exit_code : null;
+    const status = event.type === 'tool.started' ? 'running' : event.type === 'tool.failed' ? 'failed' : toolStatus(item,presented.action);
+    const exitCode = observedExitCode(item);
     const meta = status === 'running' ? 'running...' : exitCode == null ? '' : `exit ${exitCode}`;
     return {kind:'tool', id:String(item.id || `${presented.action}:${presented.path}`), action:presented.action, path:presented.path, label:presented.label, status, detail:typeof item.detail === 'string' ? item.detail : '', meta};
   }

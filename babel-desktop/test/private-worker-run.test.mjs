@@ -285,3 +285,29 @@ test('a worker durability gap or stale receipt cannot project green verification
     assert.equal(projected.result.verifierReceipt,undefined)
   }
 })
+
+test('worker projection checks both exit codes and receipt aliases before removing private facts', async () => {
+  const { normalizeEvent } = await import('../src/core.mjs')
+  const event = { type: 'done', outcome: 'VERIFIED_COMPLETE', status: 'completed' }
+  for (const [facts, expected] of [
+    [{ exit_code: 0, exitCode: 1 }, 'failed'],
+    [{ exit_code: 1, exitCode: 0 }, 'failed'],
+    [{ exit_code: 0, exitCode: '0' }, 'unverified'],
+    [{ exit_code: 0, tests_total: 1, tests_skipped: 1 }, 'unverified'],
+    [{ exit_code: 0, tests_total: 2, tests_passed: 1, tests_skipped: 1 }, 'complete'],
+  ]) {
+    const tool = workerEventToDesktop({ type: 'tool_complete', tool: 'run_command', ...facts })
+    assert.equal(normalizeEvent(tool).status, expected)
+    if (expected === 'failed') assert.equal(tool.item.exit_code, 1)
+    for (const extra of [facts, { verifierReceipt: facts }, { verifier_receipt: facts }]) {
+      const packet = workerEventToDesktop({ ...event, ...extra })
+      assert.equal(normalizeEvent(packet).status, expected)
+      assert.equal(packet.result.verifierReceipt, undefined)
+      assert.equal(packet.result.verifier_receipt, undefined)
+    }
+  }
+  const conflicting = workerEventToDesktop({
+    ...event, verifierReceipt: { exit_code: 0 }, verifier_receipt: { exit_code: 1 },
+  })
+  assert.equal(normalizeEvent(conflicting).status, 'failed')
+})
