@@ -1185,6 +1185,16 @@ export function bindExecutableVerifiersToTaskAcceptance(input: {
         command,
       })
       if (!witness || !witness.target.startsWith(HOST_BEHAVIOR_WITNESS_TARGET_PREFIX)) continue
+      // Never widen base admission: replace an existing static assertion witness
+      // only when that witness cannot preserve the stated literal (exported
+      // property values, or string results containing separators that base's
+      // fragment splitter corrupts), or bind an unbound additive-export goal
+      // under the frozen compatible surface. Other numeric/call points keep
+      // their original conformance behavior and stay fail-closed when unbound.
+      const commaResult = witness.expectation.kind === 'call' &&
+        typeof witness.expectation.expected === 'string' && witness.expectation.expected.includes(',')
+      if (target === undefined && witness.expectation.kind !== 'additive_export') continue
+      if (target !== undefined && witness.expectation.kind !== 'property' && !commaResult) continue
       const bound = bindRelevanceWitness(
         criterion, command, input.defaultWorkingDirectory, input.existingVerifierInputFiles, witness.target,
       )
