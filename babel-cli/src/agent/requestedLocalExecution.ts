@@ -99,8 +99,6 @@ export function requestedLocalExecutionAcceptance(input: {
   existingCriteria: readonly AcceptanceRequirementV1[]
   /** Fresh contracts only. Bare checks required by configuration or the task's verifier resolver. */
   requiredRoutineChecks?: readonly string[]
-  /** Exact verifier commands already frozen as task requirements. */
-  existingVerifierCommands?: readonly string[]
   amendment?: boolean
   replayV3?: boolean
   /** Historical amendment descriptors retain their original quoted-command grammar. */
@@ -149,8 +147,6 @@ export function requestedLocalExecutionAcceptance(input: {
     for (const digest of operations) refs.add(executionRef(2, scope, digest))
     if (exactArgv && coveredByExactVerifier(exactArgv, input.existingCriteria)) continue
     if (!input.amendment && exactArgv && input.requiredRoutineChecks?.includes(formatArgvAsCommand(exactArgv))) continue
-    if (!input.amendment && exactArgv && input.existingVerifierCommands?.some(command =>
-      command.trim() === formatArgvAsCommand(exactArgv))) continue
 
     const clauseDigest = sha256Canonical(clause)
     const identity = sha256Canonical({ sourceDigest, clauseDigest, operations })

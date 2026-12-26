@@ -565,7 +565,6 @@ export function resolveLiveSessionAuthority(input: {
         ...(input.projectRoot ? { projectRoot: input.projectRoot } : {}),
         existingCriteria: meaning.criteria,
         requiredRoutineChecks: routineChecks.filter(command => requiredVerifierCommands.some(required => sameVerifierArgv(required, command))),
-        existingVerifierCommands: uniqueVerifierCommands([...requiredVerifierCommands, ...trustedTaskVerifiers]),
       })
     : { criteria: [], provenance: [] };
   const replacesUnresolvedCommandMeaning = requestedExecution.criteria.length === 1 &&

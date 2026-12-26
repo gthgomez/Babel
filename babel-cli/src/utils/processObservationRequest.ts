@@ -9,10 +9,13 @@ const preserve = new RegExp(String.raw`^(?:keep|leave)\s+${fileObject}\s+(?:unch
 const withoutEdit = new RegExp(String.raw`^(.+?)\s+without\s+(?:modifying|editing|changing|writing(?:\s+to)?)\s+${fileObject}$`, 'i')
 const observation = new RegExp([
   String.raw`^(?:please\s+)?(?:(?:report|show|summari[sz]e|tell|say|state)(?:\s+(?:me|us))?|let\s+me\s+know)\s+`,
-  String.raw`(?:(?:the|its|their|actual|observed|exact|full|complete|test|command|process|check)\s+)*`,
+  String.raw`(?:(?:the|its|their|actual|observed|exact|full|complete|test|command|process|check|any)\s+)*`,
   String.raw`(?:`,
-  String.raw`(?:exit\s+)?(?:status|code)|output|results?|outcome|failure\s+if\s+one\s+appears`,
-  String.raw`|whether\s+.*|if\s+.*|how\s+(?:many|much)\b.*|what\b.*`,
+  String.raw`(?:exit\s+)?(?:status|code)|output|results?|outcome|failures?|errors?|failure\s+if\s+one\s+appears`,
+  String.raw`|whether\s+(?:it|they|the\s+(?:command|process|check|tests?|suite))\s+(?:passes|passed|succeeds|succeeded|fails|failed|works|worked)`,
+  String.raw`|if\s+(?:it|they|the\s+(?:command|process|check|tests?|suite))\s+(?:passes|passed|succeeds|succeeded|fails|failed|works|worked)`,
+  String.raw`|(?:what|which)\s+(?:passed|failed|happened|was\s+printed|is\s+the\s+(?:output|result|status|exit\s+code))`,
+  String.raw`|how\s+(?:many|much)\b[^.;]*?\b(?:pass(?:es|ed)?|fail(?:ed|s)?|print(?:ed)?|ran|run|return(?:ed)?|report(?:ed)?|lines?|tests?|files?|matches?|items?)\b[^.;]*`,
   String.raw`)$`,
 ].join(''), 'i')
 
