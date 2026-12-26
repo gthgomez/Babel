@@ -352,3 +352,22 @@ describe('repoMap isolation and budgets', () => {
     }
   });
 });
+
+test('a complete small map can skip tokenization without changing content or relaxing the budget', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'babel-small-map-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, 'échelle.ts')
+  writeFileSync(file, 'export function density() { return 0 }\n')
+  const opts = { seedFiles: [file], maxDurationMs: 10_000 }
+  const exact = await buildRepoMapGraph(root, opts)
+  assert.ok(exact)
+  assert.match(exact.map, /density/)
+  const bytes = Buffer.byteLength(exact.map)
+  const fast = await buildRepoMapGraph(root, { ...opts, allowTokenUpperBound: true })
+  assert.equal(fast?.map, exact.map)
+  assert.equal(fast.tokens, bytes)
+  assert.ok(exact.tokens <= fast.tokens)
+  const tight = { ...opts, budgetTokens: bytes - 1 }
+  const bounded = await buildRepoMapGraph(root, { ...tight, allowTokenUpperBound: true })
+  assert.deepEqual(bounded, await buildRepoMapGraph(root, tight))
+})

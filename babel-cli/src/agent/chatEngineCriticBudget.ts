@@ -1,5 +1,5 @@
 import { ProviderEngine } from '../runners/providerEngine.js'
-import { makeChatRunner } from './chatEngineObservability.js'
+import { makeChatRunner } from './chat-phase-runner.js'
 import type { ChatLlmRunner } from '../runners/base.js'
 /**
  * Diff-critic + budget helpers extracted from ChatEngine (file-size ratchet).

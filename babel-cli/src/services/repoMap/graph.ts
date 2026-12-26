@@ -65,6 +65,8 @@ export interface RepoMapGraphOptions {
   maxFileBytes?: number;
   /** Prepare the legacy directory summary inside the same bounded worker. */
   includeLegacyFallback?: boolean;
+  /** Text-only preambles may use a conservative UTF-8 byte bound for a complete map. */
+  allowTokenUpperBound?: boolean;
 }
 
 export interface RepoMapResult {
@@ -848,10 +850,24 @@ export async function buildRepoMapGraphInWorker(
   let upper = numPairs;
   let best = '';
   let bestTokens = 0;
+  let completeMapFits = false;
   const okErr = 0.15;
   let middle = Math.min(Math.floor(budgetTokens / 25), numPairs);
   for (let guard = 0; guard < 32 && lower <= upper; guard++) {
     const body = renderPrefix(middle);
+    // Byte-level BPE cannot use more tokens than UTF-8 bytes. If the
+    // initial prefix and every tail fit, the exact search would choose
+    // this same complete tree. Avoid loading the large tokenizer on the
+    // latency-sensitive path. Still recheck the inventory before return.
+    if (options.allowTokenUpperBound && guard === 0 && middle === numPairs &&
+        Buffer.byteLength(body) + 8 * topFiles.length <= budgetTokens) {
+      const complete = header + body + renderFileTails(topFiles);
+      if (Buffer.byteLength(complete) <= budgetTokens) {
+        best = complete;
+        completeMapFits = true;
+        break;
+      }
+    }
     const tail = renderFileTails(topFiles.slice(0, Math.max(0, Math.floor((budgetTokens - getTokenCount(body)) / 8))));
     const tree = header + body + tail;
     const tokens = getTokenCount(tree);
@@ -894,6 +910,6 @@ export async function buildRepoMapGraphInWorker(
     map,
     filesConsidered: files.length,
     tagSource: repoMapTagSource(),
-    tokens: getTokenCount(map),
+    tokens: completeMapFits ? Buffer.byteLength(map) : getTokenCount(map),
   };
 }

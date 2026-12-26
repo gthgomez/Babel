@@ -877,7 +877,10 @@ export function withholdsTaskEffects(taskText: string): boolean {
   if (!/\b(?:wait|hold|pause|ask|check|preview|diff|dry|alone|do\s+(?:it|that)|tell\s+me\s+how)\b/i.test(taskText)) return false
   const active = inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse
   const clauses = foregroundTaskClauses(active.map(line => stripQuotedTaskEvidence(line)), true, 'keep-prefix')
+  // A check with its own approval decision already has a bounded release
+  // path. Do not reapply the consumed approval as an unconditional veto.
   return clauses.some((clause, index) => !approvalForSeparateCheck(clause, clauses[index - 1]) &&
+    !(isStandaloneCommandApproval(clause) && requestsBehaviorVerification(taskText)) &&
     clause.split(/[,;:]\s+|\(\s*/).some(previewOrWithdrawal))
 }
 
