@@ -84,6 +84,18 @@ function profile(bin, root) {
   function cli(args, mode, projectRoot = project, useExplicitRoot = true) {
     writeFileSync(wire, '')
     const cliEnv = { ...env, BABEL_PROJECT_ROOT: projectRoot, ...(mode ? { BABEL_FIXTURE_GO_RESPONSE: mode } : {}) }
+    if (mode === 'unknown-pricing') {
+      const policy = JSON.parse(readFileSync(resolve(bin, '..', '..', 'resources/config/model-policy.json'), 'utf8'))
+      const routes = Object.values(policy.models).filter(route => route.provider === 'opencode-go' && route.model_id === goModel)
+      assert.ok(routes.length > 0, 'Installed policy contains the qualified Go route')
+      for (const route of routes) {
+        delete route.estimated_cost_per_1m_input
+        delete route.estimated_cost_per_1m_output
+      }
+      const policyPath = join(root, 'unknown-pricing-policy.json')
+      writeFileSync(policyPath, JSON.stringify(policy))
+      cliEnv.BABEL_MODEL_POLICY_PATH = policyPath
+    }
     if (!useExplicitRoot) delete cliEnv.BABEL_PROJECT_ROOT
     const result = spawnSync(process.execPath, [bin, ...args], {
       env: cliEnv,
@@ -332,10 +344,43 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
   assert.ok(local.requests.every(request => request.endpoint === localUrl && request.session === null))
 
   capped.configure('provider', 'use', 'opencode-go', '--save', 'user')
-  const finiteChat = capped.cli(['run', '--mode', 'chat-headless', '--json', 'Hello!'])
+  const tinyChatCapUsd = 0.000001
+  capped.configure('settings', 'set', 'budgetUsd', String(tinyChatCapUsd))
+  const tinyChat = capped.cli(['run', '--mode', 'chat-headless', '--json', 'Hello!'])
+  assert.notEqual(tinyChat.status, 0, tinyChat.output)
+  assert.match(tinyChat.output, /BUDGET_EXCEEDED/)
+  assert.deepEqual(tinyChat.requests, [])
+  assert.equal(capped.cap(), tinyChatCapUsd)
+
+  // The named Go route reserves 1M input + 32k output tokens at peak .30/1.20
+  // per million: $0.3384. Reach the accounting guard with a sufficient finite cap.
+  const finiteChatCapUsd = 0.34
+  capped.configure('settings', 'set', 'budgetUsd', String(finiteChatCapUsd))
+  const finiteChat = capped.cli(['run', '--mode', 'chat-headless', '--json', 'Hello!'], 'unknown-pricing')
   assert.notEqual(finiteChat.status, 0, finiteChat.output)
   assert.match(finiteChat.output, /COST_ACCOUNTING_INCOMPLETE/)
   assert.deepEqual(finiteChat.requests, [])
+  assert.equal(capped.cap(), finiteChatCapUsd)
+
+  const pricedChat = capped.cli(['run', '--mode', 'chat-headless', '--json', 'Hello!'])
+  assert.equal(pricedChat.status, 0, pricedChat.output)
+  const pricedPayload = JSON.parse(pricedChat.output)
+  assert.equal(pricedPayload.status, 'ANSWER_READY')
+  assert.equal(pricedPayload.answer.answer, answerText)
+  assert.deepEqual(pricedChat.requests.map(request => request.stage), ['chat'])
+  assert.ok(pricedChat.requests[0].session)
+  const usage = pricedPayload.usage
+  assert.equal(usage.totalInputTokens, 12)
+  assert.equal(usage.totalOutputTokens, 4)
+  assert.ok(Math.abs(usage.estimatedCostUSD - 0.0000084) < 1e-12)
+  assert.ok(usage.estimatedCostUSD < finiteChatCapUsd)
+  assert.equal(usage.estimateComplete, true)
+  assert.equal(usage.costComplete, false)
+  assert.equal(usage.actualCostUSD, null)
+  assert.equal(usage.completeCostUSD, null)
+  assert.equal(usage.knownCostUSD, 0)
+  assert.deepEqual(usage.costEstimates.map(({ basis, precision }) => ({ basis, precision })),
+    [{ basis: 'published_usage_estimate', precision: 'conservative' }])
 
   const standard = profile(bin, join(root, 'no local cap'))
   assert.equal(standard.cap(), undefined)
@@ -491,6 +536,9 @@ export function verifyInstalledOpenCodeGoRead(bin, root) {
   assert.deepEqual(quota.requests.map(request => request.stage), ['discovery'])
   assert.equal(standard.cap(), undefined)
   return { evidence, resolvedGoWithSavedLocalCap: ['plan', 'ask', 'run'], finiteChatRequests: 0,
+    tinyChatCapUsd, tinyChatRequests: tinyChat.requests.length, finiteChatCapUsd,
+    pricedChatRequests: pricedChat.requests.length, pricedChatEstimateComplete: usage.estimateComplete,
+    pricedChatCostComplete: usage.costComplete,
     localWithCapRequests: local.requests.length, quotaRequests: quota.requests.length,
     latestRecovery: verifyLatestPlanRecovery(bin, join(root, 'latest recovery')),
     scopedCompatibility: verifyScopedRecoveryCompatibility(bin, join(root, 'scoped compatibility')),
