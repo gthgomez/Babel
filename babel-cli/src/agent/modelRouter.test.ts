@@ -25,11 +25,11 @@ test('ModelRouter maps legacy DeepSeek selectors to OpenRouter in live mode', ()
   try {
     const defaultRoute = new ModelRouter({ liveOnly: true }).resolve()
     assert.equal(defaultRoute.provider, 'openrouter')
-    assert.equal(defaultRoute.modelId, 'deepseek/deepseek-v4.1-flash-1017')
+    assert.equal(defaultRoute.modelId, 'deepseek/deepseek-v4.1-flash-1214')
 
     const genericRoute = new ModelRouter({ liveOnly: true }).resolve('deepseek')
     assert.equal(genericRoute.provider, 'openrouter')
-    assert.equal(genericRoute.modelId, 'deepseek/deepseek-v4.1-flash-1017')
+    assert.equal(genericRoute.modelId, 'deepseek/deepseek-v4.1-flash-1214')
 
     const explicitProRoute = new ModelRouter({ liveOnly: true }).resolve('deepseek-v4-pro')
     assert.equal(explicitProRoute.provider, 'openrouter')

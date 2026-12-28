@@ -2,12 +2,34 @@
 // Desktop-selected provider/model route persisted in the private Babel profile.
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, lstatSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {DESKTOP_ROUTE_CATALOG, listDesktopProviderDescriptors, normalizeProviderRoute,defaultModelPolicy,manualProviderModel} from './desktop-route-catalog.mjs';
 import {MODEL_CATALOG_ENDPOINTS,parseModelCatalog} from './model-catalog.mjs';
 
 const ROUTE_FILE = 'desktop-routing.json';
 const CATALOG_BYTE_LIMIT=4*1024*1024;
+// Complete public 1017-era bundled entries, excluding only Desktop's enabled toggle.
+// A custom edit, manual route or external policy does not match this migration.
+const LEGACY_BUNDLED_FLASH_ENTRIES={
+  'deepseek-v4.1-flash-openrouter':'175e0bdc04ff390f6b6b96b34526e062a9ecf647e86cd77d024fa7edc6020d51',
+  'openrouter/deepseek-v4.1-flash-exact':'58f363e9b89ca0d18442f1aad4d0505e165bc8ae9ffd7ea699c2feab4fcf881f',
+};
+const canonical=value=>value&&typeof value==='object'
+  ?Array.isArray(value)?value.map(canonical):Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+function refreshBundledDesktopEntries(policy,configDirectory){
+  if(policy.version!==2)return policy;
+  const routing=routingSettings(configDirectory);
+  if(typeof routing.provider!=='string'||typeof routing.model!=='string')return policy;
+  const bundled=defaultModelPolicy();
+  for(const [key,fingerprint] of Object.entries(LEGACY_BUNDLED_FLASH_ENTRIES)){
+    const entry=policy.models[key];
+    if(!entry||entry.desktop_manual===true)continue;
+    const {enabled,...metadata}=entry;
+    const hash=createHash('sha256').update(JSON.stringify(canonical(metadata))).digest('hex');
+    if(hash===fingerprint&&bundled.models?.[key])policy.models[key]={...bundled.models[key],...(enabled===undefined?{}:{enabled})};
+  }
+  return policy;
+}
 
 async function readCatalogBody(response){
   const overflow=()=>new Error('Provider model catalog exceeded the size limit.');
@@ -42,7 +64,7 @@ function privateModelPolicy(configDirectory){
   if(!info.isFile()||info.isSymbolicLink()||info.nlink>1||info.size>4*1024*1024)throw new Error('Model policy is unsafe.');
   const policy=JSON.parse(readFileSync(path,'utf8'));
   if(!policy.models||typeof policy.models!=='object'||Array.isArray(policy.models))throw new Error('Model policy is invalid.');
-  return policy;
+  return refreshBundledDesktopEntries(policy,configDirectory);
 }
 
 function routeModels(configDirectory){
@@ -183,7 +205,8 @@ export function validateProviderRoute({provider, model,enabledModels,manualModel
   const policy=privateModelPolicy(configDirectory);
   for(const entry of listDesktopProviderDescriptors(extra).find(spec=>spec.id===provider)?.routes??[]){
     const saved=policy.models[entry.id];
-    if(saved&&(saved.provider!==provider||saved.model_id!==entry.modelId))throw new Error('Saved model policy conflicts with the selected provider identity.');
+    if(saved&&(saved.provider!==provider||saved.model_id!==entry.modelId)&&
+      (entry.id===route.model||enabledModels?.includes(entry.id)))throw new Error('Saved model policy conflicts with the selected provider identity. Select an exact model ID in Settings.');
   }
   return route;
 }
@@ -207,6 +230,11 @@ export function saveProviderRoute({configDirectory, provider, model,enabledModel
   const policyPath=join(dir,'model-policy.json');
   for(const descriptor of listDesktopProviderDescriptors(extra))for(const entry of descriptor.routes){
     if(entry.selectable===false)continue;
+    const saved=policy.models[entry.id];
+    if(saved&&(saved.provider!==entry.provider||saved.model_id!==entry.modelId)){
+      if(entry.provider===provider&&enabled.includes(entry.id))throw new Error('Saved model policy conflicts with the selected provider identity.');
+      continue;
+    }
     if(!policy.models[entry.id])policy.models[entry.id]={provider:entry.provider,model_id:entry.modelId,tier:'standard',enabled:false,
       ...(entry.source==='manual'?{}:entry.capabilities?.tools==null?{native_tool_use_unverified:true}:{native_tool_use:entry.capabilities.tools}),
       ...(Number.isFinite(entry.contextWindow)?{context_window:entry.contextWindow}:{}),
@@ -242,17 +270,26 @@ export function applyProviderRoute(env, configDirectory) {
   if (!route) return env;
   // The private Desktop policy is the one the Desktop writes, in source and installed runs.
   const policyPath=join(resolve(configDirectory),'model-policy.json');
-  if(existsSync(policyPath))env.BABEL_MODEL_POLICY_PATH=policyPath;
+  const externalPath=env.BABEL_MODEL_POLICY_PATH&&resolve(env.BABEL_MODEL_POLICY_PATH)!==policyPath?resolve(env.BABEL_MODEL_POLICY_PATH):null;
+  const policy=externalPath?JSON.parse(readFileSync(externalPath,'utf8')):privateModelPolicy(configDirectory);
   const spec = DESKTOP_ROUTE_CATALOG[route.provider];
-  const selectedModel=qualifiedProviders(configDirectory).find(p=>p.id===route.provider)?.routes.find(m=>m.id===route.model);
+  let selectedModel=qualifiedProviders(configDirectory).find(p=>p.id===route.provider)?.routes.find(m=>m.id===route.model);
   if(!selectedModel)throw new Error('The saved model route is unavailable. Choose a model in Settings.');
+  const selectedEntry=policy.models?.[route.model];
+  if(!selectedEntry||selectedEntry.provider!==route.provider)throw new Error('The saved model policy does not contain the selected provider route. Choose a model in Settings.');
+  if(externalPath)selectedModel={...selectedModel,modelId:selectedEntry.model_id};
+  else if(selectedEntry.model_id!==selectedModel.modelId)throw new Error('The saved model policy has a custom identity. Select its exact model ID in Settings or restore the bundled route.');
+  if(!externalPath&&existsSync(policyPath)){
+    const previous=JSON.parse(readFileSync(policyPath,'utf8'));
+    if(JSON.stringify(previous)!==JSON.stringify(policy))writePrivateJson(policyPath,policy);
+    env.BABEL_MODEL_POLICY_PATH=policyPath;
+  }
   applySelectedModelEnvironment(env,selectedModel);
   if (route.provider==='openrouter') {
     env.BABEL_LITE_OFFLINE = '0';
-    const entry=qualifiedProviders(configDirectory).find(p=>p.id===route.provider).routes.find(m=>m.id===route.model);
-    env.BABEL_COMPACTION_MODEL = entry.modelId;
+    env.BABEL_COMPACTION_MODEL = selectedModel.modelId;
     env.BABEL_COMPACTION_API_BASE='https://openrouter.ai/api/v1/chat/completions';
-    env.BABEL_DIFF_CRITIC_MODEL = entry.modelId;
+    env.BABEL_DIFF_CRITIC_MODEL = selectedModel.modelId;
   }
   if (spec.local) env.BABEL_LITE_OFFLINE = '1';
   else env.BABEL_LITE_OFFLINE = '0';

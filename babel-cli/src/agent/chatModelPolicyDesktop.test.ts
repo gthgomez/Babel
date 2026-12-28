@@ -269,8 +269,11 @@ test('Desktop discovery and saves resolve through the actual Chat policy with ex
     const policy=JSON.parse(await readFile(policyPath,'utf8'))
     for(const [backend,entry] of Object.entries(policy.models) as [string,{enabled:boolean}][])entry.enabled=backend===key
     await writeFile(policyPath,JSON.stringify(policy))
-    // A stray inherited override must not cause Desktop to read a different policy.
+    // An invalid inherited override fails closed; valid external policies are never silently replaced.
     process.env['BABEL_MODEL_POLICY_PATH']=join(config,'unrelated-policy.json')
+    assert.throws(()=>routing.applyProviderRoute(process.env,config),/ENOENT/)
+    assert.equal(process.env['BABEL_MODEL_POLICY_PATH'],join(config,'unrelated-policy.json'))
+    delete process.env['BABEL_MODEL_POLICY_PATH']
     routing.applyProviderRoute(process.env,config)
     assert.equal(process.env['BABEL_MODEL_POLICY_PATH'],join(config,'model-policy.json'))
     const result=resolveChatModelPolicy({model:normalizeModelName(key)!})

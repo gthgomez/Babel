@@ -213,9 +213,16 @@ output per million tokens on December 28), because the catalog's $0.02 / $0.10
 starting rates do not cap the selected route. Provider charges remain separate.
 
 For a frozen checkout, `BABEL_MODEL_POLICY_PATH` accepts an absolute path to an
-external policy file. Select `--model deepseek-v4.1-flash-openrouter` and pin that
-entry's `model_id` to the same exact snapshot in every comparison arm. The
-override changes routing configuration without rewriting the frozen product.
+external policy file. Copy the frozen policy and pin its existing
+`openrouter/deepseek-v4.1-flash-exact` entry's `model_id` to
+`deepseek/deepseek-v4.1-flash-1214`. Save an ordinary OpenRouter connection named
+`review` using `babel-harness provider connect openrouter --name review --model
+deepseek/deepseek-v4.1-flash-1214`; credentials remain in the existing credential
+source. Set `BABEL_MODEL_POLICY_PATH` to the copied policy and select
+`--model connection/review/openrouter/deepseek-v4.1-flash-exact` in every arm.
+This existing saved-connection selector binds all stages and retains exact
+response attribution on unchanged frozen code. The compatibility selector alone
+does not guarantee admission or exact attribution on an older checkout.
 
 Preamble-budget diagnostics are retained as `preamble-budget.json` in the run
 bundle. Interactive chat runs in-process. Set `BABEL_DAEMON_WARM=1` to prestart a separate daemon when opening a configured session. Interactive daemon diagnostics go to `diagnostics/interactive-<pid>.jsonl`

@@ -61,7 +61,7 @@ function mockSmallFixResponse(replacementContent: string): void {
   globalThis.fetch = (async () =>
     new Response(
       JSON.stringify({
-        model: 'deepseek/deepseek-v4.1-flash-1017',
+        model: 'deepseek/deepseek-v4.1-flash-1214',
         choices: [
           {
             message: {

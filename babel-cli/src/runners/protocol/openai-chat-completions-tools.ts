@@ -45,7 +45,7 @@ import {
   readStreamWithLimits,
   buildStreamingInvocationMetadata,
   recordObservedModelId,
-  ProviderModelIdentityConflictError,
+  ProviderModelIdentityError,
   type StreamingState,
 } from '../providerResponseStream.js';
 import {
@@ -744,6 +744,7 @@ async *executeWithToolsStream(
           }
           recordObservedModelId(streamState, json.model);
           const router = json.openrouter_metadata as OpenRouterResponseMetadata | null | undefined;
+          this.validateObservedRouterFrame(router);
           const upstreamProvider = upstreamProviderFromResponse({
             ...(json.provider ? { provider: json.provider } : {}),
             ...(router ? { openrouter_metadata: router } : {}),
@@ -982,7 +983,7 @@ async *executeWithToolsStream(
       yield { type: 'done', finishReason: disposition.finishReason };
     } catch (err) {
       if (responseValidationFailed) throw err;
-      if (err instanceof ProviderModelIdentityConflictError) {
+      if (err instanceof ProviderModelIdentityError) {
         responseValidationFailed = true;
         const message = err.message;
         settleStream({ stage: 'response_normalization', message });

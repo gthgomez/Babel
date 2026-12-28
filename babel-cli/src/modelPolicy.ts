@@ -120,6 +120,13 @@ export function isOpenRouterDeepSeekLiveModelId(modelId: string): boolean {
   return resolveOpenRouterDeepSeekBackendKey(modelId) !== null;
 }
 
+/** Retired explicit snapshots keep exact attribution without rejoining live defaults. */
+export function isPinnedOpenRouterDeepSeekModelId(modelId: string): boolean {
+  const normalized = modelId.trim();
+  return (LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS as readonly string[]).includes(normalized) ||
+    normalized === 'deepseek/deepseek-v4.1-flash-1017';
+}
+
 export function assertDeepSeekLiveModelId(modelId: string, context = 'live run'): void {
   if (isDeepSeekLiveModelId(modelId) || isOpenRouterDeepSeekLiveModelId(modelId)) return;
   throw new Error(
@@ -324,7 +331,7 @@ export function isExactOpenRouterRoute(
   if (route?.provider !== 'openrouter') return false;
   const key = 'resolvedBackendKey' in route ? route.resolvedBackendKey : route.backendKey;
   return route.requireExactModelId === true || route.providerModelId === LIVE_OPENROUTER_MODEL_ID ||
-    route.providerModelId === LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS[0] ||
+    isPinnedOpenRouterDeepSeekModelId(route.providerModelId) ||
     key?.startsWith('openrouter/') === true;
 }
 
@@ -344,12 +351,14 @@ export function isOpenRouterDeepSeekLiveBackend(
 ): boolean {
   return (
     entry.provider === 'openrouter' &&
+    ((entry.backendKey === 'openrouter/deepseek-v4.1-flash-exact' &&
+      entry.providerModelId === LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS[0]) ||
     (
       (LIVE_OPENROUTER_DEEPSEEK_BACKEND_KEYS as readonly string[]).includes(entry.backendKey) ||
       (LIVE_DEEPSEEK_BACKEND_KEYS as readonly string[]).includes(entry.backendKey) ||
       entry.backendKey === 'deepseek'
     ) &&
-    (LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS as readonly string[]).includes(entry.providerModelId)
+    (LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS as readonly string[]).includes(entry.providerModelId))
   );
 }
 

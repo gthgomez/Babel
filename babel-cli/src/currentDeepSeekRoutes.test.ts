@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { z } from 'zod'
 import {
   buildOpenRouterDeepSeekLiveEnv,
   isExactOpenRouterRoute,
@@ -16,10 +17,41 @@ import { resolveConnectionModelPolicy } from './config/connectionModelPolicy.js'
 import { matchesOpenRouterEndpoint, normalizeOpenRouterExecutionObservation } from './intelligence/routing.js'
 import { ProviderEngine } from './runners/providerEngine.js'
 import { ProviderModelIdentityError } from './runners/providerResponseStream.js'
+import { resolveChatModelPolicy } from './agent/chatModelPolicy.js'
+import { updateUserSettings } from './config/userSettings.js'
 
 const current = 'deepseek/deepseek-v4.1-flash-1214'
 const old = 'deepseek/deepseek-v4.1-flash-1017'
 const policy = JSON.parse(readFileSync(new URL('../../config/model-policy.json', import.meta.url), 'utf8'))
+const historicalPolicy = readFileSync(new URL('../../babel-desktop/test/fixtures/model-policy-1017.json', import.meta.url), 'utf8')
+
+function isolatedProfile(t: import('node:test').TestContext): string {
+  const root = mkdtempSync(join(tmpdir(), 'babel-current-route-'))
+  const keys = ['BABEL_STATE_DIR', 'BABEL_CONFIG_DIR', 'BABEL_MODEL_POLICY_PATH', 'BABEL_DESKTOP_PROVIDER',
+    'BABEL_DESKTOP_MODEL_ROUTE', 'BABEL_CONNECTION', 'BABEL_MODEL', 'BABEL_OFFLINE', 'BABEL_LITE_OFFLINE',
+    'BABEL_COMPACTION_MODEL', 'BABEL_COMPACTION_API_BASE', 'BABEL_COMPACTION_API_KEY',
+    'BABEL_DIFF_CRITIC_MODEL', 'BABEL_DIFF_CRITIC_PRO_MODEL']
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+  for (const key of keys) delete process.env[key]
+  process.env['BABEL_STATE_DIR'] = root
+  process.env['BABEL_CONFIG_DIR'] = root
+  process.env['BABEL_OFFLINE'] = '0'
+  process.env['BABEL_LITE_OFFLINE'] = '0'
+  t.after(() => {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key]
+      else process.env[key] = previous[key]
+    }
+    rmSync(root, { recursive: true, force: true })
+  })
+  return root
+}
+
+const toolDelta = { tool_calls: [{ index: 0, id: 'edit', type: 'function',
+  function: { name: 'write_file', arguments: '{"path":"marker","content":"ok"}' } }] }
+const stream = (frames: object[]): Response => new Response([
+  ...frames.map(frame => 'data: ' + JSON.stringify(frame)), 'data: [DONE]', '',
+].join('\n\n'), { headers: { 'content-type': 'text/event-stream' } })
 
 test('current Flash defaults and retained backend keys resolve to exact 1214', () => {
   for (const route of [
@@ -159,3 +191,221 @@ for (const [name, metadata, accepted] of [
     assert.equal(delivered, accepted ? 1 : 0)
   })
 }
+
+for (const mode of ['unconfigured', 'saved', 'desktop'] as const) {
+  test('named exact 1214 key works through ordinary Chat: ' + mode, t => {
+    isolatedProfile(t)
+    if (mode === 'saved') updateUserSettings({ connections: { review: { id: 'review', provider: 'openrouter', model: current } },
+      defaults: { connection: 'review', model: current } })
+    if (mode === 'desktop') {
+      process.env['BABEL_DESKTOP_PROVIDER'] = 'openrouter'
+      process.env['BABEL_DESKTOP_MODEL_ROUTE'] = 'openrouter/deepseek-v4.1-flash-exact'
+    }
+    const route = resolveChatModelPolicy({ model: 'openrouter/deepseek-v4.1-flash-exact' }).policy
+    assert.equal(route.providerModelId, current)
+    assert.equal(isExactOpenRouterRoute(route), true)
+    assert.ok(route.stagePolicies.every(stage => stage.primaryProviderModelId === current && stage.orderedBackends.length === 1))
+  })
+}
+
+test('ordinary generic and compatibility Chat selectors bind every stage to current 1214', t => {
+  isolatedProfile(t)
+  for (const model of ['deepseek', 'deepseek-v4.1-flash-openrouter', current]) {
+    const route = resolveChatModelPolicy({ model }).policy
+    assert.equal(route.providerModelId, current)
+    assert.equal(isExactOpenRouterRoute(route), true)
+    assert.ok(route.stagePolicies.every(stage => stage.primaryProviderModelId === current && stage.orderedBackends.length === 1))
+  }
+})
+
+test('the frozen-policy recipe uses a saved exact selector and rejects stale wire identity', async t => {
+  const root = isolatedProfile(t)
+  const copied = JSON.parse(historicalPolicy)
+  copied.models['openrouter/deepseek-v4.1-flash-exact'].model_id = current
+  const path = join(root, 'comparison-policy.json')
+  writeFileSync(path, JSON.stringify(copied))
+  const before = readFileSync(path)
+  process.env['BABEL_MODEL_POLICY_PATH'] = path
+  updateUserSettings({ connections: { review: { id: 'review', provider: 'openrouter', model: current } } })
+  const route = resolveChatModelPolicy({ model: 'connection/review/openrouter/deepseek-v4.1-flash-exact' }).policy
+  assert.equal(route.providerModelId, current)
+  assert.equal(route.requireExactModelId, true)
+  assert.ok(route.stagePolicies.every(stage => stage.primaryProviderModelId === current))
+  const previousFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = previousFetch })
+  let dispatches = 0
+  globalThis.fetch = async (_url, init) => {
+    dispatches++
+    assert.equal(JSON.parse(String(init?.body)).model, current)
+    return stream([{ model: old, choices: [{ delta: toolDelta, finish_reason: 'tool_calls' }] }])
+  }
+  const runner = new ProviderEngine({ provider: 'openrouter', modelId: route.providerModelId,
+    requireExactModelId: isExactOpenRouterRoute(route), explicitCredential: 'fixture-only', env: {} })
+  let delivered = 0
+  await assert.rejects(async () => {
+    for await (const event of runner.executeWithToolsStream([{ role: 'user', content: 'fixture' }], [])) {
+      if (event.type === 'tool_use') delivered++
+    }
+  }, ProviderModelIdentityError)
+  assert.equal(dispatches, 1)
+  assert.equal(delivered, 0)
+  assert.deepEqual(readFileSync(path), before)
+})
+
+for (const mode of ['native', 'raw-stream', 'structured-stream'] as const) {
+  for (const [name, metadata] of [
+    ['selected old endpoint', { endpoints: { available: [{ selected: true, model: old }] } }],
+    ['successful old attempt', { attempts: [{ status: 200, model: old }] }],
+    ['old requested ID', { requested: old }],
+  ] as const) {
+    for (const [footerName, footer] of [['empty', {}], ['sparse', { pipeline: 'fixture' }], ['exact', { requested: current, model: current }]] as const) {
+      test(`${mode} rejects ${name} before a ${footerName} footer can erase it`, async t => {
+        const previousFetch = globalThis.fetch
+        t.after(() => { globalThis.fetch = previousFetch })
+        let dispatches = 0
+        globalThis.fetch = async () => {
+          dispatches++
+          return stream([
+            { model: current, openrouter_metadata: metadata, choices: [{ delta: mode === 'native' ? toolDelta : { content: '{"ok":true}' },
+              finish_reason: mode === 'native' ? 'tool_calls' : 'stop' }] },
+            { openrouter_metadata: footer, choices: [] },
+          ])
+        }
+        const runner = new ProviderEngine({ provider: 'openrouter', modelId: current, requireExactModelId: true,
+          explicitCredential: 'fixture-only', env: {} })
+        let delivered = 0
+        const consume = async (): Promise<void> => {
+          if (mode === 'native') {
+            for await (const event of runner.executeWithToolsStream([{ role: 'user', content: 'fixture' }], [])) {
+              if (event.type === 'tool_use') delivered++
+            }
+          } else if (mode === 'raw-stream') {
+            for await (const _chunk of runner.executeRawStream('fixture')) { /* consume */ }
+          } else await runner.execute('fixture', z.object({ ok: z.literal(true) }), { onChunk: () => {} })
+        }
+        await assert.rejects(consume(), ProviderModelIdentityError)
+        assert.equal(delivered, 0)
+        assert.equal(dispatches, 1)
+      })
+    }
+  }
+}
+
+for (const observed of [old, current]) {
+  test('explicit retired 1017 preserves identity guard when observed model is ' + observed, async t => {
+    const previousFetch = globalThis.fetch
+    t.after(() => { globalThis.fetch = previousFetch })
+    globalThis.fetch = async () => stream([{ model: observed, choices: [{ delta: toolDelta, finish_reason: 'tool_calls' }] }])
+    const runner = new ProviderEngine({ provider: 'openrouter', modelId: old, explicitCredential: 'fixture-only', env: {} })
+    let delivered = 0
+    const consume = async (): Promise<void> => {
+      for await (const event of runner.executeWithToolsStream([{ role: 'user', content: 'fixture' }], [])) {
+        if (event.type === 'tool_use') delivered++
+      }
+    }
+    if (observed === old) await consume()
+    else await assert.rejects(consume(), ProviderModelIdentityError)
+    assert.equal(delivered, observed === old ? 1 : 0)
+    assert.equal(resolveOpenRouterDeepSeekModelId(old), null)
+  })
+}
+
+test('an ordinary flexible alias keeps flexible attribution across metadata frames', async t => {
+  const previousFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = previousFetch })
+  globalThis.fetch = async () => stream([
+    { model: current, openrouter_metadata: { requested: old }, choices: [{ delta: toolDelta, finish_reason: 'tool_calls' }] },
+    { openrouter_metadata: {}, choices: [] },
+  ])
+  const runner = new ProviderEngine({ provider: 'openrouter', modelId: 'fixture/flexible', explicitCredential: 'fixture-only', env: {} })
+  let delivered = 0
+  for await (const event of runner.executeWithToolsStream([{ role: 'user', content: 'fixture' }], [])) {
+    if (event.type === 'tool_use') delivered++
+  }
+  assert.equal(delivered, 1)
+})
+
+test('existing Desktop bundled policy upgrades picker, Chat, auxiliaries and actual wire together', async t => {
+  const root = isolatedProfile(t)
+  const desktop = await import(new URL('../../babel-desktop/native/provider-routing.mjs', import.meta.url).href)
+  const path = join(root, 'model-policy.json')
+  writeFileSync(path, historicalPolicy)
+  writeFileSync(join(root, 'desktop-routing.json'), JSON.stringify({ provider: 'openrouter', model: 'deepseek-v4.1-flash-openrouter' }))
+  const picker = desktop.qualifiedProviders(root).find((provider: { id: string }) => provider.id === 'openrouter')
+  assert.equal(picker.routes.find((route: { id: string }) => route.id === 'deepseek-v4.1-flash-openrouter').modelId, current)
+  const env = desktop.applyProviderRoute({}, root)
+  for (const [key, value] of Object.entries(env)) process.env[key] = String(value)
+  const route = resolveChatModelPolicy({}).policy
+  assert.equal(route.providerModelId, current)
+  assert.equal(isExactOpenRouterRoute(route), true)
+  assert.ok(route.stagePolicies.every(stage => stage.primaryProviderModelId === current))
+  assert.equal(env.BABEL_COMPACTION_MODEL, current)
+  assert.equal(env.BABEL_DIFF_CRITIC_MODEL, current)
+  assert.equal(env.BABEL_DIFF_CRITIC_PRO_MODEL, current)
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).models['deepseek-v4.1-flash-openrouter'].model_id, current)
+  assert.doesNotThrow(() => desktop.saveProviderRoute({ configDirectory: root, provider: 'openrouter', model: 'deepseek-v4.1-flash-openrouter' }))
+  const previousFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = previousFetch })
+  let dispatches = 0
+  globalThis.fetch = async (_url, init) => {
+    dispatches++
+    assert.equal(JSON.parse(String(init?.body)).model, current)
+    return Response.json({ model: current, choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] })
+  }
+  const runner = new ProviderEngine({ provider: 'openrouter', modelId: route.providerModelId,
+    requireExactModelId: isExactOpenRouterRoute(route), explicitCredential: 'fixture-only', env: {} })
+  assert.equal(await runner.executeRaw('fixture'), 'ok')
+  assert.equal(dispatches, 1)
+})
+
+test('Desktop preserves external overrides and refuses to rewrite a custom private pin', async t => {
+  const root = isolatedProfile(t)
+  const desktop = await import(new URL('../../babel-desktop/native/provider-routing.mjs', import.meta.url).href)
+  const path = join(root, 'model-policy.json')
+  const custom = JSON.parse(historicalPolicy)
+  custom.models['deepseek-v4.1-flash-openrouter'].notes.push('Intentional custom pin.')
+  writeFileSync(path, JSON.stringify(custom))
+  writeFileSync(join(root, 'desktop-routing.json'), JSON.stringify({ provider: 'openrouter', model: 'deepseek-v4.1-flash-openrouter' }))
+  const before = readFileSync(path)
+  assert.throws(() => desktop.applyProviderRoute({}, root), /custom identity.*exact model ID in Settings/)
+  assert.deepEqual(readFileSync(path), before)
+  const external = join(root, 'external-policy.json')
+  writeFileSync(external, historicalPolicy)
+  const externalBefore = readFileSync(external)
+  const env = desktop.applyProviderRoute({ BABEL_MODEL_POLICY_PATH: external }, root)
+  assert.equal(env.BABEL_MODEL_POLICY_PATH, external)
+  assert.equal(env.BABEL_COMPACTION_MODEL, old)
+  assert.equal(env.BABEL_DIFF_CRITIC_MODEL, old)
+  for (const [key, value] of Object.entries(env)) process.env[key] = String(value)
+  const selected = resolveChatModelPolicy({}).policy
+  assert.equal(selected.providerModelId, old)
+  assert.equal(isExactOpenRouterRoute(selected), true)
+  assert.deepEqual(readFileSync(path), before)
+  assert.deepEqual(readFileSync(external), externalBefore)
+  // A custom old alias can be retained while Settings saves a different exact route.
+  const exact = 'openrouter/' + current
+  assert.doesNotThrow(() => desktop.saveProviderRoute({ configDirectory: root, provider: 'openrouter', model: exact, manualModelId: current }))
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).models['deepseek-v4.1-flash-openrouter'], custom.models['deepseek-v4.1-flash-openrouter'])
+})
+
+test('Desktop refresh preserves an explicitly selected retired manual snapshot', async t => {
+  const root = isolatedProfile(t)
+  const desktop = await import(new URL('../../babel-desktop/native/provider-routing.mjs', import.meta.url).href)
+  const copied = JSON.parse(historicalPolicy)
+  const key = 'openrouter/' + old
+  const manual = { provider: 'openrouter', model_id: old, tier: 'standard', enabled: true, desktop_manual: true }
+  copied.models[key] = manual
+  const path = join(root, 'model-policy.json')
+  writeFileSync(path, JSON.stringify(copied))
+  writeFileSync(join(root, 'desktop-routing.json'), JSON.stringify({ provider: 'openrouter', model: key }))
+  const env = desktop.applyProviderRoute({}, root)
+  for (const [name, value] of Object.entries(env)) process.env[name] = String(value)
+  const selected = resolveChatModelPolicy({}).policy
+  assert.equal(selected.providerModelId, old)
+  assert.equal(isExactOpenRouterRoute(selected), true)
+  assert.ok(selected.stagePolicies.every(stage => stage.primaryProviderModelId === old))
+  assert.equal(env.BABEL_COMPACTION_MODEL, old)
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).models[key], manual)
+  assert.doesNotThrow(() => desktop.saveProviderRoute({ configDirectory: root, provider: 'openrouter', model: key }))
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).models[key], manual)
+})

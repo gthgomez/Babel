@@ -10,6 +10,7 @@ import type {
 // endpoint evidence only; the response's top-level model must keep the wire ID.
 const endpointRevisions = new Map<string, string>([
   ['deepseek/deepseek-v4.1-flash-1214', 'deepseek/deepseek-v4.1-flash-20261214'],
+  ['deepseek/deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4.1-flash-20261017'],
 ])
 
 /** Match only the exact ID or a separately documented endpoint revision. */

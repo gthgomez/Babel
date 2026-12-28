@@ -19,7 +19,7 @@ import { CampaignRouteUnsupportedError } from './campaignDispatchGate.js'
 import type { RunnerCallbacks } from './base.js'
 import type { RunnerInvocationMetadata } from './base.js';
 import {
-  isOpenRouterDeepSeekLiveModelId,
+  isPinnedOpenRouterDeepSeekModelId,
   LIVE_OPENROUTER_MODEL_ID,
 } from '../modelPolicy.js';
 import type { ProviderRoutingPolicy, ResolvedExecutionEnvelope } from '../intelligence/types.js';
@@ -140,7 +140,8 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
 
   /** Cache identity includes the selected route's explicit attribution contract. */
   get explicitlyRequiresExactModelId(): boolean {
-    return this.requireExactModelId || this.executionEnvelope?.mode === 'benchmark_strict';
+    return this.requireExactModelId || this.executionEnvelope?.mode === 'benchmark_strict' ||
+      isPinnedOpenRouterDeepSeekModelId(this.model);
   }
 
   protected override validateObservedModelId(observedModelId: string | null): void {
@@ -160,7 +161,7 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
       return
     }
     const isExactExperimentalRoute =
-      this.model === LIVE_OPENROUTER_MODEL_ID || isOpenRouterDeepSeekLiveModelId(this.model);
+      this.model === LIVE_OPENROUTER_MODEL_ID || isPinnedOpenRouterDeepSeekModelId(this.model);
     if (!isExactExperimentalRoute) return;
     if (observedModelId === null) {
       throw new ProviderModelIdentityError(
@@ -192,18 +193,22 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
     }
   }
 
-  protected override validateObservedRouterMetadata(
-    routerMetadata: unknown,
-    observedModelId: string | null,
-    upstreamProvider: string | null,
-  ): void {
-    if (this.explicitlyRequiresExactModelId || this.model === LIVE_OPENROUTER_MODEL_ID || isOpenRouterDeepSeekLiveModelId(this.model)) {
+  protected override validateObservedRouterFrame(routerMetadata: unknown): void {
+    if (this.explicitlyRequiresExactModelId || this.model === LIVE_OPENROUTER_MODEL_ID) {
       try {
         assertOpenRouterModelIdentity(this.model, routerMetadata)
       } catch {
         throw new ProviderModelIdentityError('[LIVE_MODEL_POLICY] OpenRouter routing metadata contradicts the requested exact model.')
       }
     }
+  }
+
+  protected override validateObservedRouterMetadata(
+    routerMetadata: unknown,
+    observedModelId: string | null,
+    upstreamProvider: string | null,
+  ): void {
+    this.validateObservedRouterFrame(routerMetadata)
     if (!this.executionEnvelope || this.executionEnvelope.mode !== 'benchmark_strict') return;
     const observation = normalizeOpenRouterExecutionObservation({
       requestedModel: this.executionEnvelope.model.requested,

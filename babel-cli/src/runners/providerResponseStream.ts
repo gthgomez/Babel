@@ -168,6 +168,8 @@ export function mapProviderMessages(
 const usageResponseId = Symbol('usageResponseId');
 
 export interface StreamingState {
+  /** Invocation-local exact identity validator, called before metadata replacement. */
+  validateRouterMetadata?: (metadata: unknown) => void;
   ttftMs: number | null;
   generationMs: number | null;
   usage: ChatResponse['usage'] | null;
@@ -276,6 +278,7 @@ function recordTextEnvelope(
 ): void {
   recordObservedModelId(state, frame.model);
   const router = frame.openrouter_metadata as OpenRouterResponseMetadata | null | undefined;
+  state.validateRouterMetadata?.(router);
   const upstream = upstreamProviderFromResponse({
     ...(frame.provider ? { provider: frame.provider } : {}),
     ...(router ? { openrouter_metadata: router } : {}),
