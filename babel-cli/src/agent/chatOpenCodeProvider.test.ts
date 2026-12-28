@@ -69,7 +69,7 @@ test('missing selection requires setup while explicit legacy DeepSeek routes rem
       const genericStandard = resolveChatModelPolicy({ model: 'deepseek', modelTier: 'standard' }).policy;
       assert.equal(genericStandard.provider, 'openrouter');
       assert.equal(genericStandard.selectedTier, 'standard');
-      assert.equal(genericStandard.providerModelId, 'deepseek/deepseek-v4.1-flash-1017');
+      assert.equal(genericStandard.providerModelId, 'deepseek/deepseek-v4.1-flash-1214');
 
       // A bare id configured as a direct DeepSeek legacy key stays on the
       // DeepSeek provider; it must not be silently rebound to OpenRouter.

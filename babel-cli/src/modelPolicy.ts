@@ -37,7 +37,7 @@ export const LIVE_OPENROUTER_DEEPSEEK_BACKEND_KEYS = [
   'deepseek-v4-flash-openrouter',
 ] as const;
 export const LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS = [
-  'deepseek/deepseek-v4.1-flash-1017',
+  'deepseek/deepseek-v4.1-flash-1214',
   'deepseek/deepseek-v4-pro',
   'deepseek/deepseek-v4-flash-0731',
 ] as const;
@@ -49,7 +49,7 @@ export function resolveOpenRouterDeepSeekBackendKey(modelId: string):
   | null {
   switch (modelId.trim()) {
     case 'deepseek':
-    case 'deepseek/deepseek-v4.1-flash-1017':
+    case 'deepseek/deepseek-v4.1-flash-1214':
     case 'deepseek-v4.1-flash-openrouter':
       return 'deepseek-v4.1-flash-openrouter';
     case 'deepseek-v4-pro':
@@ -120,6 +120,13 @@ export function isOpenRouterDeepSeekLiveModelId(modelId: string): boolean {
   return resolveOpenRouterDeepSeekBackendKey(modelId) !== null;
 }
 
+/** Retired explicit snapshots keep exact attribution without rejoining live defaults. */
+export function isPinnedOpenRouterDeepSeekModelId(modelId: string): boolean {
+  const normalized = modelId.trim();
+  return (LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS as readonly string[]).includes(normalized) ||
+    normalized === 'deepseek/deepseek-v4.1-flash-1017';
+}
+
 export function assertDeepSeekLiveModelId(modelId: string, context = 'live run'): void {
   if (isDeepSeekLiveModelId(modelId) || isOpenRouterDeepSeekLiveModelId(modelId)) return;
   throw new Error(
@@ -156,6 +163,8 @@ export function assertLiveModelId(modelId: string, context = 'live run'): void {
 export interface ModelPolicyModelEntry {
   provider: string;
   model_id: string;
+  /** Public release label; never replaces the provider's wire model ID. */
+  display_name?: string;
   tier: ModelPolicyTier;
   context_window?: number;
   max_output_tokens?: number;
@@ -322,6 +331,7 @@ export function isExactOpenRouterRoute(
   if (route?.provider !== 'openrouter') return false;
   const key = 'resolvedBackendKey' in route ? route.resolvedBackendKey : route.backendKey;
   return route.requireExactModelId === true || route.providerModelId === LIVE_OPENROUTER_MODEL_ID ||
+    isPinnedOpenRouterDeepSeekModelId(route.providerModelId) ||
     key?.startsWith('openrouter/') === true;
 }
 
@@ -341,12 +351,14 @@ export function isOpenRouterDeepSeekLiveBackend(
 ): boolean {
   return (
     entry.provider === 'openrouter' &&
+    ((entry.backendKey === 'openrouter/deepseek-v4.1-flash-exact' &&
+      entry.providerModelId === LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS[0]) ||
     (
       (LIVE_OPENROUTER_DEEPSEEK_BACKEND_KEYS as readonly string[]).includes(entry.backendKey) ||
       (LIVE_DEEPSEEK_BACKEND_KEYS as readonly string[]).includes(entry.backendKey) ||
       entry.backendKey === 'deepseek'
     ) &&
-    (LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS as readonly string[]).includes(entry.providerModelId)
+    (LIVE_OPENROUTER_DEEPSEEK_MODEL_IDS as readonly string[]).includes(entry.providerModelId))
   );
 }
 
@@ -558,6 +570,11 @@ export function resolveBareModelIdBackendKey(
   if (matches.length === 0) return undefined;
   if (matches.length === 1) return matches[0]![0];
   const openrouter = matches.filter(([, entry]) => entry.provider === 'openrouter');
+  // A retained compatibility key can share the current snapshot with its
+  // provider-qualified exact route. Prefer that explicit contract, while
+  // retaining ambiguity failures when no unique exact route exists.
+  const exactOpenRouter = openrouter.filter(([key]) => key.startsWith('openrouter/'));
+  if (normalized.includes('/') && exactOpenRouter.length === 1) return exactOpenRouter[0]![0];
   if (normalized.includes('/') && openrouter.length === 1) return openrouter[0]![0];
   throw new Error(
     `AMBIGUOUS_MODEL: "${modelId}" is exposed by multiple providers (${matches

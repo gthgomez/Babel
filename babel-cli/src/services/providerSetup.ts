@@ -40,7 +40,7 @@ export function getSetupStatus(env: NodeJS.ProcessEnv = process.env, session: Se
 type AskSetup = (prompt: string, allowBack?: boolean) => Promise<string>
 const backChoice = '/back'
 const setupRecommendations = new Map<ProviderId, { key: string; modelId: string; name: string }>([
-  ['openrouter', { key: 'deepseek-v4.1-flash-openrouter', modelId: 'deepseek/deepseek-v4.1-flash-1017', name: 'DeepSeek Flash 4.1' }],
+  ['openrouter', { key: 'deepseek-v4.1-flash-openrouter', modelId: 'deepseek/deepseek-v4.1-flash-1214', name: 'DeepSeek Flash 4.1 1214' }],
 ])
 
 type FieldResult<T> = { kind: 'value'; value: T } | { kind: 'invalid'; message: string }

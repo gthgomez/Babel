@@ -8,11 +8,13 @@ import manifest from '../../fixtures/openrouter-lane-647e/manifest.json' with { 
 
 const laneRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'fixtures', 'openrouter-lane-647e')
 
-test('openrouter lane manifest pins chat live route to OpenRouter DeepSeek flash', () => {
+test('frozen OpenRouter lane provenance stays separate from the current policy snapshot', () => {
   assert.equal(manifest.canonical_live_route_key, 'deepseek-v4.1-flash-openrouter')
+  assert.equal(manifest.canonical_provider_model_id, 'deepseek/deepseek-v4.1-flash-1017')
   const resolved = resolveModelByKey({ key: manifest.canonical_live_route_key })
   assert.equal(resolved.provider, 'openrouter')
-  assert.equal(resolved.providerModelId, manifest.canonical_provider_model_id)
+  assert.equal(resolved.providerModelId, 'deepseek/deepseek-v4.1-flash-1214')
+  assert.notEqual(resolved.providerModelId, manifest.canonical_provider_model_id)
 })
 
 test('pre-501 frozen evidence records zero provider errors on dispatched cells', () => {

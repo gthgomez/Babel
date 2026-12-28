@@ -25,6 +25,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { ChatEngine, type ChatEvent } from './chatEngine.js';
+import { createChatFixtureEngine, type ChatFixtureEngineOptions } from '../testinfra/chatProviderFixture.js';
+import type { ChatLlmRunner } from '../runners/base.js';
 import { classifyBlockingOrigin, detectAndBuildBlockedReport } from './chatEngineSupport.js';
 import { BlockedReportSchema } from '../schemas/agentContracts.js';
 import { runChatEngineOnce } from '../interactive/execution/chatCore.js';
@@ -58,10 +60,10 @@ function makeRoot(): string {
 
 type MockRunner = Record<string, unknown>;
 
-function stubNativeRunner(engine: ChatEngine, runner: MockRunner): void {
-  const box = engine as unknown as Record<string, unknown>;
-  box['deliberationRunner'] = runner;
-  box['shouldUseNativeTools'] = () => true;
+function fixtureEngine(options: ChatFixtureEngineOptions, runner: MockRunner): ChatEngine {
+  const engine = createChatFixtureEngine(options, runner as unknown as ChatLlmRunner);
+  (engine as unknown as Record<string, unknown>)['shouldUseNativeTools'] = () => true;
+  return engine;
 }
 
 async function collect(
@@ -435,13 +437,12 @@ describe('R0-A: streaming terminal authority', () => {
     const wsRoot = makeRoot();
     mkdirSync(join(wsRoot, 'src'), { recursive: true });
     writeFileSync(join(wsRoot, 'src', 'service.ts'), 'export const ping = () => true\n', 'utf8');
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'check the service status',
       projectRoot: wsRoot,
       maxTurns: 6,
-    });
-    stubNativeRunner(
-      engine,
+    };
+    const engine = fixtureEngine(options,
       readThenBlockedRunner('src/service.ts', 'BLOCKED: external service unreachable.'),
     );
 
@@ -457,15 +458,14 @@ describe('R0-A: streaming terminal authority', () => {
 
   test('R0-5: a missing file + BLOCKED is repairable, not a terminal block', async () => {
     const wsRoot = makeRoot();
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'read the config file',
       projectRoot: wsRoot,
       maxTurns: 6,
-    });
+    };
     // The path does not exist, so the real executor records a failed read. A
     // wrong/optional path is repairable localization, not blocking authority.
-    stubNativeRunner(
-      engine,
+    const engine = fixtureEngine(options,
       readThenBlockedRunner('missing-config.json', 'BLOCKED: the config file cannot be read.'),
     );
 
@@ -492,13 +492,12 @@ describe('R0-A: streaming terminal authority', () => {
     const secret = join(wsRoot, 'secret.txt');
     writeFileSync(secret, 'top secret\n', 'utf8');
     chmodSync(secret, 0o000);
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'read the secret file',
       projectRoot: wsRoot,
       maxTurns: 6,
-    });
-    stubNativeRunner(
-      engine,
+    };
+    const engine = fixtureEngine(options,
       readThenBlockedRunner('secret.txt', 'BLOCKED: the file cannot be read.'),
     );
 
@@ -518,12 +517,12 @@ describe('R0-A: streaming terminal authority', () => {
 
   test('R0-9: an unsupported_operation failed stream carries a coherent tuple', async () => {
     const wsRoot = makeRoot();
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'run the unsupported operation',
       projectRoot: wsRoot,
       maxTurns: 3,
-    });
-    stubNativeRunner(engine, {
+    };
+    const engine = fixtureEngine(options, {
       executeWithToolsStream: async function* () {
         yield {
           type: 'error' as const,
@@ -558,13 +557,12 @@ describe('R0-A: callback/non-stream terminal authority', () => {
     const wsRoot = makeRoot();
     mkdirSync(join(wsRoot, 'src'), { recursive: true });
     writeFileSync(join(wsRoot, 'src', 'service.ts'), 'export const ping = () => true\n', 'utf8');
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'check the service status',
       projectRoot: wsRoot,
       maxTurns: 6,
-    });
-    stubNativeRunner(
-      engine,
+    };
+    const engine = fixtureEngine(options,
       readThenBlockedRunner('src/service.ts', 'BLOCKED: external service unreachable.'),
     );
 

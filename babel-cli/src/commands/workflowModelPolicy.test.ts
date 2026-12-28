@@ -79,7 +79,7 @@ test('workflow preflight resolves the standard DeepSeek Flash default through Op
 
   assert.equal(policy.resolvedBackendKey, 'deepseek-v4.1-flash-openrouter');
   assert.equal(policy.provider, 'openrouter');
-  assert.equal(policy.providerModelId, 'deepseek/deepseek-v4.1-flash-1017');
+  assert.equal(policy.providerModelId, 'deepseek/deepseek-v4.1-flash-1214');
 });
 
 for (const scenario of [

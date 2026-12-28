@@ -58,23 +58,25 @@ if (!isSyntheticProviderFixtureReady()) {
       process.env[route.envVar] = 'synthetic-route-credential'
       const backend = route.provider === 'openrouter' ? 'deepseek-v4.1-flash-openrouter' : 'command-code/deepseek-v4.1-flash'
       const { policy } = resolveChatModelPolicy({ model: backend })
+      const selectedModel = route.provider === 'openrouter' ? 'deepseek/deepseek-v4.1-flash-1214' : route.model
+      assert.equal(policy.providerModelId, selectedModel)
       const requests: Array<{ endpoint: string; model: string; authenticated: boolean }> = []
       globalThis.fetch = async (input, init) => {
         requests.push({ endpoint: String(input), model: JSON.parse(String(init?.body)).model,
           authenticated: new Headers(init?.headers).get('authorization') === 'Bearer synthetic-route-credential' })
-        return new Response(JSON.stringify({ model: route.model, choices: [{ message: { content: 'fixture' }, finish_reason: 'stop' }] }))
+        return new Response(JSON.stringify({ model: selectedModel, choices: [{ message: { content: 'fixture' }, finish_reason: 'stop' }] }))
       }
       for (const factory of [resolveChatDeliberationRunner, resolveChatSynthesisRunner]) {
         const api = factory(null, policy)
         assert.equal(await api.executeRaw('Inspect'), 'fixture')
         assert.equal(api.getLastInvocationMetadata()?.provider, route.provider)
-        assert.equal(api.getLastInvocationMetadata()?.observed_model_id, route.model)
+        assert.equal(api.getLastInvocationMetadata()?.observed_model_id, selectedModel)
         assert.equal(api.getLastInvocationMetadata()?.total_tokens, null)
         assert.equal(api.getLastInvocationMetadata()?.estimated_cost_usd, null)
         assert.equal(api.getLastInvocationMetadata()?.cost_precision, 'unknown')
       }
-      assert.deepEqual(requests, [0, 1].map(() => ({ endpoint: route.endpoint, model: route.model, authenticated: true })))
-      assert.ok(policy.stagePolicies.every(stage => stage.orderedBackends.every(entry => entry.provider === route.provider && entry.providerModelId === route.model)))
+      assert.deepEqual(requests, [0, 1].map(() => ({ endpoint: route.endpoint, model: selectedModel, authenticated: true })))
+      assert.ok(policy.stagePolicies.every(stage => stage.orderedBackends.every(entry => entry.provider === route.provider && entry.providerModelId === selectedModel)))
       assert.equal(resolveChatFallbackRunner(null, {}, policy), null)
     })
 

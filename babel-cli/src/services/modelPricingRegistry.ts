@@ -56,8 +56,8 @@ export const MODEL_PRICING_REGISTRY: Record<string, ModelPricingEntry> = {
     inputCacheHitCostPer1M: 0.006,
     inputCacheMissCostPer1M: 0.30,
     cacheInputDiscountAvailable: true,
-    sourceUrl: 'https://commandcode.ai/models',
-    verifiedAt: '2026-10-24',
+    sourceUrl: 'https://commandcode.ai/models/deepseek-v4-1-flash',
+    verifiedAt: '2026-12-28',
     conservativeWarning: 'Published peak rates bound usage estimates; billing-window rates and plan discounts are not observed charges.',
   },
   'opencode-go:deepseek-v4.1-flash': {
@@ -68,8 +68,8 @@ export const MODEL_PRICING_REGISTRY: Record<string, ModelPricingEntry> = {
     inputCacheHitCostPer1M: 0.006,
     inputCacheMissCostPer1M: 0.30,
     cacheInputDiscountAvailable: true,
-    sourceUrl: 'https://dev.opencode.ai/docs/go/',
-    verifiedAt: '2026-10-04',
+    sourceUrl: 'https://opencode.ai/zen/go/v1/models',
+    verifiedAt: '2026-12-28',
     conservativeWarning: 'Peak usage rates are a conservative estimate; the billing window and actual charge are unobserved.',
   },
   'deepinfra:meta-llama/Llama-4-Scout-17B-16E-Instruct': {
@@ -130,7 +130,7 @@ export const MODEL_PRICING_REGISTRY: Record<string, ModelPricingEntry> = {
     inputCacheHitCostPer1M: 0.006,
     inputCacheMissCostPer1M: 0.3,
     sourceUrl: DEEPSEEK_PRICING_SOURCE_URL,
-    verifiedAt: '2026-11-07',
+    verifiedAt: '2026-12-28',
     cacheInputDiscountAvailable: true,
     conservativeWarning: 'Uses documented peak rates; the billing window and actual charge are unobserved.',
   },
@@ -175,6 +175,17 @@ export const MODEL_PRICING_REGISTRY: Record<string, ModelPricingEntry> = {
     sourceUrl: 'https://openrouter.ai/deepseek/deepseek-v4.1-flash-1017',
     verifiedAt: '2026-10-30',
     conservativeWarning: 'Uses the highest listed OpenRouter endpoint rates observed on 2026-10-30; routing and prices may change, and this is not an invoice charge.',
+  },
+  'openrouter:deepseek/deepseek-v4.1-flash-1214': {
+    provider: 'openrouter',
+    modelId: 'deepseek/deepseek-v4.1-flash-1214',
+    // The catalog's $0.02/$0.10 rate is the cheapest endpoint, not a ceiling.
+    inputCostPer1M: 0.9,
+    outputCostPer1M: 3.65,
+    cacheInputDiscountAvailable: true,
+    sourceUrl: 'https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1214/endpoints',
+    verifiedAt: '2026-12-28',
+    conservativeWarning: 'Uses the highest listed OpenRouter endpoint rates observed on 2026-12-28; routing and prices may change, and this is not an invoice charge.',
   },
 };
 

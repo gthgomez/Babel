@@ -56,11 +56,19 @@ const DEEPSEEK_V41_FLASH_CAPABILITY: ReasoningEffortCapability = {
   expiresAt: '2027-03-02',
 };
 
+/** Exact 1214 catalog entry reverified from the same public API on 2026-12-28. */
+const DEEPSEEK_V41_FLASH_1214_CAPABILITY: ReasoningEffortCapability = {
+  ...DEEPSEEK_V41_FLASH_CAPABILITY,
+  observedAt: '2026-12-28',
+  expiresAt: '2027-03-28',
+};
+
 const OPENROUTER_CAPABILITIES: Readonly<Record<string, ReasoningEffortCapability>> = {
+  'deepseek/deepseek-v4.1-flash-1214': DEEPSEEK_V41_FLASH_1214_CAPABILITY,
   'deepseek/deepseek-v4.1-flash-1017': DEEPSEEK_V41_FLASH_CAPABILITY,
   'deepseek/deepseek-v4.1-flash': DEEPSEEK_V41_FLASH_CAPABILITY,
   // Babel's OpenRouter alias and bare family selector resolve to the same route.
-  'deepseek-v4.1-flash-openrouter': DEEPSEEK_V41_FLASH_CAPABILITY,
+  'deepseek-v4.1-flash-openrouter': DEEPSEEK_V41_FLASH_1214_CAPABILITY,
   'deepseek-v4.1-flash': DEEPSEEK_V41_FLASH_CAPABILITY,
 };
 

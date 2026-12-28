@@ -66,7 +66,7 @@ test('a loopback Ollama connection is reported usable offline with local capabil
 test('connection status preserves requested aliases and reports the actual OpenRouter model', () => {
   const scoped = env({ OPENROUTER_API_KEY: 'synthetic-inert-value' })
   const requestedAlias = 'deepseek-v4.1-flash-openrouter'
-  const canonicalModel = 'deepseek/deepseek-v4.1-flash-1017'
+  const canonicalModel = 'deepseek/deepseek-v4.1-flash-1214'
   updateUserSettings({
     connections: { saved: { id: 'saved', provider: 'openrouter', model: canonicalModel } },
     defaults: { connection: 'saved', model: requestedAlias },

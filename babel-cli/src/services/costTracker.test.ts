@@ -71,7 +71,7 @@ test('Go peak-price estimates retain their basis and never claim an observed bil
   assert.ok(Math.abs(receipt.estimatedCostUSD! - 0.0025824) < 1e-12);
   assert.deepEqual(receipt.costEstimate, {
     basis: 'published_usage_estimate', precision: 'conservative',
-    pricingSourceUrl: 'https://dev.opencode.ai/docs/go/', pricingVerifiedAt: '2026-10-04',
+    pricingSourceUrl: 'https://opencode.ai/zen/go/v1/models', pricingVerifiedAt: '2026-12-28',
   });
   for (const summary of [tracker.getTaskSummary('go'), tracker.getSessionSummary()]) {
     assert.equal(summary.knownCostUSD, 0);

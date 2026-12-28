@@ -195,12 +195,34 @@ establish service availability. Use `/model show`, `/model why`, or `/model heal
 for routing and operational details.
 
 An unspecified Chat model and the generic `deepseek` selector use the OpenRouter
-DeepSeek Flash standard route. As of October 30, 2026, the pinned snapshot is
-[`deepseek/deepseek-v4.1-flash-1017`](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1017),
-which OpenRouter's [DeepSeek Flash Latest](https://openrouter.ai/~deepseek/deepseek-flash-latest)
-currently resolves to. The explicit Pro route and the older V4 Flash 0731 route
+DeepSeek Flash standard route. As of December 28, 2026, the pinned snapshot is
+[`deepseek/deepseek-v4.1-flash-1214`](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214).
+The `deepseek-v4.1-flash-openrouter` backend key stays compatible; requests and
+response attribution retain the exact 1214 ID. The explicit Pro route and the older V4 Flash 0731 route
 remain available when selected by name; updating the default snapshot does not
 rewrite those selections.
+
+The [direct DeepSeek documentation](https://api-docs.deepseek.com/quick_start/pricing/),
+[Command Code model page](https://commandcode.ai/models/deepseek-v4-1-flash), and
+[OpenCode Go catalog](https://opencode.ai/zen/go/v1/models) also identify their
+existing Flash aliases as 1214. Babel keeps those provider IDs and credentials;
+documentation establishes the configured release, not the revision actually
+served by an account. Go still requires its caller-owned durable budget.
+OpenRouter estimates use the highest listed endpoint rates ($0.90 input / $3.65
+output per million tokens on December 28), because the catalog's $0.02 / $0.10
+starting rates do not cap the selected route. Provider charges remain separate.
+
+For a frozen checkout, `BABEL_MODEL_POLICY_PATH` accepts an absolute path to an
+external policy file. Copy the frozen policy and pin its existing
+`openrouter/deepseek-v4.1-flash-exact` entry's `model_id` to
+`deepseek/deepseek-v4.1-flash-1214`. Save an ordinary OpenRouter connection named
+`review` using `babel-harness provider connect openrouter --name review --model
+deepseek/deepseek-v4.1-flash-1214`; credentials remain in the existing credential
+source. Set `BABEL_MODEL_POLICY_PATH` to the copied policy and select
+`--model connection/review/openrouter/deepseek-v4.1-flash-exact` in every arm.
+This existing saved-connection selector binds all stages and retains exact
+response attribution on unchanged frozen code. The compatibility selector alone
+does not guarantee admission or exact attribution on an older checkout.
 
 Preamble-budget diagnostics are retained as `preamble-budget.json` in the run
 bundle. Interactive chat runs in-process. Set `BABEL_DAEMON_WARM=1` to prestart a separate daemon when opening a configured session. Interactive daemon diagnostics go to `diagnostics/interactive-<pid>.jsonl`

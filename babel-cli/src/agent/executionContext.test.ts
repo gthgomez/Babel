@@ -41,6 +41,7 @@ import {
   operationDigestMatches,
 } from './approvalOperation.js';
 import { handleSemanticSearch } from '../tools/chronicleMemory.js';
+import { createChatFixtureEngine } from '../testinfra/chatProviderFixture.js';
 
 function ctx(overrides: Partial<ExecutionContext> = {}): ExecutionContext {
   return {
@@ -350,32 +351,26 @@ describe('S04/#214 T5 — grants/revocation bind to the right turn and operation
 
 describe('S04/#214 C1/I1 — production turn binding is scoped and unwound', () => {
   test('no execution context survives a completed turn and a second turn is not seeded by the first', async () => {
-    const { ChatEngine } = await import('./chatEngine.js');
     const root = mkdtempSync(join(tmpdir(), 'babel-turn-scope-'));
-    const install = (engine: InstanceType<typeof ChatEngine>, label: string) => {
+    const turnEngine = (task: string, label: string, onInvocation?: () => void) => {
       const runner = {
         executeWithToolsStream: async function* () {
+          onInvocation?.();
           yield { type: 'text_delta', text: `${label} done.` };
           yield { type: 'done', finishReason: 'stop' };
         },
         execute: async () => ({ type: 'completion', answer: `${label} done.` }),
         getLastInvocationMetadata: () => null,
       };
-      const anyEngine = engine as unknown as {
-        deliberationRunner: unknown;
-        synthesisRunner: unknown;
-        shouldUseNativeTools: () => boolean;
-      };
-      anyEngine.deliberationRunner = runner;
-      anyEngine.synthesisRunner = runner;
-      anyEngine.shouldUseNativeTools = () => true;
+      // Context lifetime is independent of provider pricing or exact model identity.
+      return createChatFixtureEngine({ task, projectRoot: root, maxCostUsd: Infinity }, runner as never);
     };
 
     try {
       resetChatApprovalSession('fallback-before');
-      const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task: 'first turn', projectRoot: root });
-      install(engine, 'turn1');
-      await engine.submitMessage('first turn', {});
+      const engine = turnEngine('first turn', 'turn1');
+      const first = await engine.submitMessage('first turn', {});
+      assert.equal(first.status, 'completed', 'the first fixture turn must actually complete');
 
       assert.equal(
         getExecutionContext(),
@@ -389,26 +384,12 @@ describe('S04/#214 C1/I1 — production turn binding is scoped and unwound', () 
 
       // A second engine turn must derive from the (reset) fallback, not from a
       // leaked prior turn's approval session.
-      const engine2 = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task: 'second turn', projectRoot: root });
       let sessionDuringTurn: string | undefined;
-      const anyEngine2 = engine2 as unknown as {
-        deliberationRunner: unknown;
-        synthesisRunner: unknown;
-        shouldUseNativeTools: () => boolean;
-      };
-      const runner = {
-        executeWithToolsStream: async function* () {
-          sessionDuringTurn = getChatApprovalSession().thread_id;
-          yield { type: 'text_delta', text: 'turn2 done.' };
-          yield { type: 'done', finishReason: 'stop' };
-        },
-        execute: async () => ({ type: 'completion', answer: 'turn2 done.' }),
-        getLastInvocationMetadata: () => null,
-      };
-      anyEngine2.deliberationRunner = runner;
-      anyEngine2.synthesisRunner = runner;
-      anyEngine2.shouldUseNativeTools = () => true;
-      await engine2.submitMessage('second turn', {});
+      const engine2 = turnEngine('second turn', 'turn2', () => {
+        sessionDuringTurn = getChatApprovalSession().thread_id;
+      });
+      const second = await engine2.submitMessage('second turn', {});
+      assert.equal(second.status, 'completed', 'the reset fixture turn must actually complete');
 
       assert.equal(sessionDuringTurn, 'fallback-after-reset');
       assert.equal(getExecutionContext(), undefined, 'second turn must also unwind');

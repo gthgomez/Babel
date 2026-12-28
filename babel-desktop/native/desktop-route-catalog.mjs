@@ -28,7 +28,7 @@ export function manualProviderModel(provider,modelId){
 }
 export function listDesktopProviderDescriptors(extraModels=[]) {
   const policy=defaultModelPolicy();
-  const routes=Object.entries(policy.models??{}).filter(([,m])=>descriptors[m.provider]&&m.enabled!==false).map(([id,m])=>({id,modelId:m.model_id,provider:m.provider,label:m.model_id,contextWindow:m.context_window,inputPrice:m.estimated_cost_per_1m_input,outputPrice:m.estimated_cost_per_1m_output,enabled:true}));
+  const routes=Object.entries(policy.models??{}).filter(([,m])=>descriptors[m.provider]&&m.enabled!==false).map(([id,m])=>({id,modelId:m.model_id,provider:m.provider,label:m.display_name??m.model_id,contextWindow:m.context_window,inputPrice:m.estimated_cost_per_1m_input,outputPrice:m.estimated_cost_per_1m_output,enabled:true}));
   for(const model of extraModels){
     if(!descriptors[model.provider]||!MODEL_ID_PATTERN.test(model.id)||!MODEL_ID_PATTERN.test(model.modelId))continue;
     const existing=routes.find(route=>route.id===model.id&&route.provider===model.provider&&route.modelId===model.modelId);

@@ -70,6 +70,7 @@ import {
   assertTextResponseFinish,
   TextResponseFinishError,
   TextProviderResponseError,
+  ProviderModelIdentityError,
   type StreamingState,
 } from '../providerResponseStream.js';
 import {
@@ -104,8 +105,9 @@ const SYSTEM_PROMPT =
 
 const CHAT_SYSTEM_PROMPT = CHAT_NATIVE_DEFAULT_SYSTEM_PROMPT;
 
-function createTextResponseState(): StreamingState {
+function createTextResponseState(validateRouterMetadata: (metadata: unknown) => void): StreamingState {
   return {
+    validateRouterMetadata,
     ttftMs: null,
     generationMs: null,
     usage: null,
@@ -193,6 +195,9 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
   protected validateObservedUpstream(_upstreamProvider: string | null): void {
     // Generic providers do not expose an upstream identity.
   }
+
+  /** Exact adapters validate every metadata frame before a sparse footer can replace it. */
+  protected validateObservedRouterFrame(_routerMetadata: unknown): void {}
 
   /** Provider-specific router metadata validation runs after routing evidence is captured. */
   protected validateObservedRouterMetadata(
@@ -565,7 +570,7 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
     if (vcrPlayer) {
       const lines = await vcrPlayer.readAllLines();
       let text = '';
-      const streamState = createTextResponseState();
+      const streamState = createTextResponseState(metadata => this.validateObservedRouterFrame(metadata));
       let firstChunkReceived = false;
       for (const line of lines) {
         const payload = ssePayloadFromTrimmedLine(line);
@@ -879,7 +884,7 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
 
     // ── Read response (streaming or non-streaming) ────────────────────────────
     let text = '';
-    let streamState = createTextResponseState();
+    let streamState = createTextResponseState(metadata => this.validateObservedRouterFrame(metadata));
     let bufferedResponse: unknown;
 
     if (isStreaming && !response.body) {
@@ -932,10 +937,11 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
             const cancelled = isCallerCancelError(error, signal);
             const disposition = error instanceof TextResponseFinishError ? error.disposition : null;
             const protocolError = error instanceof ConflictingStreamFinishError ||
-              error instanceof MalformedChatCompletionsResponseError;
+              error instanceof MalformedChatCompletionsResponseError || error instanceof ProviderModelIdentityError;
             if (disposition || protocolError) {
               notifyPhase('response_normalization_failed', undefined,
-                disposition?.finishReason ?? (error instanceof ConflictingStreamFinishError ? 'conflicting_finish' : 'malformed_sse'));
+                disposition?.finishReason ?? (error instanceof ProviderModelIdentityError ? 'model_identity' :
+                  error instanceof ConflictingStreamFinishError ? 'conflicting_finish' : 'malformed_sse'));
             } else {
               notifyPhase('provider_error', undefined, cancelled ? 'cancelled' : 'stream');
             }
@@ -1130,7 +1136,7 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
           settleRetry('succeeded');
           // The next response belongs to a new physical attempt. Prelude
           // telemetry from the old response cannot identify or price it.
-          streamState = createTextResponseState();
+          streamState = createTextResponseState(metadata => this.validateObservedRouterFrame(metadata));
         }
       }
       this.lastInvocationMetadata = buildStreamingInvocationMetadata(
