@@ -18,6 +18,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatEngine, reconcileStreamedAnswer, type ChatEvent } from './chatEngine.js';
+import { createChatFixtureEngine, type ChatFixtureEngineOptions } from '../testinfra/chatProviderFixture.js';
+import type { ChatLlmRunner } from '../runners/base.js';
 import { MAX_COMPLETION_RECOVERY_RETRIES } from './completionGatePolicy.js';
 import type { RunnerCallbacks } from '../runners/base.js';
 
@@ -74,10 +76,10 @@ function textOnlyRunner(answer: string, state: { calls: number }): MockRunner {
   };
 }
 
-function stubNativeRunner(engine: ChatEngine, runner: MockRunner): void {
-  const box = engine as unknown as Record<string, unknown>;
-  box['deliberationRunner'] = runner;
-  box['shouldUseNativeTools'] = () => true;
+function fixtureEngine(options: ChatFixtureEngineOptions, runner: MockRunner): ChatEngine {
+  const engine = createChatFixtureEngine(options, runner as unknown as ChatLlmRunner);
+  (engine as unknown as Record<string, unknown>)['shouldUseNativeTools'] = () => true;
+  return engine;
 }
 
 async function collect(
@@ -118,12 +120,12 @@ describe('conversational turn classification', () => {
 describe('trivial text-only turns terminate normally', () => {
   test("'?' completes in one provider round without re-query", async () => {
     const state = { calls: 0 };
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: '?',
       projectRoot: makeRoot(),
       maxTurns: 6,
-    });
-    stubNativeRunner(engine, textOnlyRunner('Sure — how can I help?', state));
+    };
+    const engine = fixtureEngine(options, textOnlyRunner('Sure — how can I help?', state));
 
     const events = await collect(engine, '?');
 
@@ -143,16 +145,15 @@ describe('trivial text-only turns terminate normally', () => {
 
   test('unsupported final answers terminate through bounded completion recovery', async () => {
     const state = { calls: 0 };
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       // Mutation-shaped fixture: the subject under test is the execute-intent
       // text-only loop guard, so the prompt must resolve to an effective
       // mutating operation (a bare problem statement is READ_ONLY-shaped).
       task: 'fix the login page',
       projectRoot: makeRoot(),
       maxTurns: 12,
-    });
-    stubNativeRunner(
-      engine,
+    };
+    const engine = fixtureEngine(options,
       textOnlyRunner('Understood, I am thinking about the approach.', state),
     );
 
@@ -187,11 +188,11 @@ describe('streamed answers are not duplicated', () => {
 
   test('final answer chunk is not re-emitted after live deltas', async () => {
     const state = { calls: 0 };
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'hello',
       projectRoot: makeRoot(),
       maxTurns: 4,
-    });
+    };
     // Two-delta runner so streamed text accumulates across chunks.
     const runner: MockRunner = {
       executeWithToolsStream: async function* () {
@@ -202,7 +203,7 @@ describe('streamed answers are not duplicated', () => {
       },
       getLastInvocationMetadata: () => null,
     };
-    stubNativeRunner(engine, runner);
+    const engine = fixtureEngine(options, runner);
 
     const events = await collect(engine, 'hello', 'explain');
     const chunks = events
@@ -221,13 +222,13 @@ describe('streamed answers are not duplicated', () => {
 
   test('zero-stream completion is not a fabricated OK answer', async () => {
     const state = { calls: 0 };
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'hello',
       projectRoot: makeRoot(),
       maxTurns: 4,
-    });
+    };
     // Truly zero visible deltas — the provider yields only a done marker.
-    stubNativeRunner(engine, {
+    const engine = fixtureEngine(options, {
       executeWithToolsStream: async function* () {
         state.calls += 1;
         yield { type: 'done' as const, finishReason: 'stop' };
@@ -254,16 +255,16 @@ describe('streamed answers are not duplicated', () => {
   });
 
   test('normalized legacy JSON final is buffered — parsed answer emitted exactly once', async () => {
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'hello',
       projectRoot: makeRoot(),
       maxTurns: 4,
-    });
+    };
     // Legacy path (no native tools): raw stream carries a JSON wrapper that
     // the lenient parser normalizes. The raw text must NOT be live-streamed
     // (it is not append-compatible with the parsed final answer).
     const rawJson = '{"thinking":"internal","answer":"Normalized final"}';
-    stubNativeRunner(engine, {
+    const engine = fixtureEngine(options, {
       executeRawStream: async function* () {
         yield rawJson;
       },
@@ -291,13 +292,12 @@ describe('streamed answers are not duplicated', () => {
 
   test('BLOCKED-declared completions are emitted once without prose promotion', async () => {
     const state = { calls: 0 };
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'check the service status',
       projectRoot: makeRoot(),
       maxTurns: 4,
-    });
-    stubNativeRunner(
-      engine,
+    };
+    const engine = fixtureEngine(options,
       textOnlyRunner('BLOCKED: external service unreachable.', state),
     );
     // R0-A: a SUCCESSFUL inspection is investigation activity, not proof of a
@@ -328,12 +328,12 @@ describe('streamed answers are not duplicated', () => {
 describe('per-round budget terminal precedes continuation mechanisms', () => {
   test('a single over-limit text round hard-stops after one provider call', async () => {
     const state = { calls: 0 };
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'the login page is broken',
       projectRoot: makeRoot(),
       maxTurns: 8,
-    });
-    stubNativeRunner(engine, {
+    };
+    const engine = fixtureEngine(options, {
       executeWithToolsStream: async function* (
         _messages: unknown, _tools: unknown, _system: unknown, _signal: unknown,
         _choice: unknown, callbacks?: RunnerCallbacks,
@@ -345,16 +345,16 @@ describe('per-round budget terminal precedes continuation mechanisms', () => {
           attempt_id: 'over-limit-attempt',
           parent_request_id: null,
           provider: 'openrouter',
-          requested_model_id: 'deepseek-v4-flash',
-          normalized_model_id: 'deepseek-v4-flash',
-          sent_model_id: 'deepseek-v4-flash',
+          requested_model_id: 'fixture-chat-model',
+          normalized_model_id: 'fixture-chat-model',
+          sent_model_id: 'fixture-chat-model',
           input_digest: 'over-limit-input',
         });
         yield { type: 'text_delta' as const, text: 'thinking out loud about the fix' };
         yield { type: 'done' as const, finishReason: 'stop' };
       },
       getLastInvocationMetadata: () => ({
-        provider_model_id: 'deepseek-v4-flash',
+        provider_model_id: 'fixture-chat-model',
         prompt_tokens: 250_000,
         completion_tokens: 10_000,
       }),
@@ -388,15 +388,15 @@ describe('per-round budget terminal precedes continuation mechanisms', () => {
 describe('generation boundaries (thinking without tools) segment streams', () => {
   test('engine emits progress across rejected generations without streaming their answers', async () => {
     const state = { calls: 0 };
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       // Mutation-shaped fixture: this test exercises the execute-intent
       // multi-generation loop, so the prompt must resolve to an effective
       // mutating operation.
       task: 'fix the login page',
       projectRoot: makeRoot(),
       maxTurns: 3,
-    });
-    stubNativeRunner(engine, textOnlyRunner('Still reasoning about the approach.', state));
+    };
+    const engine = fixtureEngine(options, textOnlyRunner('Still reasoning about the approach.', state));
 
     const events = await collect(engine, 'fix the login page', 'execute');
     const types = events.map((e) => e.type);
@@ -506,14 +506,14 @@ describe('non-streaming path preserves generation boundaries', () => {
       // executor path and records real toolCallLog evidence.
       mkdirSync(join(wsRoot, 'src'), { recursive: true });
       writeFileSync(join(wsRoot, 'src', 'login.ts'), 'export const login = () => true\n', 'utf8');
-      const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+      const options = {
         task: 'fix the login page',
         projectRoot: wsRoot,
         maxTurns: 6,
-      });
+      };
       // The initial unsupported answer and the later model-declared blocks
       // should never enter the renderer as committed assistant messages.
-      stubNativeRunner(engine, {
+      const engine = fixtureEngine(options, {
         executeWithToolsStream: async function* () {
           state.calls += 1;
           if (state.calls === 1) {
@@ -591,13 +591,12 @@ describe('non-streaming path preserves generation boundaries', () => {
     try {
       const state = { calls: 0 };
       const wsRoot = makeRoot();
-      const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+      const options = {
         task: 'explain the parser behavior',
         projectRoot: wsRoot,
         maxTurns: 4,
-      });
-      stubNativeRunner(
-        engine,
+      };
+      const engine = fixtureEngine(options,
         textOnlyRunner('BLOCKED: cannot continue without more context.', state),
       );
       const renderer = new ConversationalRenderer({ isTTY: true, verboseMode: false });
@@ -633,7 +632,7 @@ describe('cancelled turn reports consistent per-turn telemetry', () => {
     const parked = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const meta = { provider_model_id: 'deepseek-v4-flash', prompt_tokens: 123, completion_tokens: 45 };
+    const meta = { provider_model_id: 'fixture-chat-model', prompt_tokens: 123, completion_tokens: 45 };
     let observedSignal: AbortSignal | null = null;
 
     const runner: MockRunner = {
@@ -652,9 +651,9 @@ describe('cancelled turn reports consistent per-turn telemetry', () => {
           attempt_id: `cancel-attempt-${calls}`,
           parent_request_id: null,
           provider: 'openrouter',
-          requested_model_id: 'deepseek-v4-flash',
-          normalized_model_id: 'deepseek-v4-flash',
-          sent_model_id: 'deepseek-v4-flash',
+          requested_model_id: 'fixture-chat-model',
+          normalized_model_id: 'fixture-chat-model',
+          sent_model_id: 'fixture-chat-model',
           input_digest: `cancel-input-${calls}`,
         });
         observedSignal = signal ?? null;
@@ -681,12 +680,12 @@ describe('cancelled turn reports consistent per-turn telemetry', () => {
       getLastInvocationMetadata: () => ({ ...meta }),
     };
 
-    const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter',
+    const options = {
       task: 'read the config file',
       projectRoot: makeRoot(),
       maxTurns: 6,
-    });
-    stubNativeRunner(engine, runner);
+    };
+    const engine = fixtureEngine(options, runner);
 
     const events: ChatEvent[] = [];
     const finished = (async () => {

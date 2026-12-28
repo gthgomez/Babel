@@ -16,6 +16,39 @@ import {
 } from './chatEngineProviderRuntime.js'
 import type { ChatUsageScope } from './chatEngineProviderAccounting.js'
 import { nativeTurnFromStream, ProviderRefusedResponseError } from './chatNativeTurn.js'
+import { OpenRouterApiRunner } from '../runners/openRouterApi.js'
+import { ProviderEngine } from '../runners/providerEngine.js'
+
+test('cached opaque runners cannot satisfy current or historical exact OpenRouter routes', t => {
+  const key = 'BABEL_EXACT_RUNNER_FIXTURE_KEY'
+  const previous = process.env[key]
+  process.env[key] = 'synthetic-only-no-network'
+  t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+  const opaque = { getLastInvocationMetadata: () => null } as ChatProviderRunner
+  const flexible = {
+    provider: 'openrouter', providerModelId: 'fixture-chat-model', resolvedBackendKey: 'fixture-chat',
+  } as ResolvedModelPolicy
+  assert.equal(resolveChatDeliberationRunner(opaque, flexible), opaque)
+  assert.equal(resolveChatSynthesisRunner(opaque, flexible), opaque)
+
+  for (const model of ['deepseek/deepseek-v4-flash-0731', 'deepseek/deepseek-v4.1-flash-1017',
+    'deepseek/deepseek-v4.1-flash-1214']) {
+    const exact = { ...flexible, providerModelId: model, apiKeyEnvVar: key, requireExactModelId: false }
+    const mismatched = new OpenRouterApiRunner('fixture-other-model', {}, { explicitCredential: 'fixture-only', env: {} })
+    const matching = new OpenRouterApiRunner(model, {}, { explicitCredential: 'fixture-only', env: {} })
+    for (const factory of [resolveChatDeliberationRunner, resolveChatSynthesisRunner]) {
+      for (const candidate of [opaque, mismatched]) {
+        const resolved = factory(candidate, exact)
+        assert.notEqual(resolved, candidate, `${model} must reject unproven or different identity`)
+        assert.ok(resolved instanceof ProviderEngine)
+        assert.equal(resolved.modelId, model)
+        assert.equal(resolved.explicitlyRequiresExactModelId, true, 'a false policy flag cannot weaken a pinned identity')
+      }
+      assert.equal(factory(matching, exact), matching, 'a matching exact adapter remains usable')
+    }
+    assert.equal(resolveChatFallbackRunner(opaque, { model, fallbackModel: 'fixture-other-model' }, exact), null)
+  }
+})
 
 test('an injected native stream requires an explicit coherent finish, including when output is substantive', () => {
   const read = { type: 'read_file' as const, path: 'note.txt' }
