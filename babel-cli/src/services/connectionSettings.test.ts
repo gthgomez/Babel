@@ -130,7 +130,7 @@ test('OpenRouter saved alias is preserved while dispatch resolves exact provider
     updateUserSettings({ defaults: { connection: 'openrouter', model: 'deepseek-v4.1-flash-openrouter' } })
     const legacy = resolveModelByKey({ key: 'connection/openrouter/deepseek-v4.1-flash-openrouter' })
     assert.equal(legacy.provider, 'openrouter')
-    assert.equal(legacy.providerModelId, 'deepseek/deepseek-v4.1-flash-1017')
+    assert.equal(legacy.providerModelId, 'deepseek/deepseek-v4.1-flash-1214')
     assert.equal(resolveChatModelPolicy({}).policy.providerModelId, legacy.providerModelId)
 
     // Unknown custom provider IDs remain exact, with no provider substitution.
@@ -524,14 +524,14 @@ test('OpenRouter catalog lists requested exact targets with source and unverifie
   try {
     updateUserSettings({ connections: { router: { id: 'router', provider: 'openrouter', model: 'z-ai/glm-5.3-flash' } }, defaults: { connection: 'router' } })
     const models = listConnectionModels({}, process.cwd()).models
-    for (const id of ['z-ai/glm-5.3-flash', 'deepseek/deepseek-v4.1-flash', 'xiaomi/mimo-v2.6-flash']) {
+    for (const id of ['z-ai/glm-5.3-flash', 'deepseek/deepseek-v4.1-flash-1214', 'xiaomi/mimo-v2.6-flash']) {
       const entry = models.find(model => model.id === id)
       assert.ok(entry, `exact model ${id} must be listed`)
       assert.ok(entry.sourceUrl)
       assert.equal(entry.qualification, 'unverified')
     }
     assert.equal(models.find(model => model.id === 'xiaomi/mimo-v2.6-flash')?.nativeToolUse, true)
-    assert.equal(models.find(model => model.id === 'deepseek/deepseek-v4.1-flash')?.nativeToolUse, true)
+    assert.equal(models.find(model => model.id === 'deepseek/deepseek-v4.1-flash-1214')?.nativeToolUse, true)
     assert.equal(models.find(model => model.id === 'z-ai/glm-5.3-flash')?.contextWindow, 1310720)
     assert.equal(models.find(model => model.id === 'xiaomi/mimo-v2.6-flash')?.contextWindow, 1050000)
   } finally { if (previous === undefined) delete process.env['BABEL_STATE_DIR']; else process.env['BABEL_STATE_DIR'] = previous; rmSync(state, { recursive: true, force: true }) }
@@ -548,7 +548,8 @@ test('CommandCode catalog exposes the explicit documented qualification candidat
     for (const id of ['deepseek/deepseek-v4.1-flash', 'z-ai/glm-5.3-flash']) {
       const entry = models.find(model => model.id === id)
       assert.ok(entry, `CommandCode model ${id} must be listed`)
-      assert.equal(entry.sourceUrl, 'https://api.commandcode.ai/provider/v1/models')
+      assert.equal(entry.sourceUrl, id === 'deepseek/deepseek-v4.1-flash'
+        ? 'https://commandcode.ai/models/deepseek-v4-1-flash' : 'https://api.commandcode.ai/provider/v1/models')
       assert.equal(entry.qualification, 'unverified')
     }
     const { resolveModelByKey } = await import('../modelPolicy.js')
@@ -589,7 +590,7 @@ test('explicit model-policy keys are not rebound to an unrelated selected connec
     assert.equal(openrouter.providerModelId, 'deepseek/deepseek-v4-flash-0731')
     const generic = resolveChatModelPolicy({ model: 'deepseek' }).policy
     assert.equal(generic.provider, 'openrouter')
-    assert.equal(generic.providerModelId, 'deepseek/deepseek-v4.1-flash-1017')
+    assert.equal(generic.providerModelId, 'deepseek/deepseek-v4.1-flash-1214')
 
     updateUserSettings({
       connections: { router: { id: 'router', provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1017' } },
@@ -598,7 +599,7 @@ test('explicit model-policy keys are not rebound to an unrelated selected connec
     const selected = resolveChatModelPolicy({ model: 'deepseek-v4.1-flash-openrouter' }).policy
     assert.equal(selected.provider, 'openrouter')
     assert.equal(selected.connectionId, 'router')
-    assert.equal(selected.providerModelId, 'deepseek/deepseek-v4.1-flash-1017')
+    assert.equal(selected.providerModelId, 'deepseek/deepseek-v4.1-flash-1214')
   } finally {
     for (const key of keys) {
       if (previous[key] === undefined) delete process.env[key]

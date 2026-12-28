@@ -92,10 +92,10 @@ test('current OpenRouter Flash catalog estimate reflects the highest listed rout
   };
   const flash = config.models['deepseek-v4.1-flash-openrouter'];
   assert.ok(flash);
-  assert.equal(flash.model_id, 'deepseek/deepseek-v4.1-flash-1017');
-  assert.equal(flash.estimated_cost_per_1m_input, 0.33);
-  assert.equal(flash.estimated_cost_per_1m_output, 1.32);
-  assert.match(flash.selection_reason ?? '', /highest endpoint prices listed on 2026-10-30/);
+  assert.equal(flash.model_id, 'deepseek/deepseek-v4.1-flash-1214');
+  assert.equal(flash.estimated_cost_per_1m_input, 0.9);
+  assert.equal(flash.estimated_cost_per_1m_output, 3.65);
+  assert.match(flash.selection_reason ?? '', /highest endpoint prices listed on 2026-12-28/);
 });
 
 test('enterprise model policy blocks disallowed selected backends and filters available models', () => {
@@ -444,7 +444,7 @@ test('generic live DeepSeek family resolution uses OpenRouter-only backends', ()
   assert.equal(policy.provider, 'openrouter');
   assert.equal(policy.selectedTier, 'standard');
   assert.equal(policy.resolvedBackendKey, 'deepseek-v4.1-flash-openrouter');
-  assert.equal(policy.providerModelId, 'deepseek/deepseek-v4.1-flash-1017');
+  assert.equal(policy.providerModelId, 'deepseek/deepseek-v4.1-flash-1214');
   assert.ok(policy.waterfall.every((entry) => entry.provider === 'openrouter'));
 
   const explicitPro = resolveModelByKey({ key: 'deepseek-v4-pro-openrouter', liveOnly: true });
@@ -455,9 +455,9 @@ test('generic live DeepSeek family resolution uses OpenRouter-only backends', ()
 
 test('OpenRouter DeepSeek defaults select the current Flash snapshot while explicit model IDs stay pinned', () => {
   assert.equal(resolveOpenRouterDeepSeekBackendKey('deepseek'), 'deepseek-v4.1-flash-openrouter');
-  assert.equal(resolveOpenRouterDeepSeekModelId('deepseek'), 'deepseek/deepseek-v4.1-flash-1017');
+  assert.equal(resolveOpenRouterDeepSeekModelId('deepseek'), 'deepseek/deepseek-v4.1-flash-1214');
   assert.equal(
-    resolveOpenRouterDeepSeekBackendKey('deepseek/deepseek-v4.1-flash-1017'),
+    resolveOpenRouterDeepSeekBackendKey('deepseek/deepseek-v4.1-flash-1214'),
     'deepseek-v4.1-flash-openrouter',
   );
   assert.equal(resolveOpenRouterDeepSeekModelId('deepseek-v4-pro'), 'deepseek/deepseek-v4-pro');
@@ -467,7 +467,7 @@ test('OpenRouter DeepSeek defaults select the current Flash snapshot while expli
 test('an explicit OpenRouter base model ID is never remapped to a snapshot', () => {
   assert.equal(resolveOpenRouterDeepSeekBackendKey('deepseek/deepseek-v4.1-flash'), null);
   assert.equal(resolveOpenRouterDeepSeekModelId('deepseek/deepseek-v4.1-flash'), null);
-  assert.equal(resolveOpenRouterDeepSeekModelId('deepseek-v4.1-flash-openrouter'), 'deepseek/deepseek-v4.1-flash-1017');
+  assert.equal(resolveOpenRouterDeepSeekModelId('deepseek-v4.1-flash-openrouter'), 'deepseek/deepseek-v4.1-flash-1214');
 });
 
 test('OpenRouter DeepSeek live environment removes direct credentials and pins auxiliary calls', () => {

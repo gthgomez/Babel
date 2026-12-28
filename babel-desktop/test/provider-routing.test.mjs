@@ -26,6 +26,33 @@ test('qualified providers lists certified providers', () => {
   assert.deepEqual(ids.sort(), ['command-code', 'deepinfra', 'deepseek', 'ollama', 'opencode-go', 'openrouter']);
 });
 
+test('Desktop picker retains current route keys while showing the documented 1214 release', () => {
+  const providers = qualifiedProviders();
+  const router = providers.find(provider => provider.id === 'openrouter').routes;
+  for (const key of ['deepseek-v4.1-flash-openrouter', 'openrouter/deepseek-v4.1-flash-exact']) {
+    const route = router.find(route => route.id === key);
+    assert.equal(route.modelId, 'deepseek/deepseek-v4.1-flash-1214');
+    assert.match(route.label, /1214/);
+    assert.equal(route.contextWindow, 1048576);
+  }
+  for (const [provider, key, id] of [
+    ['deepseek', 'deepseek-v4-flash', 'deepseek-v4-flash'],
+    ['command-code', 'command-code/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash'],
+    ['opencode-go', 'opencode-go/deepseek-v4.1-flash', 'deepseek-v4.1-flash'],
+  ]) {
+    const route = providers.find(item => item.id === provider).routes.find(item => item.id === key);
+    assert.equal(route.modelId, id);
+    assert.match(route.label, /1214.*alias/);
+  }
+  const config = mkdtempSync(join(tmpdir(), 'babel-route-1214-'));
+  try {
+    saveProviderRoute({configDirectory: config, provider: 'openrouter', model: 'deepseek-v4.1-flash-openrouter'});
+    const policy = JSON.parse(readFileSync(join(config, 'model-policy.json'), 'utf8'));
+    assert.equal(policy.models['deepseek-v4.1-flash-openrouter'].model_id, 'deepseek/deepseek-v4.1-flash-1214');
+    assert.equal(readProviderRoute(config).model, 'deepseek-v4.1-flash-openrouter');
+  } finally {rmSync(config, {recursive: true, force: true});}
+});
+
 test('provider route is persisted and applied to child env for all supported providers', () => {
   const config = mkdtempSync(join(tmpdir(), 'babel-route-'));
 

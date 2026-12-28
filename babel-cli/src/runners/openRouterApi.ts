@@ -23,7 +23,7 @@ import {
   LIVE_OPENROUTER_MODEL_ID,
 } from '../modelPolicy.js';
 import type { ProviderRoutingPolicy, ResolvedExecutionEnvelope } from '../intelligence/types.js';
-import { normalizeOpenRouterExecutionObservation, validateOpenRouterExecutionObservation } from '../intelligence/routing.js';
+import { assertOpenRouterModelIdentity, normalizeOpenRouterExecutionObservation, validateOpenRouterExecutionObservation } from '../intelligence/routing.js';
 import {
   reasoningEffortCapability,
   reasoningEffortReceiptFields,
@@ -197,6 +197,13 @@ export class OpenRouterApiRunner extends OpenAiCompatibleRunner {
     observedModelId: string | null,
     upstreamProvider: string | null,
   ): void {
+    if (this.explicitlyRequiresExactModelId || this.model === LIVE_OPENROUTER_MODEL_ID || isOpenRouterDeepSeekLiveModelId(this.model)) {
+      try {
+        assertOpenRouterModelIdentity(this.model, routerMetadata)
+      } catch {
+        throw new ProviderModelIdentityError('[LIVE_MODEL_POLICY] OpenRouter routing metadata contradicts the requested exact model.')
+      }
+    }
     if (!this.executionEnvelope || this.executionEnvelope.mode !== 'benchmark_strict') return;
     const observation = normalizeOpenRouterExecutionObservation({
       requestedModel: this.executionEnvelope.model.requested,

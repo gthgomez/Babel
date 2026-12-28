@@ -1,6 +1,6 @@
 /** Bind every inference stage to an explicitly selected user connection. */
 import type { ResolvedModelPolicy, ModelPolicyModelEntry } from '../modelPolicy.js'
-import { MODEL_POLICY_STAGES } from '../modelPolicy.js'
+import { isExactOpenRouterRoute, MODEL_POLICY_STAGES } from '../modelPolicy.js'
 import { evaluateModelBackendPolicy, formatEnterprisePolicyDecision, type EnterprisePolicyDecision } from './enterprisePolicy.js'
 import { getProviderSpec, providerSupportsOperation } from '../runners/providerRegistry.js'
 import { readUserSettings, resolveEffectiveSettings, type UserSettings } from './userSettings.js'
@@ -87,9 +87,8 @@ export function resolveConnectionModelPolicy(
     entry.provider === connection.provider && entry.model_id === model)
   const selected = routes.find(([name]) => name === requestedModel)
   const metadata = (selected ?? routes[0])?.[1]
-  const exact = connection.provider === 'openrouter' && (selected
-    ? selected[0].startsWith('openrouter/')
-    : routes.some(([name]) => name.startsWith('openrouter/')))
+  const exact = isExactOpenRouterRoute({ provider: connection.provider, providerModelId: model,
+    backendKey: selected?.[0] ?? routes.find(([name]) => name.startsWith('openrouter/'))?.[0] ?? requestedModel })
   const attribution = exact ? { requireExactModelId: true } : {}
   const key = connectionModelSelector(connection.id, requestedModel)
   const contextWindow = connection.contextWindow ?? metadata?.context_window

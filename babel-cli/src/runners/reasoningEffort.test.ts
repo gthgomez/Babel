@@ -35,6 +35,15 @@ test('OpenRouter DeepSeek V4.1 Flash advertises low/high/max/none', () => {
   );
 });
 
+test('the current exact 1214 snapshot has separately dated effort evidence', () => {
+  const capability = reasoningEffortCapability('openrouter', 'deepseek/deepseek-v4.1-flash-1214')
+  assert.ok(capability)
+  assert.equal(capability.observedAt, '2026-12-28')
+  assert.equal(resolveReasoningEffort('max', capability).wireValue, 'max')
+  assert.equal(reasoningEffortCapability('openrouter', 'deepseek/deepseek-v4.1-flash-1214', Date.parse('2027-03-29')), null)
+  assert.equal(reasoningEffortCapability('openrouter', 'deepseek/deepseek-v4.1-flash-1017')?.observedAt, '2026-12-02')
+})
+
 test('resolves direct, translated, omitted and unknown effort', () => {
   const capability = reasoningEffortCapability('openrouter', 'deepseek/deepseek-v4.1-flash');
   assert.deepEqual(resolveReasoningEffort(undefined, capability), {

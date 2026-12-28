@@ -87,17 +87,22 @@
   "models": {
     "openrouter/deepseek-v4.1-flash-exact": {
       "provider": "openrouter",
-      "model_id": "deepseek/deepseek-v4.1-flash",
+      "model_id": "deepseek/deepseek-v4.1-flash-1214",
       "tier": "standard",
       "enabled": true,
       "experimental": true,
       "native_tool_use": true,
       "context_window": 1048576,
-      "capabilities": ["structured_output"],
-      "source_url": "https://openrouter.ai/deepseek/deepseek-v4.1-flash",
-      "verified_at": "2026-11-07",
-      "expires_at": "2027-02-05",
-      "selection_reason": "Exact requested OpenRouter ID; account availability and Babel qualification remain unverified."
+      "capabilities": [
+        "structured_output"
+      ],
+      "source_url": "https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1214/endpoints",
+      "verified_at": "2026-12-28",
+      "expires_at": "2027-03-28",
+      "selection_reason": "Exact OpenRouter 1214 snapshot; public catalog metadata does not establish account availability or live Babel qualification.",
+      "display_name": "DeepSeek V4.1 Flash 1214",
+      "estimated_cost_per_1m_input": 0.9,
+      "estimated_cost_per_1m_output": 3.65
     },
     "openrouter/mimo-v2.6-flash-exact": {
       "provider": "openrouter",
@@ -122,10 +127,13 @@
       "experimental": true,
       "native_tool_use": true,
       "context_window": 1000000,
-      "source_url": "https://api.commandcode.ai/provider/v1/models",
-      "verified_at": "2026-11-07",
-      "expires_at": "2027-02-05",
-      "selection_reason": "Explicit experimental Command Code API route; catalog lists Chat Completions but native tool support and account availability remain unverified."
+      "source_url": "https://commandcode.ai/models/deepseek-v4-1-flash",
+      "verified_at": "2026-12-28",
+      "expires_at": "2027-03-28",
+      "selection_reason": "Command Code documents this existing API alias as Flash 1214. Account availability and the actually served revision remain unobserved; experimental route, no provider or model substitution.",
+      "display_name": "DeepSeek V4.1 Flash 1214 (provider alias)",
+      "estimated_cost_per_1m_input": 0.3,
+      "estimated_cost_per_1m_output": 1.2
     },
     "command-code/glm-5.3-flash": {
       "provider": "command-code",
@@ -191,15 +199,20 @@
       "experimental": true,
       "native_tool_use": true,
       "source_url": "https://opencode.ai/zen/go/v1/models",
-      "verified_at": "2026-10-04",
-      "expires_at": "2027-01-02",
-      "selection_reason": "Explicit current OpenCode Go Flash model; requires the existing caller-owned durable budget.",
+      "verified_at": "2026-12-28",
+      "expires_at": "2027-03-28",
+      "selection_reason": "The public OpenCode Go catalog maps this existing alias to deepseek/deepseek-v4.1-flash-1214. Requires the existing caller-owned durable budget; live revision remains unobserved.",
       "notes": [
         "Not a default family or stage route; use the exact backend key.",
         "No model or provider fallback. Other Go models remain unqualified for Chat.",
         "Chat requires a caller-owned durable budget; Desktop and the installed CLI use SQLite reservations on Windows.",
-        "Pricing/context/output metadata is not independently established for this Go route."
-      ]
+        "Context and output limits come from the public Go catalog; estimates use its peak multiplier, not an observed charge."
+      ],
+      "display_name": "DeepSeek V4.1 Flash 1214 (provider alias)",
+      "context_window": 1000000,
+      "max_output_tokens": 384000,
+      "estimated_cost_per_1m_input": 0.3,
+      "estimated_cost_per_1m_output": 1.2
     },
     "deepseek-v4-flash-openrouter": {
       "provider": "openrouter",
@@ -222,21 +235,24 @@
     },
     "deepseek-v4.1-flash-openrouter": {
       "provider": "openrouter",
-      "model_id": "deepseek/deepseek-v4.1-flash-1017",
+      "model_id": "deepseek/deepseek-v4.1-flash-1214",
       "tier": "standard",
       "enabled": true,
-      "context_window": 1000000,
-      "estimated_cost_per_1m_input": 0.33,
-      "estimated_cost_per_1m_output": 1.32,
-      "source_url": "https://openrouter.ai/deepseek/deepseek-v4.1-flash-1017",
-      "verified_at": "2026-10-30",
-      "expires_at": "2027-01-28",
-      "selection_reason": "Current OpenRouter DeepSeek Flash snapshot selected for the default DeepSeek standard route; displayed rates use the highest endpoint prices listed on 2026-10-30 as a conservative estimate.",
+      "context_window": 1048576,
+      "estimated_cost_per_1m_input": 0.9,
+      "estimated_cost_per_1m_output": 3.65,
+      "source_url": "https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1214/endpoints",
+      "verified_at": "2026-12-28",
+      "expires_at": "2027-03-28",
+      "selection_reason": "Pinned OpenRouter DeepSeek Flash 1214 snapshot selected for the default DeepSeek standard route; estimates use the highest endpoint prices listed on 2026-12-28 as a conservative ceiling.",
       "notes": [
-        "Exact snapshot currently resolved by OpenRouter's DeepSeek Flash Latest alias.",
-        "Provider routing and prices can change; these listed endpoint rates are not an invoice guarantee.",
+        "Requests and response attribution must retain the exact 1214 snapshot; no model substitution.",
+        "The public model catalog advertises rates from $0.02 input / $0.10 output per million tokens; selected endpoint prices can be higher.",
+        "Provider routing and prices can change; these listed endpoint ceilings are not an invoice guarantee.",
         "Explicit Pro and legacy V4 Flash 0731 selectors remain separate routes."
-      ]
+      ],
+      "display_name": "DeepSeek V4.1 Flash 1214",
+      "native_tool_use": true
     },
     "deepseek-v4-pro-openrouter": {
       "provider": "openrouter",
@@ -274,9 +290,10 @@
       "estimated_cost_per_1m_input": 0.3,
       "estimated_cost_per_1m_output": 1.2,
       "source_url": "https://api-docs.deepseek.com/quick_start/pricing/",
-      "verified_at": "2026-11-07",
-      "expires_at": "2027-02-05",
-      "selection_reason": "Preserved direct legacy model ID; DeepSeek states this ID is served by V4.1 Flash 1017. Estimates use documented peak token rates."
+      "verified_at": "2026-12-28",
+      "expires_at": "2027-03-28",
+      "selection_reason": "Preserved direct legacy model ID; DeepSeek documents this accepted alias as served by V4.1 Flash 1214. Estimates use documented peak token rates; live revision remains unobserved.",
+      "display_name": "DeepSeek V4.1 Flash 1214 (legacy API alias)"
     },
     "deepseek-v4-pro": {
       "provider": "deepseek",

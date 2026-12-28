@@ -15,8 +15,8 @@ test('Go 4.1 uses its published peak usage rates and keeps the billing estimate 
     promptTokens: 1000, completionTokens: 2000, promptCacheHitTokens: 400, promptCacheMissTokens: 600 });
   assert.ok(Math.abs((estimate.estimatedCostUsd ?? -1) - 0.0025824) < 1e-12);
   assert.equal(estimate.precision, 'conservative');
-  assert.equal(estimate.pricingSourceUrl, 'https://dev.opencode.ai/docs/go/');
-  assert.equal(estimate.pricingVerifiedAt, '2026-10-04');
+  assert.equal(estimate.pricingSourceUrl, 'https://opencode.ai/zen/go/v1/models');
+  assert.equal(estimate.pricingVerifiedAt, '2026-12-28');
   assert.match(estimate.warning ?? '', /peak.*usage.*billing/i);
   assert.equal(getModelPricing('deepseek', 'deepseek-v4.1-flash'), null);
 });
@@ -69,7 +69,7 @@ test('keeps total cost unknown when cache counts have no prompt total', () => {
   assert.match(estimate.warning ?? '', /total prompt token count/i);
 });
 
-test('estimates current OpenRouter DeepSeek Flash conservatively when cache billing is unknown', () => {
+test('retains dated 1017 estimates for historical usage', () => {
   const estimate = estimateProviderUsageCost({
     provider: 'openrouter',
     modelId: 'deepseek/deepseek-v4.1-flash-1017',
@@ -85,6 +85,17 @@ test('estimates current OpenRouter DeepSeek Flash conservatively when cache bill
   assert.equal(estimate.pricingVerifiedAt, '2026-10-30');
   assert.ok(Math.abs((estimate.estimatedCostUsd ?? -1) - 0.00297) < 1e-12);
 });
+
+test('1214 estimates use endpoint ceilings and keep cheapest catalog prices separate', () => {
+  const estimate = estimateProviderUsageCost({ provider: 'openrouter', modelId: 'deepseek/deepseek-v4.1-flash-1214',
+    promptTokens: 1000, completionTokens: 2000 })
+  assert.equal(estimate.precision, 'conservative')
+  assert.equal(estimate.inputCostPer1M, 0.9)
+  assert.equal(estimate.outputCostPer1M, 3.65)
+  assert.equal(estimate.pricingVerifiedAt, '2026-12-28')
+  assert.ok(Math.abs((estimate.estimatedCostUsd ?? -1) - 0.0082) < 1e-12)
+  assert.match(estimate.warning ?? '', /highest listed OpenRouter endpoint rates/)
+})
 
 test('keeps cached-input OpenRouter estimates conservative without a pinned cache rate', () => {
   const estimate = estimateProviderUsageCost({

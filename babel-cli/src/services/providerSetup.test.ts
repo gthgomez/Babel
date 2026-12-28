@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getSafeEnv } from '../utils/safeEnv.js'
 
-function pinCatalogDate(t: TestContext, date = '2026-12-09'): void {
+function pinCatalogDate(t: TestContext, date = '2026-12-28'): void {
   t.mock.timers.enable({ apis: ['Date'], now: new Date(date) })
 }
 
@@ -149,7 +149,7 @@ test('fresh OpenRouter setup confirms the key source and accepts the recommended
   const answers = [
     [/^Provider/, 'openrouter'],
     [/^Use the API key from the environment \(OPENROUTER_API_KEY\)/, 'yes'],
-    [/^Default model.*\[Enter for DeepSeek Flash 4\.1\]/, ''],
+    [/^Default model.*\[Enter for DeepSeek Flash 4\.1 1214\]/, ''],
   ] as const
   let step = 0
   let output = ''
@@ -160,10 +160,10 @@ test('fresh OpenRouter setup confirms the key source and accepts the recommended
     return answer[1]
   }, write: text => { output += text } })
   assert.equal(step, answers.length)
-  assert.match(output, /DeepSeek Flash 4\.1 \(recommended by Babel\)/)
+  assert.match(output, /DeepSeek Flash 4\.1 1214 \(recommended by Babel\)/)
   assert.doesNotMatch(output, /Context capacity|Output budget|Per-task budget/)
   assert.doesNotMatch(output, /fixture-only/)
-  assert.equal(result.model, 'deepseek/deepseek-v4.1-flash-1017')
+  assert.equal(result.model, 'deepseek/deepseek-v4.1-flash-1214')
   assert.equal(result.state, 'configured_unverified')
   const settings = readUserSettings({ env })
   assert.equal(settings.connections.openrouter?.contextWindow, undefined)
@@ -173,11 +173,11 @@ test('fresh OpenRouter setup confirms the key source and accepts the recommended
 })
 
 test('an expired catalog entry remains listed without a recommendation', async t => {
-  pinCatalogDate(t, '2027-01-29')
+  pinCatalogDate(t, '2027-03-29')
   const { runProviderSetup } = await import('./providerSetup.js')
   const directory = mkdtempSync(join(tmpdir(), 'babel-setup-expired-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const answers = ['openrouter', 'yes', '/search deepseek-v4.1-flash-1017', '', '/cancel']
+  const answers = ['openrouter', 'yes', '/search deepseek-v4.1-flash-1214', '', '/cancel']
   let output = ''
   const result = await runProviderSetup({
     env: { BABEL_STATE_DIR: directory, BABEL_CONFIG_DIR: directory, OPENROUTER_API_KEY: 'fixture-only' }, interactive: true,
@@ -187,7 +187,7 @@ test('an expired catalog entry remains listed without a recommendation', async t
   assert.equal(answers.length, 0)
   assert.equal(result.cancelled, true)
   assert.match(output, /Bundled models for OpenRouter/)
-  assert.match(output, /#1\. deepseek\/deepseek-v4\.1-flash-1017/)
+  assert.match(output, /#1\. deepseek\/deepseek-v4\.1-flash-1214/)
   assert.doesNotMatch(output, /recommended by Babel/)
   assert.match(output, /Choose a displayed model number/)
 })

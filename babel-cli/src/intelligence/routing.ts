@@ -6,7 +6,42 @@ import type {
   ExecutionMode,
 } from "./types.js";
 
+// Public OpenRouter catalog id → canonical_slug. Canonical revisions are
+// endpoint evidence only; the response's top-level model must keep the wire ID.
+const endpointRevisions = new Map<string, string>([
+  ['deepseek/deepseek-v4.1-flash-1214', 'deepseek/deepseek-v4.1-flash-20261214'],
+])
+
+/** Match only the exact ID or a separately documented endpoint revision. */
+export function matchesOpenRouterEndpoint(modelId: string, endpoint: string): boolean {
+  return endpoint === modelId || endpoint === endpointRevisions.get(modelId)
+}
+
+/** Selected/successful metadata cannot contradict an exact requested model. */
+export function assertOpenRouterModelIdentity(modelId: string, value: unknown): void {
+  if (value === null || value === undefined) return
+  const invalid = (): never => { throw new Error('OpenRouter routing metadata contradicts the requested exact model.') }
+  if (typeof value !== 'object' || Array.isArray(value)) invalid()
+  const metadata = value as RawRouterMetadata
+  if (metadata.requested !== undefined && metadata.requested !== modelId) invalid()
+  const matches = (route: RawAttempt): boolean => route.model === undefined ||
+    (typeof route.model === 'string' && matchesOpenRouterEndpoint(modelId, route.model))
+  if (!matches(metadata)) invalid()
+  if (metadata.endpoints !== undefined && (metadata.endpoints === null ||
+      typeof metadata.endpoints !== 'object' || Array.isArray(metadata.endpoints))) invalid()
+  const available = metadata.endpoints?.available ?? []
+  const attempts = metadata.attempts ?? []
+  if (!Array.isArray(available) || !Array.isArray(attempts)) invalid()
+  for (const route of available) {
+    if (route?.selected === true && !matches(route)) invalid()
+  }
+  for (const attempt of attempts) {
+    if (attempt?.status === 200 && !matches(attempt)) invalid()
+  }
+}
+
 interface RawRouterMetadata {
+  requested?: string;
   provider?: string;
   model?: string;
   endpoints?: {
@@ -61,6 +96,10 @@ export function normalizeOpenRouterExecutionObservation(input: {
         })
       : {};
   const metadata = response.openrouter_metadata;
+  if (response.model !== undefined && response.model !== input.resolvedModel) {
+    throw new Error('OpenRouter response model contradicts the requested exact model.');
+  }
+  assertOpenRouterModelIdentity(input.resolvedModel, metadata);
   const attempts = (metadata?.attempts ?? []).map(normalizeAttempt);
   const available = metadata?.endpoints?.available ?? [];
   const selected = available.find((item) => item.selected === true);
