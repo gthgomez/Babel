@@ -9,7 +9,7 @@ import { consumerEnvironment } from './consumer_environment.mjs'
 
 const credential = 'synthetic-guided-setup-key'
 const replacement = 'synthetic-guided-replacement-key'
-const model = 'deepseek/deepseek-v4.1-flash-1017'
+const model = 'deepseek/deepseek-v4.1-flash-1214'
 const wait = text => ({ wait_for: text, timeout_ms: 12000 })
 const go = text => [...(text ? [{ send: text }] : []), { key: 'enter' }]
 const provider = key => [wait('Choose an AI service'), ...go(key)]
@@ -20,7 +20,7 @@ const privateKeySource = [
   wait('y to use existing, a to enter another, /cancel'),
 ]
 const modelPrompt = wait('Default model (#number')
-const recommended = [wait('DeepSeek Flash 4.1 (recommended by Babel)'), wait('Enter: save default')]
+const recommended = [wait('DeepSeek Flash 4.1 1214 (recommended by Babel)'), wait('Enter: save default')]
 const suggested = [...recommended, ...go('')]
 const explicitModelRequired = wait('Choose a displayed model number')
 const masked = wait('Paste API key (masked)')
@@ -281,7 +281,7 @@ import { appendFileSync } from 'node:fs'
 // Evaluate the bundled recommendation at a fixed date in its metadata window.
 const RealDate = Date
 globalThis.Date = class extends RealDate {
-  constructor(...args) { super(...(args.length ? args : ['2026-12-09T00:00:00Z'])) }
+  constructor(...args) { super(...(args.length ? args : ['2026-12-28T00:00:00Z'])) }
 }
 globalThis.fetch = async (url, request) => {
   const record = value => appendFileSync(${JSON.stringify(wire)}, value + '\\n')
@@ -356,6 +356,8 @@ globalThis.fetch = async (url, request) => {
     const result = driver.stdout ? JSON.parse(driver.stdout) : { error: driver.error?.message }
     writeFileSync(join(reports, 'transcript.txt'), redact(transcript))
     writeFileSync(join(reports, 'result.json'), redact(JSON.stringify(result, null, 2)) + '\n')
+    writeFileSync(join(reports, 'transcript.raw'), redact(read(rawPath)))
+    writeFileSync(join(reports, 'requests.json'), JSON.stringify(requests(), null, 2) + '\n')
     assert.equal(driver.status, 0, `${fixture.name}: ${redact(result.error ?? result.transcript_tail ?? driver.stderr)}`)
     assert.equal(result.exit_code, 0)
     assert.equal(result.tty_mode_restored, true)

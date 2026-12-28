@@ -9,7 +9,7 @@ import { consumerEnvironment } from './consumer_environment.mjs'
 
 const credential = 'synthetic-pty-setup-credential'
 const replacement = 'synthetic-pty-replacement-credential'
-const model = 'deepseek/deepseek-v4.1-flash-1017'
+const model = 'deepseek/deepseek-v4.1-flash-1214'
 const intro = 'Babel is a coding agent'
 const go = text => [...(text ? [{ send: text }] : []), { key: 'enter' }]
 const wait = text => ({ wait_for: text, timeout_ms: 12000 })
@@ -68,7 +68,7 @@ const fixtures = [
       ...go('/provider check'), wait('provider rejected the credential'),
       ...setup, ...go(''), wait('Choose an account'), ...go('Add account'),
       wait('Connection name'), ...go('pty-recovery'), wait('Paste API key (masked)'),
-      ...go(replacement), wait('Default model (#number'), ...go('/search deepseek-v4.1-flash-1017'),
+      ...go(replacement), wait('Default model (#number'), ...go(`/search ${model}`),
       wait('Default model (#number'), ...go('#1'), wait('Configured, connectivity unverified'), wait('Input ›'),
       ...go('/provider check --json'), wait('"status": "authenticated"'), ...close,
     ],
@@ -142,6 +142,7 @@ globalThis.fetch = async (url, request) => {
     const result = driver.stdout ? JSON.parse(driver.stdout) : { error: driver.error?.message }
     writeFileSync(join(reports, 'transcript.raw'), redact(raw))
     writeFileSync(join(reports, 'result.json'), redact(JSON.stringify(result, null, 2)) + '\n')
+    writeFileSync(join(reports, 'wire.jsonl'), read(wirePath))
     const positions = [...raw.matchAll(/Babel is a coding agent/g)].map(match => match.index)
     assert.equal(positions.length, name === 'invalid-budget-correction' ? 0 : repeated ? 2 : 1, `${name}: each setup opens exactly once`)
     for (const offset of fresh ? [] : positions) {
@@ -166,6 +167,8 @@ globalThis.fetch = async (url, request) => {
     if (name === 'cancel-then-reopen') assert.equal(saved, initialPrefs, 'cancellation leaves preferences untouched')
     if (accountRecovery) {
       assert.equal(JSON.parse(saved).defaults.connection, 'pty-recovery')
+      assert.equal(JSON.parse(saved).defaults.model, model)
+      assert.equal(JSON.parse(saved).connections['pty-recovery'].model, model)
       assert.match(transcript, /"inference": "unverified"/)
     }
     if (resized) {
