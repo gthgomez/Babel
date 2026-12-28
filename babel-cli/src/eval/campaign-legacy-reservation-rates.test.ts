@@ -23,7 +23,7 @@ import {
 
 test('campaign OpenRouter metering stays pinned when the generic DeepSeek default changes', () => {
   assert.equal(CAMPAIGN_QUALIFIED_OPENROUTER_MODEL_ID, 'deepseek/deepseek-v4-flash-0731')
-  assert.equal(resolveOpenRouterDeepSeekModelId('deepseek'), 'deepseek/deepseek-v4.1-flash-1017')
+  assert.equal(resolveOpenRouterDeepSeekModelId('deepseek'), 'deepseek/deepseek-v4.1-flash-1214')
 })
 
 test('usage estimate registry drift does not move legacy wire or campaign hold', () => {

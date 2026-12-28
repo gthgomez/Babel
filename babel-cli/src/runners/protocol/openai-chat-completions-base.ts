@@ -70,6 +70,7 @@ import {
   assertTextResponseFinish,
   TextResponseFinishError,
   TextProviderResponseError,
+  ProviderModelIdentityError,
   type StreamingState,
 } from '../providerResponseStream.js';
 import {
@@ -936,10 +937,11 @@ export class OpenAiCompatibleRunnerBase extends CompatibleConfiguration implemen
             const cancelled = isCallerCancelError(error, signal);
             const disposition = error instanceof TextResponseFinishError ? error.disposition : null;
             const protocolError = error instanceof ConflictingStreamFinishError ||
-              error instanceof MalformedChatCompletionsResponseError;
+              error instanceof MalformedChatCompletionsResponseError || error instanceof ProviderModelIdentityError;
             if (disposition || protocolError) {
               notifyPhase('response_normalization_failed', undefined,
-                disposition?.finishReason ?? (error instanceof ConflictingStreamFinishError ? 'conflicting_finish' : 'malformed_sse'));
+                disposition?.finishReason ?? (error instanceof ProviderModelIdentityError ? 'model_identity' :
+                  error instanceof ConflictingStreamFinishError ? 'conflicting_finish' : 'malformed_sse'));
             } else {
               notifyPhase('provider_error', undefined, cancelled ? 'cancelled' : 'stream');
             }

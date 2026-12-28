@@ -409,3 +409,47 @@ test('Desktop refresh preserves an explicitly selected retired manual snapshot',
   assert.doesNotThrow(() => desktop.saveProviderRoute({ configDirectory: root, provider: 'openrouter', model: key }))
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).models[key], manual)
 })
+
+
+for (const mode of ['native', 'raw-stream', 'structured-stream'] as const) {
+  test('early exact identity rejection records protocol attribution for ' + mode, async t => {
+    const previousFetch = globalThis.fetch
+    t.after(() => { globalThis.fetch = previousFetch })
+    let dispatches = 0
+    globalThis.fetch = async () => {
+      dispatches++
+      return stream([{ model: current, openrouter_metadata: { requested: old }, choices: [{
+        delta: mode === 'native' ? toolDelta : { content: '{"ok":true}' },
+        finish_reason: mode === 'native' ? 'tool_calls' : 'stop',
+      }] }])
+    }
+    const runner = new ProviderEngine({ provider: 'openrouter', modelId: current, requireExactModelId: true,
+      explicitCredential: 'fixture-only', env: {} })
+    const completed: import('./runners/base.js').ProviderInvocationCompleted[] = []
+    const phases: import('./runners/base.js').ProviderInvocationPhaseEvent[] = []
+    const callbacks = { onInvocationCompleted: (event: import('./runners/base.js').ProviderInvocationCompleted) => { completed.push(event) },
+      onInvocationPhase: (event: import('./runners/base.js').ProviderInvocationPhaseEvent) => { phases.push(event) } }
+    let tools = 0
+    await assert.rejects(async () => {
+      if (mode === 'native') {
+        for await (const event of runner.executeWithToolsStream([{ role: 'user', content: 'fixture' }], [], undefined, undefined, 'auto', callbacks)) {
+          if (event.type === 'tool_use') tools++
+        }
+      } else if (mode === 'raw-stream') {
+        for await (const _chunk of runner.executeRawStream('fixture', undefined, undefined, callbacks)) { /* consume */ }
+      } else await runner.execute('fixture', z.object({ ok: z.literal(true) }), { ...callbacks, onChunk: () => {} })
+    }, ProviderModelIdentityError)
+    assert.equal(dispatches, 1)
+    assert.equal(tools, 0)
+    assert.equal(completed.length, 1)
+    const result = completed[0]!
+    assert.equal(result.status, 'failed')
+    assert.equal(result.failure_stage, 'response_normalization')
+    assert.equal(result.failure_class, 'PROTOCOL_ERROR')
+    assert.equal(result.normalized_finish_reason, 'PROTOCOL_ERROR')
+    assert.equal(result.failure_attribution, 'PROTOCOL_ADAPTER_FAILURE')
+    assert.equal(result.retryable, false)
+    assert.equal(phases.some(event => event.phase === 'response_normalization_failed'), true)
+    assert.equal(phases.some(event => event.phase === 'provider_error'), false)
+  })
+}
