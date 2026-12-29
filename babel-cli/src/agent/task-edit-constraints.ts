@@ -6,7 +6,7 @@ import { physicalWorkspacePath, resolveSandboxProjectPath } from '../utils/proje
 import { canonicalScopedCommand, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import type { ChatToolAction } from './chatToolDefinitions.js'
 import { CORRECTION_VERBS, EXCLUSIVE_EDIT_SOURCE, relativeEditLimits } from '../utils/relative-edit-scope.js'
-import { protectedEditTargets, scopedEditProhibitions } from '../config/chatTaskClass.js'
+import { conditionalArtifactObject, conditionalArtifactProse, PENDING_EXECUTION_LIMIT, DEFERRED_EXECUTION, protectedEditTargets, scopedEditProhibitions } from '../config/chatTaskClass.js'
 import { directEditTargets, testEditRestrictions } from './requestedLocalExecution.js'
 
 interface EditDenial {
@@ -100,7 +100,7 @@ export function soleConditionalRepairCommand(prose: readonly string[]): string |
 
 // A filename mention is never an allowlist. Only an explicit exclusivity
 // directive narrows writes. Multiple directives intersect, including amendments.
-type PathLimit = { paths: string[], exclude: boolean }
+type PathLimit = { paths: string[], exclude: boolean, conditionalCreation?: boolean }
 
 function pathLimits(prose: readonly string[], includeNamedPreservations: boolean): PathLimit[] {
   const limits: PathLimit[] = relativeEditLimits(prose).map(limit => ({ paths: limit.paths, exclude: false }))
@@ -114,7 +114,11 @@ function pathLimits(prose: readonly string[], includeNamedPreservations: boolean
       const paths = targets.flatMap(({ target }) => /^[\x60"']?([\w./\\-]+\.[A-Za-z0-9_-]{1,12})[\x60"']?$/.exec(target)?.[1] ?? [])
       if (paths.length && paths.length === targets.filter(({ target }) => /[./\\`]/.test(target)).length &&
           paths.every(p => !p.split(/[\\/]/).includes('..'))) {
-        limits.push({ paths, exclude: true })
+        // A conditional creation exception can apply only to an independently
+        // admitted output. Unconditional restrictions remain separate limits.
+        const conditionalCreation = /^if\b/i.test(directive) && targets.length === 1 && targets[0]!.creationOnly &&
+          !PENDING_EXECUTION_LIMIT.test(directive) && !DEFERRED_EXECUTION.test(directive)
+        limits.push({ paths, exclude: true, conditionalCreation })
         continue
       }
     }
@@ -155,7 +159,8 @@ export function taskEditDenial(
   failed: (command: string) => boolean,
   confinePreservationChecks = false,
   completedPreEditCheck?: (command: string) => boolean,
-  directedDestination?: string,
+  directedDestination?: string | string[],
+  observedInputs?: (destinations: readonly string[]) => boolean,
 ): EditDenial | undefined {
   const direct = action.type === 'write_file' || action.type === 'str_replace' || action.type === 'apply_patch'
   const process = action.type === 'test_run' || action.type === 'run_command'
@@ -168,8 +173,30 @@ export function taskEditDenial(
   // The verification scope has a closed, separately governed check path.
   // Named input preservation also protects direct edits during ordinary work,
   // whose foreground process routes already apply their own custody rules.
-  const limits = pathLimits(prose, !process || confinePreservationChecks)
-  if (directedDestination && !process) limits.push({ paths: [directedDestination], exclude: false })
+  const limits = pathLimits(observedInputs ? prose.map(conditionalArtifactProse) : prose,
+    !process || confinePreservationChecks)
+  if (directedDestination) {
+    const paths = Array.isArray(directedDestination) ? directedDestination : [directedDestination]
+    limits.push({ paths, exclude: false })
+    for (const clause of foregroundTaskClauses(prose, true, 'keep-prefix')) {
+      const named = conditionalArtifactObject(clause)
+      if (named && paths.includes(named)) limits.push({ paths: [named], exclude: true, conditionalCreation: true })
+    }
+    if (action.type === 'write_file' && observedInputs) {
+      // Use the same project path identity as inScope. This removes only the
+      // data prerequisite. All independent limits and physical checks remain.
+      const target = resolveSandboxProjectPath(root, action.path, true)
+      const destination = paths.find(path => resolveSandboxProjectPath(root, path, true) === target)
+      for (const limit of limits) {
+        if (!destination || !limit.conditionalCreation || !limit.paths.includes(destination)) continue
+        if (!observedInputs(paths)) return {
+          detail: 'edit-prerequisite',
+          observation: 'No write occurred. Read the named inputs completely, evaluate the user’s condition, and create this file only if the condition permits it.',
+        }
+        limit.paths = []
+      }
+    }
+  }
   const snapshot = process ? activeHostCheck() : undefined
   if (limits.length && !(snapshot && process && action.type === (snapshot.requestedTool ?? 'test_run') && snapshot.command === action.command && (snapshot.requestedRoot ?? snapshot.root) === root)) {
     const targets = direct ? directEditTargets(action) : []

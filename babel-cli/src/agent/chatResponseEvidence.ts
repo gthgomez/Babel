@@ -112,7 +112,11 @@ export function unsupportedTestClaim(answer: string, receipt: ResponseVerifierEv
  * This is a narrow delivery-honesty check, not an assessment of task correctness.
  */
 export function unsupportedMutationClaim(answer: string, hasConfirmedMutation: boolean): boolean {
-  if (hasConfirmedMutation) return false
+  return !hasConfirmedMutation && !mutationClaims(answer).next().done
+}
+
+/** Yield affirmative claims with adjacent coordinated objects, excluding examples. */
+export function* mutationClaims(answer: string): Generator<string> {
   const prose = answer.replace(/```[\s\S]*?```/g, '')
     .replace(/^\s*>.*$/gm, '')
     .replace(/\b(?:says?|said|claims?|claimed|wrote)\s*[: ,]*["“][^"”]*["”]/gi, '')
@@ -132,9 +136,12 @@ export function unsupportedMutationClaim(answer: string, hasConfirmedMutation: b
         (/^\s*(?:do|does|did|have|has|was|were|can|could|would)\b/i.test(prefix) && /^[^.!;\n]*\?/.test(remainder)) ||
         /(?:^|\b)(?:check|verify|ensure|make sure)\s+(?:that\s+)?$/i.test(prefix) ||
         /\b(?:yesterday|previously|before this (?:task|session)|by (?:another|the previous))\b/i.test(tail)) continue
-    return true
+    // A negated list can contain periods inside filenames. The short
+    // sentence prefix above starts inside the previous member in that case.
+    if (/\b(?:no|neither)\s+(?:[\w-]+\s+){0,4}(?:\(?[`"']?[\w./\\-]+\.\w+[`"']?\)?\s*(?:,|or\b|nor\b)\s*)+$/i.test(prose.slice(0, claim.index))) continue
+    const coordinated = /^(?:(?:,\s*(?:and\s+)?|\s+and\s+)[`"']?[\w./\\-]+\.\w+[`"']?)+/i.exec(remainder)
+    yield claim[0] + (coordinated?.[0] ?? '')
   }
-  return false
 }
 
 export function responseEvidenceCorrection(receipt: ResponseVerifierEvidence, missingMutation = false, proposedAnswer = ''): string {

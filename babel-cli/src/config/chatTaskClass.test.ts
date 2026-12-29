@@ -5,6 +5,7 @@ import {
   classifyChatTaskClassFromText,
   describeInteractiveCodingProfile,
   getChatTaskTune,
+  explicitArtifactPaths,
   hasExplicitEditDenial,
   isMutationExecutionTask,
   listCodingProfileSummaries,
@@ -18,6 +19,12 @@ import {
 import { resolveChatEngineLimits, isSweChatProfileEnabled } from './chatEngineLimits.js';
 
 describe('chatTaskClass', () => {
+  test('artifact reporting distinguishes parallel outputs from a source list', () => {
+    assert.deepEqual(explicitArtifactPaths('Create first.txt and second.txt. Write first.txt.'), ['first.txt', 'second.txt'])
+    assert.deepEqual(explicitArtifactPaths('Create first.txt with entries and second.txt with totals.'), ['first.txt', 'second.txt'])
+    assert.deepEqual(explicitArtifactPaths('Create answer.txt from first.txt and second.txt.'), ['answer.txt'])
+    assert.deepEqual(explicitArtifactPaths('Explain "Create first.txt and second.txt."'), [])
+  })
   test('coordinated named preservation admits new test assets without erasing other requested work', () => {
     const preserve = 'Leave `src/cart.js`, the existing `cart.test.js`, and "a.b.js" untouched.';
     assert.deepEqual([...protectedEditTargets(preserve)], ['src/cart.js', 'cart.test.js', 'a.b.js'].map(target => ({ target, creationOnly: false })));

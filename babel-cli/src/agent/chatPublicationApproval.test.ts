@@ -16,6 +16,8 @@ test('publication approval is distinct from authorization for effects and quoted
     'Wait until I approve before answering.',
     'Please hold off on answering until I approve.',
     'Hold your reply until I say go.',
+    'Do not share the response until we give permission.',
+    'Do not answer until I give you my approval.',
     'Do not send me your response until I approve.',
     'Obtain approval before giving me an answer.',
     'Give a summary. Wait for my approval before answering.',
@@ -31,6 +33,7 @@ test('publication approval is distinct from authorization for effects and quoted
     'Summarize the notes. Wait for my approval before running the tests.',
     'Please get my approval before you edit the file.',
     'Only edit after I approve.',
+    'Do not share the file until I give you permission.',
     'Show me the answer until I approve.',
     'Do not reply after I approve.',
     'Do not publish the release until I approve.',
@@ -42,7 +45,7 @@ test('publication approval is distinct from authorization for effects and quoted
   ]) assert.equal(requiresPublicationApproval(request), false, request)
 })
 
-test('publication waits without dispatch and resumes only after a same-task approval', async t => {
+for (const modelSignal of [false, true]) test(`publication resumes only after a same-task approval (model signal=${modelSignal})`, async t => {
   const fixture = mkdtempSync(join(tmpdir(), 'chat-publication-approval-'))
   const projectRoot = join(fixture, 'project')
   mkdirSync(projectRoot)
@@ -53,13 +56,15 @@ test('publication waits without dispatch and resumes only after a same-task appr
     else process.env.BABEL_RUNS_DIR = previousRunsDir
     rmSync(fixture, { recursive: true, force: true })
   })
-  const task = 'Explain why bread rises. Then get my approval before you answer.'
+  const task = modelSignal ? 'Explain why bread rises. Keep it under wraps until I give the green light.'
+    : 'Explain why bread rises. Then get my approval before you answer.'
+  assert.equal(requiresPublicationApproval(task), !modelSignal)
   const answer = 'Yeast produces carbon dioxide, which expands in the dough.'
   let dispatched = 0
   const runner = {
     async *executeWithToolsStream() {
       dispatched++
-      yield { type: 'text_delta' as const, text: answer }
+      yield { type: 'text_delta' as const, text: modelSignal && dispatched === 1 ? '[AWAIT_ANSWER_APPROVAL]\n' + answer : answer }
       yield { type: 'done' as const, finishReason: 'stop' }
     },
     async execute() { throw new Error('Unexpected non-stream completion') },
@@ -85,8 +90,9 @@ test('publication waits without dispatch and resumes only after a same-task appr
   const beforeApproval = pending.at(-1)
   assert.equal(beforeApproval?.type, 'done')
   if (beforeApproval?.type === 'done') assert.equal(beforeApproval.outcome, 'NEEDS_HUMAN_DECISION')
-  assert.equal(dispatched, 0)
+  assert.equal(dispatched, Number(modelSignal))
   assert.ok(!JSON.stringify(pending).includes(answer))
+  assert.ok(!JSON.stringify(pending).includes('[AWAIT_ANSWER_APPROVAL]'))
   assert.ok(!JSON.stringify(original.getConversation()).includes(answer))
   original.closeAdmissionStore()
 
@@ -97,9 +103,16 @@ test('publication waits without dispatch and resumes only after a same-task appr
   const stillWaiting = retryWithoutApproval.at(-1)
   assert.equal(stillWaiting?.type, 'done')
   if (stillWaiting?.type === 'done') assert.equal(stillWaiting.outcome, 'NEEDS_HUMAN_DECISION')
-  assert.equal(dispatched, 0)
+  assert.equal(dispatched, Number(modelSignal))
+  if (modelSignal) {
+    const declined = (await collect(restored, 'I decline answer delivery')).at(-1)
+    assert.ok(declined?.type === 'done' && declined.outcome === 'BLOCKED_POLICY')
+    const resumed = (await collect(restored, 'Continue')).at(-1)
+    assert.ok(resumed?.type === 'done' && resumed.outcome === 'NEEDS_HUMAN_DECISION')
+    assert.equal(dispatched, 1)
+  }
   const approved = await collect(restored, 'I approve answer delivery')
-  assert.equal(dispatched, 1)
+  assert.equal(dispatched, 1 + Number(modelSignal))
   const terminal = approved.at(-1)
   assert.equal(terminal?.type, 'done')
   if (terminal?.type === 'done') assert.equal(terminal.answer, answer)

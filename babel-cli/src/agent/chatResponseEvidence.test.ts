@@ -382,7 +382,8 @@ test('completed file-work claims require confirmed mutations, while inspected no
   }
   for (const answer of ['The requested implementation was already correct; no changes were needed.',
     'I inspected the repository map. It already matches the current tree.', 'I have not updated files.',
-    'I never updated the file.', 'No file was updated.', 'If I updated files, I would rerun tests.',
+    'I never updated the file.', 'No file was updated.', 'No `first.txt` or `second.txt` was created.',
+    'No draft note (`first.txt`) or `second.txt` was created.', 'If I updated files, I would rerun tests.',
     'Have I updated files?', 'The file was updated?', 'Do you think the file was updated?',
     'I wrote code below.\n```js\nconsole.log(1)\n```', 'I created a patch in this answer.', 'Check whether the file was updated.', 'Please verify that the file was updated.',
     'The file was updated by another agent.', 'The file was updated before this task.',

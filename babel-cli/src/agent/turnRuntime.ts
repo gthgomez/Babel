@@ -19,6 +19,9 @@ import {
   resolveTaskShape,
   hasExplicitEditDenial,
   directedWorkspaceScope,
+  approvedSaveDestination,
+  stagedOutputLimit,
+  conditionalArtifactProse,
   permitsVerificationAssets,
   protectedTestRequest,
   isReadOnlyTaskFrame,
@@ -28,7 +31,7 @@ import {
   type TaskShape,
   type RequestedTaskOperation,
 } from '../config/chatTaskClass.js';
-import { isInspectionRequest } from './chatEngineTaskIntent.js'
+import { isConversationalTurnText, isInspectionRequest } from './chatEngineTaskIntent.js'
 import { resolveCompletionVerificationContext } from './completionGatePolicy.js';
 import { verificationRestrictionSources, type VerificationApprovalProjection, type VerificationDecisionReplyV1 } from './verificationDecisionApproval.js';
 
@@ -66,7 +69,9 @@ export interface TurnRuntimeSnapshot extends TurnRuntimeCounters {
   /** AUTO Chat delegates the work path to the model within the admitted scope. */
   modelLedAuto?: true;
   /** The model may choose how to produce a directed artifact in AUTO. */
-  directedArtifact?: { destination?: string };
+  directedArtifact?: { destination?: string | string[] };
+  /** A restriction within the accepted task. Never an independent grant. */
+  outputStage?: { first: string; pending: string[]; released: boolean }
   escalationReason?: string;
   gatePolicy: VerificationPolicy | null;
   /** Last sticky intent retained for explicit continuation. */
@@ -107,7 +112,7 @@ export interface BeginUserSubmissionInput {
   /** A replay must not infer permission to create files from a read-only event. */
   replayVerificationFiles?: boolean
   /** Restore the bound artifact ceiling, independently of current file existence. */
-  replayDirectedArtifact?: string | null
+  replayDirectedArtifact?: string | string[] | null
   /** Scope a product selection as behavior only for Default Chat admission. */
   scopeAppSelection?: boolean
   modelLedAuto?: boolean
@@ -186,9 +191,17 @@ export function isAmendmentPrompt(taskText: string): boolean {
  */
 export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntimeSnapshot {
   const prev = input.previous ?? null;
-  const continueTask = input.continueTask === true && prev != null;
+  const modelLedAuto = input.modelLedAuto === true && (input.operation ?? 'AUTO') === 'AUTO'
+  const held = modelLedAuto && prev?.projectRoot === input.projectRoot && prev?.modelLedAuto &&
+    !prev.outputStage?.released ? prev.outputStage : undefined
+  const release = held && held.pending.length > 0 && input.continueTask !== false &&
+    /^i\s+approve\s+the\s+remaining\s+(?:files|outputs|work|deliverables|two)(?:\s+as\s+originally\s+requested)?[.!]?$/i.test(input.userInput.trim()) &&
+    (!/\btwo\b/i.test(input.userInput) || held.pending.length === 2)
+  const continueTask = (input.continueTask === true || release === true) && prev != null;
   const continuationGesture = !continueTask && prev != null && isContinuationPrompt(input.userInput);
-  const statusQuestion = prev != null && isStatusPrompt(input.userInput)
+  const statusQuestion = prev != null && (isStatusPrompt(input.userInput) ||
+    (!!held && /\b(?:outstanding|remaining|pending)\b[^?]*\?\s*$/i.test(input.userInput) && !/[\w-]+\.\w/.test(input.userInput) &&
+      !hasExplicitEditDenial(input.userInput) && !/\b(?:cancel|forget|drop|abandon|instead|never)\b/i.test(input.userInput)))
   const amendment = prev != null && !statusQuestion && isAmendmentPrompt(input.userInput)
   const linked = continueTask || continuationGesture || statusQuestion || amendment
   const durableObjective = linked && prev ? prev.durableObjective ?? prev.taskText : input.userInput
@@ -213,25 +226,56 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const statusPresentation = statusQuestion || (continueTask && !newDenial && isReadOnlyTaskFrame(input.userInput))
   const carryOperation = linked && !amendment
   const replayOperation = input.replayOperation === 'legacy' ? undefined : input.replayOperation
-  const modelLedAuto = input.modelLedAuto === true && (input.operation ?? 'AUTO') === 'AUTO'
-  const resolvedShape = resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy',
+  const scopeText = modelLedAuto ? conditionalArtifactProse(taskText) : taskText
+  const resolvedShape = resolveTaskShape(input.replayDirectedArtifact ? scopeText : taskText, input.operation, input.replayOperation !== 'legacy',
     replayOperation, input.replayVerificationFiles, input.scopeAppSelection)
   // In AUTO Chat the classifier is not a grant. Keep affirmative ceilings
   // and specialized verification scopes, and otherwise let the model choose
   // an action under the same executor and project permissions.
+  const priorArtifact = linked ? prev?.directedArtifact : undefined
+  const [greeting, ...rest] = input.userInput.split(/(?<=[.!])\s+/)
+  const command = greeting && rest.length && isConversationalTurnText(greeting) ? rest.join(' ') : input.userInput
+  const save = modelLedAuto && !linked && prev?.projectRoot === input.projectRoot &&
+    prev?.effectiveOperation === 'READ_ONLY' && prev.modelLedAuto && !prev.presentationOnly &&
+    !prev.amendments?.length && !prev.taskShape?.verification && !prev.taskShape?.verificationOnly
+    ? approvedSaveDestination(prev.taskText, command) : undefined
   const artifact = modelLedAuto && input.projectRoot && input.executionScope?.kind !== 'conversation' &&
     resolvedShape.operation === 'READ_ONLY' &&
     !resolvedShape.advisory && !resolvedShape.verification && !resolvedShape.verificationOnly &&
-    !isInspectionRequest(taskText) &&
+    !isInspectionRequest(scopeText) &&
     resolveCompletionVerificationContext({
       taskClass: 'default', task: taskText, requiredVerifierCommands: null,
     }).requiredVerifierCommands.length === 0 &&
-    !hasExplicitEditDenial(taskText, input.scopeAppSelection) && replayOperation === undefined
-    ? directedWorkspaceScope(taskText, input.newDestination) : undefined
+    !hasExplicitEditDenial(scopeText, input.scopeAppSelection) && replayOperation === undefined
+    ? save && input.newDestination?.(save) ? { destination: save }
+      : priorArtifact ?? directedWorkspaceScope(taskText, input.newDestination)
+    : undefined
   const openShape: TaskShape = artifact ? { ...resolvedShape, operation: 'HYBRID' } : resolvedShape
   const recordedArtifact = input.replayDirectedArtifact === undefined ? undefined
     : input.replayDirectedArtifact === null ? {} : { destination: input.replayDirectedArtifact }
-  const directedArtifact = recordedArtifact ?? (linked ? prev?.directedArtifact : undefined) ?? artifact
+  let directedArtifact = recordedArtifact ?? priorArtifact ?? artifact
+  // Resolve only the new user submission against the current filesystem.
+  // Re-running the original inference would lose already created outputs.
+  // An explicit path ceiling (no destination) always remains in force.
+  if (amendment && priorArtifact?.destination && artifact?.destination && !recordedArtifact) {
+    const change = input.userInput.trim().replace(AMENDMENT_PROMPT_RE, '').trim()
+    const added = !isInspectionRequest(change) && directedWorkspaceScope(change, input.newDestination)?.destination
+    if (added && AMENDMENT_PROMPT_RE.test(input.userInput.trim())) {
+      const paths = [...new Set([priorArtifact.destination, added].flat())]
+      if (paths.length > 1) directedArtifact = { destination: paths }
+    } else if (added && typeof priorArtifact.destination === 'string' && typeof added === 'string') {
+      // A retained correction to a single output replaces its old target.
+      directedArtifact = { destination: added }
+    }
+  }
+  const stage = modelLedAuto ? stagedOutputLimit(durableObjective) : undefined
+  const admitted = directedArtifact?.destination
+  const withinScope = (path: string) => !directedArtifact || (!!admitted && [admitted].flat().includes(path))
+  const outputStage = stage?.first && withinScope(stage.first) ? {
+    first: stage.first,
+    pending: (stage.pending ?? []).filter(withinScope),
+    released: release === true || (linked && prev?.outputStage?.released === true),
+  } : undefined
   const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
     : openShape
@@ -248,7 +292,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   // submission is required to replace a read-only grant.
   const preserveReadOnly = input.replayOperation !== 'legacy' &&
     linked && prev?.taskShape?.operation === 'READ_ONLY'
-  const taskShape: TaskShape = preserveReadOnly || newDenial || input.operation === 'READ_ONLY' || replayOperation === 'READ_ONLY'
+  const taskShape: TaskShape = (stage && !outputStage) || preserveReadOnly || newDenial || input.operation === 'READ_ONLY' || replayOperation === 'READ_ONLY'
     ? { ...classifiedShape, operation: 'READ_ONLY',
       ...((newDenial || input.operation === 'READ_ONLY') && classifiedShape.verification
         ? { verification: { allowNewFiles: false } } : {}) }
@@ -306,6 +350,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
     taskShape,
     effectiveOperation,
     ...(modelLedAuto ? { modelLedAuto: true as const } : {}),
+    ...(outputStage && taskShape.operation !== 'READ_ONLY' ? { outputStage } : {}),
     ...(directedArtifact && taskShape.operation !== 'READ_ONLY' ? { directedArtifact } : {}),
     gatePolicy,
     // A status presentation keeps the task's sticky intent so a later explicit

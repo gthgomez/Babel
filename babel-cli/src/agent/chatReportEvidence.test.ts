@@ -64,3 +64,7 @@ test('a repeated rejected interpretation is not validated by an unavailable seco
     translationDiscrepancy: 'The requested action is different.' })?.kind, 'retry')
   assert.equal(retry.inspect({ ...evidence, answer: 'Discard the parcel', turn: 1 })?.kind, 'fail')
 })
+
+test('a self-contained result does not imply an external measurement', () => {
+  assert.equal(unsupportedObservation('What is the result of eleven times six?', '66'), undefined)
+})

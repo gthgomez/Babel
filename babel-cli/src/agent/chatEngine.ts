@@ -286,6 +286,7 @@ import type { AdmissionStore } from "../runtime/admission.js";
 import { captureSessionEventAppendFailure } from "./sessionEventDiagnostics.js";
 import { buildChatEngineRepoMapPreamble } from "./repoMapPreamble.js";
 import { normalizeChatAnswer } from './chatResponseContract.js';
+import { reviewSources } from './chatDeliveryEvidence.js'
 import { ResponseEvidenceRetry } from './chatResponseEvidence.js'
 import { executeOptionalTranslationReview, parseTranslationReview, translationReviewPrompt } from './translationAnswerReview.js'
 import { inspectResponseEvidence } from './chatResponseEvidenceSettlement.js'
@@ -523,6 +524,7 @@ export class ChatEngine {
   private fallbackRunner:
     ChatLlmRunner
     | null = null;
+  private observedAlternative = false
   private toolCallLog: ChatEngineToolCallLogEntry[] = [];
   private lastVerifierReceipt: BoundChatVerifierReceipt | null = null;
   private executedVerifierLedger: BoundChatVerifierReceipt[] = [];
@@ -3287,6 +3289,7 @@ export class ChatEngine {
     this.apiTokenCount = 0;
     this.compactionConsecutiveFailures = 0;
     this.clearSystemPromptCache();
+    this.observedAlternative = false
     this.toolCallLog = [];
     this._turnToolCallLogStart = 0;
     // A branch resync discards retained context. Advance the epoch as well as
@@ -3394,7 +3397,8 @@ export class ChatEngine {
       ...(verificationDecision ? { verificationApproval: verificationDecision.projection } : {}),
     });
     return {input:{...input},runtime,objectiveDisposition:previous===null?'initial':runtime.objectiveContinuation?'preserve':'replace',
-      ...(decisionContinuation ? { decisionContinuation: true } : {}),
+      ...(decisionContinuation || (runtime.outputStage?.released && !previous?.outputStage?.released)
+        ? { decisionContinuation: true } : {}),
       ...(verificationDecision ? { verificationDecisionReply: verificationDecision.reply } : {})};
   }
 
@@ -4445,7 +4449,9 @@ export class ChatEngine {
     const stop = this.runControl?.owner.generation === generation && this.runControl.stop()
     const parent = this.abortController.signal
     if (stop || this._cancelled || parent.aborted || this.failedTranslationReviewGeneration === generation) return
-    const prompt = translationReviewPrompt(request, answer)
+    if (process.env.BABEL_CHAT_SEMANTIC_REVIEW === 'off') return
+    const prompt = translationReviewPrompt(request, answer, () =>
+      reviewSources(this.options.projectRoot, request, this.toolCallLog))
     const runner = this.deliberationRunner ?? this.options.providerRunner
     if (!prompt || !runner) return
     return this.runTranslationReview(runner, prompt, generation, parent, request)
@@ -5188,7 +5194,7 @@ export class ChatEngine {
           turnId: this.parity.turnId,
           taskContract: this.parity.liveAuthority?.taskContract,
           acceptedOperation: this.lastTurnRuntime?.effectiveOperation ?? this.lastTurnRuntime?.taskShape?.operation,
-          directedArtifact: !!this.lastTurnRuntime?.directedArtifact,
+          observedAlternative: this.observedAlternative,
           modelLedAuto: this.lastTurnRuntime?.modelLedAuto === true &&
             !this.options.requiredVerifierCommands?.length && !this.parity.liveAuthority?.taskContract.verifier_requirements.length,
           presentationOnly: this.lastTurnRuntime?.presentationOnly === true,

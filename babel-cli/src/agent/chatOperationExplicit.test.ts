@@ -1,3 +1,4 @@
+import '../testinfra/register-no-ambient-inference.mjs'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,6 +13,8 @@ import { createExecutorKernel } from '../executor/kernel.js'
 import { availableChatToolNames, availableChatTools } from './chatToolAvailability.js'
 import { createThreadEventLog, parseThreadEventLog, serializeThreadEventLog, startTurn } from './threadEventLog.js'
 
+// Scripted streams require an injectable model. Exact vendor routes replace the fixture runner.
+const scriptedModel = 'deepseek-v4-flash'
 const dirs: string[] = []
 const originalRuns = process.env['BABEL_RUNS_DIR']
 const managedPolicyEnv = [
@@ -193,7 +196,7 @@ for (const scenario of [
   delete process.env['BABEL_READ_ONLY']
   process.env['BABEL_EXECUTION_PROFILE'] = scenario.profileReadOnly ? 'read_only_audit' : 'safe_repo'
   let advertised: string[] = []
-  const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task: 'Fix the parser.', projectRoot: fixture(), operation: 'READ_ONLY' })
+  const engine = new ChatEngine({ model: scriptedModel, task: 'Fix the parser.', projectRoot: fixture(), operation: 'READ_ONLY' })
   const host = engine as unknown as {
     shouldUseNativeTools: () => boolean
     deliberationRunner: unknown
@@ -342,7 +345,7 @@ test('a native provider cannot turn planning into a file edit or command', async
   const original = 'export const value = 1\n'
   writeFileSync(join(root, 'parser.js'), original)
   const engine = new ChatEngine({
-    model: 'deepseek-v4-flash-openrouter', task, projectRoot: root, operation: 'CHANGE', maxTurns: 6,
+    model: scriptedModel, task, projectRoot: root, operation: 'CHANGE', maxTurns: 6,
   })
   t.after(() => engine.closeAdmissionStore())
   const host = engine as unknown as { shouldUseNativeTools: () => boolean, deliberationRunner: unknown }
@@ -425,7 +428,7 @@ test('explicit verification permits the named test without granting unrelated ed
   writeFileSync(join(root, 'parser.js'), original)
   writeFileSync(join(root, 'parser.test.mjs'), "import test from 'node:test'\ntest('parser', () => {})\n")
   const engine = new ChatEngine({
-    model: 'deepseek-v4-flash-openrouter', task, projectRoot: root, operation: 'CHANGE', maxTurns: 7,
+    model: scriptedModel, task, projectRoot: root, operation: 'CHANGE', maxTurns: 7,
     executionPolicy: { profile: 'host_native', source: 'persisted', expectedBoundary: 'host' },
   })
   const { attachSessionAdmissionStore } = await import('../interactive/execution/chatTransport.js')

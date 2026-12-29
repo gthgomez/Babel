@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { activeHostCheck, pinHostCheckRoot, withHostCheck } from '../sandboxHostCheck.js'
 import { readLocalNodeCheck } from './safe-node-check.js'
 import { isSocialTurn } from './chatEngineTaskIntent.js'
+import { activeDestinations, currentSourcePaths } from './chatDeliveryEvidence.js'
 import { taskEditDenial } from './task-edit-constraints.js'
 import { VerificationAssetScope } from './verificationAssetScope.js'
 import { chatProcessRestrictions, matchesCompletedForegroundCommand, matchesForegroundCommandLimit } from './chatForegroundCommitment.js';
@@ -295,7 +296,9 @@ export class ChatEngineActionExecutor {
       (entry.tool === 'run_command' || entry.tool === 'test_run') &&
       entry.processExecuted === true && entry.processCompleted === true && !entry.simulated &&
       matchesCompletedForegroundCommand(command, entry.target, projectRoot, entry.working_directory)) : undefined,
-    turnRuntime?.directedArtifact?.destination)
+    activeDestinations(turnRuntime),
+    turnRuntime?.modelLedAuto ? destinations => !!currentSourcePaths(projectRoot, turnRuntime.taskText, destinations,
+      toolCallLog.slice(this.host.submissionToolCallLogStart, this.host._turnToolCallLogStart)) : undefined)
     if (editDenial) {
       const { detail, observation } = editDenial
       this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true })

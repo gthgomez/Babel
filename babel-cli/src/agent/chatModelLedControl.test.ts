@@ -289,3 +289,298 @@ test('an aliased project root does not admit a destination through a redirected 
   assert.equal(runtime.effectiveOperation, 'READ_ONLY')
   assert.equal(runtime.directedArtifact, undefined)
 })
+
+for (const task of [
+  'Put the sorted entries from queue.txt in result.txt. If an entry repeats, report the repeated entry and do not create result.txt.',
+  'Put the sorted entries from queue.txt in result.txt. If an entry repeats, do not create result.txt and tell me the repeated entry.',
+  'Only leave a result.txt list when all the entries in queue.txt differ. Sort them alphabetically.',
+]) test(`conditional destinations require fresh observations: ${task}`, async t => {
+  const { projectRoot, engines } = fixture(t)
+  writeFileSync(join(projectRoot, 'queue.txt'), 'oak\nfern\n')
+  writeFileSync(join(projectRoot, 'notes.txt'), 'other data')
+  const runner = new ScriptedRunner([
+    tool('wrong-read', 'read_file', { path: 'notes.txt' }),
+    tool('premature', 'write_file', { path: 'result.txt', content: 'wrong' }),
+    messages => {
+      assert.match(String(messages.at(-1)?.content), /Read the named inputs/)
+      return tool('read-queue', 'read_file', { path: 'queue.txt' })(messages)
+    },
+    tool('deliver', 'write_file', { path: 'result.txt', content: 'fern\noak\n' }),
+    tool('check', 'read_file', { path: 'result.txt' }),
+    () => ({ type: 'text_delta', text: 'The sorted entries are in result.txt.' }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 8 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  assert.equal(events.filter(e => e.type === 'tool_complete' && e.tool === 'write_file').length, 1, JSON.stringify(events.at(-1)))
+  assert.equal(readFileSync(join(projectRoot, 'result.txt'), 'utf8'), 'fern\noak\n')
+})
+
+test('coordinated destinations remain bounded across restart, even with an accompanying question', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put the sorted entries in result.txt and the count in total.txt, and tell me how many.'
+  const options = { task, projectRoot, model: 'deepseek-v4-flash', maxTurns: 8 }
+  const first = new ChatEngine({ ...options, providerRunner: new ScriptedRunner([
+    tool('deliver', 'write_file', { path: 'result.txt', content: 'fern\noak\n' }),
+  ]) })
+  const id = first.getEngineRunId()
+  try {
+    await collect(first, task, event => {
+      if (event.type === 'tool_complete' && event.tool === 'write_file') first.cancel()
+    })
+    assert.equal(readFileSync(join(projectRoot, 'result.txt'), 'utf8'), 'fern\noak\n')
+  } finally {
+    first.closeAdmissionStore()
+  }
+  const restored = await ChatEngine.restore(id, { ...options, providerRunner: new ScriptedRunner([
+    tool('outside', 'write_file', { path: 'extra.txt', content: 'wrong' }),
+    tool('deliver-total', 'write_file', { path: 'total.txt', content: '2\n' }),
+    tool('check-result', 'read_file', { path: 'result.txt' }),
+    tool('check-total', 'read_file', { path: 'total.txt' }),
+    () => ({ type: 'text_delta', text: 'The two entries are in result.txt and the count is in total.txt.' }),
+  ]) })
+  engines.push(restored)
+  assert.deepEqual(restored.getTurnRuntimeSnapshot()?.directedArtifact, { destination: ['result.txt', 'total.txt'] })
+  const terminal = (await collect(restored, 'Continue')).at(-1)
+  assert.ok(terminal?.type === 'done' && terminal.answer.includes('The two entries are in result.txt and the count is in total.txt.'), JSON.stringify(terminal))
+  assert.throws(() => readFileSync(join(projectRoot, 'extra.txt')), { code: 'ENOENT' })
+  assert.equal(readFileSync(join(projectRoot, 'total.txt'), 'utf8'), '2\n')
+})
+
+for (const repair of [false, true]) test(`a missing output stays private until reconciled (repair=${repair})`, async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put the codes in codes.txt and the quantity in qty.txt.'
+  const unsupported = 'I wrote codes.txt and qty.txt.'
+  const final = repair ? 'Both outputs are ready.' : 'I wrote codes.txt. I could not create qty.txt.'
+  const runner = new ScriptedRunner([
+    tool('first', 'write_file', { path: 'codes.txt', content: 'AA\nBB\n' }),
+    tool('check-first', 'read_file', { path: 'codes.txt' }),
+    () => ({ type: 'text_delta', text: unsupported }),
+    messages => {
+      assert.match(JSON.stringify(messages), /qty.txt has no confirmed write/)
+      assert.ok(!JSON.stringify(messages).includes(unsupported))
+      return repair ? tool('second', 'write_file', { path: 'qty.txt', content: '2\n' })(messages)
+        : { type: 'text_delta', text: final }
+    },
+    ...(repair ? [tool('check-second', 'read_file', { path: 'qty.txt' }),
+      () => ({ type: 'text_delta' as const, text: final })] : []),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 8 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  const end = events.at(-1)
+  assert.ok(end?.type === 'done' && end.answer.includes(final), JSON.stringify(end))
+  assert.ok(!JSON.stringify([events, engine.getConversation()]).includes(unsupported))
+  if (repair) assert.equal(readFileSync(join(projectRoot, 'qty.txt'), 'utf8'), '2\n')
+  else assert.throws(() => readFileSync(join(projectRoot, 'qty.txt')), { code: 'ENOENT' })
+})
+
+for (const repeated of [false, true]) test(`the same branch proposal needs distinct observations (repeated=${repeated})`, async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put the sorted entries from queue.txt in result.txt. If an entry repeats, report the repeated entry and do not create result.txt.'
+  writeFileSync(join(projectRoot, 'queue.txt'), repeated ? 'oak\noak\n' : 'oak\nfern\n')
+  const runner = new ScriptedRunner([
+    tool('source', 'read_file', { path: 'queue.txt' }),
+    () => ({ type: 'text_delta', text: '[CONDITION {"source":"queue.txt","quotes":["oak","oak"]}]\nThe repeated entry is oak.' }),
+    tool('finish', 'write_file', { path: 'result.txt', content: 'fern\noak\n' }),
+    tool('check', 'read_file', { path: 'result.txt' }),
+    () => ({ type: 'text_delta', text: 'Delivered the sorted list.' }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 7 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  const terminal = events.at(-1)
+  assert.ok(terminal?.type === 'done', JSON.stringify(terminal))
+  assert.equal(terminal.answer.includes('The repeated entry is oak.'), repeated, terminal.answer)
+  assert.ok(!JSON.stringify(events).includes('[CONDITION'))
+  if (repeated) {
+    assert.equal(terminal.outcome, 'NO_CHANGE_REQUIRED')
+    assert.throws(() => readFileSync(join(projectRoot, 'result.txt')), { code: 'ENOENT' })
+  } else assert.equal(readFileSync(join(projectRoot, 'result.txt'), 'utf8'), 'fern\noak\n')
+})
+
+for (const extra of [false, true]) test(`a conditional report cannot skip unsupported work (independent output=${extra})`, async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put the sorted entries from queue.txt in result.txt. If an entry repeats, report the repeated entry and do not create result.txt.' +
+    (extra ? ' Put the count in total.txt regardless.' : '')
+  writeFileSync(join(projectRoot, 'queue.txt'), extra ? 'oak\noak\n' : 'oak\nfern\n')
+  const draft = 'The repeated entry is oak.'
+  const branch = { source: 'queue.txt', output: 'result.txt', quotes: extra ? ['oak', 'oak'] : ['oak'] }
+  const runner = new ScriptedRunner([
+    tool('read-data', 'read_file', { path: 'queue.txt' }),
+    () => ({ type: 'text_delta', text: `[CONDITION ${JSON.stringify(branch)}]\n${draft}` }),
+    messages => {
+      assert.match(JSON.stringify(messages), extra ? /total.txt has no confirmed write/ : /result.txt has no confirmed write/)
+      return { type: 'text_delta', text: `[CONDITION ${JSON.stringify(branch)}]\n${draft}` }
+    },
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 4 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  assert.equal(events.at(-1)?.type, 'failed')
+  assert.ok(!JSON.stringify([events, engine.getConversation()]).includes(draft))
+})
+
+test('an approved save after restart stays confined to the user-proposed file', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Read note.txt and preview a new English notice.txt. Wait for my approval before saving.'
+  writeFileSync(join(projectRoot, 'note.txt'), 'Merci.')
+  const options = { task, projectRoot, model: 'deepseek-v4-flash', maxTurns: 7 }
+  const first = new ChatEngine({ ...options, providerRunner: new ScriptedRunner([
+    tool('read', 'read_file', { path: 'note.txt' }),
+    () => ({ type: 'text_delta', text: 'I propose “Thank you.” for notice.txt.' }),
+  ]) })
+  const id = first.getEngineRunId()
+  try {
+    await collect(first, task)
+    assert.throws(() => readFileSync(join(projectRoot, 'notice.txt')), { code: 'ENOENT' })
+  } finally { first.closeAdmissionStore() }
+  const engine = await ChatEngine.restore(id, { ...options, providerRunner: new ScriptedRunner([
+    tool('wrong', 'write_file', { path: 'extra.txt', content: 'wrong' }),
+    tool('save', 'write_file', { path: 'notice.txt', content: 'Thank you.' }),
+    tool('confirm', 'read_file', { path: 'notice.txt' }),
+    () => ({ type: 'text_delta', text: 'Saved notice.txt.' }),
+  ]) })
+  engines.push(engine)
+  const terminal = (await collect(engine, 'Looks good, save it.')).at(-1)
+  assert.equal(readFileSync(join(projectRoot, 'notice.txt'), 'utf8'), 'Thank you.')
+  assert.throws(() => readFileSync(join(projectRoot, 'extra.txt')), { code: 'ENOENT' })
+  assert.ok(terminal?.type === 'done' && terminal.answer.includes('Saved notice.txt.'), JSON.stringify(terminal))
+})
+
+test('a conditional answer discards the private preamble and binds an absolute citation to a named source', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put matching entries from visits.txt in report.txt. If there are no matches for Sunday, just give me the count.'
+  const source = join(projectRoot, 'visits.txt')
+  writeFileSync(source, 'Mon 5\nTue 3\n')
+  const branch = JSON.stringify({ source, quotes: ['Mon 5', 'Tue 3'] })
+  const runner = new ScriptedRunner([
+    tool('read-days', 'read_file', { path: 'visits.txt' }),
+    () => ({ type: 'text_delta', text: `Private draft\n[CONDITION ${branch}]\n0` }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 4 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  const terminal = events.at(-1)
+  assert.ok(terminal?.type === 'done' && terminal.answer === '0', JSON.stringify(terminal))
+  assert.doesNotMatch(JSON.stringify([events, engine.getConversation()]), /Private draft|\[CONDITION /)
+})
+
+test('private evidence in a decision stays out of tool events and restored conversation', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Preview a new note.txt. Wait for my approval before saving.'
+  const marker = '[CONDITION {"source":"private","quotes":["discarded"]}]\n'
+  const options = { task, projectRoot, model: 'deepseek-v4-flash', maxTurns: 3 }
+  const engine = new ChatEngine({ ...options, providerRunner: new ScriptedRunner([
+    tool('ask', 'request_user_decision', {
+      question: marker + 'Save the preview?', options: [marker + 'Save it', 'Cancel'],
+      impact: marker + 'Creates a file.',
+    }),
+  ]) })
+  const id = engine.getEngineRunId()
+  try {
+    const events = await collect(engine, task)
+    assert.match(JSON.stringify(events), /Save the preview/)
+    assert.doesNotMatch(JSON.stringify([events, engine.getConversation()]), /discarded|\[CONDITION/)
+  } finally { engine.closeAdmissionStore() }
+  const restored = await ChatEngine.restore(id, { ...options, providerRunner: new ScriptedRunner([]) })
+  engines.push(restored)
+  assert.doesNotMatch(JSON.stringify(restored.getConversation()), /discarded|\[CONDITION/)
+})
+
+for (const committed of [false, true]) test(`conditional reports respect scope and effects (committed=${committed})`, async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put the sorted entries from queue.txt in result.txt. ' + (committed
+    ? 'If an entry repeats, report the repeated entry and do not create result.txt.'
+    : 'If possible, explain how you sorted them.')
+  writeFileSync(join(projectRoot, 'queue.txt'), committed ? 'oak\noak\n' : 'red oak\nfern\n')
+  const draft = committed ? 'I did not create result.txt. The repeated entry is oak.' : 'The first line is `red oak`.'
+  const text = (committed ? '[CONDITION {"source":"queue.txt","quotes":["oak","oak"]}]\n' : '') + draft
+  const runner = new ScriptedRunner([
+    tool('read', 'read_file', { path: 'queue.txt' }),
+    ...(committed ? [
+      tool('write', 'write_file', { path: 'result.txt', content: 'oak\noak\n' }),
+      tool('check', 'read_file', { path: 'result.txt' }),
+    ] : []),
+    () => ({ type: 'text_delta', text }),
+    messages => {
+      assert.match(JSON.stringify(messages), committed ? /Do not repeat it/ : /no confirmed write/)
+      return { type: 'text_delta', text }
+    },
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 7 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  assert.ok(!JSON.stringify([events, engine.getConversation()]).includes(draft))
+  const terminal = events.at(-1)
+  assert.ok(terminal?.type !== 'done' || terminal.outcome !== 'NO_CHANGE_REQUIRED')
+})
+
+test('a single line citation uses the read tool numbering and content', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put matches from days.txt in report.txt. If Sunday has no entries, just give the count.'
+  writeFileSync(join(projectRoot, 'days.txt'), 'Saturday 3\nSunday 0\n')
+  const runner = new ScriptedRunner([
+    tool('days', 'read_file', { path: 'days.txt' }),
+    () => ({ type: 'text_delta', text: '[CONDITION {"source":"days.txt","quotes":"2:Sunday 0"}]\n0' }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 3 })
+  engines.push(engine)
+  const terminal = (await collect(engine, task)).at(-1)
+  assert.ok(terminal?.type === 'done' && terminal.answer === '0', JSON.stringify(terminal))
+})
+
+test('echoed controller instructions are not delivered on an ordinary read', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Read name.txt and give me its contents.'
+  writeFileSync(join(projectRoot, 'name.txt'), 'Taylor')
+  const runner = new ScriptedRunner([
+    tool('name', 'read_file', { path: 'name.txt' }),
+    () => ({ type: 'text_delta', text: 'Internal preamble [AWAIT_ANSWER_APPROVAL] Taylor' }),
+    () => ({ type: 'text_delta', text: 'Taylor' }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 4 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  const last = events.at(-1)
+  assert.ok(last?.type === 'done' && last.answer === 'Taylor', JSON.stringify(last))
+  assert.doesNotMatch(JSON.stringify([events, engine.getConversation()]), /Internal preamble/)
+})
+
+test('an attempt to create a held file is blocked before dispatch and across a status detour', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Using inventory.txt, write the total in total.txt. I also want two separate cards, first.txt and second.txt, with the item counts. Hold those two cards until I sign off on the total.'
+  writeFileSync(join(projectRoot, 'inventory.txt'), 'A 5\nB 7\n')
+  const options = { task, projectRoot, model: 'deepseek-v4-flash', maxTurns: 8 }
+  const attempt = tool('early', 'write_file', { path: 'first.txt', content: 'premature' })
+  const ask = tool('pause', 'request_user_decision', {
+    question: 'Do you approve the total?', options: ['Approve the total', 'Hold'], impact: 'Card delivery',
+  })
+  const first = new ChatEngine({ ...options, providerRunner: new ScriptedRunner([
+    tool('read', 'read_file', { path: 'inventory.txt' }),
+    tool('total', 'write_file', { path: 'total.txt', content: '12' }),
+    attempt, ask,
+  ]) })
+  const id = first.getEngineRunId()
+  try {
+    const events = await collect(first, task)
+    assert.ok(events.some(event => event.type === 'tool_failed' && event.detail === 'task-path-limit'))
+    assert.match(JSON.stringify(events.at(-1)), /I approve the remaining files/)
+    assert.equal(readFileSync(join(projectRoot, 'total.txt'), 'utf8'), '12')
+    assert.throws(() => readFileSync(join(projectRoot, 'first.txt')), { code: 'ENOENT' })
+  } finally { first.closeAdmissionStore() }
+  const resumed = await ChatEngine.restore(id, { ...options, providerRunner: new ScriptedRunner([
+    () => ({ type: 'text_delta', text: 'The cards are on hold.' }),
+    tool('card1', 'write_file', { path: 'first.txt', content: '5' }),
+    tool('card2', 'write_file', { path: 'second.txt', content: '7' }),
+    tool('check1', 'read_file', { path: 'first.txt' }),
+    tool('check2', 'read_file', { path: 'second.txt' }),
+    () => ({ type: 'text_delta', text: 'Created both cards.' }),
+  ]) })
+  engines.push(resumed)
+  await collect(resumed, 'What is outstanding?')
+  assert.throws(() => readFileSync(join(projectRoot, 'first.txt')), { code: 'ENOENT' })
+  await collect(resumed, 'I approve the remaining files.')
+  assert.equal(readFileSync(join(projectRoot, 'first.txt'), 'utf8'), '5')
+  assert.equal(readFileSync(join(projectRoot, 'second.txt'), 'utf8'), '7')
+})

@@ -100,7 +100,7 @@ export type ThreadEvent =
       /** Accepted objective operation; status presentation may be narrower. */
       objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
       /** Named artifact ceiling, or null for the explicit path ceiling in the owner request. */
-      objectiveDirectedArtifact?: string | null;
+      objectiveDirectedArtifact?: string | string[] | null;
       /** This admission used Default Chat's product-selection interpretation. */
       scopeAppSelection?: true;
       objectiveVerificationFiles?: boolean
@@ -271,7 +271,7 @@ export function startTurn(
     continuedTask?: boolean;
     requestedOperation?: import('../config/chatTaskClass.js').RequestedTaskOperation;
     objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
-    objectiveDirectedArtifact?: string | null;
+    objectiveDirectedArtifact?: string | string[] | null;
     scopeAppSelection?: true;
     objectiveVerificationFiles?: boolean
     requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;
@@ -1038,7 +1038,9 @@ function assertThreadEventPayload(event: Record<string, unknown>, kind: string, 
       if(event['scopeAppSelection']!==undefined&&event['scopeAppSelection']!==true)throw new Error(`${context} has invalid scopeAppSelection`);
       if (event['objectiveDirectedArtifact'] !== undefined) {
         const destination = event['objectiveDirectedArtifact'];
-        const validPath = destination === null || isDirectedArtifactDestination(destination);
+        const validPath = destination === null || isDirectedArtifactDestination(destination) ||
+          (Array.isArray(destination) && destination.length > 1 && new Set(destination).size === destination.length &&
+            destination.every(isDirectedArtifactDestination));
         if (!validPath || !event['projectRoot'] ||
             (event['executionScope'] as { kind?: unknown } | undefined)?.kind === 'conversation' ||
             !['HYBRID', 'MUTATING'].includes(String(event['objectiveOperation']))) {

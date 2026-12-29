@@ -1,6 +1,6 @@
 /** Task-text intent policy, separate from submission and completion authority. */
 import type { TaskIntent } from './chatEngineContracts.js'
-import { hasExplicitEditDenial, isReadOnlyTaskFrame, opensWithTrivialFactRequest, resolveTaskShape, stripFencedCodeBodies, stripQuotedTaskEvidence, stripTaskRequestPrefix } from '../config/chatTaskClass.js'
+import { conditionalArtifactObject, hasExplicitEditDenial, isReadOnlyTaskFrame, opensWithTrivialFactRequest, resolveTaskShape, stripFencedCodeBodies, stripQuotedTaskEvidence, stripTaskRequestPrefix } from '../config/chatTaskClass.js'
 
 const PUNCTUATION_ONLY_TURN_RE = /^[\s\p{P}\p{S}\p{C}]*$/u
 
@@ -73,7 +73,7 @@ function classifyTaskIntent(task: string, scopeAppSelection: boolean, inspection
   const prose = stripFencedCodeBodies(task)
   if (!prose.trim() || stripQuotedTaskEvidence(prose) !== prose) return 'explain'
   const request = stripTaskRequestPrefix(prose)
-  if (/^(?:let|allow|enable|preserve|keep|maintain|leave|no|without|never|do\s+not|don['’]t)\b/i.test(request)) return 'explain'
+  if (/^(?:let|allow|enable|preserve|keep|maintain|leave|no|without|never|do\s+not|don['’]t)\b/i.test(request) && !(inspectionOnly && conditionalArtifactObject(request))) return 'explain'
   // An introductory scope ("For src, ...") is not the action. Inspect
   // clause boundaries rather than every noun in the requested output.
   const atBoundary = (match: RegExpExecArray): boolean => !inspectionOnly || match.index === 0 ||

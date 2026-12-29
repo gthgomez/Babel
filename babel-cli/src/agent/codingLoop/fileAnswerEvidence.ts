@@ -105,6 +105,7 @@ export function fileAnswerDiscrepancy(input: {
   reads: readonly FileReadEvidence[]
 }): string | undefined {
   const request = directLookup.exec(input.request)
+  if (request && translationReviewPrompt(input.request, input.answer)) return
   const lookup = request ? { path: request[1]!, field: request[3] } : observedLookup(input)
   if (!lookup) return
   const { path, field } = lookup
@@ -154,4 +155,9 @@ export function fileAnswerDiscrepancy(input: {
     const observed = expected.length <= 240 ? ` The observed value is ${JSON.stringify(expected)}.` : ''
     return `The proposed answer does not accurately report ${hint} from the current read.${observed} Give the observed value and remove additional claims that the read cannot support.`
   }
+}
+
+/** Only text already delivered to this model can support a quoted observation. */
+export function observedText(coverage: ReadObservationCoverage): string | undefined {
+  return shortFileSnapshots.get(coverage)
 }

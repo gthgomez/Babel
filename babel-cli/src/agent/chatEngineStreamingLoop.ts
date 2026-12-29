@@ -1,3 +1,5 @@
+import { splitBranchProposal } from './chatDeliveryEvidence.js'
+import { publicationApprovalDecision, PUBLICATION_HOLD } from './chatPublicationApproval.js'
 import { markTurn } from '../utils/turnDiagnostics.js';
 import { prepareMissingLocalCheck } from './missing-local-check.js'
 import { withHostCheck } from '../sandboxHostCheck.js'
@@ -171,7 +173,7 @@ export class ChatEngineStreamingLoop {
     let sameRouteTransportRetryUsed = false;
     // Bounded once-per-submission repair for an unrecognized text tool call.
     let textToolProtocolRepairUsed = false;
-    const responseEvidenceRetry = beginResponseEvidenceSession(this.host, isSocialTurn(runtime));
+    const responseEvidenceRetry = beginResponseEvidenceSession(this.host, isSocialTurn(runtime), runtime);
     let nativeProtocolRepairUsed = false;
     try {
     for (let turn = 0; turn < maxTurns; turn++) {
@@ -179,6 +181,7 @@ export class ChatEngineStreamingLoop {
       // turn, settles execution, or emits a terminal for the new owner.
       if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
       // Tier A: Track turn index for per-turn observability metadata
+      this.host.observedAlternative = false
       this.host._turnIndex = turn;
       // Never leak native tool-call IDs from a prior turn/batch into a new cycle.
       this.host._streamNativeToolCallIds = [];
@@ -620,7 +623,12 @@ export class ChatEngineStreamingLoop {
             }
             receivedToolCallIds.add(event.id);
             if (nativeProtocolInvalid) return null;
-            return nativeToolUseToChatAction(event.name, event.input);
+            const action = nativeToolUseToChatAction(event.name, event.input)
+            if (runtime.modelLedAuto && action.type === 'request_user_decision') {
+              // Native providers announce the target before batch settlement.
+              action.question = splitBranchProposal(action.question).answer
+            }
+            return action
           } catch (error) {
             nativeProtocolInvalid = true;
             const issues = error && typeof error === 'object' && 'issues' in error
@@ -1258,12 +1266,39 @@ export class ChatEngineStreamingLoop {
 
       if (yield* settleStreamingTokenExplosion(this.host, effectiveIntent, submissionGeneration, _turnSpan)) return;
 
+      if (runtime.modelLedAuto && turnResult.type === 'completion' && turnResult.answer.trimStart().startsWith(PUBLICATION_HOLD)) {
+        endSpan(_turnSpan, SpanStatusCode.OK)
+        _turnSpan = null
+        const { answer, context } = publicationApprovalDecision()
+        this.host.conversation.push({ role: 'assistant', content: answer })
+        yield this.host.streamDone(answer, { needsHumanDecision: true, decisionContext: context })
+        return
+      }
+
       if (turnResult.type === "tool_calls" && turnResult.actions.length > 0) {
         const decisionRequest = findDecisionRequest(turnResult.actions);
         if (decisionRequest) {
           // A decision request is a control signal, never an executable tool.
           // Reject the whole co-emitted batch before any sibling action can
           // run; prior-turn edits remain visible but cannot be certified here.
+          if (runtime.modelLedAuto) {
+            // Strip private proposals before recording the action target,
+            // durable decision, conversation or public event.
+            const visible = (text: string) => splitBranchProposal(text).answer
+            decisionRequest.question = visible(decisionRequest.question)
+            decisionRequest.options = decisionRequest.options.map(visible)
+            decisionRequest.impact = visible(decisionRequest.impact)
+          }
+          const stage = runtime.outputStage
+          if (stage && !stage.released && stage.pending.length && this.host.hasAnyWrites()) {
+            // Expose an exact user-selectable release, never infer it from a
+            // model-supplied choice. Keep other decisions and their impact.
+            const approve = 'I approve the remaining files.'
+            if (decisionRequest.options.length < 6 && !decisionRequest.options.includes(approve)) {
+              decisionRequest.options.push(approve)
+              decisionRequest.impact += ' This approval covers only ' + stage.pending.join(', ') + '.'
+            }
+          }
           const deferral = buildDecisionRequestDeferral({
             request: decisionRequest,
             actions: turnResult.actions,
@@ -2010,7 +2045,8 @@ export class ChatEngineStreamingLoop {
       if (turnResult.type === "completion") {
         const malformedText = useTextTools && (turnResult.protocolError === 'malformed_decision_request' ||
           isUnresolvedTextToolAttempt(turnResult.answer))
-        const answer = normalizeChatAnswer(turnResult.answer, userInput);
+        const proposal = runtime.modelLedAuto ? splitBranchProposal(turnResult.answer.trim()) : { answer: turnResult.answer }
+        const answer = normalizeChatAnswer(proposal.answer, userInput);
 
         // R11: Per-round token ceiling — must run BEFORE any continuation
         // mechanism (text-only guard, prefers-patch refusal). Both of those
@@ -2077,11 +2113,18 @@ export class ChatEngineStreamingLoop {
           else yield this.host.streamCancelled()
           return
         }
-        const recheckEvidence = () => inspectResponseEvidence({
+        const blockedReport = this.host.detectAndBuildBlockedReport(answer)
+        let deliveryGap: string | undefined
+        const recheckEvidence = (defer = false) => inspectResponseEvidence({
+          ...(defer ? { deferDeliveryGap: (gap: string) => { deliveryGap = gap } } : {}),
           host: this.host, retry: responseEvidenceRetry, request: activeRequest, answer, turn, maxTurns,
+          ...(proposal.branch ? { branch: proposal.branch } : {}),
           ...(translationDiscrepancy === undefined ? {} : { translationDiscrepancy }),
         })
-        const correction = recheckEvidence()
+        // An existing verifier recovery can address a delivery gap in the
+        // same turn. A final answer must still pass the publication check.
+        const correction = recheckEvidence(!blockedReport && runtime.modelLedAuto === true &&
+          !runtime.directedArtifact && this.host.hasAnyWrites())
         if (correction) {
           endSpan(_turnSpan, SpanStatusCode.ERROR)
           _turnSpan = null
@@ -2090,7 +2133,6 @@ export class ChatEngineStreamingLoop {
         }
 
         // R1: Check BLOCKED before the gate even when no writes were made.
-        const blockedReport = this.host.detectAndBuildBlockedReport(answer);
         if (blockedReport) {
           this.host.conversation.push({ role: "assistant", content: answer });
           _turnSpan?.setAttribute("babel.chat.blocked", "true");
@@ -2106,6 +2148,7 @@ export class ChatEngineStreamingLoop {
         // no change; a parallel write-count/text-only escalation is unnecessary.
         const disposition = yield* settleStreamingCompletion({
           recheckEvidence,
+          ...(deliveryGap ? { deliveryGap } : {}),
           recovery,
           runtime,
           host: this.host,

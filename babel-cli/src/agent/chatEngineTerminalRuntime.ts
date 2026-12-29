@@ -1,3 +1,4 @@
+import { NAMED_INSPECTION_PATH, reportsOnlyAttempt } from './chatDeliveryEvidence.js'
 import { matchesRequestedLiteral } from './codingLoop/inspectionLiteral.js'
 import { deliveryForOutcome } from '../executor/deliveryStatus.js'
 /** Terminal projection, result assembly, and durable evidence settlement. */
@@ -18,7 +19,6 @@ import { proposeProjectMemoryWriteback } from '../services/projectMemory.js'
 import {
   getChatTaskTune,
   stripQuotedTaskEvidence,
-  scopedEditProhibitions,
   type ChatTaskClass,
   type VerificationPolicy,
 } from '../config/chatTaskClass.js'
@@ -121,7 +121,7 @@ import {
   formatPreservedUnverifiedTerminalAnswer,
 } from './preservedUnverifiedTerminal.js'
 import { requestedChatJsonKind } from './chatResponseContract.js'
-import { describeUnverifiedVerifierStatus } from './unverifiedFileDelivery.js'
+import { describeUnverifiedVerifierStatus, hasCurrentFileDelivery } from './unverifiedFileDelivery.js'
 import { matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import { isReadOnlyForegroundQuery, requiredLocalExecutionBlock } from './requestedLocalExecution.js'
 
@@ -283,6 +283,7 @@ export function failureExplanationWithKnownVerifierState(
 }
 
 type TerminalAnswerInput = {
+  currentReadback?: boolean
   answer: string
   outcome: TerminalOutcome
   status: ChatResult['status']
@@ -635,7 +636,7 @@ function formatTerminalAnswerForOutcome(
   ]
   if (artifactRefs.length > 0) {
     const shown = artifactRefs.slice(0, 20)
-    lines.push('', `Paths with recorded confirmed mutations (final workspace state not re-checked): ${shown.map(path => JSON.stringify(singleLineEvidence(path))).join(', ')}${artifactRefs.length > shown.length ? `, and ${artifactRefs.length - shown.length} more` : ''}`)
+    lines.push('', `Paths with recorded confirmed mutations (${input.currentReadback ? 'read back and still current' : 'final workspace state not re-checked'}): ${shown.map(path => JSON.stringify(singleLineEvidence(path))).join(', ')}${artifactRefs.length > shown.length ? `, and ${artifactRefs.length - shown.length} more` : ''}`)
   }
   const untested = untestedPathsAfterLastGreenVerifier(input.toolCallLog)
   if (unverifiedTerminal && artifactRefs.length > 0 && untested.length > 0) {
@@ -681,7 +682,7 @@ export interface ChatTerminalSnapshot {
     turnId: string | null
     taskContract: TaskContractV1 | undefined
     acceptedOperation?: import('../config/chatTaskClass.js').TaskOperation | undefined
-    directedArtifact?: boolean
+    observedAlternative?: boolean
     modelLedAuto?: boolean
     presentationOnly?: boolean
     conditionalRepairCommand?: string | null | undefined
@@ -813,7 +814,7 @@ function inspectionSupported(
 const REPOSITORY_EXPLANATION = /\b(explain|describe|summari[sz]e|review|audit|analy[sz]e|overview|what|how|why|tell\s+me\s+about)\b/i
 const REPOSITORY_SUBJECT = /\b(repo(?:sitory)?|codebase|project|source|files?|modules?|packages?|readme|architecture|implementation|functions?|classes?|tests?|workspace)\b/i
 const CHECK_REPORT = /\b(?:(?:(?:project|current|latest|full)\s+)*tests?(?:\s+suite)?\s+(?:results?|outputs?|outcomes?|passed|failed)|(?:results?|outputs?|outcomes?)\s+of\s+(?:the\s+)?tests?)\b/gi
-const NAMED_INSPECTION_PATH = /(?:^|[\s`"'(])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,11})(?=[\s`"'),:;!?]|$)/g
+
 const PRIOR_DEVELOPER_EDIT = /^(?:i|we)\s+(?:(?:just|already|have)\s+){0,2}(?:edited|changed|updated|added|removed|fixed|modified|wrote)\s+([`"']?)[\w./-]+\1$/i
 
 /** Named targets require their own reads. A general explanation needs an
@@ -906,35 +907,9 @@ function selectRequestedChecks(commands: string[], receipts: readonly BoundChatV
   return [...selected]
 }
 
-function observedAlternative(snapshot: ChatTerminalSnapshot): boolean {
-  if (!snapshot.context.directedArtifact || snapshot.outcome.hasMutation) return false
-  // An inspection alone cannot discharge an unconditional delivery. Only
-  // an explicit branch allows the model to choose a no-edit result.
-  const named = new Set<string>()
-  const alternative = inferFreshTaskAcceptance(snapshot.context.options.task).activeProse
-    .flatMap(line => splitProse(stripQuotedTaskEvidence(line), /[.!;](?=\s|$)/))
-    .some(clause => {
-      if (/\b(?:if|unless|otherwise)\b/i.test(clause)) {
-        for (const part of splitProse(clause, /\s+and\s+/i)) {
-          for (const { object } of scopedEditProhibitions(part)) {
-            if (named.has(object)) return true
-          }
-        }
-      }
-      for (const match of clause.matchAll(NAMED_INSPECTION_PATH)) named.add(match[1]!)
-      return false
-    })
-  if (!alternative) return false
-  const log = snapshot.evidence.observability.toolCallLog
-  const root = snapshot.context.options.projectRoot
-  return !!root && hasInspectedNoChangeEvidence(log) && log.some(row =>
-    !row.simulated && !row.error && !row.preDispatchNoEffect && row.read_revision_hash &&
-    hashFinalRevisionFile(root, row.target) === row.read_revision_hash)
-}
-
 function implementationRequested(snapshot: ChatTerminalSnapshot): boolean {
   const { acceptedOperation, options, executionProfile, modelLedAuto, presentationOnly } = snapshot.context
-  if (presentationOnly || executionProfile === 'plan' || observedAlternative(snapshot)) return false
+  if (presentationOnly || executionProfile === 'plan' || snapshot.context.observedAlternative) return false
   // Effective permissions may narrow execution, but they cannot replace an
   // implementation request with a successful informational answer.
   return (acceptedOperation !== undefined && acceptedOperation !== 'READ_ONLY' &&
@@ -1040,7 +1015,7 @@ export function normalizeInspectedNoChange(
   // was available. Grounding and the kernel still check observed effects.
   if (snapshot.context.modelLedAuto && !implementation && !conditional && !requestedCheck &&
       answer?.trim() && !isRecoveryOnlyPlaceholder(answer) && !reportsMissingResult(answer) &&
-      (observedAlternative(snapshot) || !projectRoot || inspectionSupported(log, repositoryInspectionTargets(task, false), projectRoot, task, answer))) {
+      (snapshot.context.observedAlternative || !projectRoot || inspectionSupported(log, repositoryInspectionTargets(task, false), projectRoot, task, answer))) {
     return 'NO_CHANGE_REQUIRED'
   }
   if (outcome !== 'NO_CHANGE_REQUIRED' && !conditional && !requestedCheck) return outcome
@@ -1065,19 +1040,6 @@ export function normalizeInspectedNoChange(
   if (answer !== undefined && !isConversationalTurnText(task) &&
       (!answer.trim() || isRecoveryOnlyPlaceholder(answer) || reportsMissingResult(answer))) return 'UNVERIFIED_PATCH'
   return outcome
-}
-
-// After an unsolicited edit is denied, a description of the attempt is
-// not an answer to the inspection. Keep substantive diagnostic sentences
-// even if the answer also acknowledges the refusal.
-function reportsOnlyAttempt(answer: string): boolean {
-  const statements = answer.trim().split(/[.!?;](?:\s+|$)|\n+/).filter(Boolean)
-  return statements.every(statement => {
-    const text = statement.trim().replace(/^(?:(?:sorry|unfortunately)[, ]+|(?:i|we|babel) (?:have |had )?)/i, '')
-    return /^(?:attempted|tried|could(?:n['’]t| not)|can(?:not|['’]t)|unable to|was unable to|did(?:n['’]t| not)|not (?:allowed to|edited|modified|changed)|made no (?:changes|edits))\b/i.test(text) ||
-      /^(?:(?:the |my |your )?(?:(?:requested|attempted|proposed|file|workspace) )?(?:permission|access|approval|edits?|write|changes?|modification|request|operation|action|tool)(?: (?:was|were|is|has been))? )?(?:denied|blocked|refused|rejected|not (?:allowed|permitted|granted|authorized))\b/i.test(text) ||
-      /^(?:no (?:files?|changes?|edits?|modifications?|writes?)\b|(?:the )?(?:files?|workspace) (?:remain|remains|is|are) unchanged\b|left (?:the )?(?:files?|workspace) unchanged\b|done$)/i.test(text)
-  })
 }
 
 // Only veto explicit admissions that the requested result is missing. Words
@@ -1242,6 +1204,8 @@ export function completeChatStream(
         : 'completed',
   })
   const delivery = formatTerminalDelivery({
+    currentReadback: !!snapshot.context.modelLedAuto && hasMutation && hasCurrentFileDelivery(
+      snapshot.context.options.projectRoot, snapshot.evidence.observability.toolCallLog, []),
     answer,
     outcome: terminal.outcome!,
     status: terminal.status,

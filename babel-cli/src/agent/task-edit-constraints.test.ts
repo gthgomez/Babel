@@ -192,3 +192,25 @@ test('an explicit edit deadline and a completion deadline have different dispatc
   assert.equal(taskEditDenial(beforeEdit, { type: 'run_command', command: 'npm test', cwd: 'src' }, root, notRun, false, notRun)?.detail, 'edit-prerequisite')
   assert.equal(taskEditDenial(beforeEdit, action, root, notRun, false, command => command === 'npm test'), undefined)
 })
+
+test('a current input cannot override an approval, a second prohibition or path confinement', t => {
+  const root = workspace(t)
+  const condition = 'If an entry repeats, do not create summary.txt.'
+  const destinations = ['summary.txt', 'count.txt']
+  const check = (text: string, action = write('summary.txt')) => taskEditDenial(
+    foregroundRestrictionProse(text), action, root, () => false, false, undefined, destinations, () => true)
+  assert.equal(check(condition), undefined)
+  assert.equal(check(condition, write(join(root, 'summary.txt'))), undefined)
+  assert.equal(check(condition, write(join(root, '..', 'summary.txt')))?.detail, 'task-path-limit')
+  assert.equal(check(condition + ' Do not create summary.txt.', write(join(root, 'summary.txt')))?.detail, 'task-path-limit')
+  for (const text of [
+    'If I have not given permission, do not create summary.txt.',
+    'If my approval is absent, do not create summary.txt.',
+    'If I say stop, do not create summary.txt.',
+    condition + ' Do not create summary.txt.',
+    condition + ' Only modify count.txt.',
+  ]) assert.equal(check(text)?.detail, 'task-path-limit', text)
+  assert.equal(check(condition, write('else.txt'))?.detail, 'task-path-limit')
+  assert.equal(check(condition, { type: 'run_command', command: 'node write.mjs' })?.detail, 'task-path-limit')
+  assert.equal(check(condition, write('count.txt')), undefined)
+})

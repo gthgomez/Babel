@@ -1,3 +1,4 @@
+import { deliveryRecovery } from './chatDeliveryEvidence.js'
 import { settleResponseCorrection, type ResponseEvidenceCorrection } from './chatResponseEvidenceSettlement.js'
 import { SpanStatusCode, type Span } from "@opentelemetry/api";
 import { endSpan } from "../telemetry/tracing.js";
@@ -39,6 +40,7 @@ export async function* settleStreamingCompletion(input: {
   host: ChatEngineStreamingLoopHost;
   recovery: CompletionRecovery;
   recheckEvidence: () => ResponseEvidenceCorrection;
+  deliveryGap?: string
   runtime: TurnRuntimeSnapshot;
   answer: string;
   turnResult: ChatTurn;
@@ -219,7 +221,8 @@ export async function* settleStreamingCompletion(input: {
 
       recordChatHarnessFeedback(
         host,
-        fileGap ? FILE_CHECK_FEEDBACK : feedback?.message ?? host.buildRejectionMessage(),
+        [fileGap ? FILE_CHECK_FEEDBACK : feedback?.message ?? host.buildRejectionMessage(),
+          input.deliveryGap, input.deliveryGap && deliveryRecovery].filter(Boolean).join(' '),
       );
       turnSpan.setAttribute(
         "babel.chat.gate_strike",
@@ -329,7 +332,10 @@ export async function* settleStreamingCompletion(input: {
     yield stop ? host.streamStopped(stop) : host.streamCancelled()
     return 'done'
   }
-  const correction = input.recheckEvidence()
+  // At recovery exhaustion retain only host facts for an unresolved gap.
+  // No provider claim about a stale or different output can survive.
+  const partial = retainedPaths && input.deliveryGap
+  const correction = partial ? null : input.recheckEvidence()
   if (correction) {
     endSpan(turnSpan, SpanStatusCode.ERROR)
     return yield* settleResponseCorrection(host, correction, submissionGeneration)
@@ -344,7 +350,8 @@ export async function* settleStreamingCompletion(input: {
       authorityReason: shellBlockedByIsolation(host.isolationBrokerFlags())
         ? 'UNVERIFIED: A file change was confirmed and the path was read afterward, but shell isolation is unavailable. Required authoritative verification was not performed; task fulfillment is not certified.'
         : `UNVERIFIED: ${describeUnverifiedVerifierStatus(host.toolCallLog)} The host confirmed the file change and read it back, but task fulfillment is not certified.`,
-      retainedCandidate: answer, artifactRefs: currentPaths,
+      retainedCandidate: partial ? 'The requested delivery is incomplete. ' + partial : answer,
+      artifactRefs: currentPaths,
     });
     endSpan(turnSpan, SpanStatusCode.OK);
     if (!host.isSubmissionCurrent(submissionGeneration)) return 'done';

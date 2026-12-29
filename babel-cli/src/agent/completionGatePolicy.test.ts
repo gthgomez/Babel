@@ -202,6 +202,7 @@ describe('completionGatePolicy', () => {
   test('invalid verifier feedback does not demand an invented test when no project test command was found', () => {
     const msg = buildGreenVerifierRejectionMessage('verifier_receipt_invalid', null, [], 2)
     assert.match(msg, /No project test command was identified/i)
+    assert.match(msg, /read_file.*since the last edit/i)
     assert.match(msg, /denied before dispatch did not run/i)
     assert.match(msg, /Do not repeat denied probes or invent/i)
     assert.match(msg, /does not certify completion/i)
