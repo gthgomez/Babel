@@ -487,3 +487,31 @@ test('private evidence in a decision stays out of tool events and restored conve
   engines.push(restored)
   assert.doesNotMatch(JSON.stringify(restored.getConversation()), /discarded|\[CONDITION/)
 })
+
+for (const committed of [false, true]) test(`conditional reports respect scope and effects (committed=${committed})`, async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put the sorted entries from queue.txt in result.txt. ' + (committed
+    ? 'If an entry repeats, report the repeated entry and do not create result.txt.'
+    : 'If possible, explain how you sorted them.')
+  writeFileSync(join(projectRoot, 'queue.txt'), committed ? 'oak\noak\n' : 'red oak\nfern\n')
+  const draft = committed ? 'I did not create result.txt. The repeated entry is oak.' : 'The first line is `red oak`.'
+  const text = (committed ? '[CONDITION {"source":"queue.txt","quotes":["oak","oak"]}]\n' : '') + draft
+  const runner = new ScriptedRunner([
+    tool('read', 'read_file', { path: 'queue.txt' }),
+    ...(committed ? [
+      tool('write', 'write_file', { path: 'result.txt', content: 'oak\noak\n' }),
+      tool('check', 'read_file', { path: 'result.txt' }),
+    ] : []),
+    () => ({ type: 'text_delta', text }),
+    messages => {
+      assert.match(JSON.stringify(messages), committed ? /Do not repeat it/ : /no confirmed write/)
+      return { type: 'text_delta', text }
+    },
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 7 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  assert.ok(!JSON.stringify([events, engine.getConversation()]).includes(draft))
+  const terminal = events.at(-1)
+  assert.ok(terminal?.type !== 'done' || terminal.outcome !== 'NO_CHANGE_REQUIRED')
+})

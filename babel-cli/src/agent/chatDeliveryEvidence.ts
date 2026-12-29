@@ -136,15 +136,6 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
   }
   if (!outputs.length) return
   const log = host.toolCallLog
-  const skipped = outputs.length === 1 ? outputs[0] : branch?.output
-  const scoped = skipped && outputs.includes(skipped) && (outputs.length === 1 ||
-    request.split(/[.!?;](?:\s|$)|\n/).some(clause =>
-      /\b(?:if|unless|otherwise|when)\b/i.test(clause) &&
-      [...clause.matchAll(NAMED_INSPECTION_PATH)].some(match => match[1] === skipped)))
-  if (scoped && answer && supportsBranch(root, request, outputs, log, answer, branch)) {
-    outputs.splice(outputs.indexOf(skipped), 1)
-    host.observedAlternative = !outputs.length && !host.hasAnyWrites()
-  }
   const images = new Map<string, string | undefined>()
   const lifecycle = host.parity.liveAuthority?.taskObjectiveLifecycle
   for (const event of activeObjectiveSessionLog(host.parity.sessionEvents, lifecycle).events) {
@@ -152,6 +143,14 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
     if (event.kind !== 'mutation_batch' || event.status !== 'committed') continue
     for (const path of event.paths) images.set(resolve(root, path), event.post_image_hashes?.[path])
   }
+  // A citation alone can only settle an explicitly conditional output.
+  // An implicit alternative needs the model's structured proposal.
+  const skipped = branch?.output ?? (outputs.length === 1 ? outputs[0] : undefined)
+  const scoped = skipped && outputs.includes(skipped) && ((branch && outputs.length === 1) ||
+    request.split(/[.!?;](?:\s|$)|\n/).some(clause =>
+      /\b(?:if|unless|otherwise|when)\b/i.test(clause) &&
+      [...clause.matchAll(NAMED_INSPECTION_PATH)].some(match => match[1] === skipped)))
+  const alternative = scoped && answer && supportsBranch(root, request, outputs, log, answer, branch)
   const gaps: string[] = []
   const recent = [...log].reverse()
   for (const path of outputs) {
@@ -162,10 +161,14 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
     const hash = images.get(target)
     const uncertain = effect && hasUnresolvedOperationEffect(effect)
     const current = hash && hashFinalRevisionFile(root, path) === hash
+    if (alternative && path === skipped && !images.has(target) && !effect) {
+      host.observedAlternative = outputs.length === 1 && !host.hasAnyWrites()
+      continue
+    }
     const claims = answer.split(/(?<=[.!?;])\s+|\n/).filter(part => part.includes(path))
     const partial = claims.length && claims.every(reportsOnlyAttempt)
     if (current && !uncertain && !effect?.error) {
-      if (partial) gaps.push(path + ' already has a confirmed current change. Do not repeat it.')
+      if (partial || (branch && path === skipped)) gaps.push(path + ' already has a confirmed current change. Do not repeat it.')
       continue
     }
     if (partial) continue
