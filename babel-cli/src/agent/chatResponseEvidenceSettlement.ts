@@ -1,5 +1,6 @@
+import type { TurnRuntimeSnapshot } from './turnRuntime.js'
 import { PUBLICATION_HOLD } from './chatPublicationApproval.js'
-import { conditionalGuidance, deliveryDiscrepancy, deliveryRecovery, type BranchEvidence } from './chatDeliveryEvidence.js'
+import { autoGuidance, conditionalGuidance, deliveryDiscrepancy, deliveryRecovery, type BranchEvidence } from './chatDeliveryEvidence.js'
 import { satisfiesVerifierRequirement } from '../services/verifierIdentity.js'
 import { priorEditReport, unsupportedObservation } from './chatReportEvidence.js'
 import type { ChatEngineStreamingLoopHost, ChatEvent } from './chatEngineContracts.js'
@@ -18,14 +19,25 @@ export type ResponseEvidenceCorrection =
   | null
 
 /** Refresh and summarize the verifier facts that bound a new submission. */
-export function beginResponseEvidenceSession(host: ChatEngineStreamingLoopHost, replyOnly = false): ResponseEvidenceRetry {
+export function beginResponseEvidenceSession(host: ChatEngineStreamingLoopHost, replyOnly: boolean, runtime: TurnRuntimeSnapshot): ResponseEvidenceRetry {
   // A fresh social reply has no engineering checks to describe. Final
   // response inspection still runs against any claims the model makes.
   if (replyOnly && !host.lastVerifierReceipt) return new ResponseEvidenceRetry()
   if (host.options.projectRoot) {
     refreshChatVerifierReceiptStalenessSync(host.options.projectRoot, host.lastVerifierReceipt)
   }
-  recordChatHarnessFeedback(host, `Verification evidence at submission start: ${responseVerifierFacts(host.lastVerifierReceipt)} Never infer test execution from reading source. Preserve the requested answer format.`)
+  // Startup guidance belongs to the single initial evidence record. A
+  // separate harness feedback event represents an actual intervention.
+  const initial = [`Verification evidence at submission start: ${responseVerifierFacts(host.lastVerifierReceipt)} Never infer test execution from reading source. Preserve the requested answer format.`]
+  if (runtime.modelLedAuto && !replyOnly) initial.push(autoGuidance(runtime.taskText, runtime.effectiveOperation !== 'READ_ONLY'))
+  const stage = runtime.outputStage
+  if (stage && !runtime.presentationOnly) {
+    initial.push(stage.released
+      ? 'The user approved the remaining outputs. Finish the outstanding work within the original limits.'
+      : 'Creating a workspace file delivers it. Only ' + stage.first +
+        ' is in scope before sign-off. After reading it back, call request_user_decision. Do not stage other files.')
+  }
+  recordChatHarnessFeedback(host, initial.join(' '))
   return new ResponseEvidenceRetry()
 }
 

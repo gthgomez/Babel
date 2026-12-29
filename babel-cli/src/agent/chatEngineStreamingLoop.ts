@@ -1,4 +1,4 @@
-import { autoGuidance, splitBranchProposal } from './chatDeliveryEvidence.js'
+import { splitBranchProposal } from './chatDeliveryEvidence.js'
 import { publicationApprovalDecision, PUBLICATION_HOLD } from './chatPublicationApproval.js'
 import { markTurn } from '../utils/turnDiagnostics.js';
 import { prepareMissingLocalCheck } from './missing-local-check.js'
@@ -167,22 +167,13 @@ export class ChatEngineStreamingLoop {
       maxTurns,
     } = prepared;
     const recovery: CompletionRecovery = {}
-    if (runtime.modelLedAuto && !isSocialTurn(runtime)) recordChatHarnessFeedback(this.host,
-      autoGuidance(runtime.taskText, effectiveOperation !== 'READ_ONLY'))
-    if (runtime.outputStage && !runtime.presentationOnly) {
-      const stage = runtime.outputStage
-      recordChatHarnessFeedback(this.host, stage.released
-        ? 'The user approved the remaining outputs. Finish the outstanding work within the original limits.'
-        : 'Creating a workspace file delivers it. Only ' + stage.first +
-          ' is in scope before sign-off. After reading it back, call request_user_decision. Do not stage other files.')
-    }
     const missingCheck = prepareMissingLocalCheck(this.host, runtime, submissionGeneration)
     let allToolObservations = "";
     let _turnSpan: Span | null = null;
     let sameRouteTransportRetryUsed = false;
     // Bounded once-per-submission repair for an unrecognized text tool call.
     let textToolProtocolRepairUsed = false;
-    const responseEvidenceRetry = beginResponseEvidenceSession(this.host, isSocialTurn(runtime));
+    const responseEvidenceRetry = beginResponseEvidenceSession(this.host, isSocialTurn(runtime), runtime);
     let nativeProtocolRepairUsed = false;
     try {
     for (let turn = 0; turn < maxTurns; turn++) {

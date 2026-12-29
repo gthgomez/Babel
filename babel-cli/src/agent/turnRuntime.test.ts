@@ -362,3 +362,17 @@ test('a blanket hold is not an intermediate sign-off, even when a filename sugge
   assert.equal(beginUserSubmission({ previous, userInput: 'What is my new task?', projectRoot: '/repo',
     modelLedAuto: true }).outputStage, undefined)
 })
+
+test('a temporal question or an operator hold cannot authorize a conditional output', () => {
+  for (const userInput of [
+    'When did you save the report in missing.txt?',
+    'When you get my OK, save the entries from source.txt in missing.txt.',
+    'When we agree on source.txt, save the entries in missing.txt.',
+    'When I approve, save the report in missing.txt.',
+    'When the count changes, tell me how many are in missing.txt.',
+    'When the count changes, save the report in output.txt and tell me how many are in missing.txt.',
+  ]) {
+    const runtime = beginUserSubmission({ userInput, projectRoot: '/repo', modelLedAuto: true, newDestination: () => true })
+    assert.ok(![runtime.directedArtifact?.destination].flat().includes('missing.txt'), userInput)
+  }
+})
