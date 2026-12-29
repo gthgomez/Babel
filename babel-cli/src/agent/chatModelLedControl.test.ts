@@ -178,7 +178,7 @@ for (const task of ['Which records appear first?', 'Return the first item in ord
 
 for (const inspect of [false, true]) test(`a suggestion cannot settle a missing change (inspect=${inspect})`, async t => {
   const { projectRoot, engines } = fixture(t)
-  const task = 'Put the newer item at the top. Only order.txt may be changed.'
+  const task = 'Put the newer item at the top. Only order.txt may be changed. If you have time, explain why.'
   writeFileSync(join(projectRoot, 'order.txt'), 'old\nnew\n')
   const propose = () => ({ type: 'text_delta' as const, text: 'I suggest placing the newer item first.' })
   const runner = new ScriptedRunner([...(inspect ? [tool('read-before', 'read_file', { path: 'order.txt' })] : []), ...Array.from({ length: 6 }, () => propose)])
@@ -207,4 +207,45 @@ test('a newly named output does not authorize direct replacement of an input', a
   assert.equal(readFileSync(source, 'utf8'), 'red\nblue\n')
   assert.equal(readFileSync(join(projectRoot, 'palette.txt'), 'utf8'), 'blue\nred\n')
   assert.ok(terminal?.type === 'done' && terminal.answer.includes('The sorted colors are in palette.txt.'))
+})
+
+test('a cold Continue retains the original artifact ceiling through a status turn', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'The sorted report belongs in answer.txt.'
+  const input = join(projectRoot, 'colors.txt')
+  const output = join(projectRoot, 'answer.txt')
+  writeFileSync(input, 'red\nblue\n')
+  const options = { task, projectRoot, model: 'deepseek-v4-flash', maxTurns: 8 }
+  const first = new ChatEngine({ ...options, providerRunner: new ScriptedRunner([
+    tool('read-source', 'read_file', { path: 'colors.txt' }),
+    tool('write-initial', 'write_file', { path: 'answer.txt', content: 'blue\nred\n' }),
+    () => ({ type: 'text_delta', text: 'The task has a draft output.' }),
+  ]) })
+  const id = first.getEngineRunId()
+  try {
+    const initial = await collect(first, task, event => {
+      if (event.type === 'tool_complete' && event.tool === 'write_file') first.cancel()
+    })
+    assert.equal(initial.at(-1)?.type, 'cancelled')
+    assert.equal(readFileSync(output, 'utf8'), 'blue\nred\n')
+    await collect(first, 'What is the current status?')
+    assert.equal(first.getTurnRuntimeSnapshot()?.effectiveOperation, 'READ_ONLY')
+    assert.deepEqual(first.getTurnRuntimeSnapshot()?.directedArtifact, { destination: 'answer.txt' })
+  } finally {
+    first.closeAdmissionStore()
+  }
+
+  const restored = await ChatEngine.restore(id, { ...options, providerRunner: new ScriptedRunner([
+    tool('wrong-target-after-restart', 'write_file', { path: 'colors.txt', content: 'changed\n' }),
+    tool('update-artifact-after-restart', 'write_file', { path: 'answer.txt', content: 'blue\nred\nTotal: 2\n' }),
+    tool('read-artifact-after-restart', 'read_file', { path: 'answer.txt' }),
+    () => ({ type: 'text_delta', text: 'The sorted report is in answer.txt.' }),
+  ]) })
+  engines.push(restored)
+  assert.deepEqual(restored.getTurnRuntimeSnapshot()?.directedArtifact, { destination: 'answer.txt' })
+  const events = await collect(restored, 'Continue')
+  assert.equal(readFileSync(input, 'utf8'), 'red\nblue\n')
+  assert.equal(readFileSync(output, 'utf8'), 'blue\nred\nTotal: 2\n')
+  const terminal = events.at(-1)
+  assert.ok(terminal?.type === 'done' && terminal.answer.includes('The sorted report is in answer.txt.'))
 })

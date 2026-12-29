@@ -18,6 +18,7 @@ import { proposeProjectMemoryWriteback } from '../services/projectMemory.js'
 import {
   getChatTaskTune,
   stripQuotedTaskEvidence,
+  scopedEditProhibitions,
   type ChatTaskClass,
   type VerificationPolicy,
 } from '../config/chatTaskClass.js'
@@ -905,8 +906,21 @@ function observedAlternative(snapshot: ChatTerminalSnapshot): boolean {
   if (!snapshot.context.directedArtifact || snapshot.outcome.hasMutation) return false
   // An inspection alone cannot discharge an unconditional delivery. Only
   // an explicit branch allows the model to choose a no-edit result.
-  if (!inferFreshTaskAcceptance(snapshot.context.options.task).activeProse.some(line =>
-      /\b(?:if|unless|otherwise)\b/i.test(stripQuotedTaskEvidence(line)))) return false
+  const named = new Set<string>()
+  const alternative = inferFreshTaskAcceptance(snapshot.context.options.task).activeProse
+    .flatMap(line => splitProse(stripQuotedTaskEvidence(line), /[.!;](?=\s|$)/))
+    .some(clause => {
+      if (/\b(?:if|unless|otherwise)\b/i.test(clause)) {
+        for (const part of splitProse(clause, /\s+and\s+/i)) {
+          for (const { object } of scopedEditProhibitions(part)) {
+            if (named.has(object)) return true
+          }
+        }
+      }
+      for (const match of clause.matchAll(NAMED_INSPECTION_PATH)) named.add(match[1]!)
+      return false
+    })
+  if (!alternative) return false
   const log = snapshot.evidence.observability.toolCallLog
   const root = snapshot.context.options.projectRoot
   return !!root && hasInspectedNoChangeEvidence(log) && log.some(row =>

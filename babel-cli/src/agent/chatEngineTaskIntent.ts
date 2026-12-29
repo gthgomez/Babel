@@ -77,7 +77,7 @@ function classifyTaskIntent(task: string, scopeAppSelection: boolean, inspection
   // An introductory scope ("For src, ...") is not the action. Inspect
   // clause boundaries rather than every noun in the requested output.
   const atBoundary = (match: RegExpExecArray): boolean => !inspectionOnly || match.index === 0 ||
-    /[,;:]\s*$/.test(request.slice(0, match.index))
+    (/[,;:]\s*$/.test(request.slice(0, match.index)) && !/[.!?]\s/.test(request.slice(0, match.index)))
   const inspection = /\b(?:review|audit|analyze|diagnose|inspect|investigate|research|check|find|locate|search|look\s+for|compare|contrast|evaluate|assess|explain|describe|document|summarize|report\s+(?:tradeoffs|findings|back|on))\b/i.exec(request)
   if (inspection && atBoundary(inspection)) return 'explain'
   const lookup = /\b(?:read|list|show|cat|head|tail|display|print|output)\b/i.exec(request)
