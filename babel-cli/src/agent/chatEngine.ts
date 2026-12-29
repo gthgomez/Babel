@@ -3397,7 +3397,8 @@ export class ChatEngine {
       ...(verificationDecision ? { verificationApproval: verificationDecision.projection } : {}),
     });
     return {input:{...input},runtime,objectiveDisposition:previous===null?'initial':runtime.objectiveContinuation?'preserve':'replace',
-      ...(decisionContinuation ? { decisionContinuation: true } : {}),
+      ...(decisionContinuation || (runtime.outputStage?.released && !previous?.outputStage?.released)
+        ? { decisionContinuation: true } : {}),
       ...(verificationDecision ? { verificationDecisionReply: verificationDecision.reply } : {})};
   }
 

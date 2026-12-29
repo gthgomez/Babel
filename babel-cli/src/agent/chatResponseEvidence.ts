@@ -138,7 +138,7 @@ export function* mutationClaims(answer: string): Generator<string> {
         /\b(?:yesterday|previously|before this (?:task|session)|by (?:another|the previous))\b/i.test(tail)) continue
     // A negated list can contain periods inside filenames. The short
     // sentence prefix above starts inside the previous member in that case.
-    if (/\b(?:no|neither)\s+(?:[`"']?[\w./\\-]+\.\w+[`"']?\s*(?:,|or\b|nor\b)\s*)+$/i.test(prose.slice(0, claim.index))) continue
+    if (/\b(?:no|neither)\s+(?:[\w-]+\s+){0,4}(?:\(?[`"']?[\w./\\-]+\.\w+[`"']?\)?\s*(?:,|or\b|nor\b)\s*)+$/i.test(prose.slice(0, claim.index))) continue
     const coordinated = /^(?:(?:,\s*(?:and\s+)?|\s+and\s+)[`"']?[\w./\\-]+\.\w+[`"']?)+/i.exec(remainder)
     yield claim[0] + (coordinated?.[0] ?? '')
   }

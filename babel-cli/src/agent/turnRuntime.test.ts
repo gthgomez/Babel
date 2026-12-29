@@ -318,3 +318,47 @@ test('review before placement defers only a fresh explicit save at the named des
   for (const reply of ['Continue', 'Do not put it on disk.', 'If ready. Put it on disk.', 'Perfect.', 'Put it on disk?', 'Translate this. Put it on disk now.'])
     assert.equal(save(reply).directedArtifact, undefined, reply)
 })
+
+test('a delayed save resolves one named output across formatting without losing later limits', () => {
+  const common = { projectRoot: '/repo', modelLedAuto: true, newDestination: () => true }
+  const save = (suffix: string) => {
+    const previous = beginUserSubmission({ ...common,
+      userInput: 'Draft a caption. Show it for review before writing it to `poster.txt`' + suffix })
+    assert.equal(previous.effectiveOperation, 'READ_ONLY')
+    return beginUserSubmission({ ...common, previous, userInput: 'Save it.' }).directedArtifact
+  }
+  for (const suffix of ['. Keep it short.', ', please.', '.']) assert.deepEqual(save(suffix), { destination: 'poster.txt' })
+  for (const suffix of ['. Never edit files.', '. Use other.txt instead.', '. Do not write poster.txt.'])
+    assert.equal(save(suffix), undefined, suffix)
+})
+
+test('a sign-off narrows the original task without authorizing later inputs or overriding a new limit', () => {
+  const options = { modelLedAuto: true, projectRoot: '/repo', newDestination: (path: string) => path !== 'source.txt' }
+  const start = (userInput: string) => beginUserSubmission({ ...options, userInput })
+  const direct = start('First write first.txt using the data in source.txt. Put the count in second.txt. Do that after my sign-off.')
+  assert.ok(direct.effectiveOperation === 'READ_ONLY' || direct.outputStage?.first === 'first.txt')
+  const previous = start('First put the summary in first.txt. Put the count in second.txt and summarize the data in missing.txt. Do that after my sign-off.')
+  assert.deepEqual(previous.outputStage, { first: 'first.txt', pending: ['second.txt'], released: false })
+  const restrict = beginUserSubmission({ ...options, previous, userInput: 'Do not write second.txt. What is the total?' })
+  const userInput = 'I approve the remaining files.'
+  assert.equal(beginUserSubmission({ ...options, previous: restrict, userInput }).effectiveOperation, 'READ_ONLY')
+  assert.equal(beginUserSubmission({ ...options, previous, userInput: 'Continue' }).outputStage?.released, false)
+  assert.equal(beginUserSubmission({ ...options, previous, userInput }).outputStage?.released, true)
+  assert.equal(beginUserSubmission({ ...options, previous, userInput, projectRoot: '/other' }).outputStage, undefined)
+  assert.equal(start('First put the summary in first.txt. Put the count in second.txt. I need to sign off first.').effectiveOperation, 'READ_ONLY')
+})
+
+test('a blanket hold is not an intermediate sign-off, even when a filename suggests order', () => {
+  const turn = (userInput: string) => beginUserSubmission({
+    userInput, modelLedAuto: true, projectRoot: '/repo', newDestination: () => true,
+  })
+  for (const first of ['First write draft.txt.', 'Put the summary in first.txt.']) {
+    const result = turn(first + ' Put the count in second.txt. Write both only after my sign-off.')
+    assert.equal(result.effectiveOperation, 'READ_ONLY')
+  }
+  assert.equal(turn('Create draft.txt. Create final.txt. Hold these two files until I sign off.').effectiveOperation, 'READ_ONLY')
+  const previous = turn('First create draft.txt. Create final.txt. Do that after my sign-off.')
+  assert.deepEqual(previous.outputStage, { first: 'draft.txt', pending: ['final.txt'], released: false })
+  assert.equal(beginUserSubmission({ previous, userInput: 'What is my new task?', projectRoot: '/repo',
+    modelLedAuto: true }).outputStage, undefined)
+})

@@ -1,4 +1,4 @@
-import { APPROVAL_CONDITION, APPROVAL_REQUEST, stripTaskRequestPrefix } from '../config/chatTaskClass.js'
+import { APPROVAL, APPROVAL_CONDITION, APPROVAL_REQUEST, stripTaskRequestPrefix } from '../config/chatTaskClass.js'
 import { foregroundTaskClauses } from '../utils/commandArgv.js'
 import { splitProse } from '../utils/commandDenialProse.js'
 import { matchesDecisionChoice } from './decisionChoice.js'
@@ -18,12 +18,14 @@ const decision: ThreadDecisionContext = {
 
 // Separate the two operands of a temporal constraint. Only a delivery
 // action paired with an operator decision can suspend publication.
-const delivery = /^(?:only\s+)?(?:you\s+)?(?:(?:answer|respond|reply)(?:ing)?|(?:(?:publish(?:ing)?|provid(?:e|ing)|send(?:ing)?|giv(?:e|ing))\s+(?:me\s+)?)?(?:(?:the|your|an)\s+)?(?:answer|response|reply))$/i
+const delivery = /^(?:only\s+)?(?:you\s+)?(?:(?:answer|respond|reply)(?:ing)?|(?:(?:publish(?:ing)?|shar(?:e|ing)|provid(?:e|ing)|send(?:ing)?|giv(?:e|ing))\s+(?:me\s+)?)?(?:(?:the|your|an)\s+)?(?:answer|response|reply))$/i
 const before = new RegExp(`^${APPROVAL_REQUEST}\\s+before\\s+(.+)$`, 'i')
 const operatorCondition = String.raw`(?:${APPROVAL_CONDITION}|(?:only\s+)?(?:after|once|when|if)\s+(?:i|we)\s+say\s+go)`
 const conditionFirst = new RegExp(`^${operatorCondition}[,\\s]+(.+)$`, 'i')
 const conditionLast = new RegExp(`^(.+?)\\s+${operatorCondition}$`, 'i')
-const withheld = /^(?:hold(?:\s+off\s+on)?|do\s+not|don['’]t)\s+(.+?)\s+until\s+(?:i|we)\s+(?:approve|confirm|authorize|say\s+go)$/i
+const withheld = new RegExp(
+  String.raw`^(?:hold(?:\s+off\s+on)?|do\s+not|don['’]t)\s+(.+?)\s+until\s+(?:i|we)\s+` +
+  String.raw`(?:approve|confirm|authorize|say\s+go|give\s+(?:you\s+)?${APPROVAL})$`, 'i')
 
 /** Pause only when the operator directly makes approval a condition of answering. */
 export function requiresPublicationApproval(request: string): boolean {

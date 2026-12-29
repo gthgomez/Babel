@@ -169,6 +169,13 @@ export class ChatEngineStreamingLoop {
     const recovery: CompletionRecovery = {}
     if (runtime.modelLedAuto && !isSocialTurn(runtime)) recordChatHarnessFeedback(this.host,
       autoGuidance(runtime.taskText, effectiveOperation !== 'READ_ONLY'))
+    if (runtime.outputStage && !runtime.presentationOnly) {
+      const stage = runtime.outputStage
+      recordChatHarnessFeedback(this.host, stage.released
+        ? 'The user approved the remaining outputs. Finish the outstanding work within the original limits.'
+        : 'Creating a workspace file delivers it. Only ' + stage.first +
+          ' is in scope before sign-off. After reading it back, call request_user_decision. Do not stage other files.')
+    }
     const missingCheck = prepareMissingLocalCheck(this.host, runtime, submissionGeneration)
     let allToolObservations = "";
     let _turnSpan: Span | null = null;
@@ -1290,6 +1297,16 @@ export class ChatEngineStreamingLoop {
             decisionRequest.question = visible(decisionRequest.question)
             decisionRequest.options = decisionRequest.options.map(visible)
             decisionRequest.impact = visible(decisionRequest.impact)
+          }
+          const stage = runtime.outputStage
+          if (stage && !stage.released && stage.pending.length && this.host.hasAnyWrites()) {
+            // Expose an exact user-selectable release, never infer it from a
+            // model-supplied choice. Keep other decisions and their impact.
+            const approve = 'I approve the remaining files.'
+            if (decisionRequest.options.length < 6 && !decisionRequest.options.includes(approve)) {
+              decisionRequest.options.push(approve)
+              decisionRequest.impact += ' This approval covers only ' + stage.pending.join(', ') + '.'
+            }
           }
           const deferral = buildDecisionRequestDeferral({
             request: decisionRequest,

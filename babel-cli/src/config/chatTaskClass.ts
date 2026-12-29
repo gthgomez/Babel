@@ -757,7 +757,7 @@ const NO_EDIT_PASSIVE = String.raw`(?:no\s+${WORKSPACE_SUBJECT}\s+${MODAL}|` +
 /** Conservative qualifiers shared by automatic checks and conditional file proposals. */
 export const PENDING_EXECUTION_LIMIT = /\b(?:ask|approv\w*|permission|consent|confirm\w*|authori[sz]\w*|wait|pause|hold (?:off|on)|check with me|go[- ]ahead|(?:edits?|patch|changes?) only|only (?:make )?(?:the )?(?:edits?|patch|changes?))\b/i
 export const DEFERRED_EXECUTION = /\b(?:later|unless|until|only (?:if|after)|before (?:running|executing)|when I|if I|I will|I['’]ll|leave .+ to me)\b/i
-const APPROVAL = String.raw`(?:(?:my|our|explicit|the)\s+){0,2}(?:approval|permission|confirmation|go[- ]ahead)`
+export const APPROVAL = String.raw`(?:(?:my|our|explicit|the)\s+){0,2}(?:approval|permission|confirmation|go[- ]ahead)`
 const BEFORE_EDIT = String.raw`before\s+(?:editing|changing|modifying|writing|implementing|making\s+(?:any\s+)?(?:changes|edits))`
 export const APPROVAL_REQUEST = String.raw`(?:(?:wait\s+for|ask(?:\s+(?:me|us))?\s+for|obtain|get|request)\s+${APPROVAL}|` +
   String.raw`wait\s+until\s+(?:i|we)\s+(?:approve|confirm|authorize)|ask\s+(?:me|us)\s+first)`
@@ -947,9 +947,12 @@ export function approvedSaveDestination(prior: string, reply: string): string | 
   if (stripQuotedTaskEvidence(command) !== command || hasExplicitEditDenial(command) ||
       PENDING_EXECUTION_LIMIT.test(command) || DEFERRED_EXECUTION.test(command)) return
   const pending = new RegExp(String.raw`(?:^|[.!?]\s+)${APPROVAL_REQUEST}\s+before\s+saving[.!]?$`, 'i')
+  // A code span containing only a path is a named operand. A quoted
+  // instruction, ambiguous second path or further limit cannot grant access.
   const active = inferFreshTaskAcceptance(prior).activeProse.join('\n')
+    .replace(new RegExp(String.raw`\x60(${NAMED_PATH})\x60`, 'g'), '$1')
   if (stripQuotedTaskEvidence(active) !== active) return
-  const target = new RegExp(String.raw`${reviewBeforePlacement.source}\s+it\s+(?:in|into|as|to)\s+(${NAMED_PATH})[.!]?$`, 'i')
+  const target = new RegExp(String.raw`${reviewBeforePlacement.source}\s+it\s+(?:in|into|as|to)\s+(${NAMED_PATH})(?:,\s*please)?(?=[.!](?:\s|$)|$)`, 'i')
   const placement = target.exec(active)
   if (!placement && !pending.test(active)) return
   const preview = active.replace(placement ? target : pending, '')
@@ -960,6 +963,8 @@ export function approvedSaveDestination(prior: string, reply: string): string | 
   if (!/^(?:looks good[,!.]\s*)?(?:please\s+)?(?:save it|put it on disk)(?: now)?[.!]?$/i.test(command)) return
   if (placement) {
     const path = placement[1]
+    const tail = active.slice(placement.index + placement[0].length)
+    if (new RegExp(NAMED_PATH).test(tail) || reviewBeforePlacement.test(preview)) return
     if (isDirectedArtifactDestination(path) && !preview.includes(path)) return path
     return
   }
@@ -1027,7 +1032,7 @@ export function directedWorkspaceScope(task: string, newDestination?: (path: str
       // After a destination, accept only a coordinated object or a
       // repeated directive. A subsequent verb can introduce a new input.
       const prefix = directive.slice(previousEnd, match.index)
-      if (previousEnd && !/^\s*(?:,\s*)?(?:and\s+)?(?:the|an?)\s+[\w -]+\s+$/i.test(prefix) &&
+      if (previousEnd && !/^\s*(?:,\s*)?(?:and\s+)?(?:the|an?)\s+[\w -]+(?:\s+of\s+[\w/-]+\.\w+)?\s+$/i.test(prefix) &&
           !prefix.trim().toLowerCase().startsWith('and ' + directive.split(/\s+/)[0]!.toLowerCase() + ' ')) continue
       previousEnd = match.index + match[0].length
       const destination = match[1]
@@ -1654,4 +1659,52 @@ export function listCodingProfileSummaries(): CodingProfileSummary[] {
       stallTurns: tune.limits.stallTurns ?? null,
     };
   });
+}
+
+/** An operator's intermediate sign-off limits writes even when the model
+ * proposes all outputs in one batch. Resolve only an unambiguous first
+ * destination. A later status question never grants a write. */
+export function stagedOutputLimit(task: string): { first?: string; pending?: string[] } | undefined {
+  if (!/\bsign[ -]off\b/i.test(task)) return
+  const prose = inferFreshTaskAcceptance(task).activeProse.map(line => stripQuotedTaskEvidence(line))
+  const clauses = foregroundTaskClauses(prose, true, 'keep-prefix')
+  const hold = clauses.findIndex(c => /\bsign[ -]off\b/i.test(c))
+  if (hold < 0) return
+  const first = clauses.findIndex(c => /(?:^|,\s*)(?:first\s+)?(?:put|write|create)\s+/i.test(stripTaskRequestPrefix(c)))
+  if (first < 0 || first >= hold) return {}
+  const opening = clauses[first]!
+  const direct = explicitArtifactPaths(opening.replace(/^(?:first\s+|[^,]+,\s*)/i, ''))
+  const destination = direct.length ? direct[0] : directedWorkspaceScope(opening, () => true)?.destination
+  if (typeof destination !== 'string' || !isDirectedArtifactDestination(destination)) return {}
+  const later = clauses.slice(first + 1, hold + 1).join(' ')
+  const names = [...later.matchAll(new RegExp(String.raw`\b(${NAMED_PATH})(?=[,;!?\s]|$)`, 'gi'))]
+  if (!names.length || names.some(match => match[1] === destination)) return {}
+  // Only a later group is held. Never infer an early exception to a
+  // blanket hold or a condition governing the first write itself.
+  const boundary = clauses[hold]!
+  const sequenced = /^first\s+/i.test(stripTaskRequestPrefix(opening)) &&
+    /\b(?:sign[ -]off\s+after|that\s+after\s+(?:my\s+)?sign[ -]off)\b/i.test(boundary)
+  // A demonstrative can refer to the entire batch. Require a separately
+  // named group with the same head noun, excluding the initial output.
+  const group = /^hold\s+(?:those|these)\s+(?:two\s+)?([\w-]+)\s+until\b/i.exec(boundary)?.[1]
+  const preceding = clauses[hold - 1]!
+  const separateGroup = group && hold > first + 1 &&
+    preceding.split(',')[0]?.trim().split(/\s+/).at(-1)?.toLowerCase() === group.toLowerCase() &&
+    (namedPathList(preceding.split(',')[1]?.trim() ?? '')?.length ?? 0) === 2
+  if (!sequenced && !separateGroup) return {}
+  const pending = new Set<string>()
+  for (const clause of clauses.slice(first + 1, hold + 1)) {
+    if (/^(?:also\s+)?(?:make|write|put|create)\s+/i.test(clause)) {
+      const direct = explicitArtifactPaths(clause.replace(/^also\s+/i, ''))
+      const scoped = direct.length ? direct : directedWorkspaceScope(clause, () => true)?.destination
+      if (scoped) for (const path of [scoped].flat()) pending.add(path)
+    } else if (/^i\s+(?:also\s+)?want\b/i.test(clause)) {
+      const list = clause.split(',')[1]
+      if (list) for (const path of namedPathList(list.trim()) ?? []) pending.add(path)
+    }
+  }
+  if (hasExplicitEditDenial(task) || [...scopedEditProhibitions(task)].length ||
+      clauses.some(isExclusivePathEditConstraint) || ![...pending].every(isDirectedArtifactDestination)) return { first: destination }
+  pending.delete(destination)
+  return { first: destination, pending: [...pending] }
 }

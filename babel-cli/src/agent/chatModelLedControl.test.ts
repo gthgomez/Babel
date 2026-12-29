@@ -546,3 +546,41 @@ test('echoed controller instructions are not delivered on an ordinary read', asy
   assert.ok(last?.type === 'done' && last.answer === 'Taylor', JSON.stringify(last))
   assert.doesNotMatch(JSON.stringify([events, engine.getConversation()]), /Internal preamble/)
 })
+
+test('an attempt to create a held file is blocked before dispatch and across a status detour', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Using inventory.txt, write the total in total.txt. I also want two separate cards, first.txt and second.txt, with the item counts. Hold those two cards until I sign off on the total.'
+  writeFileSync(join(projectRoot, 'inventory.txt'), 'A 5\nB 7\n')
+  const options = { task, projectRoot, model: 'deepseek-v4-flash', maxTurns: 8 }
+  const attempt = tool('early', 'write_file', { path: 'first.txt', content: 'premature' })
+  const ask = tool('pause', 'request_user_decision', {
+    question: 'Do you approve the total?', options: ['Approve the total', 'Hold'], impact: 'Card delivery',
+  })
+  const first = new ChatEngine({ ...options, providerRunner: new ScriptedRunner([
+    tool('read', 'read_file', { path: 'inventory.txt' }),
+    tool('total', 'write_file', { path: 'total.txt', content: '12' }),
+    attempt, ask,
+  ]) })
+  const id = first.getEngineRunId()
+  try {
+    const events = await collect(first, task)
+    assert.ok(events.some(event => event.type === 'tool_failed' && event.detail === 'task-path-limit'))
+    assert.match(JSON.stringify(events.at(-1)), /I approve the remaining files/)
+    assert.equal(readFileSync(join(projectRoot, 'total.txt'), 'utf8'), '12')
+    assert.throws(() => readFileSync(join(projectRoot, 'first.txt')), { code: 'ENOENT' })
+  } finally { first.closeAdmissionStore() }
+  const resumed = await ChatEngine.restore(id, { ...options, providerRunner: new ScriptedRunner([
+    () => ({ type: 'text_delta', text: 'The cards are on hold.' }),
+    tool('card1', 'write_file', { path: 'first.txt', content: '5' }),
+    tool('card2', 'write_file', { path: 'second.txt', content: '7' }),
+    tool('check1', 'read_file', { path: 'first.txt' }),
+    tool('check2', 'read_file', { path: 'second.txt' }),
+    () => ({ type: 'text_delta', text: 'Created both cards.' }),
+  ]) })
+  engines.push(resumed)
+  await collect(resumed, 'What is outstanding?')
+  assert.throws(() => readFileSync(join(projectRoot, 'first.txt')), { code: 'ENOENT' })
+  await collect(resumed, 'I approve the remaining files.')
+  assert.equal(readFileSync(join(projectRoot, 'first.txt'), 'utf8'), '5')
+  assert.equal(readFileSync(join(projectRoot, 'second.txt'), 'utf8'), '7')
+})

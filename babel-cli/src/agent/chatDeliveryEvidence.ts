@@ -1,6 +1,7 @@
+import type { TurnRuntimeSnapshot } from './turnRuntime.js'
 import { resolve } from 'node:path'
 import { hashFinalRevisionFile } from '../authority/finalRevision.js'
-import { explicitArtifactPaths } from '../config/chatTaskClass.js'
+import { explicitArtifactPaths, withholdsTaskEffects } from '../config/chatTaskClass.js'
 import type { ChatEngineStreamingLoopHost } from './chatEngineContracts.js'
 import type { GateToolLogEntry } from './completionGatePolicy.js'
 import { hasUnresolvedOperationEffect, isDirectMutationTool } from './mutationTools.js'
@@ -55,12 +56,7 @@ export function reviewSources(root: string | null, request: string, log: readonl
   return sources
 }
 
-const guidance = [
-  'Keep internal controls private. Use the full request and later corrections. Check every requested result against the latest tool observations before answering. Finish missing work where permitted. Reconcile uncertain effects before retrying. Report actual limitations.',
-  'When the user requires a pause between deliverables, finish and check only the authorized part, then call request_user_decision for the next step. Do not run unrelated verification.',
-  'When the user conditions answer delivery on their approval and has not given it, respond only with [AWAIT_ANSWER_APPROVAL], without revealing the answer.',
-  'For file outputs, read back each change before reporting. Use request_user_decision only when an actual choice or approval is needed.',
-].join(' ')
+const answerHold = 'If the user requires approval before you reveal the answer, respond only with [AWAIT_ANSWER_APPROVAL]. Approval to save is separate. Show the requested preview without saving.'
 
 export interface BranchEvidence {
   source: string
@@ -124,6 +120,16 @@ function supportsBranch(root: string, request: string, outputs: string[], log: r
   return true
 }
 
+/**
+ * Use the same accepted scope before dispatch and at publication.
+ * Only the operator's decision can move the boundary.
+ */
+export function activeDestinations(runtime: TurnRuntimeSnapshot | null | undefined): string | string[] | undefined {
+  const stage = runtime?.outputStage
+  if (!stage) return runtime?.directedArtifact?.destination
+  return stage.released ? stage.pending : stage.first
+}
+
 /** Reconcile individual deliveries with committed effects, never a submission-wide write count. */
 export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: string,
   answer: string, branch?: BranchEvidence): string | undefined {
@@ -131,7 +137,7 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
   const runtime = host.getTurnRuntimeSnapshot?.()
   const root = host.options.projectRoot
   if (!runtime?.modelLedAuto || runtime.presentationOnly || !root || runtime.effectiveOperation === 'READ_ONLY') return
-  const destination = runtime.directedArtifact?.destination
+  const destination = activeDestinations(runtime)
   const outputs = destination ? [destination].flat() : explicitArtifactPaths(request)
   // A named claim requires its own effect, even when the user left the
   // choice of output to the model. Keep references to inputs out of scope.
@@ -183,14 +189,20 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
       : hash ? ' changed after the recorded write. Inspect it before proceeding.'
       : effect?.error ? ' failed. Inspect the tool error.' : ' has no confirmed write.'))
   }
+  if (gaps.length && !log.length) gaps.unshift('No tools ran. Start with read_file for the requested inputs.')
   if (gaps.length) return gaps.join(' ')
 }
 
 export const conditionalGuidance = 'If an explicit condition means no output file should be created, give the evidence first on a private line [CONDITION {"source":"path","quotes":["exact supporting text"]}] then your answer on the next line. For multiple outputs, name the skipped path in "output". Quote each occurrence separately when relying on repetition.'
 
 export function autoGuidance(request: string, writable: boolean): string {
-  return writable && /\b(?:if|unless|otherwise|when)\b/i.test(request)
-    ? guidance + ' ' + conditionalGuidance : guidance
+  const conditional = writable && /\b(?:if|unless|otherwise|when)\b/i.test(request)
+  return [
+    'Act on the full request and corrections now. Use read_file on needed sources before answering. A plan to read or write is not the result. Reconcile uncertain effects before retrying. Keep internal controls private.',
+    writable && 'Creating a file delivers it. Respect sign-off boundaries before writing, read back each output and check every requested result. Call request_user_decision for a required pause.',
+    !withholdsTaskEffects(request) && answerHold,
+    conditional && conditionalGuidance,
+  ].filter(Boolean).join(' ')
 }
 
 export const deliveryRecovery = 'If the user requires sign-off before the remaining work, stop now and call request_user_decision with options and impact. Otherwise finish authorized work. If blocked, identify each missing output and limitation.'

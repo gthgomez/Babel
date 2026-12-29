@@ -20,6 +20,7 @@ import {
   hasExplicitEditDenial,
   directedWorkspaceScope,
   approvedSaveDestination,
+  stagedOutputLimit,
   conditionalArtifactProse,
   permitsVerificationAssets,
   protectedTestRequest,
@@ -69,6 +70,8 @@ export interface TurnRuntimeSnapshot extends TurnRuntimeCounters {
   modelLedAuto?: true;
   /** The model may choose how to produce a directed artifact in AUTO. */
   directedArtifact?: { destination?: string | string[] };
+  /** A restriction within the accepted task. Never an independent grant. */
+  outputStage?: { first: string; pending: string[]; released: boolean }
   escalationReason?: string;
   gatePolicy: VerificationPolicy | null;
   /** Last sticky intent retained for explicit continuation. */
@@ -188,9 +191,17 @@ export function isAmendmentPrompt(taskText: string): boolean {
  */
 export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntimeSnapshot {
   const prev = input.previous ?? null;
-  const continueTask = input.continueTask === true && prev != null;
+  const modelLedAuto = input.modelLedAuto === true && (input.operation ?? 'AUTO') === 'AUTO'
+  const held = modelLedAuto && prev?.projectRoot === input.projectRoot && prev?.modelLedAuto &&
+    !prev.outputStage?.released ? prev.outputStage : undefined
+  const release = held && held.pending.length > 0 && input.continueTask !== false &&
+    /^i\s+approve\s+the\s+remaining\s+(?:files|outputs|work|deliverables|two)(?:\s+as\s+originally\s+requested)?[.!]?$/i.test(input.userInput.trim()) &&
+    (!/\btwo\b/i.test(input.userInput) || held.pending.length === 2)
+  const continueTask = (input.continueTask === true || release === true) && prev != null;
   const continuationGesture = !continueTask && prev != null && isContinuationPrompt(input.userInput);
-  const statusQuestion = prev != null && isStatusPrompt(input.userInput)
+  const statusQuestion = prev != null && (isStatusPrompt(input.userInput) ||
+    (!!held && /\b(?:outstanding|remaining|pending)\b[^?]*\?\s*$/i.test(input.userInput) && !/[\w-]+\.\w/.test(input.userInput) &&
+      !hasExplicitEditDenial(input.userInput) && !/\b(?:cancel|forget|drop|abandon|instead|never)\b/i.test(input.userInput)))
   const amendment = prev != null && !statusQuestion && isAmendmentPrompt(input.userInput)
   const linked = continueTask || continuationGesture || statusQuestion || amendment
   const durableObjective = linked && prev ? prev.durableObjective ?? prev.taskText : input.userInput
@@ -215,7 +226,6 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const statusPresentation = statusQuestion || (continueTask && !newDenial && isReadOnlyTaskFrame(input.userInput))
   const carryOperation = linked && !amendment
   const replayOperation = input.replayOperation === 'legacy' ? undefined : input.replayOperation
-  const modelLedAuto = input.modelLedAuto === true && (input.operation ?? 'AUTO') === 'AUTO'
   const scopeText = modelLedAuto ? conditionalArtifactProse(taskText) : taskText
   const resolvedShape = resolveTaskShape(input.replayDirectedArtifact ? scopeText : taskText, input.operation, input.replayOperation !== 'legacy',
     replayOperation, input.replayVerificationFiles, input.scopeAppSelection)
@@ -258,6 +268,14 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
       directedArtifact = { destination: added }
     }
   }
+  const stage = modelLedAuto ? stagedOutputLimit(durableObjective) : undefined
+  const admitted = directedArtifact?.destination
+  const withinScope = (path: string) => !directedArtifact || (!!admitted && [admitted].flat().includes(path))
+  const outputStage = stage?.first && withinScope(stage.first) ? {
+    first: stage.first,
+    pending: (stage.pending ?? []).filter(withinScope),
+    released: release === true || (linked && prev?.outputStage?.released === true),
+  } : undefined
   const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
     : openShape
@@ -274,7 +292,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   // submission is required to replace a read-only grant.
   const preserveReadOnly = input.replayOperation !== 'legacy' &&
     linked && prev?.taskShape?.operation === 'READ_ONLY'
-  const taskShape: TaskShape = preserveReadOnly || newDenial || input.operation === 'READ_ONLY' || replayOperation === 'READ_ONLY'
+  const taskShape: TaskShape = (stage && !outputStage) || preserveReadOnly || newDenial || input.operation === 'READ_ONLY' || replayOperation === 'READ_ONLY'
     ? { ...classifiedShape, operation: 'READ_ONLY',
       ...((newDenial || input.operation === 'READ_ONLY') && classifiedShape.verification
         ? { verification: { allowNewFiles: false } } : {}) }
@@ -332,6 +350,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
     taskShape,
     effectiveOperation,
     ...(modelLedAuto ? { modelLedAuto: true as const } : {}),
+    ...(outputStage && taskShape.operation !== 'READ_ONLY' ? { outputStage } : {}),
     ...(directedArtifact && taskShape.operation !== 'READ_ONLY' ? { directedArtifact } : {}),
     gatePolicy,
     // A status presentation keeps the task's sticky intent so a later explicit
