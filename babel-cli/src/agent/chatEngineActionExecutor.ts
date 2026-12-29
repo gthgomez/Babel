@@ -294,7 +294,8 @@ export class ChatEngineActionExecutor {
     this.host.executionProfile === 'chat' ? command => toolCallLog.slice(this.host.submissionToolCallLogStart).some(entry =>
       (entry.tool === 'run_command' || entry.tool === 'test_run') &&
       entry.processExecuted === true && entry.processCompleted === true && !entry.simulated &&
-      matchesForegroundCommandLimit(command, entry.target, projectRoot, entry.working_directory)) : undefined)
+      matchesForegroundCommandLimit(command, entry.target, projectRoot, entry.working_directory)) : undefined,
+    turnRuntime?.directedArtifact?.destination)
     if (editDenial) {
       const { detail, observation } = editDenial
       this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true })

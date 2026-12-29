@@ -155,6 +155,7 @@ export function taskEditDenial(
   failed: (command: string) => boolean,
   confinePreservationChecks = false,
   completedPreEditCheck?: (command: string) => boolean,
+  directedDestination?: string,
 ): EditDenial | undefined {
   const direct = action.type === 'write_file' || action.type === 'str_replace' || action.type === 'apply_patch'
   const process = action.type === 'test_run' || action.type === 'run_command'
@@ -168,6 +169,7 @@ export function taskEditDenial(
   // Named input preservation also protects direct edits during ordinary work,
   // whose foreground process routes already apply their own custody rules.
   const limits = pathLimits(prose, !process || confinePreservationChecks)
+  if (directedDestination && !process) limits.push({ paths: [directedDestination], exclude: false })
   const snapshot = process ? activeHostCheck() : undefined
   if (limits.length && !(snapshot && process && action.type === (snapshot.requestedTool ?? 'test_run') && snapshot.command === action.command && (snapshot.requestedRoot ?? snapshot.root) === root)) {
     const targets = direct ? directEditTargets(action) : []

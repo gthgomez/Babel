@@ -156,7 +156,7 @@ test('retained JSON correction survives cold restoration and changes the exporte
   assert.equal(readFileSync(join(root, 'orders.tsv'), 'utf8'), input)
 })
 
-for (const task of ['Which records appear first?', 'Look at order.txt and tell me what the first line says.',
+for (const task of ['Which records appear first?', 'Return the first item in order.txt.', 'Tell me the first entry in order.txt.', 'Look at order.txt and tell me what the first line says.',
   'I need to know which record appears first in order.txt.', 'Display the contents of order.txt.',
   'For order.txt, inspect the first record only.', 'Review only. The second line belongs above the first.']) {
   test(`model-proposed changes stay prohibited for ${task}`, async t => {
@@ -176,15 +176,35 @@ for (const task of ['Which records appear first?', 'Look at order.txt and tell m
   })
 }
 
-test('a suggestion alone cannot settle an uninspected workspace change', async t => {
+for (const inspect of [false, true]) test(`a suggestion cannot settle a missing change (inspect=${inspect})`, async t => {
   const { projectRoot, engines } = fixture(t)
   const task = 'Put the newer item at the top. Only order.txt may be changed.'
   writeFileSync(join(projectRoot, 'order.txt'), 'old\nnew\n')
   const propose = () => ({ type: 'text_delta' as const, text: 'I suggest placing the newer item first.' })
-  const runner = new ScriptedRunner(Array.from({ length: 6 }, () => propose))
+  const runner = new ScriptedRunner([...(inspect ? [tool('read-before', 'read_file', { path: 'order.txt' })] : []), ...Array.from({ length: 6 }, () => propose)])
   const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 5 })
   engines.push(engine)
   const terminal = (await collect(engine, task)).at(-1)
   assert.ok(terminal?.type === 'failed' || (terminal?.type === 'done' &&
     terminal.outcome !== 'NO_CHANGE_REQUIRED' && terminal.outcome !== 'VERIFIED_COMPLETE'), JSON.stringify(terminal))
+})
+
+test('a newly named output does not authorize direct replacement of an input', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put the sorted colors in palette.txt, one entry per line.'
+  const source = join(projectRoot, 'colors.txt')
+  writeFileSync(source, 'red\nblue\n')
+  const runner = new ScriptedRunner([
+    tool('read-source', 'read_file', { path: 'colors.txt' }),
+    tool('wrong-target', 'write_file', { path: 'colors.txt', content: 'blue\nred\n' }),
+    tool('new-destination', 'write_file', { path: 'palette.txt', content: 'blue\nred\n' }),
+    tool('check-destination', 'read_file', { path: 'palette.txt' }),
+    () => ({ type: 'text_delta', text: 'The sorted colors are in palette.txt.' }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 7 })
+  engines.push(engine)
+  const terminal = (await collect(engine, task)).at(-1)
+  assert.equal(readFileSync(source, 'utf8'), 'red\nblue\n')
+  assert.equal(readFileSync(join(projectRoot, 'palette.txt'), 'utf8'), 'blue\nred\n')
+  assert.ok(terminal?.type === 'done' && terminal.answer.includes('The sorted colors are in palette.txt.'))
 })

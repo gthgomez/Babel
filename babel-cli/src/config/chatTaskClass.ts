@@ -930,10 +930,16 @@ const directedPath = new RegExp(String.raw`\b${DESTINATION}`, 'i')
 
 /** An unclassified turn needs positive workspace scope, not just an
  * absence of prohibitions. Reuse the existing artifact and edit scopes. */
-export function hasDirectedWorkspaceScope(task: string): boolean {
+export function directedWorkspaceScope(task: string, newDestination?: (path: string) => boolean): { destination?: string } | undefined {
   const clauses = foregroundTaskClauses(inferFreshTaskAcceptance(task).activeProse, true, 'keep-prefix')
-  return clauses.some(clause => isExclusivePathEditConstraint(clause) ||
-    (!QUESTION_WORD.test(clause) && directedPath.test(stripQuotedTaskEvidence(clause))))
+  if (clauses.some(isExclusivePathEditConstraint)) return {}
+  if (!newDestination) return
+  // A reference to an existing input is not permission to overwrite it.
+  for (const clause of clauses) {
+    if (QUESTION_WORD.test(clause)) continue
+    const destination = directedPath.exec(stripQuotedTaskEvidence(clause))?.[1]
+    if (destination && newDestination(destination)) return { destination }
+  }
 }
 
 const ADVISORY_OPENING = /^(?:brainstorm|advise|outline|discuss|think\s+through|walk\s+(?:me|us)\s+through|help\s+(?:me|us)\s+(?:to\s+)?(?:brainstorm|plan|understand|decide|think\s+through)|(?:(?:only|just)\s+)?(?:check|identify|find|inspect|(?:show|tell)\s+(?:me|us))\s+(?:whether|if|about|how|what|where|why))\b/i

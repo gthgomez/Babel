@@ -71,7 +71,7 @@ import { resetCircuitBreakerForRun, retireLiveCertificationForRun } from "./tool
 import { TEXT_TOOL_NAMES } from "./textToolParser.js";
 
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
 import { resolveProjectPath } from "../utils/projectPath.js";
@@ -455,6 +455,7 @@ import { evaluateCriterionCompletionV1, isForegroundOnlyAcceptance, type Criteri
 import { retainCurrentPointReceipts } from './pointVerifierWitness.js';
 import { isOneTimeNpmForegroundRequest, REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
 import { isVerifierCommand } from '../services/terminalStatus.js'
+import { physicalWorkspacePath } from '../utils/projectPath.js'
 import { hasCurrentFileDelivery } from './unverifiedFileDelivery.js'
 import { currentForegroundOutputs, foregroundStarted } from './foregroundEffectReceipt.js'
 import { loadEffectLedgerWithDiagnostics } from '../executor/effectLedger.js'
@@ -3369,6 +3370,13 @@ export class ChatEngine {
       operation: input.operation ?? this.options.operation,
       scopeAppSelection: this.executionProfile === 'chat',
       modelLedAuto: this.executionProfile === 'chat' && !this.hardPlanMode,
+      newDestination: path => {
+        const root = this.options.projectRoot
+        if (!root || this.options.executionScope?.kind === 'conversation' || isAbsolute(path)) return false
+        const target = resolve(root, path)
+        if (!target.startsWith(resolve(root) + sep) || physicalWorkspacePath(root, path) !== target) return false
+        try { return lstatSync(target, { throwIfNoEntry: false }) === undefined } catch { return false }
+      },
       ...(this.options.model !== undefined
         ? { model: this.options.model }
         : {}),
@@ -5176,7 +5184,7 @@ export class ChatEngine {
           turnId: this.parity.turnId,
           taskContract: this.parity.liveAuthority?.taskContract,
           acceptedOperation: this.lastTurnRuntime?.effectiveOperation ?? this.lastTurnRuntime?.taskShape?.operation,
-          directedArtifact: this.lastTurnRuntime?.directedArtifact === true,
+          directedArtifact: !!this.lastTurnRuntime?.directedArtifact,
           modelLedAuto: this.lastTurnRuntime?.modelLedAuto === true &&
             !this.options.requiredVerifierCommands?.length && !this.parity.liveAuthority?.taskContract.verifier_requirements.length,
           presentationOnly: this.lastTurnRuntime?.presentationOnly === true,
