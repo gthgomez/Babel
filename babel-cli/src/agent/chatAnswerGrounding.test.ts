@@ -31,13 +31,15 @@ test('lookup distinguishes an unrelated read, an observed value, and a changed r
   assert.ok(check('I could not read room.txt. Its contents are Main office.', []))
   assert.equal(check('It says "Juniper hall".'), undefined)
   assert.ok(check('Juniper hall was my guess. The file contains Cedar lobby.'))
+  assert.ok(check('Juniper hall was my guess. room.txt contains Cedar lobby.'))
+  assert.equal(check('Cedar lobby was my guess. `room.txt` contains Juniper hall.'), undefined)
   assert.equal(check('My earlier guess was Cedar lobby. The file contains Juniper hall.'), undefined)
   assert.match(check('Main office') ?? '', /observed value is "Juniper hall"/)
   writeFileSync(join(root, target), 'Willow hall\n')
   assert.match(check('Juniper hall') ?? '', /no longer matches its current revision/)
 })
 
-for (const proposal of ['The room is Cedar lobby.', 'The room is not Juniper hall.', 'Juniper hall has exactly 718 seats.']) {
+for (const proposal of ['Juniper hall was a guess. `venues.json` says Cedar lobby.', 'The room is Cedar lobby.', 'The room is not Juniper hall.', 'Juniper hall has exactly 718 seats.']) {
   test(`controller corrects an unsupported JSON lookup without publishing it (${proposal})`, async t => {
     const root = workspace(t)
     writeFileSync(join(root, 'venues.json'), '{"room":"Juniper hall","capacity":42}\n')

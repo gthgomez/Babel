@@ -82,9 +82,15 @@ export function fileAnswerDiscrepancy(input: {
   const digest = relevant.some(read => read.read_revision_hash) ? hashFinalRevisionFile(input.projectRoot, path) : null
   const current = relevant.filter(read => digest !== null && read.read_revision_hash === digest)
   const answer = input.answer.trim()
+  // Compare the assertion about the selected source, even when another
+  // sentence mentions the expected value as a guess or an earlier result.
+  const subjects = new Set(['the file', 'it', 'the contents', 'its contents', 'the content', 'its content',
+    path, path.split(/[/\\]/).at(-1)!, ...(field ? [field, 'the ' + field] : [])].map(text => text.toLowerCase()))
   const attributions = answer.split(/(?<=[.!?;])\s+/).flatMap(sentence => {
-    const claim = /^(?:the file|it|the contents?|its contents?)\s+(?:reads?|says?|contains?|is|are)\s+(.+)/i.exec(sentence)
-    return claim ? [claim[1]!] : []
+    const claim = /^(.+?)\s+(?:reads?|says?|contains?|is|are)\s+(.+)/i.exec(sentence)
+    if (!claim) return []
+    const subject = claim[1]!.replace(/[`*"“”']/g, '').trim().toLowerCase()
+    return subjects.has(subject) ? [claim[2]!] : []
   })
   if (!current.length) {
     if (limitation.test(answer) && !attributions.length) return
@@ -109,7 +115,7 @@ export function fileAnswerDiscrepancy(input: {
     .some(match => !containsValue(snapshot, match[0]))
   // Quoting the correct value in an earlier sentence cannot corroborate
   // a conflicting direct attribution. Keep unrelated explanation intact.
-  const conflictingAttribution = !expected.includes('\n') && attributions.some(claim => !containsValue(claim, expected))
+  const conflictingAttribution = answer !== expected && !expected.includes('\n') && attributions.some(claim => !containsValue(claim, expected))
   if (!containsValue(answer, expected) || unknownNumber || conflictingAttribution) {
     const observed = expected.length <= 240 ? ` The observed value is ${JSON.stringify(expected)}.` : ''
     return `The proposed answer does not accurately report ${hint} from the current read.${observed} Give the observed value and remove additional claims that the read cannot support.`
