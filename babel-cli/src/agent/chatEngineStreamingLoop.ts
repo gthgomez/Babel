@@ -625,7 +625,12 @@ export class ChatEngineStreamingLoop {
             }
             receivedToolCallIds.add(event.id);
             if (nativeProtocolInvalid) return null;
-            return nativeToolUseToChatAction(event.name, event.input);
+            const action = nativeToolUseToChatAction(event.name, event.input)
+            if (runtime.modelLedAuto && action.type === 'request_user_decision') {
+              // Native providers announce the target before batch settlement.
+              action.question = splitBranchProposal(action.question).answer
+            }
+            return action
           } catch (error) {
             nativeProtocolInvalid = true;
             const issues = error && typeof error === 'object' && 'issues' in error
