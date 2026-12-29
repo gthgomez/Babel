@@ -930,9 +930,25 @@ function hasOpeningArtifactAlignment(opening: string | undefined): boolean {
 const GUIDANCE_REQUEST = /^(?:help\s+(?:me|us)\s+)?(?:(?:give|show|tell|offer|provide|share|send|write|create|draft|prepare|make|outline)(?:\s+(?:me|us))?|(?:i|we)\s+(?:need|want|would like)|do\s+you\s+have)\s+(?:(?:an?|the|your|some|our)\s+)?(?:[\w-]+\s+){0,3}(?:plan|proposal|steps?|ideas?|advice|guidance|guide|instructions|recommendations?|options?|strategy|approach|roadmap)\b(?!\.\w)/i
 const DESTINATION = String.raw`(?:to|in|into|as|at)\s+${NAMED_PATH_OPERAND}(?=$|[\s,.:;!?])`
 const GUIDANCE_OUTPUT = new RegExp(String.raw`^(?:write|create|draft|prepare|make)\b[^.;!?\n]*\b(?:plan|proposal|guide|roadmap)\s+${DESTINATION}`, 'i')
+const QUESTION_WORD = /\b(?:who|what|when|where|which|whose|why|how)\b/i
 const directedPath = new RegExp(String.raw`\b${DESTINATION}`, 'gi')
 const explicitOutput = new RegExp(String.raw`^(?:create|write)\s+${NAMED_PATH_OPERAND}(?=$|[\s,.:;!?])`, 'i')
 const coordinatedOutput = new RegExp(String.raw`${NAMED_PATH_SEPARATOR}(?:(?:create|write)\s+)?${NAMED_PATH_OPERAND}(?=$|[\s,.:;!?])`, 'gi')
+
+/** Bind a fresh owner save command to a single, explicitly proposed new file.
+ * Neither a continuation nor an assistant's proposed path is a save request. */
+export function approvedSaveDestination(prior: string, reply: string): string | undefined {
+  if (!/^(?:looks good,\s*)?(?:please\s+)?save it[.!]?$/i.test(reply.trim())) return
+  const pending = new RegExp(String.raw`(?:^|[.!?]\s+)${APPROVAL_REQUEST}\s+before\s+saving[.!]?$`, 'i')
+  const active = inferFreshTaskAcceptance(prior).activeProse.join('\n')
+  if (!pending.test(active) || stripQuotedTaskEvidence(active) !== active) return
+  const preview = active.replace(pending, '')
+  if (hasExplicitEditDenial(preview) || [...scopedEditProhibitions(preview)].length ||
+      PENDING_EXECUTION_LIMIT.test(preview) || DEFERRED_EXECUTION.test(preview)) return
+  const names = [...preview.matchAll(new RegExp(String.raw`\bnew\s+(?:[\w-]+\s+)?(${NAMED_PATH})(?=\s|[.,;:!?]|$)`, 'gi'))]
+  const name = names[0]?.[1]
+  if (names.length === 1 && isDirectedArtifactDestination(name)) return name
+}
 
 /** Named deliverables for checking a report only. These never confer edit permission. */
 export function explicitArtifactPaths(request: string): string[] {
@@ -985,7 +1001,10 @@ export function directedWorkspaceScope(task: string, newDestination?: (path: str
       if (isDirectedArtifactDestination(named) && newDestination(named)) destinations.add(named)
       continue
     }
-    for (const match of active.matchAll(directedPath)) {
+    // A trailing question may refer to a second, absent input. Keep
+    // destinations preceding it without treating that reference as a grant.
+    const directive = active.split(secondaryResponse)[0]!.split(QUESTION_WORD)[0]!
+    for (const match of directive.matchAll(directedPath)) {
       const destination = match[1]
       if (isDirectedArtifactDestination(destination) && newDestination(destination)) destinations.add(destination)
     }

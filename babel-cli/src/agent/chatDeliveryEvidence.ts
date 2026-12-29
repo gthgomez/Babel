@@ -60,11 +60,12 @@ export const autoGuidance = [
   'When the user requires a pause between deliverables, finish and check only the authorized part, then call request_user_decision for the next step. Do not run unrelated verification.',
   'When the user conditions answer delivery on their approval and has not given it, respond only with [AWAIT_ANSWER_APPROVAL], without revealing the answer.',
   'For file outputs, read back each change before reporting. Use request_user_decision only when an actual choice or approval is needed.',
-  'If an explicit condition means no output file should be created, give the evidence first on a private line [CONDITION {"source":"path","quotes":["exact supporting text"]}] then your answer on the next line. Quote each occurrence separately when relying on repetition.',
+  'If an explicit condition means no output file should be created, give the evidence first on a private line [CONDITION {"source":"path","quotes":["exact supporting text"]}] then your answer on the next line. For multiple outputs, name the skipped path in "output". Quote each occurrence separately when relying on repetition.',
 ].join(' ')
 
 export interface BranchEvidence {
   source: string
+  output?: string
   quotes: string[]
 }
 
@@ -79,7 +80,8 @@ export function splitBranchProposal(text: string): { answer: string; branch?: Br
     if (data && typeof data === 'object' && 'source' in data && typeof data.source === 'string' &&
       'quotes' in data && Array.isArray(data.quotes) && data.quotes.length &&
       data.quotes.every(item => typeof item === 'string' && item.trim())) {
-      return { answer, branch: { source: data.source, quotes: data.quotes } }
+      return { answer, branch: { source: data.source, quotes: data.quotes,
+        ...('output' in data && typeof data.output === 'string' ? { output: data.output } : {}) } }
     }
   } catch { /* Invalid evidence cannot support an alternative. */ }
   return { answer }
@@ -102,6 +104,10 @@ function supportsBranch(root: string, request: string, outputs: string[], log: r
   const coverage = currentRead(root, branch.source, log)?.readCoverage
   let remaining = coverage && observedText(coverage)
   if (!remaining) return false
+  // A bare item from a list is not evidence about the collection. Require
+  // distinct occurrences or the actual record on which the decision rests.
+  if (branch.quotes.length === 1 && remaining.trim().includes('\n') &&
+    !/\S\s+\S/.test(branch.quotes[0]!.trim())) return false
   for (const quote of branch.quotes) {
     const index = remaining.indexOf(quote)
     if (index < 0) return false
@@ -129,9 +135,14 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
   }
   if (!outputs.length) return
   const log = host.toolCallLog
-  if (answer && !host.hasAnyWrites() && supportsBranch(root, request, outputs, log, answer, branch)) {
-    host.observedAlternative = true
-    return
+  const skipped = outputs.length === 1 ? outputs[0] : branch?.output
+  const scoped = skipped && outputs.includes(skipped) && (outputs.length === 1 ||
+    request.split(/[.!?;](?:\s|$)|\n/).some(clause =>
+      /\b(?:if|unless|otherwise|when)\b/i.test(clause) &&
+      [...clause.matchAll(NAMED_INSPECTION_PATH)].some(match => match[1] === skipped)))
+  if (scoped && answer && supportsBranch(root, request, outputs, log, answer, branch)) {
+    outputs.splice(outputs.indexOf(skipped), 1)
+    host.observedAlternative = !outputs.length && !host.hasAnyWrites()
   }
   const images = new Map<string, string | undefined>()
   const lifecycle = host.parity.liveAuthority?.taskObjectiveLifecycle
@@ -164,6 +175,6 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
   if (gaps.length) return [
     gaps.join(' '),
     'If the user requires sign-off before the remaining work, stop now and call request_user_decision with options and impact. Do not write pending files or just describe the pause.',
-    'Otherwise finish authorized work. For a data-dependent no-write branch use the private [CONDITION {"source":"path","quotes":["exact supporting text"]}] line before the answer. If blocked, identify each missing output and limitation.',
+    'Otherwise finish authorized work. For a data-dependent no-write branch use the private [CONDITION {"source":"path","quotes":["exact supporting text"]}] line before the answer. For multiple outputs include "output" naming the skipped path. If blocked, identify each missing output and limitation.',
   ].join(' ')
 }

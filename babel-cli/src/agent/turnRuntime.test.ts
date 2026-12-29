@@ -272,3 +272,24 @@ test('conditional file objects cannot open quoted, existing, protected or inspec
     'Only leave a draft.txt list when entries differ. Do not edit files.',
   ]) assert.equal(begin(task).effectiveOperation, 'READ_ONLY', task)
 })
+
+test('a question about an absent input does not add an output', () => {
+  const state = beginUserSubmission({
+    userInput: 'Put the report in result.txt and tell me how many are in missing.txt.',
+    projectRoot: '/repo', modelLedAuto: true, newDestination: () => true,
+  })
+  assert.deepEqual(state.directedArtifact, { destination: 'result.txt' })
+})
+
+test('the owner may issue a fresh save command for the single proposed new file', () => {
+  const common = { projectRoot: '/repo', modelLedAuto: true, newDestination: () => true }
+  const userInput = 'Read menu.txt and preview a new translated notice.txt. Wait for my approval before saving.'
+  const previous = beginUserSubmission({ ...common, userInput })
+  assert.equal(previous.effectiveOperation, 'READ_ONLY')
+  const save = (reply: string, scope = common) => beginUserSubmission({ ...scope, previous, userInput: reply })
+  assert.deepEqual(save('Looks good, save it.').directedArtifact, { destination: 'notice.txt' })
+  for (const reply of ['Continue', 'If I agree, save it.', 'Looks good.', 'Do not save it.', 'Explain "save it."'])
+    assert.equal(save(reply).directedArtifact, undefined, reply)
+  assert.equal(save('Save it.', { ...common, newDestination: () => false }).directedArtifact, undefined)
+  assert.equal(save('Save it.', { ...common, projectRoot: '/different' }).directedArtifact, undefined)
+})

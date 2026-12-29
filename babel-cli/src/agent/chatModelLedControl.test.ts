@@ -398,3 +398,52 @@ for (const repeated of [false, true]) test(`the same branch proposal needs disti
     assert.throws(() => readFileSync(join(projectRoot, 'result.txt')), { code: 'ENOENT' })
   } else assert.equal(readFileSync(join(projectRoot, 'result.txt'), 'utf8'), 'fern\noak\n')
 })
+
+for (const extra of [false, true]) test(`a conditional report cannot skip unsupported work (independent output=${extra})`, async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put the sorted entries from queue.txt in result.txt. If an entry repeats, report the repeated entry and do not create result.txt.' +
+    (extra ? ' Put the count in total.txt regardless.' : '')
+  writeFileSync(join(projectRoot, 'queue.txt'), extra ? 'oak\noak\n' : 'oak\nfern\n')
+  const draft = 'The repeated entry is oak.'
+  const branch = { source: 'queue.txt', output: 'result.txt', quotes: extra ? ['oak', 'oak'] : ['oak'] }
+  const runner = new ScriptedRunner([
+    tool('read-data', 'read_file', { path: 'queue.txt' }),
+    () => ({ type: 'text_delta', text: `[CONDITION ${JSON.stringify(branch)}]\n${draft}` }),
+    messages => {
+      assert.match(JSON.stringify(messages), extra ? /total.txt has no confirmed write/ : /result.txt has no confirmed write/)
+      return { type: 'text_delta', text: `[CONDITION ${JSON.stringify(branch)}]\n${draft}` }
+    },
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 4 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  assert.equal(events.at(-1)?.type, 'failed')
+  assert.ok(!JSON.stringify([events, engine.getConversation()]).includes(draft))
+})
+
+test('an approved save after restart stays confined to the user-proposed file', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Read note.txt and preview a new English notice.txt. Wait for my approval before saving.'
+  writeFileSync(join(projectRoot, 'note.txt'), 'Merci.')
+  const options = { task, projectRoot, model: 'deepseek-v4-flash', maxTurns: 7 }
+  const first = new ChatEngine({ ...options, providerRunner: new ScriptedRunner([
+    tool('read', 'read_file', { path: 'note.txt' }),
+    () => ({ type: 'text_delta', text: 'I propose “Thank you.” for notice.txt.' }),
+  ]) })
+  const id = first.getEngineRunId()
+  try {
+    await collect(first, task)
+    assert.throws(() => readFileSync(join(projectRoot, 'notice.txt')), { code: 'ENOENT' })
+  } finally { first.closeAdmissionStore() }
+  const engine = await ChatEngine.restore(id, { ...options, providerRunner: new ScriptedRunner([
+    tool('wrong', 'write_file', { path: 'extra.txt', content: 'wrong' }),
+    tool('save', 'write_file', { path: 'notice.txt', content: 'Thank you.' }),
+    tool('confirm', 'read_file', { path: 'notice.txt' }),
+    () => ({ type: 'text_delta', text: 'Saved notice.txt.' }),
+  ]) })
+  engines.push(engine)
+  const terminal = (await collect(engine, 'Looks good, save it.')).at(-1)
+  assert.equal(readFileSync(join(projectRoot, 'notice.txt'), 'utf8'), 'Thank you.')
+  assert.throws(() => readFileSync(join(projectRoot, 'extra.txt')), { code: 'ENOENT' })
+  assert.ok(terminal?.type === 'done' && terminal.answer.includes('Saved notice.txt.'), JSON.stringify(terminal))
+})

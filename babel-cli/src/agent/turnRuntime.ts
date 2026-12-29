@@ -19,6 +19,7 @@ import {
   resolveTaskShape,
   hasExplicitEditDenial,
   directedWorkspaceScope,
+  approvedSaveDestination,
   conditionalArtifactProse,
   permitsVerificationAssets,
   protectedTestRequest,
@@ -222,6 +223,10 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   // and specialized verification scopes, and otherwise let the model choose
   // an action under the same executor and project permissions.
   const priorArtifact = linked ? prev?.directedArtifact : undefined
+  const save = modelLedAuto && !linked && prev?.projectRoot === input.projectRoot &&
+    prev?.effectiveOperation === 'READ_ONLY' && prev.modelLedAuto && !prev.presentationOnly &&
+    !prev.amendments?.length && !prev.taskShape?.verification && !prev.taskShape?.verificationOnly
+    ? approvedSaveDestination(prev.taskText, input.userInput) : undefined
   const artifact = modelLedAuto && input.projectRoot && input.executionScope?.kind !== 'conversation' &&
     resolvedShape.operation === 'READ_ONLY' &&
     !resolvedShape.advisory && !resolvedShape.verification && !resolvedShape.verificationOnly &&
@@ -230,7 +235,9 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
       taskClass: 'default', task: taskText, requiredVerifierCommands: null,
     }).requiredVerifierCommands.length === 0 &&
     !hasExplicitEditDenial(scopeText, input.scopeAppSelection) && replayOperation === undefined
-    ? priorArtifact ?? directedWorkspaceScope(taskText, input.newDestination) : undefined
+    ? save && input.newDestination?.(save) ? { destination: save }
+      : priorArtifact ?? directedWorkspaceScope(taskText, input.newDestination)
+    : undefined
   const openShape: TaskShape = artifact ? { ...resolvedShape, operation: 'HYBRID' } : resolvedShape
   const recordedArtifact = input.replayDirectedArtifact === undefined ? undefined
     : input.replayDirectedArtifact === null ? {} : { destination: input.replayDirectedArtifact }
