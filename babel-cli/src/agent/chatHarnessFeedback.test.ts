@@ -101,7 +101,7 @@ function initGitFixture(root: string): void {
   }
 }
 
-function installFeedbackSensitiveScript(engine: ChatEngine) {
+function feedbackSensitiveScript() {
   let calls = 0
   let readIssued = false
   const requests: ProviderMessage[][] = []
@@ -143,14 +143,10 @@ function installFeedbackSensitiveScript(engine: ChatEngine) {
     async executeRaw() { return 'scripted harness feedback fixture' },
     getLastInvocationMetadata() { return null },
   }
-  const target = engine as unknown as Record<string, unknown>
-  target['deliberationRunner'] = runner
-  target['synthesisRunner'] = runner
-  target['shouldUseNativeTools'] = () => true
-  return { calls: () => calls, requests }
+  return { runner, calls: () => calls, requests }
 }
 
-function installProductiveRangeScript(engine: ChatEngine, file: string, rangeCount: number) {
+function productiveRangeScript(file: string, rangeCount: number) {
   let calls = 0
   const toolRequests: Array<string[]> = []
   const runner = {
@@ -178,11 +174,7 @@ function installProductiveRangeScript(engine: ChatEngine, file: string, rangeCou
     async executeRaw() { return 'scripted productive ranges' },
     getLastInvocationMetadata() { return null },
   }
-  const target = engine as unknown as Record<string, unknown>
-  target['deliberationRunner'] = runner
-  target['synthesisRunner'] = runner
-  target['shouldUseNativeTools'] = () => true
-  return { calls: () => calls, toolRequests }
+  return { runner, calls: () => calls, toolRequests }
 }
 
 async function run(engine: ChatEngine, prompt: string): Promise<ChatEvent[]> {
@@ -202,9 +194,8 @@ test('rejected native completion feedback is controller-owned, durable, and chan
   const existingBytes = 'mode=safe\n'
   writeFileSync(join(root, 'settings.txt'), existingBytes)
   const task = 'Fix settings.txt so mode is safe.'
-  const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task, projectRoot: root, maxTurns: 6 })
-  const runner = installFeedbackSensitiveScript(engine)
-
+  const runner = feedbackSensitiveScript()
+  const engine = new ChatEngine({ model: 'deepseek-v4-flash', task, projectRoot: root, maxTurns: 6, providerRunner: runner.runner as never })
   const events = await run(engine, task)
   const done = finalDone(events)
 
@@ -365,8 +356,8 @@ test('fresh nonoverlapping ranges on one file preserve inspection and reach natu
     `range-evidence-${index + 1}`).join('\n') + '\n')
   const rangeCount = 12
   const task = 'Inspect twelve distinct sections of large.txt and summarize their evidence. Do not edit.'
-  const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task, projectRoot: root, maxTurns: rangeCount + 3 })
-  const runner = installProductiveRangeScript(engine, file, rangeCount)
+  const runner = productiveRangeScript(file, rangeCount)
+  const engine = new ChatEngine({ model: 'deepseek-v4-flash', task, projectRoot: root, maxTurns: rangeCount + 3, providerRunner: runner.runner as never })
   const events = await run(engine, task)
   const done = finalDone(events)
 

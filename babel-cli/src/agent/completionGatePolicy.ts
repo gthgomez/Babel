@@ -1335,10 +1335,34 @@ function parseMochaCounts(text: string): { tests_total: number; tests_skipped: n
   return { tests_total: passed + testsSkipped + failed, tests_skipped: testsSkipped };
 }
 
+function parseDoctestCounts(text: string): { tests_total: number; tests_skipped: number; tests_passed: number; tests_failed: number } | null {
+  // Python prints one summary per file in verbose mode. Reconcile the examples
+  // with the runner's terminal status before adding each file's counts.
+  const summaries = text.matchAll(/^(\d+) tests? in \d+ items?\.\n(\d+) passed(?: and (\d+) failed)?\.\n(Test passed\.|\*\*\*Test Failed\*\*\* (\d+) failures?\.)[ \t]*$/gm);
+  let tests_total = 0;
+  let tests_passed = 0;
+  let tests_failed = 0;
+  let found = false;
+  for (const summary of summaries) {
+    const total = Number(summary[1]);
+    const passed = Number(summary[2]);
+    const failed = Number(summary[3] ?? 0);
+    const reportedFailed = summary[4] === 'Test passed.' ? 0 : Number(summary[5]);
+    if (![total, passed, failed].every(Number.isSafeInteger) ||
+        total !== passed + failed || failed !== reportedFailed) return null;
+    tests_total += total;
+    tests_passed += passed;
+    tests_failed += failed;
+    found = true;
+  }
+  if (!found || !Number.isSafeInteger(tests_total)) return null;
+  return { tests_total, tests_skipped: 0, tests_passed, tests_failed };
+}
+
 /**
  * Counts from a runner's own report. Node's machine lines, pytest's summary,
- * Jest's `Tests:` line, and Vitest's `Tests` line are accepted. A hand-written
- * "ok" or "all pass" does not mint a count.
+ * Jest's `Tests:` line, Vitest's `Tests` line and doctest's verbose summary are
+ * accepted. A hand-written "ok" or "all pass" does not mint a count.
  */
 export function parseExecutedTestCounts(
   output: string,
@@ -1351,6 +1375,7 @@ export function parseExecutedTestCounts(
   if (family === 'make-test') return parseNativeNodeFooter(text, true);
   if (family === 'pytest') return parsePytestCounts(text);
   if (family === 'unittest') return parseUnittestCounts(text);
+  if (family === 'doctest') return parseDoctestCounts(text);
   if (family === 'jest') return parseJestCounts(text);
   if (family === 'vitest') return parseVitestCounts(text);
   if (family === 'mocha') return parseMochaCounts(text);

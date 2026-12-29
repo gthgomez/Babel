@@ -119,7 +119,7 @@ function pathLimits(prose: readonly string[], includeNamedPreservations: boolean
       }
     }
     const preserved = [...scopedEditProhibitions(directive, includeNamedPreservations)][0]?.object
-    const text = match?.[1] ?? match?.[2] ?? pathBan.exec(directive)?.[1] ?? preserved ??
+    const text = match?.slice(1).find(Boolean) ?? pathBan.exec(directive)?.[1] ?? preserved ??
       /^(?:no changes? to |keep )(.+?)(?: unchanged| intact)?$/i.exec(directive)?.[1]
     if (!text || (!/^(?:README|CHANGELOG|LICENSE|Makefile|Dockerfile)$/.test(text) && !/[./\\`]/.test(text))) continue
     const targets = text.replace(/^(?:the\s+)?files?\s+/i, '').replace(/\s+to\s+.+$/i, '').split(/,\s*(?:and\s+)?|\s+(?:and|or)\s+/i)
@@ -155,6 +155,7 @@ export function taskEditDenial(
   failed: (command: string) => boolean,
   confinePreservationChecks = false,
   completedPreEditCheck?: (command: string) => boolean,
+  directedDestination?: string,
 ): EditDenial | undefined {
   const direct = action.type === 'write_file' || action.type === 'str_replace' || action.type === 'apply_patch'
   const process = action.type === 'test_run' || action.type === 'run_command'
@@ -168,6 +169,7 @@ export function taskEditDenial(
   // Named input preservation also protects direct edits during ordinary work,
   // whose foreground process routes already apply their own custody rules.
   const limits = pathLimits(prose, !process || confinePreservationChecks)
+  if (directedDestination && !process) limits.push({ paths: [directedDestination], exclude: false })
   const snapshot = process ? activeHostCheck() : undefined
   if (limits.length && !(snapshot && process && action.type === (snapshot.requestedTool ?? 'test_run') && snapshot.command === action.command && (snapshot.requestedRoot ?? snapshot.root) === root)) {
     const targets = direct ? directEditTargets(action) : []

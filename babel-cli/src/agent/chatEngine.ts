@@ -71,7 +71,7 @@ import { resetCircuitBreakerForRun, retireLiveCertificationForRun } from "./tool
 import { TEXT_TOOL_NAMES } from "./textToolParser.js";
 
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
 import { resolveProjectPath } from "../utils/projectPath.js";
@@ -455,6 +455,8 @@ import { evaluateCriterionCompletionV1, isForegroundOnlyAcceptance, type Criteri
 import { retainCurrentPointReceipts } from './pointVerifierWitness.js';
 import { isOneTimeNpmForegroundRequest, REQUESTED_LOCAL_EXECUTION_KIND, taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
 import { isVerifierCommand } from '../services/terminalStatus.js'
+import { physicalWorkspacePath } from '../utils/projectPath.js'
+import { hasCurrentFileDelivery } from './unverifiedFileDelivery.js'
 import { currentForegroundOutputs, foregroundStarted } from './foregroundEffectReceipt.js'
 import { loadEffectLedgerWithDiagnostics } from '../executor/effectLedger.js'
 import { captureForegroundCommitments, chatProcessRestrictions, foregroundRestrictionProse } from './chatForegroundCommitment.js';
@@ -1198,9 +1200,21 @@ export class ChatEngine {
           !entry.preDispatchNoEffect && isLocalVerificationCommand(entry.target))
         return restrictions.commands || restrictions.tests || attempted ? 'allow' : 'reject'
       }
+      const modelLed = this.lastTurnRuntime?.modelLedAuto === true && turnResult.type === 'completion'
+      const hasMutation = this.hasTaskMutationForCompletion()
+      const noRequiredCheck = verifierInput.requiredVerifierCommands.length === 0 && !taskAsksForVerifier(this.options.task)
+      if (modelLed && !hasMutation && noRequiredCheck &&
+          normalizeInspectedNoChange(this.terminalRuntimeInput().snapshot, 'NO_CHANGE_REQUIRED', turnResult.answer) === 'NO_CHANGE_REQUIRED') return 'allow'
+      // A current readback and completed diagnostics can support a report.
+      // The kernel still requires its own receipts for certification.
+      if (modelLed && hasMutation && this.lastTurnRuntime?.directedArtifact &&
+          !this.verifierTampered && !this.verifierInputsUnfrozen &&
+          (noRequiredCheck || verifierInput.requiredVerifierCommands.length > 0) &&
+          hasCurrentFileDelivery(this.options.projectRoot, this.toolCallLog, verifierInput.requiredVerifierCommands)) return 'allow'
       return evaluateCompletionGateForEngine({
         turnType: turnResult.type,
-        taskIntent,
+        taskIntent: modelLed && (hasMutation ||
+          (!noRequiredCheck && this.lastTurnRuntime?.effectiveOperation !== 'READ_ONLY')) ? 'execute' : taskIntent,
         task: this.options.task,
         taskClass: this.taskClass,
         toolCallLog: this.toolCallLog,
@@ -3119,7 +3133,7 @@ export class ChatEngine {
   }
 
   getConversation(): ChatMessage[] {
-    return [...this.conversation];
+    return this.conversation.filter(message => message.name !== 'harness_feedback' || message.provenance !== 'controller');
   }
 
   getEngineRunId(): string {
@@ -3355,6 +3369,18 @@ export class ChatEngine {
       requiredVerifierCommands: this.options.requiredVerifierCommands ?? null,
       operation: input.operation ?? this.options.operation,
       scopeAppSelection: this.executionProfile === 'chat',
+      modelLedAuto: this.executionProfile === 'chat' && !this.hardPlanMode,
+      newDestination: path => {
+        const root = this.options.projectRoot
+        if (!root || this.options.executionScope?.kind === 'conversation' || isAbsolute(path)) return false
+        const target = resolve(root, path)
+        const name = relative(root, target)
+        if (!name || name === '..' || name.startsWith('..' + sep) || isAbsolute(name)) return false
+        // Compare relative to the selected root's physical identity. On Windows
+        // the selected root can use a short path that realpath expands.
+        if (physicalWorkspacePath(root, path) !== resolve(physicalWorkspacePath(root, root), name)) return false
+        try { return lstatSync(target, { throwIfNoEntry: false }) === undefined } catch { return false }
+      },
       ...(this.options.model !== undefined
         ? { model: this.options.model }
         : {}),
@@ -4422,10 +4448,10 @@ export class ChatEngine {
     const prompt = translationReviewPrompt(request, answer)
     const runner = this.deliberationRunner ?? this.options.providerRunner
     if (!prompt || !runner) return
-    return this.runTranslationReview(runner, prompt, generation, parent)
+    return this.runTranslationReview(runner, prompt, generation, parent, request)
   }
 
-  private async runTranslationReview(runner: ChatLlmRunner, prompt: string, generation: number, parent: AbortSignal): Promise<string | undefined> {
+  private async runTranslationReview(runner: ChatLlmRunner, prompt: string, generation: number, parent: AbortSignal, request: string): Promise<string | undefined> {
     try {
       this.assertAuxiliaryDispatchAllowed(runner, generation)
       const usageScope = this.captureProviderUsageScope(generation)
@@ -4443,7 +4469,7 @@ export class ChatEngine {
         execute: signal => runner.executeRaw(prompt, callbacks, system, signal),
         settleUsage: () => this.trackRunnerUsage(runner, usageScope),
       })
-      return parseTranslationReview(review)
+      return parseTranslationReview(review, request)
     } catch {
       // An unavailable review supplies no evidence and need not be retried.
       if (this.isSubmissionCurrent(generation)) this.failedTranslationReviewGeneration = generation
@@ -5162,6 +5188,9 @@ export class ChatEngine {
           turnId: this.parity.turnId,
           taskContract: this.parity.liveAuthority?.taskContract,
           acceptedOperation: this.lastTurnRuntime?.effectiveOperation ?? this.lastTurnRuntime?.taskShape?.operation,
+          directedArtifact: !!this.lastTurnRuntime?.directedArtifact,
+          modelLedAuto: this.lastTurnRuntime?.modelLedAuto === true &&
+            !this.options.requiredVerifierCommands?.length && !this.parity.liveAuthority?.taskContract.verifier_requirements.length,
           presentationOnly: this.lastTurnRuntime?.presentationOnly === true,
           conditionalRepairCommand: soleConditionalRepairCommand(this.getForegroundRestrictionProse()),
         },

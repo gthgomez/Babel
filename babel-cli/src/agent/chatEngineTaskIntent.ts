@@ -1,6 +1,6 @@
 /** Task-text intent policy, separate from submission and completion authority. */
 import type { TaskIntent } from './chatEngineContracts.js'
-import { hasExplicitEditDenial, isReadOnlyTaskFrame, resolveTaskShape, stripFencedCodeBodies, stripQuotedTaskEvidence, stripTaskRequestPrefix } from '../config/chatTaskClass.js'
+import { hasExplicitEditDenial, isReadOnlyTaskFrame, opensWithTrivialFactRequest, resolveTaskShape, stripFencedCodeBodies, stripQuotedTaskEvidence, stripTaskRequestPrefix } from '../config/chatTaskClass.js'
 
 const PUNCTUATION_ONLY_TURN_RE = /^[\s\p{P}\p{S}\p{C}]*$/u
 
@@ -53,18 +53,35 @@ export function isSocialTurn(turn?: import('./turnRuntime.js').TurnRuntimeSnapsh
  * callers that use this API to present a request before admission.
  */
 export function classifyChatTaskIntent(task: string, scopeAppSelection = false): TaskIntent {
+  return classifyTaskIntent(task, scopeAppSelection, false)
+}
+
+/** Restrict only affirmative inspection or advice, not an inferred presentation verb. */
+export function isInspectionRequest(task: string): boolean {
+  const direct = stripTaskRequestPrefix(task)
+  return (direct === task.trimStart() && task.trimEnd().endsWith('?')) || classifyTaskIntent(task, true, true) === 'explain'
+}
+
+function classifyTaskIntent(task: string, scopeAppSelection: boolean, inspectionOnly: boolean): TaskIntent {
   if (isConversationalTurnText(task)) return 'explain'
   const shape = resolveTaskShape(task, 'AUTO', true, undefined, undefined, scopeAppSelection)
   if (shape.operation !== 'READ_ONLY') return 'execute'
   if (shape.advisory || hasExplicitEditDenial(task, scopeAppSelection) || isReadOnlyTaskFrame(task)) return 'explain'
 
   // Legacy callers distinguish ambiguous issue descriptions from inspection
-  // requests. This fallback is never called to set an accepted operation.
+  // requests. Ordinary admission uses only the inspection boundaries below.
   const prose = stripFencedCodeBodies(task)
   if (!prose.trim() || stripQuotedTaskEvidence(prose) !== prose) return 'explain'
   const request = stripTaskRequestPrefix(prose)
   if (/^(?:let|allow|enable|preserve|keep|maintain|leave|no|without|never|do\s+not|don['’]t)\b/i.test(request)) return 'explain'
-  if (/\b(?:review|audit|analyze|diagnose|inspect|investigate|research|check|find|locate|search|look\s+for|compare|contrast|evaluate|assess|explain|describe|document|summarize|report\s+(?:tradeoffs|findings|back|on))\b/i.test(request)) return 'explain'
-  if (/\b(?:read|list|show|cat|head|tail|display|print|output)\b/i.test(request)) return 'explain'
+  // An introductory scope ("For src, ...") is not the action. Inspect
+  // clause boundaries rather than every noun in the requested output.
+  const atBoundary = (match: RegExpExecArray): boolean => !inspectionOnly || match.index === 0 ||
+    (/[,;:]\s*$/.test(request.slice(0, match.index)) && !/[.!?]\s/.test(request.slice(0, match.index)))
+  const inspection = /\b(?:review|audit|analyze|diagnose|inspect|investigate|research|check|find|locate|search|look\s+for|compare|contrast|evaluate|assess|explain|describe|document|summarize|report\s+(?:tradeoffs|findings|back|on))\b/i.exec(request)
+  if (inspection && atBoundary(inspection)) return 'explain'
+  const lookup = /\b(?:read|list|show|cat|head|tail|display|print|output)\b/i.exec(request)
+  if (lookup && atBoundary(lookup)) return 'explain'
+  if (inspectionOnly && opensWithTrivialFactRequest(request)) return 'explain'
   return 'execute'
 }

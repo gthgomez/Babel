@@ -10,7 +10,7 @@
  */
 
 import type { ChatEngineLimits } from './chatEngineLimits.js';
-import { CORRECTION_VERBS, hasResolvedRelativeEditLimit, isExclusivePathEditConstraint } from '../utils/relative-edit-scope.js';
+import { CORRECTION_VERBS, hasResolvedRelativeEditLimit, isDirectedArtifactDestination, isExclusivePathEditConstraint } from '../utils/relative-edit-scope.js';
 import { API_SURFACE_OBJECT } from './api-surface.js'
 import { autonomyClassFromEnv, autonomyTaskClassFor } from './autonomyPolicy.js';
 import { Marked, type Token, type Tokens } from 'marked';
@@ -464,6 +464,7 @@ export function stripQuotedTaskEvidence(text: string, preserveOffsets = false): 
 
 // A question about an action can follow context or precede a separate
 // imperative. Bound it by sentences, leaving periods inside paths intact.
+const QUESTION_WORD = /\b(?:who|what|when|where|which|whose|why|how)\b/i
 const ACTION_QUESTION = /(?:^|(?<=[.;!?])\s+)(?:(?:who|when|where|which|whose|why|how)\s+)?(?:did|has|have|was|were|does|should|do\s+(?:i|we|you|they)|are\s+you\s+able\s+to)\b(?:(?!\.(?=\s))[^?!;\n])*\?/im
 
 /**
@@ -754,9 +755,9 @@ const NO_EDIT_PASSIVE = String.raw`(?:no\s+${WORKSPACE_SUBJECT}\s+${MODAL}|` +
   String.raw`\s+be\s+(?:changed|edited|modified|altered|written|touched|updated|created|deleted)`
 const APPROVAL = String.raw`(?:(?:my|our|explicit|the)\s+){0,2}(?:approval|permission|confirmation|go[- ]ahead)`
 const BEFORE_EDIT = String.raw`before\s+(?:editing|changing|modifying|writing|implementing|making\s+(?:any\s+)?(?:changes|edits))`
-const APPROVAL_REQUEST = String.raw`(?:(?:wait\s+for|ask(?:\s+(?:me|us))?\s+for|obtain|get|request)\s+${APPROVAL}|` +
+export const APPROVAL_REQUEST = String.raw`(?:(?:wait\s+for|ask(?:\s+(?:me|us))?\s+for|obtain|get|request)\s+${APPROVAL}|` +
   String.raw`wait\s+until\s+(?:i|we)\s+(?:approve|confirm|authorize)|ask\s+(?:me|us)\s+first)`
-const APPROVAL_CONDITION = String.raw`(?:only\s+)?(?:after|once|when|if)\s+(?:(?:i|we)\s+(?:approve|confirm|authorize)|${APPROVAL})`
+export const APPROVAL_CONDITION = String.raw`(?:only\s+)?(?:after|once|when|if)\s+(?:(?:i|we)\s+(?:approve|confirm|authorize)|${APPROVAL})`
 const EDIT_LIMIT = new RegExp(
   String.raw`(?:(?:^[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?|[.,!?;:]\s+|\b(?:and|but)\s+)(?:please\s+)?(?:` +
   String.raw`${NO_EDIT_PASSIVE}|(?:the\s+)?${WORKSPACE_SUBJECT}\s+must\s+(?:remain|stay|be\s+left)\s+(?:unchanged|untouched|intact)|` +
@@ -923,7 +924,24 @@ function hasOpeningArtifactAlignment(opening: string | undefined): boolean {
 // A requested plan or explanation is the deliverable. A separate imperative
 // can still authorize implementation, as can a named output destination.
 const GUIDANCE_REQUEST = /^(?:help\s+(?:me|us)\s+)?(?:(?:give|show|tell|offer|provide|share|send|write|create|draft|prepare|make|outline)(?:\s+(?:me|us))?|(?:i|we)\s+(?:need|want|would like)|do\s+you\s+have)\s+(?:(?:an?|the|your|some|our)\s+)?(?:[\w-]+\s+){0,3}(?:plan|proposal|steps?|ideas?|advice|guidance|guide|instructions|recommendations?|options?|strategy|approach|roadmap)\b(?!\.\w)/i
-const GUIDANCE_OUTPUT = /^(?:write|create|draft|prepare|make)\b[^.;!?\n]*\b(?:plan|proposal|guide|roadmap)\s+(?:to|in|into|as|at)\s+[`"']?[\w./-]+\.[a-z0-9]{1,12}\b/i
+const DESTINATION = String.raw`(?:to|in|into|as|at)\s+${NAMED_PATH_OPERAND}(?=$|[\s,.:;!?])`
+const GUIDANCE_OUTPUT = new RegExp(String.raw`^(?:write|create|draft|prepare|make)\b[^.;!?\n]*\b(?:plan|proposal|guide|roadmap)\s+${DESTINATION}`, 'i')
+const directedPath = new RegExp(String.raw`\b${DESTINATION}`, 'i')
+
+/** An unclassified turn needs positive workspace scope, not just an
+ * absence of prohibitions. Reuse the existing artifact and edit scopes. */
+export function directedWorkspaceScope(task: string, newDestination?: (path: string) => boolean): { destination?: string } | undefined {
+  const clauses = foregroundTaskClauses(inferFreshTaskAcceptance(task).activeProse, true, 'keep-prefix')
+  if (clauses.some(isExclusivePathEditConstraint)) return {}
+  if (!newDestination) return
+  // A reference to an existing input is not permission to overwrite it.
+  for (const clause of clauses) {
+    if (QUESTION_WORD.test(clause)) continue
+    const destination = directedPath.exec(stripQuotedTaskEvidence(clause))?.[1]
+    if (isDirectedArtifactDestination(destination) && newDestination(destination)) return { destination }
+  }
+}
+
 const ADVISORY_OPENING = /^(?:brainstorm|advise|outline|discuss|think\s+through|walk\s+(?:me|us)\s+through|help\s+(?:me|us)\s+(?:to\s+)?(?:brainstorm|plan|understand|decide|think\s+through)|(?:(?:only|just)\s+)?(?:check|identify|find|inspect|(?:show|tell)\s+(?:me|us))\s+(?:whether|if|about|how|what|where|why))\b/i
 
 function asksForGuidance(text: string): boolean {
@@ -1013,6 +1031,13 @@ function requestsResultChange(opening: string): boolean {
   if (!next || !requestsAssignment(next)) return false
   return /^(?:what|why|how|where)\b.*\?$/i.test(first) ||
     (/^(?:first\s+)?(?:inspect|explain|diagnose|check)\b/i.test(first) && /^(?:then|now|next)\b/i.test(next))
+}
+
+const TRIVIAL_FACT = /\b(how\s*many|count|inventory|is\s*there|which\s*folder|what\s*version|where\s*is|status\s*of|what\s*is|who\s*is|trivial)\b/i
+
+/** Informational wording at the start of an active user directive. */
+export function opensWithTrivialFactRequest(request: string): boolean {
+  return TRIVIAL_FACT.exec(request)?.index === 0
 }
 
 /**
@@ -1157,11 +1182,7 @@ function analyzeTaskRequest(taskText: string, allowDeclarativePoint: boolean): {
 
   // Trivial signals: quick queries like how many, count, list, is there, where is, what version, simple inventory (for read-only)
   // or typo / single-line / rename only (for mutating)
-  const isTrivialFact =
-    operation === 'READ_ONLY' &&
-    /\b(how\s*many|count|inventory|is\s*there|which\s*folder|what\s*version|where\s*is|status\s*of|what\s*is|who\s*is|trivial)\b/i.test(
-      t,
-    );
+  const isTrivialFact = operation === 'READ_ONLY' && TRIVIAL_FACT.test(t);
   const isTrivialMutation =
     (operation === 'MUTATING' || operation === 'HYBRID') &&
     /\b(typo|one[- ]liner|single (file|function|line)|rename only|just (change|fix|update) .{0,40}\b(line|function|variable))\b/i.test(

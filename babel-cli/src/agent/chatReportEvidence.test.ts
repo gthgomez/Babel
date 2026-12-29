@@ -22,15 +22,19 @@ test('prior edits require a settled write and cannot vouch for later contents or
   const host = { engineRunDir: root, options: { projectRoot: root }, toolCallLog: [],
     parity: { eventLog, turnId: 'next', sessionEvents: { session_id: 'session' } },
   } as unknown as Parameters<typeof priorEditReport>[0]
+  writeFileSync(path, 'draft\n')
   const intent = recordEffectIntent({ runDir: root, sessionId: 'session', turnId: 'original', toolCallId: 'write',
     mutationBatchId: 'batch', effectClass: 'reconcilable_mutation', toolName: 'write_file',
-    targetPaths: [path], preImageHashes: { [path]: 'before' }, intendedContent: content })
+    targetPaths: [path], preImageHashes: { [path]: hashFinalRevisionFile(root, name)! }, intendedContent: content })
   const report = 'I changed phase.txt to scheduled.'
   assert.deepEqual(priorEditReport(host, report), {})
   writeFileSync(path, content)
   recordEffectTerminal(root, intent, { status: 'completed', postImageHashes: { [path]: hashFinalRevisionFile(root, name)! } })
   writeFileSync(path, 'delayed\n')
   assert.equal(priorEditReport(host, report).supportedPath, name)
+  assert.equal(priorEditReport(host, 'I changed phase.txt from draft to scheduled.').supportedPath, name)
+  assert.ok(priorEditReport(host, 'I changed phase.txt from closed to scheduled.').discrepancy)
+  assert.ok(priorEditReport(host, 'The edit put closed in phase.txt.').discrepancy)
   assert.ok(priorEditReport(host, 'The edit set phase.txt to delayed.').discrepancy)
   assert.ok(priorEditReport(host, 'phase.txt contains scheduled.').discrepancy)
   const read = projectFileRead(name, { stdout: 'delayed\n', exit_code: 0, stderr: '' })
@@ -45,8 +49,18 @@ test('prior edits require a settled write and cannot vouch for later contents or
 })
 
 test('numeric observations distinguish supplied data from unsupported measurements', () => {
+  assert.equal(unsupportedObservation('Compute eight squared.', 'The actual result is 64.'), undefined)
+  assert.ok(unsupportedObservation('Describe the sign: "Keep off the grass."', 'Result: 94.', true))
   assert.ok(unsupportedObservation('Read the trace for run 317.', 'Measured output: 31.'))
   assert.equal(unsupportedObservation('The trace shows 31.', 'Observed value: 31.'), undefined)
   assert.equal(unsupportedObservation('Compute six times seven.', 'The answer is 42.'), undefined)
   assert.equal(unsupportedObservation('Explain the error.', 'I have no observed result.'), undefined)
+})
+
+test('a repeated rejected interpretation is not validated by an unavailable second review', () => {
+  const retry = new ResponseEvidenceRetry()
+  const evidence = { receipt: null, ledger: [], hasConfirmedMutation: false, maxTurns: 4 }
+  assert.equal(retry.inspect({ ...evidence, answer: 'Discard the parcel.', turn: 0,
+    translationDiscrepancy: 'The requested action is different.' })?.kind, 'retry')
+  assert.equal(retry.inspect({ ...evidence, answer: 'Discard the parcel', turn: 1 })?.kind, 'fail')
 })

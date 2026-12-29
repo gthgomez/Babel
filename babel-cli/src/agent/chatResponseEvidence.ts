@@ -88,13 +88,15 @@ export function unsupportedTestClaim(answer: string, receipt: ResponseVerifierEv
     if (numeric && (candidates.length !== 1 || !Number.isSafeInteger(match.count) ||
       candidates[0]!.tests_passed !== match.count || candidates[0]!.tests_failed !== 0 ||
       (candidates[0]!.tests_passed ?? 0) > (candidates[0]!.tests_total ?? -1))) return true
+    const singleTest = !command && /^test$/i.test(match.unit ?? '') && candidates.length === 1 &&
+      candidates[0]!.tests_total === 1 && candidates[0]!.tests_passed === 1 && candidates[0]!.tests_failed === 0
     const scopePrefix = numeric && command && priorCommand ? prose.slice(priorCommand.end, match.index) : prefix
     // A red/stale receipt supports an execution report, not a passing/current result.
     const executionOnly = match.execution &&
       !/\b(?:successfully|passed|green|exit(?:\s+code)?\s*0)\b/i.test(suffix)
     const assertsPassingTests = !/\bexit(?:\s+code)?\s*[:=]?\s*0\b/i.test(match.text)
     if (!executionOnly && candidates.some(entry => entry.exit_code !== 0 || entry.stale !== false ||
-        (((!command) || (numeric && /\b(?:all|(?:entire|whole|full)\s+(?:test\s+)?suite)\b/i.test(`${scopePrefix} ${match.text} ${suffix}`))) && entry.scope !== 'full_suite') ||
+        (((!command && !singleTest) || (numeric && /\b(?:all|(?:entire|whole|full)\s+(?:test\s+)?suite)\b/i.test(`${scopePrefix} ${match.text} ${suffix}`))) && entry.scope !== 'full_suite') ||
         (assertsPassingTests && (!Number.isFinite(entry.tests_total) ||
           (entry.tests_total ?? 0) <= (entry.tests_skipped ?? 0) ||
           verifierEvidenceCaveats({ exit_code: entry.exit_code,
@@ -161,6 +163,16 @@ export class ResponseEvidenceRetry {
   private evidenceRepairUsed = false
   private punctuationRepairUsed = false
   private priorGuidance = ''
+  private verificationReminderSent = false
+  private rejectedMeaning?: string
+
+  /** Let the model address an outstanding caller obligation before settlement. */
+  missingVerification(commands: string[], turn: number, maxTurns: number): { kind: 'retry'; feedback: string; thought: string } | null {
+    if (this.verificationReminderSent || turn + 1 >= maxTurns) return null
+    this.verificationReminderSent = true
+    return { kind: 'retry', thought: '[Checking outstanding requirements]',
+      feedback: `The successful check does not cover these required checks: ${JSON.stringify(commands)}. Inspect whether the requested deliverables exist and meet the request. Finish missing work within permission or explain any limitation.` }
+  }
 
   inspect(input: {
     answer: string
@@ -182,6 +194,12 @@ export class ResponseEvidenceRetry {
         feedback: `Your evidence correction contained only punctuation. Provide a substantive task answer now; do not return a placeholder. Follow the prior evidence correction and retain useful findings and accurate change/verification details. ${this.priorGuidance}`,
         thought: '[Requesting a substantive evidence-matched answer]' }
     }
+    // An unavailable or inconsistent second opinion cannot turn an
+    // unchanged rejected translation into a corrected response.
+    const meaning = answer.normalize('NFC').replace(/[\s\p{P}]+/gu, ' ').trim()
+    if (this.rejectedMeaning && this.rejectedMeaning === meaning)
+      return { kind: 'fail', message: 'RESPONSE_EVIDENCE_INVALID: the proposed answer did not address the reported discrepancy.' }
+    if (input.translationDiscrepancy) this.rejectedMeaning = meaning
     // A historical write is evidence for this one reference only.
     const remaining = input.supportedHistoryPath ? answer.replace(input.supportedHistoryPath, '') : answer
     const missingMutation = unsupportedMutationClaim(remaining, hasConfirmedMutation)

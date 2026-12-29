@@ -19,12 +19,13 @@ import { resolveChatTaskTune } from '../config/chatTaskClass.js';
 
 export function isPhaseGatedToolsEnabled(
   env: NodeJS.ProcessEnv = process.env,
+  modelLed = false,
 ): boolean {
   const v = env['BABEL_PHASE_GATED_TOOLS']?.trim().toLowerCase();
   if (v === '0' || v === 'false' || v === 'off') return false;
   if (v === '1' || v === 'true' || v === 'on') return true;
-  // Unset → task-class default (autoClassify only when task text is passed elsewhere)
-  return resolveChatTaskTune({ env, autoClassify: false }).phaseGatedToolsDefault;
+  // In ordinary AUTO Chat the chosen phase is advisory. Other modes keep the configured tune.
+  return !modelLed && resolveChatTaskTune({ env, autoClassify: false }).phaseGatedToolsDefault;
 }
 
 export interface PhaseToolGateResult {
@@ -36,11 +37,12 @@ export function evaluatePhaseToolGate(opts: {
   toolName: string;
   phase: ChatPhase | null;
   enabled?: boolean;
+  modelLed?: boolean;
   isMutationSubAgent?: boolean;
   /** Same controller-owned red-verifier state that reopens post-write investigation. */
   repairInvestigation?: boolean;
 }): PhaseToolGateResult {
-  if (!(opts.enabled ?? isPhaseGatedToolsEnabled())) {
+  if (!(opts.enabled ?? isPhaseGatedToolsEnabled(process.env, opts.modelLed))) {
     return { blocked: false };
   }
   if (!opts.phase) return { blocked: false };

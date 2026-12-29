@@ -1588,7 +1588,7 @@ export class SafeExecutor {
     }
     // Match container verification: imported tests and source should not create
     // bytecode that changes the candidate during a governed test run.
-    if (toolName === 'test_run' && isPythonTestCommand(command)) env['PYTHONDONTWRITEBYTECODE'] = '1';
+    if (isPythonTestCommand(command)) env['PYTHONDONTWRITEBYTECODE'] = '1';
     // Keep the spawn spelling. Pin the directory object as well as its name.
     const pinnedCwd = directoryIdentity(resolvedCwd)
     const canonicalHostCwd = pinnedCwd?.path

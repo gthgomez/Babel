@@ -74,6 +74,7 @@ for (const proposal of ['Juniper hall was a guess. `venues.json` says Cedar lobb
     assert.equal(last?.type === 'done' && last.answer, corrected)
     assert.deepEqual(events.flatMap(event => event.type === 'answer_chunk' ? [event.text] : []), [corrected])
     assert.equal(runner.turns, 3)
+    assert.ok(!engine.getConversation().some(message => message.name === 'harness_feedback'))
   })
 }
 
@@ -84,6 +85,9 @@ test('translation review is selective and returns only a structured specific dis
   assert.equal(translationReviewPrompt('Explain the architecture.', 'There are three layers.'), undefined)
   assert.match(parseTranslationReview('{"discrepancy":"meaning_changed"}') ?? '', /meaning/)
   assert.equal(parseTranslationReview('{"discrepancy":"missing"}'), 'The requested translation is missing.')
+  const issue = JSON.stringify({ discrepancy: 'incomplete', source: 'Summarize the notice' })
+  assert.match(parseTranslationReview(issue, task) ?? '', /Summarize the notice/)
+  assert.equal(parseTranslationReview(issue, 'Translate a different document.'), undefined)
   for (const result of ['{"discrepancy":null}', '{"discrepancy":[]}', '{"discrepancy":"missing","approved":true}', 'missing']) {
     assert.equal(parseTranslationReview(result), undefined)
   }
@@ -150,4 +154,30 @@ test('a failed or timed-out translation review settles usage without cancelling 
   assert.equal(child?.aborted, true)
   assert.equal(parent.signal.aborted, false)
   assert.equal(settled, 2)
+})
+
+test('a direct scalar claim is bound to its named current source across question forms', t => {
+  const root = workspace(t)
+  for (const [target, stdout, request, answer] of [
+    ['site.json', '{"zone":"ridge","id":8}', 'Which zone is in site.json?', 'The zone is basin.'],
+    ['shade.txt', 'turquoise', 'What does shade.txt say?', 'scarlet'],
+  ] as const) {
+    writeFileSync(join(root, target), stdout)
+    const read = projectFileRead(target, { stdout, exit_code: 0, stderr: '' })
+    const reads = [{ target, tool: 'read_file', exit_code: 0, readCoverage: read.coverage, read_revision_hash: read.digest }]
+    assert.match(fileAnswerDiscrepancy({ request, answer, projectRoot: root, reads }) ?? '', /observed value/)
+  }
+})
+
+test('a transformed result need not repeat a literal input', t => {
+  const root = workspace(t)
+  for (const [target, stdout, request, answer] of [
+    ['amount.txt', '19', 'Double the value in amount.txt.', '38'],
+    ['config.json', '{"level":"high"}', 'Translate the level in config.json into Spanish.', 'alto'],
+  ] as const) {
+    writeFileSync(join(root, target), stdout)
+    const read = projectFileRead(target, { stdout, exit_code: 0, stderr: '' })
+    const reads = [{ target, tool: 'read_file', exit_code: 0, readCoverage: read.coverage, read_revision_hash: read.digest }]
+    assert.equal(fileAnswerDiscrepancy({ request, answer, projectRoot: root, reads }), undefined)
+  }
 })

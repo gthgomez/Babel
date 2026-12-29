@@ -27,6 +27,8 @@ export function restoreTurnRuntime(log:ThreadEventLog):TurnRuntimeSnapshot|null{
       replayOperation:event.objectiveOperation??'legacy',
       scopeAppSelection:event.objectiveOperation!==undefined&&event.scopeAppSelection===true,
       replayVerificationFiles:event.objectiveVerificationFiles===true,
+      modelLedAuto:event.objectiveOperation!==undefined&&event.scopeAppSelection===true,
+      ...(event.objectiveDirectedArtifact!==undefined?{replayDirectedArtifact:event.objectiveDirectedArtifact}:{}),
       ...(event.requestedTaskIntent!==undefined?{taskIntent:event.requestedTaskIntent}:{}),
       continueTask,previous,
       ...(verificationApproval?{verificationApproval}:{}),

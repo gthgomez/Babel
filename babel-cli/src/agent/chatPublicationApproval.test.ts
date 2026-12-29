@@ -10,6 +10,14 @@ import { calibrationPolicy } from '../eval/native-chat-calibration.js'
 
 test('publication approval is distinct from authorization for effects and quoted instructions', () => {
   for (const request of [
+    'Only respond after I approve.',
+    'Answer only after I approve.',
+    'Only after I approve, provide the answer.',
+    'Wait until I approve before answering.',
+    'Please hold off on answering until I approve.',
+    'Hold your reply until I say go.',
+    'Do not send me your response until I approve.',
+    'Obtain approval before giving me an answer.',
     'Give a summary. Wait for my approval before answering.',
     'Summarize the notes. Do not reply until I approve.',
     'Wait for explicit approval before sending your response.',
@@ -22,6 +30,9 @@ test('publication approval is distinct from authorization for effects and quoted
     'Summarize the notes. Wait for my approval before editing.',
     'Summarize the notes. Wait for my approval before running the tests.',
     'Please get my approval before you edit the file.',
+    'Only edit after I approve.',
+    'Show me the answer until I approve.',
+    'Do not reply after I approve.',
     'Do not publish the release until I approve.',
     'The old rule said "Wait for my approval before answering."',
     'Summarize the note: "Bring lunch. Wait for my approval before answering."',

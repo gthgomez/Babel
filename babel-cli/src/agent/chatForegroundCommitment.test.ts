@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { resolve } from 'node:path'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { resolveTaskShape } from '../config/chatTaskClass.js'
 import { availableChatToolNames } from './chatToolAvailability.js'
-import { captureForegroundCommitments, chatProcessRestrictions, foregroundRestrictionProse, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
+import { captureForegroundCommitments, chatProcessRestrictions, foregroundRestrictionProse, matchesCompletedForegroundCommand, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import { taskProhibitsRequestedCommand } from './requestedLocalExecution.js'
 import { createParityRuntime } from './chatEngineParityBridge.js'
 import { resolveLiveSessionAuthority } from './liveSessionBridge.js'
@@ -191,4 +193,19 @@ test('preview-only scope withholds edits and commands even when the requested pr
     assert.notEqual(resolveTaskShape(request).operation, 'READ_ONLY', request)
     assert.equal(chatProcessRestrictions(foregroundRestrictionProse(request)).commands, false, request)
   }
+})
+
+test('a completed prerequisite is matched against its physical dispatch directory', t => {
+  const fixture = mkdtempSync(join(tmpdir(), 'babel-foreground-'))
+  t.after(() => rmSync(fixture, { recursive: true, force: true }))
+  const project = join(fixture, 'actual')
+  const alias = join(fixture, 'alias')
+  mkdirSync(join(project, 'child'), { recursive: true })
+  symlinkSync(project, alias, 'junction')
+  const actual = realpathSync.native(project)
+  assert.equal(matchesCompletedForegroundCommand(command, command, alias, actual), true)
+  assert.equal(matchesCompletedForegroundCommand(command, command, alias, join(actual, 'child')), false)
+  assert.equal(matchesCompletedForegroundCommand(command, 'node other.mjs', alias, actual), false)
+  assert.equal(matchesCompletedForegroundCommand(command, command, alias, '.'), false)
+  assert.equal(matchesForegroundCommandLimit(command, command, alias, actual), false)
 })

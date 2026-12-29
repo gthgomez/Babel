@@ -67,7 +67,7 @@ export function describeChatVerifierBindingFailure(reason: ChatVerifierBindingFa
     git_identity_unresolved: 'Git metadata in the project or an ancestor cannot establish a consistent repository identity. Repair that metadata, or reopen an independent project outside the unresolved repository.',
     input_closure_unavailable: 'The complete physical workspace inputs cannot be safely measured. Resolve unsupported, inaccessible or changing inputs before requesting a verification receipt.',
     invalid_scope: 'The requested measurement scope cannot be safely bound to the project. Reopen the task with a valid project scope.',
-    workspace_changed: 'The workspace changed while its identity was being measured. Wait for those changes to settle before retrying verification.',
+    workspace_changed: 'The workspace changed during measurement or verification. Inspect any changed inputs and verify the intended revision.',
     verifier_inputs_unavailable: 'The verifier input set cannot be safely measured. Resolve unsupported or inaccessible inputs before requesting a verification receipt.',
     no_verifier_inputs: 'No verifier input files can be bound in this project. Inspect the selected project directory and its test setup.',
   }

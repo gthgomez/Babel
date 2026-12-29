@@ -18,6 +18,7 @@ import {
   resolveChatTaskClass,
   resolveTaskShape,
   hasExplicitEditDenial,
+  directedWorkspaceScope,
   permitsVerificationAssets,
   protectedTestRequest,
   isReadOnlyTaskFrame,
@@ -27,6 +28,7 @@ import {
   type TaskShape,
   type RequestedTaskOperation,
 } from '../config/chatTaskClass.js';
+import { isInspectionRequest } from './chatEngineTaskIntent.js'
 import { resolveCompletionVerificationContext } from './completionGatePolicy.js';
 import { verificationRestrictionSources, type VerificationApprovalProjection, type VerificationDecisionReplyV1 } from './verificationDecisionApproval.js';
 
@@ -61,6 +63,10 @@ export interface TurnRuntimeSnapshot extends TurnRuntimeCounters {
    * policy instead of re-deriving intent from a second classifier.
    */
   effectiveOperation?: TaskOperation;
+  /** AUTO Chat delegates the work path to the model within the admitted scope. */
+  modelLedAuto?: true;
+  /** The model may choose how to produce a directed artifact in AUTO. */
+  directedArtifact?: { destination?: string };
   escalationReason?: string;
   gatePolicy: VerificationPolicy | null;
   /** Last sticky intent retained for explicit continuation. */
@@ -100,8 +106,12 @@ export interface BeginUserSubmissionInput {
   replayOperation?: TaskOperation | 'legacy';
   /** A replay must not infer permission to create files from a read-only event. */
   replayVerificationFiles?: boolean
+  /** Restore the bound artifact ceiling, independently of current file existence. */
+  replayDirectedArtifact?: string | null
   /** Scope a product selection as behavior only for Default Chat admission. */
   scopeAppSelection?: boolean
+  modelLedAuto?: boolean
+  newDestination?: (path: string) => boolean
   /**
    * Explicit continuation linkage: preserve counters/verifier-facing state
    * from the previous submission. Default false = isolate.
@@ -203,10 +213,28 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const statusPresentation = statusQuestion || (continueTask && !newDenial && isReadOnlyTaskFrame(input.userInput))
   const carryOperation = linked && !amendment
   const replayOperation = input.replayOperation === 'legacy' ? undefined : input.replayOperation
+  const modelLedAuto = input.modelLedAuto === true && (input.operation ?? 'AUTO') === 'AUTO'
+  const resolvedShape = resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy',
+    replayOperation, input.replayVerificationFiles, input.scopeAppSelection)
+  // In AUTO Chat the classifier is not a grant. Keep affirmative ceilings
+  // and specialized verification scopes, and otherwise let the model choose
+  // an action under the same executor and project permissions.
+  const artifact = modelLedAuto && input.projectRoot && input.executionScope?.kind !== 'conversation' &&
+    resolvedShape.operation === 'READ_ONLY' &&
+    !resolvedShape.advisory && !resolvedShape.verification && !resolvedShape.verificationOnly &&
+    !isInspectionRequest(taskText) &&
+    resolveCompletionVerificationContext({
+      taskClass: 'default', task: taskText, requiredVerifierCommands: null,
+    }).requiredVerifierCommands.length === 0 &&
+    !hasExplicitEditDenial(taskText, input.scopeAppSelection) && replayOperation === undefined
+    ? directedWorkspaceScope(taskText, input.newDestination) : undefined
+  const openShape: TaskShape = artifact ? { ...resolvedShape, operation: 'HYBRID' } : resolvedShape
+  const recordedArtifact = input.replayDirectedArtifact === undefined ? undefined
+    : input.replayDirectedArtifact === null ? {} : { destination: input.replayDirectedArtifact }
+  const directedArtifact = recordedArtifact ?? (linked ? prev?.directedArtifact : undefined) ?? artifact
   const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
-    : resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy', replayOperation,
-        input.replayVerificationFiles, input.scopeAppSelection)
+    : openShape
   let classifiedShape = amendment && prev?.taskShape?.verificationOnly
     ? { ...proposedShape, verificationOnly: prev.taskShape.verificationOnly }
     : proposedShape
@@ -277,6 +305,8 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
     taskClass,
     taskShape,
     effectiveOperation,
+    ...(modelLedAuto ? { modelLedAuto: true as const } : {}),
+    ...(directedArtifact && taskShape.operation !== 'READ_ONLY' ? { directedArtifact } : {}),
     gatePolicy,
     // A status presentation keeps the task's sticky intent so a later explicit
     // `continue` resumes the real task rather than the read-only presentation.
