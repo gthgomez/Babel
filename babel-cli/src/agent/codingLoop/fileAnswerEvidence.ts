@@ -81,8 +81,9 @@ function observedLookup(input: { request: string; reads: readonly FileReadEviden
   if (!/\.json$/i.test(path)) {
     // A bare scalar answer to a scalar source is directly comparable.
     // Leave transformations and prose about the file to the reasoning model.
-    if (!text.trim().includes('\n') && /^[\p{L}\p{N}_-]+$/u.test(text.trim()) &&
-        /^[\p{L}\p{N}_-]+[.!]?$/u.test(input.answer.trim())) return { path }
+    if (!text.trim().includes('\n') && /^[\p{L}\p{N}_ -]+$/u.test(text.trim()) &&
+        /^[\p{L}\p{N}_ -]+[.!]?$/u.test(input.answer.trim()) &&
+        (text.trim().split(/\s+/).length === input.answer.trim().split(/\s+/).length)) return { path }
     return
   }
   let value: unknown
@@ -105,6 +106,7 @@ export function fileAnswerDiscrepancy(input: {
   reads: readonly FileReadEvidence[]
 }): string | undefined {
   const request = directLookup.exec(input.request)
+  if (request && translationReviewPrompt(input.request, input.answer)) return
   const lookup = request ? { path: request[1]!, field: request[3] } : observedLookup(input)
   if (!lookup) return
   const { path, field } = lookup
@@ -154,4 +156,9 @@ export function fileAnswerDiscrepancy(input: {
     const observed = expected.length <= 240 ? ` The observed value is ${JSON.stringify(expected)}.` : ''
     return `The proposed answer does not accurately report ${hint} from the current read.${observed} Give the observed value and remove additional claims that the read cannot support.`
   }
+}
+
+/** Only text already delivered to this model can support a quoted observation. */
+export function observedText(coverage: ReadObservationCoverage): string | undefined {
+  return shortFileSnapshots.get(coverage)
 }

@@ -464,7 +464,6 @@ export function stripQuotedTaskEvidence(text: string, preserveOffsets = false): 
 
 // A question about an action can follow context or precede a separate
 // imperative. Bound it by sentences, leaving periods inside paths intact.
-const QUESTION_WORD = /\b(?:who|what|when|where|which|whose|why|how)\b/i
 const ACTION_QUESTION = /(?:^|(?<=[.;!?])\s+)(?:(?:who|when|where|which|whose|why|how)\s+)?(?:did|has|have|was|were|does|should|do\s+(?:i|we|you|they)|are\s+you\s+able\s+to)\b(?:(?!\.(?=\s))[^?!;\n])*\?/im
 
 /**
@@ -684,12 +683,14 @@ function namedPathList(object: string): string[] | undefined {
   return [...object.matchAll(new RegExp(NAMED_PATH_OPERAND, 'gi'))].map(match => match[1]!.replace(/^[`"']|[`"']$/g, ''))
 }
 
+const preservedState = /^(.+?)\s+(?:unchanged|untouched|unmodified|as-is|alone|intact)$/i
+
 function* namedPreservations(text: string): Generator<{ start: number, end: number, directive: string, object: string }> {
   for (const match of text.matchAll(NAMED_PRESERVATION_START)) {
     const directive = match[1]!;
     const afterVerb = match.index + match[0].length;
     const clause = editDenialObjectClause(text, afterVerb);
-    const object = /^(.+?)\s+(?:unchanged|untouched|unmodified|as-is|alone|intact)$/i.exec(clause.trim())?.[1];
+    const object = preservedState.exec(clause.trim())?.[1];
     if (object && namedPathList(object)) yield { start: afterVerb - directive.length, end: afterVerb + clause.length, directive, object };
   }
 }
@@ -753,6 +754,9 @@ const MODAL = String.raw`(?:may|can|shall|should|must)`
 const NO_EDIT_PASSIVE = String.raw`(?:no\s+${WORKSPACE_SUBJECT}\s+${MODAL}|` +
   String.raw`(?:(?:the|any|all|these)\s+)?${WORKSPACE_SUBJECT}\s+(?:${MODAL}\s+not|cannot))` +
   String.raw`\s+be\s+(?:changed|edited|modified|altered|written|touched|updated|created|deleted)`
+/** Conservative qualifiers shared by automatic checks and conditional file proposals. */
+export const PENDING_EXECUTION_LIMIT = /\b(?:ask|approv\w*|permission|consent|confirm\w*|authori[sz]\w*|wait|pause|hold (?:off|on)|check with me|go[- ]ahead|(?:edits?|patch|changes?) only|only (?:make )?(?:the )?(?:edits?|patch|changes?))\b/i
+export const DEFERRED_EXECUTION = /\b(?:later|unless|until|only (?:if|after)|before (?:running|executing)|when I|if I|I will|I['’]ll|leave .+ to me)\b/i
 const APPROVAL = String.raw`(?:(?:my|our|explicit|the)\s+){0,2}(?:approval|permission|confirmation|go[- ]ahead)`
 const BEFORE_EDIT = String.raw`before\s+(?:editing|changing|modifying|writing|implementing|making\s+(?:any\s+)?(?:changes|edits))`
 export const APPROVAL_REQUEST = String.raw`(?:(?:wait\s+for|ask(?:\s+(?:me|us))?\s+for|obtain|get|request)\s+${APPROVAL}|` +
@@ -926,23 +930,85 @@ function hasOpeningArtifactAlignment(opening: string | undefined): boolean {
 const GUIDANCE_REQUEST = /^(?:help\s+(?:me|us)\s+)?(?:(?:give|show|tell|offer|provide|share|send|write|create|draft|prepare|make|outline)(?:\s+(?:me|us))?|(?:i|we)\s+(?:need|want|would like)|do\s+you\s+have)\s+(?:(?:an?|the|your|some|our)\s+)?(?:[\w-]+\s+){0,3}(?:plan|proposal|steps?|ideas?|advice|guidance|guide|instructions|recommendations?|options?|strategy|approach|roadmap)\b(?!\.\w)/i
 const DESTINATION = String.raw`(?:to|in|into|as|at)\s+${NAMED_PATH_OPERAND}(?=$|[\s,.:;!?])`
 const GUIDANCE_OUTPUT = new RegExp(String.raw`^(?:write|create|draft|prepare|make)\b[^.;!?\n]*\b(?:plan|proposal|guide|roadmap)\s+${DESTINATION}`, 'i')
-const directedPath = new RegExp(String.raw`\b${DESTINATION}`, 'i')
+const directedPath = new RegExp(String.raw`\b${DESTINATION}`, 'gi')
+const explicitOutput = new RegExp(String.raw`^(?:create|write)\s+${NAMED_PATH_OPERAND}(?=$|[\s,.:;!?])`, 'i')
+const coordinatedOutput = new RegExp(String.raw`${NAMED_PATH_SEPARATOR}(?:(?:create|write)\s+)?${NAMED_PATH_OPERAND}(?=$|[\s,.:;!?])`, 'gi')
 
-/** An unclassified turn needs positive workspace scope, not just an
- * absence of prohibitions. Reuse the existing artifact and edit scopes. */
-export function directedWorkspaceScope(task: string, newDestination?: (path: string) => boolean): { destination?: string } | undefined {
-  const clauses = foregroundTaskClauses(inferFreshTaskAcceptance(task).activeProse, true, 'keep-prefix')
-  if (clauses.some(isExclusivePathEditConstraint)) return {}
-  if (!newDestination) return
-  // A reference to an existing input is not permission to overwrite it.
-  for (const clause of clauses) {
-    if (QUESTION_WORD.test(clause)) continue
-    const destination = directedPath.exec(stripQuotedTaskEvidence(clause))?.[1]
-    if (isDirectedArtifactDestination(destination) && newDestination(destination)) return { destination }
+/** Named deliverables for checking a report only. These never confer edit permission. */
+export function explicitArtifactPaths(request: string): string[] {
+  const paths = new Set<string>()
+  for (const clause of foregroundTaskClauses(inferFreshTaskAcceptance(request).activeProse, true, 'keep-prefix')) {
+    const action = stripTaskRequestPrefix(stripQuotedTaskEvidence(clause))
+    const first = explicitOutput.exec(action)
+    if (!first) continue
+    paths.add(first[1]!)
+    // A list of inputs after a preposition is not another output list.
+    // Count adjacent names and parallel object descriptions.
+    let end = first[0].length
+    const qualifier = /^\s+(\w+)\b/i.exec(action.slice(end))?.[1]?.toLowerCase()
+    for (const match of action.matchAll(coordinatedOutput)) {
+      const after = match.index + match[0].length
+      if (match.index === end || (qualifier && /^\s+(\w+)\b/i.exec(action.slice(after))?.[1]?.toLowerCase() === qualifier)) {
+        paths.add(match[1]!)
+        end = after
+      }
+    }
   }
+  return [...paths]
 }
 
-const ADVISORY_OPENING = /^(?:brainstorm|advise|outline|discuss|think\s+through|walk\s+(?:me|us)\s+through|help\s+(?:me|us)\s+(?:to\s+)?(?:brainstorm|plan|understand|decide|think\s+through)|(?:(?:only|just)\s+)?(?:check|identify|find|inspect|(?:show|tell)\s+(?:me|us))\s+(?:whether|if|about|how|what|where|why))\b/i
+// A conditional deliverable can name its file directly. Do not treat a
+// preservation instruction, quoted example or user decision as a data test.
+const conditionalObject = new RegExp(String.raw`^(?:only\s+)?leave\s+an?\s+(${NAMED_PATH})(?:\s+[\w-]+)?(?=\s+(?:if|when)\s+)`, 'i')
+
+/** Return the named object of an active conditional delivery clause. */
+export function conditionalArtifactObject(clause: string): string | undefined {
+  const active = stripTaskRequestPrefix(stripQuotedTaskEvidence(clause))
+  const match = conditionalObject.exec(active)
+  if (!match || preservedState.test(match[0]) || PENDING_EXECUTION_LIMIT.test(active) ||
+      DEFERRED_EXECUTION.test(active) || active.endsWith('?')) return
+  return match[1]
+}
+
+/** A missing output can narrow AUTO writes to its own path. A question or
+ * constraint elsewhere in the clause does not erase the preceding destination. */
+export function directedWorkspaceScope(task: string, newDestination?: (path: string) => boolean): { destination?: string | string[] } | undefined {
+  const prose = inferFreshTaskAcceptance(task).activeProse
+  if (foregroundTaskClauses(prose, true, 'keep-prefix').some(isExclusivePathEditConstraint)) return {}
+  if (!newDestination) return
+  const clauses = foregroundTaskClauses(prose.map(line => stripQuotedTaskEvidence(line)), true, 'keep-prefix')
+  const destinations = new Set<string>()
+  for (const clause of clauses) {
+    const active = stripInformationalFrames(stripQuotedTaskEvidence(clause))
+    if (conditionalObject.test(stripTaskRequestPrefix(active))) {
+      const named = conditionalArtifactObject(active)
+      if (isDirectedArtifactDestination(named) && newDestination(named)) destinations.add(named)
+      continue
+    }
+    for (const match of active.matchAll(directedPath)) {
+      const destination = match[1]
+      if (isDirectedArtifactDestination(destination) && newDestination(destination)) destinations.add(destination)
+    }
+  }
+  if (destinations.size) return { destination: destinations.size === 1 ? [...destinations][0]! : [...destinations] }
+}
+
+const OWNER_RESPONSE = String.raw`(?:show|tell)\s+(?:me|us)`
+const secondaryResponse = new RegExp(String.raw`\s+and\s+(?=${OWNER_RESPONSE}\s+)`, 'gi')
+
+/** Separate a coordinated request for an answer from a conditional file
+ * prohibition. Keep both directives intact, including further limits. */
+export function conditionalArtifactProse(text: string): string {
+  return text.replace(secondaryResponse, (join: string, offset: number) => {
+    const clause = foregroundTaskClauses([text.slice(0, offset)], true, 'keep-prefix').at(-1)
+    if (!clause || !/^if\b/i.test(clause)) return join
+    const targets = [...protectedEditTargets(clause)]
+    return targets.length === 1 && targets[0]!.creationOnly && isDirectedArtifactDestination(targets[0]!.target)
+      ? '. ' : join
+  })
+}
+
+const ADVISORY_OPENING = new RegExp(String.raw`^(?:brainstorm|advise|outline|discuss|think\s+through|walk\s+(?:me|us)\s+through|help\s+(?:me|us)\s+(?:to\s+)?(?:brainstorm|plan|understand|decide|think\s+through)|(?:(?:only|just)\s+)?(?:check|identify|find|inspect|${OWNER_RESPONSE})\s+(?:whether|if|about|how|what|where|why))\b`, 'i')
 
 function asksForGuidance(text: string): boolean {
   const request = stripTaskRequestPrefix(text)

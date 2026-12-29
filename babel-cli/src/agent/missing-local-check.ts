@@ -1,3 +1,4 @@
+import { PENDING_EXECUTION_LIMIT, DEFERRED_EXECUTION } from '../config/chatTaskClass.js'
 import { randomUUID } from 'node:crypto'
 import { relative, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -26,16 +27,14 @@ export function withholdsAutomaticCheck(prose: readonly string[]): boolean {
   const limited = /\b(?:no|not|never|don['’]t|mustn['’]t|cannot|can['’]t|without|skip|avoid|omit|defer|stop|prevent|forbid\w*|disallow\w*|exclude|disabled?|except|prohibited|instead|manual\w*)\b/i
   // An approval condition can occupy its own sentence or requirements item.
   // Do not infer that a preceding or following execution request waives it.
-  const pending = /\b(?:ask|approv\w*|permission|consent|confirm\w*|authori[sz]\w*|wait|pause|hold (?:off|on)|check with me|go[- ]ahead|(?:edits?|patch|changes?) only|only (?:make )?(?:the )?(?:edits?|patch|changes?))\b/i
-  const deferred = /\b(?:later|unless|until|only (?:if|after)|before (?:running|executing)|when I|if I|I will|I['’]ll|leave .+ to me)\b/i
   return prose.some(line => line.split(/(?<=[.!?;])\s+/).some(clause => {
     // A file-specific write limit leaves a private snapshot available.
     // An unqualified "edits only" or a separate approval condition still wins.
-    if (pending.test(clause) && !/^(?:please )?only (?:edit|change) (?:[\w-]+\/)*[\w-][\w.-]*\.\w+[.!;]?$/i.test(clause.trim())) return true
+    if (PENDING_EXECUTION_LIMIT.test(clause) && !/^(?:please )?only (?:edit|change) (?:[\w-]+\/)*[\w-][\w.-]*\.\w+[.!;]?$/i.test(clause.trim())) return true
     if (/\b(?:once|one time|one run|no retries|do not (?:rerun|repeat))\b/i.test(clause)) return true
     // Protecting test files does not prohibit executing them.
     if (/^(?:please )?(?:do not|don['’]t|never) (?:edit|modify|change) (?:the )?tests?[.!;]?$/i.test(clause.trim())) return false
-    return execution.test(clause) && (deferred.test(clause) || limited.test(clause))
+    return execution.test(clause) && (DEFERRED_EXECUTION.test(clause) || limited.test(clause))
   }))
 }
 

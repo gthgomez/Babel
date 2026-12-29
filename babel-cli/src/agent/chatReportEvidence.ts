@@ -85,7 +85,7 @@ export function priorEditReport(host: ReportHost, answer: string, request = ''):
 export function unsupportedObservation(request: string, answer: string, executed = false): string | undefined {
   const active = stripQuotedTaskEvidence(request)
   const source = active !== request && /[:：]\s*["“]/u.test(request) && isReadOnlyTaskFrame(active)
-  const observation = /\b(?:observed|measured|result|output)\b/i.test(active) || /\b(?:observed|measured)\s+(?:result|output|value)\b/i.test(answer)
+  const observation = /\b(?:observed|measured|output)\b/i.test(active) || /\b(?:observed|measured)\s+(?:result|output|value)\b/i.test(answer)
   if (!source && (!observation || executed)) return
   const numbers = (text: string): string[] => text.match(/(?<![\p{L}\p{N}_])[-+]?\d+(?:\.\d+)?(?![\p{L}\p{N}_])/gu) ?? []
   const supplied = new Set(numbers(request))

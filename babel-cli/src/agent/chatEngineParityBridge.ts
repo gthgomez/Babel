@@ -234,7 +234,7 @@ export function parityOnUserTurn(
     continuedTask?: boolean;
     requestedOperation?: import('../config/chatTaskClass.js').RequestedTaskOperation;
     objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
-    objectiveDirectedArtifact?: string | null;
+    objectiveDirectedArtifact?: string | string[] | null;
     scopeAppSelection?: true;
     objectiveVerificationFiles?: boolean
     requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;

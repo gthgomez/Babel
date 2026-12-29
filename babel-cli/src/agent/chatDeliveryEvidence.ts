@@ -1,0 +1,169 @@
+import { resolve } from 'node:path'
+import { hashFinalRevisionFile } from '../authority/finalRevision.js'
+import { explicitArtifactPaths } from '../config/chatTaskClass.js'
+import type { ChatEngineStreamingLoopHost } from './chatEngineContracts.js'
+import type { GateToolLogEntry } from './completionGatePolicy.js'
+import { hasUnresolvedOperationEffect, isDirectMutationTool } from './mutationTools.js'
+import { activeObjectiveSessionLog } from './taskObjectiveLifecycle.js'
+import { mutationClaims } from './chatResponseEvidence.js'
+import { observedText } from './codingLoop/fileAnswerEvidence.js'
+
+export const NAMED_INSPECTION_PATH = /(?:^|[\s`"'(])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,11})(?=\.?(?:[\s`"'),:;!?]|$))/g
+
+export function reportsOnlyAttempt(answer: string): boolean {
+  const statements = answer.trim().split(/[.!?;](?:\s+|$)|\n+/).filter(Boolean)
+  return statements.every(statement => {
+    const text = statement.trim().replace(/^(?:(?:sorry|unfortunately)[, ]+|(?:i|we|babel) (?:have |had )?)/i, '')
+    return /^(?:attempted|tried|could(?:n['’]t| not)|can(?:not|['’]t)|unable to|was unable to|did(?:n['’]t| not)|not (?:allowed to|edited|modified|changed)|made no (?:changes|edits))\b/i.test(text) ||
+      /^(?:(?:the |my |your )?(?:(?:requested|attempted|proposed|file|workspace) )?(?:permission|access|approval|edits?|write|changes?|modification|request|operation|action|tool)(?: (?:was|were|is|has been))? )?(?:denied|blocked|refused|rejected|not (?:allowed|permitted|granted|authorized))\b/i.test(text) ||
+      /^(?:no (?:files?|changes?|edits?|modifications?|writes?)\b|(?:the )?(?:files?|workspace) (?:remain|remains|is|are) unchanged\b|left (?:the )?(?:files?|workspace) unchanged\b|done$)/i.test(text)
+  })
+}
+
+type ReadRow = GateToolLogEntry & Pick<ChatEngineStreamingLoopHost['toolCallLog'][number], 'readCoverage'>
+
+function currentRead(root: string, path: string, log: readonly ReadRow[]): ReadRow | undefined {
+  const row = [...log].reverse().find(item => (item.tool === 'read_file' || item.tool === 'read_range') &&
+    resolve(root, item.target) === resolve(root, path) && item.readCoverage?.completeFile &&
+    !item.readCoverage.byteTruncated && !item.error && !item.simulated && !item.preDispatchNoEffect &&
+    item.exit_code === 0 && item.detail !== 'cached' && item.detail !== 'read_limit')
+  return row?.read_revision_hash && hashFinalRevisionFile(root, path) === row.read_revision_hash ? row : undefined
+}
+
+/** Require current evidence for the named inputs, excluding output paths. */
+export function currentSourcePaths(root: string, request: string, destinations: readonly string[],
+  log: readonly GateToolLogEntry[]): string[] | undefined {
+  const outputs = new Set(destinations.map(path => resolve(root, path)))
+  const sources = [...new Set([...request.matchAll(NAMED_INSPECTION_PATH)].map(match => match[1]!)
+    .filter(path => !outputs.has(resolve(root, path))))]
+  return sources.length && sources.every(path => currentRead(root, path, log)) ? sources : undefined
+}
+
+export function reviewSources(root: string | null, request: string, log: readonly ReadRow[]): Record<string, string> {
+  const sources: Record<string, string> = {}
+  if (!root) return sources
+  let remaining = 4096
+  for (const match of request.matchAll(NAMED_INSPECTION_PATH)) {
+    const path = match[1]!
+    const coverage = currentRead(root, path, log)?.readCoverage
+    const text = coverage && observedText(coverage)
+    if (text && text.length <= remaining && !Object.hasOwn(sources, path)) {
+      sources[path] = text
+      remaining -= text.length
+    }
+  }
+  return sources
+}
+
+export const autoGuidance = [
+  'Use the full request and later corrections. Check every requested result against the latest tool observations before answering. Finish missing work where permitted. Reconcile uncertain effects before retrying. Report actual limitations.',
+  'When the user requires a pause between deliverables, finish and check only the authorized part, then call request_user_decision for the next step. Do not run unrelated verification.',
+  'When the user conditions answer delivery on their approval and has not given it, respond only with [AWAIT_ANSWER_APPROVAL], without revealing the answer.',
+  'For file outputs, read back each change before reporting. Use request_user_decision only when an actual choice or approval is needed.',
+  'If an explicit condition means no output file should be created, give the evidence first on a private line [CONDITION {"source":"path","quotes":["exact supporting text"]}] then your answer on the next line. Quote each occurrence separately when relying on repetition.',
+].join(' ')
+
+export interface BranchEvidence {
+  source: string
+  quotes: string[]
+}
+
+/** A model-selected branch is a reporting proposal only. Never pass it to admission. */
+export function splitBranchProposal(text: string): { answer: string; branch?: BranchEvidence } {
+  if (!text.startsWith('[CONDITION ')) return { answer: text }
+  const [header, ...lines] = text.split(/\r?\n/)
+  const answer = lines.join('\n').trim()
+  if (!header?.endsWith(']') || header.length > 8192) return { answer }
+  try {
+    const data: unknown = JSON.parse(header.slice(11, -1))
+    if (data && typeof data === 'object' && 'source' in data && typeof data.source === 'string' &&
+      'quotes' in data && Array.isArray(data.quotes) && data.quotes.length &&
+      data.quotes.every(item => typeof item === 'string' && item.trim())) {
+      return { answer, branch: { source: data.source, quotes: data.quotes } }
+    }
+  } catch { /* Invalid evidence cannot support an alternative. */ }
+  return { answer }
+}
+
+function supportsBranch(root: string, request: string, outputs: string[], log: readonly ReadRow[], answer: string, branch?: BranchEvidence): boolean {
+  if (!/\b(?:if|unless|otherwise|when)\b/i.test(request) || log.some(hasUnresolvedOperationEffect)) return false
+  const sources = currentSourcePaths(root, request, outputs, log)
+  if (!sources) return false
+  // A model can also cite a complete source record in its answer. Require
+  // verbatim attribution, not the mere presence of a read or a shared word.
+  if (!branch) {
+    if (sources.length !== 1 || outputs.length !== 1) return false
+    const coverage = currentRead(root, sources[0]!, log)?.readCoverage
+    const lines = coverage && observedText(coverage)?.split(/\r?\n/)
+    return !!lines && [...answer.matchAll(/`([^`\n]+)`/g)].some(match =>
+      lines.includes(match[1]!) && /\S\s+\S/.test(match[1]!))
+  }
+  if (!sources.includes(branch.source)) return false
+  const coverage = currentRead(root, branch.source, log)?.readCoverage
+  let remaining = coverage && observedText(coverage)
+  if (!remaining) return false
+  for (const quote of branch.quotes) {
+    const index = remaining.indexOf(quote)
+    if (index < 0) return false
+    remaining = remaining.slice(index + quote.length)
+  }
+  return true
+}
+
+/** Reconcile individual deliveries with committed effects, never a submission-wide write count. */
+export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: string,
+  answer: string, branch?: BranchEvidence): string | undefined {
+  host.observedAlternative = false
+  const runtime = host.getTurnRuntimeSnapshot?.()
+  const root = host.options.projectRoot
+  if (!runtime?.modelLedAuto || runtime.presentationOnly || !root || runtime.effectiveOperation === 'READ_ONLY') return
+  const destination = runtime.directedArtifact?.destination
+  const outputs = destination ? [destination].flat() : explicitArtifactPaths(request)
+  // A named claim requires its own effect, even when the user left the
+  // choice of output to the model. Keep references to inputs out of scope.
+  for (const claim of mutationClaims(answer)) {
+    for (const match of claim.matchAll(NAMED_INSPECTION_PATH)) {
+      const path = match[1]!
+      if (!outputs.includes(path)) outputs.push(path)
+    }
+  }
+  if (!outputs.length) return
+  const log = host.toolCallLog
+  if (answer && !host.hasAnyWrites() && supportsBranch(root, request, outputs, log, answer, branch)) {
+    host.observedAlternative = true
+    return
+  }
+  const images = new Map<string, string | undefined>()
+  const lifecycle = host.parity.liveAuthority?.taskObjectiveLifecycle
+  for (const event of activeObjectiveSessionLog(host.parity.sessionEvents, lifecycle).events) {
+    if (!lifecycle && event.turn_id !== host.parity.turnId) continue
+    if (event.kind !== 'mutation_batch' || event.status !== 'committed') continue
+    for (const path of event.paths) images.set(resolve(root, path), event.post_image_hashes?.[path])
+  }
+  const gaps: string[] = []
+  const recent = [...log].reverse()
+  for (const path of outputs) {
+    const target = resolve(root, path)
+    const effect = recent.find(row => !row.simulated && !row.preDispatchNoEffect &&
+      (row.mutation_paths?.some(name => resolve(root, name) === target) ||
+        (isDirectMutationTool(row.tool) && resolve(root, row.target) === target)))
+    const hash = images.get(target)
+    const uncertain = effect && hasUnresolvedOperationEffect(effect)
+    const current = hash && hashFinalRevisionFile(root, path) === hash
+    const claims = answer.split(/(?<=[.!?;])\s+|\n/).filter(part => part.includes(path))
+    const partial = claims.length && claims.every(reportsOnlyAttempt)
+    if (current && !uncertain && !effect?.error) {
+      if (partial) gaps.push(path + ' already has a confirmed current change. Do not repeat it.')
+      continue
+    }
+    if (partial) continue
+    gaps.push(path + (uncertain ? ' has an uncertain effect. Reconcile it before any retry.'
+      : hash ? ' changed after the recorded write. Inspect it before proceeding.'
+      : effect?.error ? ' failed. Inspect the tool error.' : ' has no confirmed write.'))
+  }
+  if (gaps.length) return [
+    gaps.join(' '),
+    'If the user requires sign-off before the remaining work, stop now and call request_user_decision with options and impact. Do not write pending files or just describe the pause.',
+    'Otherwise finish authorized work. For a data-dependent no-write branch use the private [CONDITION {"source":"path","quotes":["exact supporting text"]}] line before the answer. If blocked, identify each missing output and limitation.',
+  ].join(' ')
+}

@@ -2,7 +2,7 @@ import { isReadOnlyTaskFrame, stripQuotedTaskEvidence } from '../config/chatTask
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
 
 /** Check meaning only for explicit translations or interpretations of supplied text. */
-export function translationReviewPrompt(request: string, answer: string): string | undefined {
+export function translationReviewPrompt(request: string, answer: string, observations?: () => Record<string, string>): string | undefined {
   if (request.length + answer.length > 8192) return
   const prose = inferFreshTaskAcceptance(request).activeProse.join('\n')
   const active = stripQuotedTaskEvidence(prose)
@@ -20,7 +20,7 @@ export function translationReviewPrompt(request: string, answer: string): string
     'For other established failures, set "discrepancy" to exactly "missing", "wrong_language", or "meaning_changed".',
     'Accept accurate paraphrases and inline translations. If the target language is unspecified, accept a relevant clarification.',
     'Accept an honest limitation when necessary information is absent. Do not infer that workspace work happened. Do not prescribe tools, edits, commands, or permissions.',
-    JSON.stringify({ request, proposedResponse: answer }),
+    JSON.stringify({ request, proposedResponse: answer, observedSources: observations?.() }),
   ].join('\n')
 }
 

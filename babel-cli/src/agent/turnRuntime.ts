@@ -19,6 +19,7 @@ import {
   resolveTaskShape,
   hasExplicitEditDenial,
   directedWorkspaceScope,
+  conditionalArtifactProse,
   permitsVerificationAssets,
   protectedTestRequest,
   isReadOnlyTaskFrame,
@@ -66,7 +67,7 @@ export interface TurnRuntimeSnapshot extends TurnRuntimeCounters {
   /** AUTO Chat delegates the work path to the model within the admitted scope. */
   modelLedAuto?: true;
   /** The model may choose how to produce a directed artifact in AUTO. */
-  directedArtifact?: { destination?: string };
+  directedArtifact?: { destination?: string | string[] };
   escalationReason?: string;
   gatePolicy: VerificationPolicy | null;
   /** Last sticky intent retained for explicit continuation. */
@@ -107,7 +108,7 @@ export interface BeginUserSubmissionInput {
   /** A replay must not infer permission to create files from a read-only event. */
   replayVerificationFiles?: boolean
   /** Restore the bound artifact ceiling, independently of current file existence. */
-  replayDirectedArtifact?: string | null
+  replayDirectedArtifact?: string | string[] | null
   /** Scope a product selection as behavior only for Default Chat admission. */
   scopeAppSelection?: boolean
   modelLedAuto?: boolean
@@ -214,24 +215,40 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const carryOperation = linked && !amendment
   const replayOperation = input.replayOperation === 'legacy' ? undefined : input.replayOperation
   const modelLedAuto = input.modelLedAuto === true && (input.operation ?? 'AUTO') === 'AUTO'
-  const resolvedShape = resolveTaskShape(taskText, input.operation, input.replayOperation !== 'legacy',
+  const scopeText = modelLedAuto ? conditionalArtifactProse(taskText) : taskText
+  const resolvedShape = resolveTaskShape(input.replayDirectedArtifact ? scopeText : taskText, input.operation, input.replayOperation !== 'legacy',
     replayOperation, input.replayVerificationFiles, input.scopeAppSelection)
   // In AUTO Chat the classifier is not a grant. Keep affirmative ceilings
   // and specialized verification scopes, and otherwise let the model choose
   // an action under the same executor and project permissions.
+  const priorArtifact = linked ? prev?.directedArtifact : undefined
   const artifact = modelLedAuto && input.projectRoot && input.executionScope?.kind !== 'conversation' &&
     resolvedShape.operation === 'READ_ONLY' &&
     !resolvedShape.advisory && !resolvedShape.verification && !resolvedShape.verificationOnly &&
-    !isInspectionRequest(taskText) &&
+    !isInspectionRequest(scopeText) &&
     resolveCompletionVerificationContext({
       taskClass: 'default', task: taskText, requiredVerifierCommands: null,
     }).requiredVerifierCommands.length === 0 &&
-    !hasExplicitEditDenial(taskText, input.scopeAppSelection) && replayOperation === undefined
-    ? directedWorkspaceScope(taskText, input.newDestination) : undefined
+    !hasExplicitEditDenial(scopeText, input.scopeAppSelection) && replayOperation === undefined
+    ? priorArtifact ?? directedWorkspaceScope(taskText, input.newDestination) : undefined
   const openShape: TaskShape = artifact ? { ...resolvedShape, operation: 'HYBRID' } : resolvedShape
   const recordedArtifact = input.replayDirectedArtifact === undefined ? undefined
     : input.replayDirectedArtifact === null ? {} : { destination: input.replayDirectedArtifact }
-  const directedArtifact = recordedArtifact ?? (linked ? prev?.directedArtifact : undefined) ?? artifact
+  let directedArtifact = recordedArtifact ?? priorArtifact ?? artifact
+  // Resolve only the new user submission against the current filesystem.
+  // Re-running the original inference would lose already created outputs.
+  // An explicit path ceiling (no destination) always remains in force.
+  if (amendment && priorArtifact?.destination && artifact?.destination && !recordedArtifact) {
+    const change = input.userInput.trim().replace(AMENDMENT_PROMPT_RE, '').trim()
+    const added = !isInspectionRequest(change) && directedWorkspaceScope(change, input.newDestination)?.destination
+    if (added && AMENDMENT_PROMPT_RE.test(input.userInput.trim())) {
+      const paths = [...new Set([priorArtifact.destination, added].flat())]
+      if (paths.length > 1) directedArtifact = { destination: paths }
+    } else if (added && typeof priorArtifact.destination === 'string' && typeof added === 'string') {
+      // A retained correction to a single output replaces its old target.
+      directedArtifact = { destination: added }
+    }
+  }
   const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
     : openShape

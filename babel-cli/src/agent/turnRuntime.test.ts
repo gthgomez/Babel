@@ -244,3 +244,31 @@ test('a CHANGE default cannot turn a status question into a new edit request', (
   assert.equal(next.effectiveOperation, 'READ_ONLY')
   assert.equal(next.taskShape?.operation, 'MUTATING')
 });
+
+test('AUTO corrections rebind a single new output while additions retain the existing work', () => {
+  const options = { projectRoot: '/repo', modelLedAuto: true, scopeAppSelection: true }
+  const previous = beginUserSubmission({ ...options, userInput: 'Put the totals in summary.txt.', newDestination: () => true })
+  const amend = (userInput: string) => beginUserSubmission({
+    ...options, previous, userInput, newDestination: path => path !== 'summary.txt' && path !== 'input.txt',
+  })
+  const corrected = amend('Actually put the totals in revised.txt instead; keep all other requirements.')
+  assert.deepEqual(corrected.directedArtifact, { destination: 'revised.txt' })
+  assert.deepEqual(amend('Also put the details in details.txt.').directedArtifact, { destination: ['summary.txt', 'details.txt'] })
+  for (const task of ['Continue', 'Also tell me what is in missing.txt.', 'Also put the details in input.txt.']) {
+    assert.deepEqual(amend(task).directedArtifact, { destination: 'summary.txt' }, task)
+  }
+})
+
+test('conditional file objects cannot open quoted, existing, protected or inspection targets', () => {
+  const options = { projectRoot: '/repo', modelLedAuto: true, scopeAppSelection: true }
+  const begin = (userInput: string) => beginUserSubmission({ ...options, userInput, newDestination: path => path !== 'prior.txt' })
+  assert.deepEqual(begin('Leave a draft.txt list if the entries in prior.txt differ.').directedArtifact, { destination: 'draft.txt' })
+  for (const task of [
+    'Only leave a prior.txt list when entries differ.',
+    'Only leave a draft.txt unchanged when entries in missing.txt differ.',
+    'Only leave a draft.txt list when I approve.',
+    'Only read a draft.txt list if present.',
+    'Explain this message: "Please wait. Only leave a draft.txt list when entries differ."',
+    'Only leave a draft.txt list when entries differ. Do not edit files.',
+  ]) assert.equal(begin(task).effectiveOperation, 'READ_ONLY', task)
+})

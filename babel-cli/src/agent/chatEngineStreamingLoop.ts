@@ -1,3 +1,5 @@
+import { autoGuidance, splitBranchProposal } from './chatDeliveryEvidence.js'
+import { publicationApprovalDecision, PUBLICATION_HOLD } from './chatPublicationApproval.js'
 import { markTurn } from '../utils/turnDiagnostics.js';
 import { prepareMissingLocalCheck } from './missing-local-check.js'
 import { withHostCheck } from '../sandboxHostCheck.js'
@@ -165,6 +167,7 @@ export class ChatEngineStreamingLoop {
       maxTurns,
     } = prepared;
     const recovery: CompletionRecovery = {}
+    if (runtime.modelLedAuto && !isSocialTurn(runtime)) recordChatHarnessFeedback(this.host, autoGuidance)
     const missingCheck = prepareMissingLocalCheck(this.host, runtime, submissionGeneration)
     let allToolObservations = "";
     let _turnSpan: Span | null = null;
@@ -179,6 +182,7 @@ export class ChatEngineStreamingLoop {
       // turn, settles execution, or emits a terminal for the new owner.
       if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
       // Tier A: Track turn index for per-turn observability metadata
+      this.host.observedAlternative = false
       this.host._turnIndex = turn;
       // Never leak native tool-call IDs from a prior turn/batch into a new cycle.
       this.host._streamNativeToolCallIds = [];
@@ -1258,6 +1262,15 @@ export class ChatEngineStreamingLoop {
 
       if (yield* settleStreamingTokenExplosion(this.host, effectiveIntent, submissionGeneration, _turnSpan)) return;
 
+      if (runtime.modelLedAuto && turnResult.type === 'completion' && turnResult.answer.trimStart().startsWith(PUBLICATION_HOLD)) {
+        endSpan(_turnSpan, SpanStatusCode.OK)
+        _turnSpan = null
+        const { answer, context } = publicationApprovalDecision()
+        this.host.conversation.push({ role: 'assistant', content: answer })
+        yield this.host.streamDone(answer, { needsHumanDecision: true, decisionContext: context })
+        return
+      }
+
       if (turnResult.type === "tool_calls" && turnResult.actions.length > 0) {
         const decisionRequest = findDecisionRequest(turnResult.actions);
         if (decisionRequest) {
@@ -2010,7 +2023,8 @@ export class ChatEngineStreamingLoop {
       if (turnResult.type === "completion") {
         const malformedText = useTextTools && (turnResult.protocolError === 'malformed_decision_request' ||
           isUnresolvedTextToolAttempt(turnResult.answer))
-        const answer = normalizeChatAnswer(turnResult.answer, userInput);
+        const proposal = runtime.modelLedAuto ? splitBranchProposal(turnResult.answer.trim()) : { answer: turnResult.answer }
+        const answer = normalizeChatAnswer(proposal.answer, userInput);
 
         // R11: Per-round token ceiling — must run BEFORE any continuation
         // mechanism (text-only guard, prefers-patch refusal). Both of those
@@ -2079,6 +2093,7 @@ export class ChatEngineStreamingLoop {
         }
         const recheckEvidence = () => inspectResponseEvidence({
           host: this.host, retry: responseEvidenceRetry, request: activeRequest, answer, turn, maxTurns,
+          ...(proposal.branch ? { branch: proposal.branch } : {}),
           ...(translationDiscrepancy === undefined ? {} : { translationDiscrepancy }),
         })
         const correction = recheckEvidence()

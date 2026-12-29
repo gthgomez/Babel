@@ -181,3 +181,16 @@ test('a transformed result need not repeat a literal input', t => {
     assert.equal(fileAnswerDiscrepancy({ request, answer, projectRoot: root, reads }), undefined)
   }
 })
+
+test('a literal file request with a translation obligation can return translated text', t => {
+  const root = workspace(t)
+  const target = 'message.txt'
+  const stdout = 'Keep the door open.'
+  writeFileSync(join(root, target), stdout)
+  const read = projectFileRead(target, { stdout, exit_code: 0, stderr: '' })
+  const reads = [{ target, tool: 'read_file', exit_code: 0, readCoverage: read.coverage, read_revision_hash: read.digest }]
+  const request = 'Read message.txt and report its contents. Return only the German translation.'
+  const answer = 'Lass die Tür offen.'
+  assert.equal(fileAnswerDiscrepancy({ request, answer, projectRoot: root, reads }), undefined)
+  assert.match(translationReviewPrompt(request, answer, () => ({ [target]: stdout })) ?? '', /Keep the door open/)
+})

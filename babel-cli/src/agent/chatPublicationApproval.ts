@@ -5,6 +5,9 @@ import { matchesDecisionChoice } from './decisionChoice.js'
 import { inferFreshTaskAcceptance } from './taskAcceptanceMeaning.js'
 import type { ThreadEvent, ThreadDecisionContext } from './threadEventLog.js'
 
+/** A model may withhold an answer, never release a pending decision. */
+export const PUBLICATION_HOLD = '[AWAIT_ANSWER_APPROVAL]'
+
 const approve = 'I approve answer delivery'
 const decline = 'I decline answer delivery'
 const decision: ThreadDecisionContext = {
@@ -40,22 +43,37 @@ export function publicationApprovalReply(
   events: readonly ThreadEvent[],
   turnId: string | null | undefined,
   userInput: string,
-): 'approve' | 'decline' | undefined {
-  const latestFirst = [...events].reverse().filter(event => !event.context_copy)
-  const startIndex = latestFirst.findIndex(event => event.kind === 'turn_started' && event.turn_id === turnId)
-  const start = latestFirst[startIndex]
+): 'approve' | 'decline' | 'pending' | undefined {
+  const startIndex = events.findIndex(event =>
+    !event.context_copy && event.kind === 'turn_started' && event.turn_id === turnId)
+  const start = events[startIndex]
   if (start?.kind !== 'turn_started' || !start.task_id) return
-  const previous = latestFirst.slice(startIndex + 1).find(event => event.kind === 'turn_started' || event.kind === 'turn_ended')
-  if (previous?.kind !== 'turn_ended' || previous.outcome !== 'NEEDS_HUMAN_DECISION' ||
-      previous.response?.kind !== 'answer') return
-  const context = previous.response.decision_context
-  if (!context || context.question !== decision.question || context.impact !== decision.impact ||
-      context.options.length !== 2 || !context.options.every((option, index) => option === decision.options[index])) return
-  const priorStart = latestFirst.find(event => event.kind === 'turn_started' &&
-    event.turn_id === previous.turn_id)
-  if (priorStart?.kind !== 'turn_started' || priorStart.task_id !== start.task_id || priorStart.projectRoot !== start.projectRoot) return
-  if (matchesDecisionChoice([approve], userInput)) return 'approve'
-  if (matchesDecisionChoice([decline], userInput)) return 'decline'
+  // A decline or interrupted continuation must not turn the next Continue
+  // into approval. Only an actual reply immediately following the hold can
+  // release it. New tasks and other project roots never inherit a decision.
+  let next = start
+  let heldTurn: string | undefined
+  for (let i = startIndex - 1; i >= 0; i--) {
+    const event = events[i]!
+    if (event.context_copy) continue
+    if (event.kind === 'turn_started') {
+      if (event.task_id !== start.task_id || event.projectRoot !== start.projectRoot) return
+      if (heldTurn === event.turn_id) {
+        if (next !== start) return matchesDecisionChoice([approve], next.task) ? undefined : 'pending'
+        if (matchesDecisionChoice([approve], userInput)) return 'approve'
+        if (matchesDecisionChoice([decline], userInput)) return 'decline'
+        return 'pending'
+      }
+      next = event
+    }
+    if (event.kind !== 'turn_ended' || event.outcome !== 'NEEDS_HUMAN_DECISION' ||
+        event.response?.kind !== 'answer') continue
+    const context = event.response.decision_context
+    if (context?.question === decision.question && context.impact === decision.impact &&
+        context.options.length === 2 && context.options.every((option, index) => option === decision.options[index])) {
+      heldTurn = event.turn_id
+    }
+  }
 }
 
 /** Reuse the existing structured decision terminal and publish no draft. */

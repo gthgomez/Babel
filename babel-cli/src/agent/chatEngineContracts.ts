@@ -811,6 +811,8 @@ export interface ChatEngineStreamingLoopHost {
     reason?: import('./chatTerminalReason.js').TerminalReason,
     presentationError?: string,
   ) => ChatEvent
+  observedAlternative?: boolean
+  getTurnRuntimeSnapshot?: () => TurnRuntimeSnapshot | null
   readonly reviewTranslationAnswer?: (request: string, answer: string) => Promise<string | undefined> | undefined
   readonly synthesizeAnswer: (
     toolObservations: string,
@@ -873,6 +875,7 @@ export interface ChatEngineStreamingLoopHost {
 /** @internal Host port for single-action execution lifecycle. */
 export interface ChatEngineActionExecutorHost {
   readonly submissionToolCallLogStart: number
+  readonly _turnToolCallLogStart: number
   readonly verifierTampered?: boolean
   _lastPhase: ChatPhase | null
   _streamNativeToolCallIds: string[]

@@ -99,8 +99,8 @@ export async function prepareStreamingSubmission(
 
   resetGateRejectedCompletionCapture(host);
   host.conversation.push({ role: "user", content: userInput });
-  if (requiresPublicationApproval(runtime.taskText)) {
-    const reply = publicationApprovalReply(host.parity.eventLog.events, host.parity.turnId, userInput)
+  const reply = publicationApprovalReply(host.parity.eventLog.events, host.parity.turnId, userInput)
+  if (reply || requiresPublicationApproval(runtime.taskText)) {
     if (reply === 'decline') {
       const answer = 'Answer delivery was declined.'
       host.conversation.push({ role: 'assistant', content: answer })
