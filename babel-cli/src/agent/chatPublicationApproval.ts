@@ -1,3 +1,4 @@
+import { stripTaskRequestPrefix } from '../config/chatTaskClass.js'
 import { foregroundTaskClauses } from '../utils/commandArgv.js'
 import { splitProse } from '../utils/commandDenialProse.js'
 import { matchesDecisionChoice } from './decisionChoice.js'
@@ -22,7 +23,8 @@ export function requiresPublicationApproval(request: string): boolean {
   const active = inferFreshTaskAcceptance(request).activeProse.flatMap(line =>
     splitProse(line, /(?<=[.!?]["”'’])\s+/))
   return foregroundTaskClauses(active, true, 'keep-prefix')
-    .some(clause => {
+    .some(part => {
+      const clause = stripTaskRequestPrefix(part.replace(/^(?:and\s+)?then[,\s]+/i, ''))
       const afterApproval = approvalRequest.exec(clause)?.[1]
       if (afterApproval !== undefined) {
         return answering.test(afterApproval) || (/^you\s+/i.test(afterApproval) &&

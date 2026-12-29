@@ -82,8 +82,12 @@ export function fileAnswerDiscrepancy(input: {
   const digest = relevant.some(read => read.read_revision_hash) ? hashFinalRevisionFile(input.projectRoot, path) : null
   const current = relevant.filter(read => digest !== null && read.read_revision_hash === digest)
   const answer = input.answer.trim()
+  const attributions = answer.split(/(?<=[.!?;])\s+/).flatMap(sentence => {
+    const claim = /^(?:the file|it|the contents?|its contents?)\s+(?:reads?|says?|contains?|is|are)\s+(.+)/i.exec(sentence)
+    return claim ? [claim[1]!] : []
+  })
   if (!current.length) {
-    if (limitation.test(answer) && !/[.!?;]\s+\S/.test(answer.replaceAll(path, ''))) return
+    if (limitation.test(answer) && !attributions.length) return
     return relevant.some(read => read.read_revision_hash)
       ? `The observed revision of ${path} no longer matches its current revision. Re-read that path if permitted, or explain what cannot be confirmed.`
       : `No successful current read of ${path} is recorded. Read that path if permitted, or explain the concrete limitation instead of supplying an unobserved value.`
@@ -103,7 +107,10 @@ export function fileAnswerDiscrepancy(input: {
   const inventedNumber = /\b\d+(?:[.,]\d+)*\b/g
   const unknownNumber = [...unquoted.matchAll(inventedNumber)]
     .some(match => !containsValue(snapshot, match[0]))
-  if (!containsValue(answer, expected) || unknownNumber) {
+  // Quoting the correct value in an earlier sentence cannot corroborate
+  // a conflicting direct attribution. Keep unrelated explanation intact.
+  const conflictingAttribution = !expected.includes('\n') && attributions.some(claim => !containsValue(claim, expected))
+  if (!containsValue(answer, expected) || unknownNumber || conflictingAttribution) {
     const observed = expected.length <= 240 ? ` The observed value is ${JSON.stringify(expected)}.` : ''
     return `The proposed answer does not accurately report ${hint} from the current read.${observed} Give the observed value and remove additional claims that the read cannot support.`
   }

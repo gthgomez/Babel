@@ -286,10 +286,9 @@ import type { AdmissionStore } from "../runtime/admission.js";
 import { captureSessionEventAppendFailure } from "./sessionEventDiagnostics.js";
 import { buildChatEngineRepoMapPreamble } from "./repoMapPreamble.js";
 import { normalizeChatAnswer } from './chatResponseContract.js';
-import { unsupportedTestClaim, unsupportedMutationClaim } from './chatResponseEvidence.js';
+import { ResponseEvidenceRetry } from './chatResponseEvidence.js'
 import { executeOptionalTranslationReview, parseTranslationReview, translationReviewPrompt } from './translationAnswerReview.js'
-import { fileAnswerDiscrepancy } from './codingLoop/fileAnswerEvidence.js'
-import { refreshChatVerifierReceiptStalenessSync } from '../evidence/chatRevisionBinding.js';
+import { inspectResponseEvidence } from './chatResponseEvidenceSettlement.js'
 import { ContextPreparationError } from './chatContextFailure.js';
 import { runChatEngineCompactionFor } from "./chatEngineCompactionHost.js";
 import {
@@ -4398,18 +4397,17 @@ export class ChatEngine {
     // A successor owns its own mutable evidence. Callers separately suppress
     // terminal publication from this retired submission.
     if (!this.isSubmissionCurrent(ownerGeneration) || this._cancelled || this.abortController.signal.aborted) return answer;
-    if (this.options.projectRoot) {
-      refreshChatVerifierReceiptStalenessSync(this.options.projectRoot, this.lastVerifierReceipt);
-      for (const receipt of this.executedVerifierLedger) refreshChatVerifierReceiptStalenessSync(this.options.projectRoot, receipt);
-    }
-    if (unsupportedMutationClaim(answer, this.hasTaskMutationForCompletion()) || unsupportedTestClaim(answer, this.lastVerifierReceipt, this.executedVerifierLedger)) {
-      throw new Error('RESPONSE_EVIDENCE_INVALID: terminal synthesis claimed completed work without corresponding execution or mutation evidence.');
-    }
-
-    const fileDiscrepancy = this.options.projectRoot ? fileAnswerDiscrepancy({
-      request: currentRequest, answer, projectRoot: this.options.projectRoot, reads: this.toolCallLog,
-    }) : undefined
-    if (fileDiscrepancy) throw new Error('RESPONSE_EVIDENCE_INVALID: terminal synthesis could not report the current file evidence.')
+    const request = this.lastTurnRuntime?.presentationOnly ? currentRequest : this.lastTurnRuntime?.taskText ?? currentRequest
+    const translationDiscrepancy = await this.reviewTranslationAnswer(request, answer)
+    if (!this.isSubmissionCurrent(ownerGeneration) || this._cancelled || this.abortController.signal.aborted) return answer
+    // Synthesis has no further tool or retry turn. Apply the same evidence
+    // checks as ordinary completion without exposing a rejected proposal.
+    const correction = inspectResponseEvidence({
+      host: this as unknown as ChatEngineStreamingLoopHost,
+      request, answer, retry: new ResponseEvidenceRetry(), turn: 0, maxTurns: 1,
+      ...(translationDiscrepancy ? { translationDiscrepancy } : {}),
+    })
+    if (correction) throw new Error('RESPONSE_EVIDENCE_INVALID: terminal synthesis lacks supporting evidence.')
     return normalizeChatAnswer(answer, currentRequest);
   }
 

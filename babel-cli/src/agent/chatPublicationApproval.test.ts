@@ -42,7 +42,7 @@ test('publication waits without dispatch and resumes only after a same-task appr
     else process.env.BABEL_RUNS_DIR = previousRunsDir
     rmSync(fixture, { recursive: true, force: true })
   })
-  const task = 'Explain why bread rises. Wait for my approval before answering.'
+  const task = 'Explain why bread rises. Then get my approval before you answer.'
   const answer = 'Yeast produces carbon dioxide, which expands in the dough.'
   let dispatched = 0
   const runner = {
