@@ -1377,3 +1377,15 @@ test('doctest accounting requires coherent native summaries and adds the counts 
   }
   assert.equal(parseExecutedTestCounts(green, 'node --test'), null)
 })
+
+test('doctest counts singular forms and compact success footers without inventing passes', () => {
+  const command = 'python -m doctest example.py -v'
+  for (const counts of ['1 passed and 0 failed.', '1 passed.']) {
+    assert.deepEqual(parseExecutedTestCounts(`1 test in 1 item.\r\n${counts}\r\nTest passed.`, command),
+      { tests_total: 1, tests_skipped: 0, tests_passed: 1, tests_failed: 0 })
+  }
+  const failure = '1 test in 2 items.\n0 passed and 1 failed.\n***Test Failed*** 1 failure.'
+  assert.deepEqual(parseExecutedTestCounts(failure, command),
+    { tests_total: 1, tests_skipped: 0, tests_passed: 0, tests_failed: 1 })
+  assert.equal(parseExecutedTestCounts(failure.replace('0 passed and 1 failed', '1 passed'), command), null)
+})

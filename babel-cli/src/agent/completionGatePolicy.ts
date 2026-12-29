@@ -1338,7 +1338,7 @@ function parseMochaCounts(text: string): { tests_total: number; tests_skipped: n
 function parseDoctestCounts(text: string): { tests_total: number; tests_skipped: number; tests_passed: number; tests_failed: number } | null {
   // Python prints one summary per file in verbose mode. Reconcile the examples
   // with the runner's terminal status before adding each file's counts.
-  const summaries = text.matchAll(/^(\d+) tests in \d+ items\.\n(\d+) passed and (\d+) failed\.\n(Test passed\.|\*\*\*Test Failed\*\*\* (\d+) failures?\.)[ \t]*$/gm);
+  const summaries = text.matchAll(/^(\d+) tests? in \d+ items?\.\n(\d+) passed(?: and (\d+) failed)?\.\n(Test passed\.|\*\*\*Test Failed\*\*\* (\d+) failures?\.)[ \t]*$/gm);
   let tests_total = 0;
   let tests_passed = 0;
   let tests_failed = 0;
@@ -1346,7 +1346,7 @@ function parseDoctestCounts(text: string): { tests_total: number; tests_skipped:
   for (const summary of summaries) {
     const total = Number(summary[1]);
     const passed = Number(summary[2]);
-    const failed = Number(summary[3]);
+    const failed = Number(summary[3] ?? 0);
     const reportedFailed = summary[4] === 'Test passed.' ? 0 : Number(summary[5]);
     if (![total, passed, failed].every(Number.isSafeInteger) ||
         total !== passed + failed || failed !== reportedFailed) return null;
