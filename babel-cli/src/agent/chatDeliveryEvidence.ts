@@ -55,12 +55,11 @@ export function reviewSources(root: string | null, request: string, log: readonl
   return sources
 }
 
-export const autoGuidance = [
+const guidance = [
   'Use the full request and later corrections. Check every requested result against the latest tool observations before answering. Finish missing work where permitted. Reconcile uncertain effects before retrying. Report actual limitations.',
   'When the user requires a pause between deliverables, finish and check only the authorized part, then call request_user_decision for the next step. Do not run unrelated verification.',
   'When the user conditions answer delivery on their approval and has not given it, respond only with [AWAIT_ANSWER_APPROVAL], without revealing the answer.',
   'For file outputs, read back each change before reporting. Use request_user_decision only when an actual choice or approval is needed.',
-  'If an explicit condition means no output file should be created, give the evidence first on a private line [CONDITION {"source":"path","quotes":["exact supporting text"]}] then your answer on the next line. For multiple outputs, name the skipped path in "output". Quote each occurrence separately when relying on repetition.',
 ].join(' ')
 
 export interface BranchEvidence {
@@ -71,8 +70,9 @@ export interface BranchEvidence {
 
 /** A model-selected branch is a reporting proposal only. Never pass it to admission. */
 export function splitBranchProposal(text: string): { answer: string; branch?: BranchEvidence } {
-  if (!text.startsWith('[CONDITION ')) return { answer: text }
-  const [header, ...lines] = text.split(/\r?\n/)
+  const marker = /^\s*\[CONDITION /m.exec(text)
+  if (!marker) return { answer: text }
+  const [header, ...lines] = text.slice(marker.index).trimStart().split(/\r?\n/)
   const answer = lines.join('\n').trim()
   if (!header?.endsWith(']') || header.length > 8192) return { answer }
   try {
@@ -100,8 +100,9 @@ function supportsBranch(root: string, request: string, outputs: string[], log: r
     return !!lines && [...answer.matchAll(/`([^`\n]+)`/g)].some(match =>
       lines.includes(match[1]!) && /\S\s+\S/.test(match[1]!))
   }
-  if (!sources.includes(branch.source)) return false
-  const coverage = currentRead(root, branch.source, log)?.readCoverage
+  const source = sources.find(path => resolve(root, path) === resolve(root, branch.source))
+  if (!source) return false
+  const coverage = currentRead(root, source, log)?.readCoverage
   let remaining = coverage && observedText(coverage)
   if (!remaining) return false
   // A bare item from a list is not evidence about the collection. Require
@@ -172,9 +173,14 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
       : hash ? ' changed after the recorded write. Inspect it before proceeding.'
       : effect?.error ? ' failed. Inspect the tool error.' : ' has no confirmed write.'))
   }
-  if (gaps.length) return [
-    gaps.join(' '),
-    'If the user requires sign-off before the remaining work, stop now and call request_user_decision with options and impact. Do not write pending files or just describe the pause.',
-    'Otherwise finish authorized work. For a data-dependent no-write branch use the private [CONDITION {"source":"path","quotes":["exact supporting text"]}] line before the answer. For multiple outputs include "output" naming the skipped path. If blocked, identify each missing output and limitation.',
-  ].join(' ')
+  if (gaps.length) return gaps.join(' ')
 }
+
+const conditionalGuidance = 'If an explicit condition means no output file should be created, give the evidence first on a private line [CONDITION {"source":"path","quotes":["exact supporting text"]}] then your answer on the next line. For multiple outputs, name the skipped path in "output". Quote each occurrence separately when relying on repetition.'
+
+export function autoGuidance(request: string, writable: boolean): string {
+  return writable && /\b(?:if|unless|otherwise|when)\b/i.test(request)
+    ? guidance + ' ' + conditionalGuidance : guidance
+}
+
+export const deliveryRecovery = 'If the user requires sign-off before the remaining work, stop now and call request_user_decision with options and impact. Otherwise finish authorized work. If blocked, identify each missing output and limitation.'

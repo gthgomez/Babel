@@ -167,7 +167,8 @@ export class ChatEngineStreamingLoop {
       maxTurns,
     } = prepared;
     const recovery: CompletionRecovery = {}
-    if (runtime.modelLedAuto && !isSocialTurn(runtime)) recordChatHarnessFeedback(this.host, autoGuidance)
+    if (runtime.modelLedAuto && !isSocialTurn(runtime)) recordChatHarnessFeedback(this.host,
+      autoGuidance(runtime.taskText, effectiveOperation !== 'READ_ONLY'))
     const missingCheck = prepareMissingLocalCheck(this.host, runtime, submissionGeneration)
     let allToolObservations = "";
     let _turnSpan: Span | null = null;
@@ -1277,6 +1278,14 @@ export class ChatEngineStreamingLoop {
           // A decision request is a control signal, never an executable tool.
           // Reject the whole co-emitted batch before any sibling action can
           // run; prior-turn edits remain visible but cannot be certified here.
+          if (runtime.modelLedAuto) {
+            // Strip private proposals before recording the action target,
+            // durable decision, conversation or public event.
+            const visible = (text: string) => splitBranchProposal(text).answer
+            decisionRequest.question = visible(decisionRequest.question)
+            decisionRequest.options = decisionRequest.options.map(visible)
+            decisionRequest.impact = visible(decisionRequest.impact)
+          }
           const deferral = buildDecisionRequestDeferral({
             request: decisionRequest,
             actions: turnResult.actions,
@@ -2091,12 +2100,18 @@ export class ChatEngineStreamingLoop {
           else yield this.host.streamCancelled()
           return
         }
-        const recheckEvidence = () => inspectResponseEvidence({
+        const blockedReport = this.host.detectAndBuildBlockedReport(answer)
+        let deliveryGap: string | undefined
+        const recheckEvidence = (defer = false) => inspectResponseEvidence({
+          ...(defer ? { deferDeliveryGap: (gap: string) => { deliveryGap = gap } } : {}),
           host: this.host, retry: responseEvidenceRetry, request: activeRequest, answer, turn, maxTurns,
           ...(proposal.branch ? { branch: proposal.branch } : {}),
           ...(translationDiscrepancy === undefined ? {} : { translationDiscrepancy }),
         })
-        const correction = recheckEvidence()
+        // An existing verifier recovery can address a delivery gap in the
+        // same turn. A final answer must still pass the publication check.
+        const correction = recheckEvidence(!blockedReport && runtime.modelLedAuto === true &&
+          !runtime.directedArtifact && this.host.hasAnyWrites())
         if (correction) {
           endSpan(_turnSpan, SpanStatusCode.ERROR)
           _turnSpan = null
@@ -2105,7 +2120,6 @@ export class ChatEngineStreamingLoop {
         }
 
         // R1: Check BLOCKED before the gate even when no writes were made.
-        const blockedReport = this.host.detectAndBuildBlockedReport(answer);
         if (blockedReport) {
           this.host.conversation.push({ role: "assistant", content: answer });
           _turnSpan?.setAttribute("babel.chat.blocked", "true");
@@ -2121,6 +2135,7 @@ export class ChatEngineStreamingLoop {
         // no change; a parallel write-count/text-only escalation is unnecessary.
         const disposition = yield* settleStreamingCompletion({
           recheckEvidence,
+          ...(deliveryGap ? { deliveryGap } : {}),
           recovery,
           runtime,
           host: this.host,

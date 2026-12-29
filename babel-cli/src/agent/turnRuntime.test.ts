@@ -293,3 +293,15 @@ test('the owner may issue a fresh save command for the single proposed new file'
   assert.equal(save('Save it.', { ...common, newDestination: () => false }).directedArtifact, undefined)
   assert.equal(save('Save it.', { ...common, projectRoot: '/different' }).directedArtifact, undefined)
 })
+
+test('a proposal does not grant creation of a missing source', () => {
+  const opts = { projectRoot: '/repo', modelLedAuto: true, newDestination: () => true }
+  for (const instruction of ['summarize the entries in', 'look at']) {
+    const state = beginUserSubmission({ ...opts,
+      userInput: `Put the report in result.txt and ${instruction} missing.txt.` })
+    assert.deepEqual(state.directedArtifact, { destination: 'result.txt' })
+  }
+  const previous = beginUserSubmission({ ...opts,
+    userInput: 'Read the new source.txt and preview an English translation. Wait for my approval before saving.' })
+  assert.equal(beginUserSubmission({ ...opts, previous, userInput: 'Save it.' }).directedArtifact, undefined)
+})

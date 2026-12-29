@@ -447,3 +447,43 @@ test('an approved save after restart stays confined to the user-proposed file', 
   assert.throws(() => readFileSync(join(projectRoot, 'extra.txt')), { code: 'ENOENT' })
   assert.ok(terminal?.type === 'done' && terminal.answer.includes('Saved notice.txt.'), JSON.stringify(terminal))
 })
+
+test('a conditional answer discards the private preamble and binds an absolute citation to a named source', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put matching entries from visits.txt in report.txt. If there are no matches for Sunday, just give me the count.'
+  const source = join(projectRoot, 'visits.txt')
+  writeFileSync(source, 'Mon 5\nTue 3\n')
+  const branch = JSON.stringify({ source, quotes: ['Mon 5', 'Tue 3'] })
+  const runner = new ScriptedRunner([
+    tool('read-days', 'read_file', { path: 'visits.txt' }),
+    () => ({ type: 'text_delta', text: `Private draft\n[CONDITION ${branch}]\n0` }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 4 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  const terminal = events.at(-1)
+  assert.ok(terminal?.type === 'done' && terminal.answer === '0', JSON.stringify(terminal))
+  assert.doesNotMatch(JSON.stringify([events, engine.getConversation()]), /Private draft|\[CONDITION /)
+})
+
+test('private evidence in a decision stays out of tool events and restored conversation', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Preview a new note.txt. Wait for my approval before saving.'
+  const marker = '[CONDITION {"source":"private","quotes":["discarded"]}]\n'
+  const options = { task, projectRoot, model: 'deepseek-v4-flash', maxTurns: 3 }
+  const engine = new ChatEngine({ ...options, providerRunner: new ScriptedRunner([
+    tool('ask', 'request_user_decision', {
+      question: marker + 'Save the preview?', options: [marker + 'Save it', 'Cancel'],
+      impact: marker + 'Creates a file.',
+    }),
+  ]) })
+  const id = engine.getEngineRunId()
+  try {
+    const events = await collect(engine, task)
+    assert.match(JSON.stringify(events), /Save the preview/)
+    assert.doesNotMatch(JSON.stringify([events, engine.getConversation()]), /discarded|\[CONDITION/)
+  } finally { engine.closeAdmissionStore() }
+  const restored = await ChatEngine.restore(id, { ...options, providerRunner: new ScriptedRunner([]) })
+  engines.push(restored)
+  assert.doesNotMatch(JSON.stringify(restored.getConversation()), /discarded|\[CONDITION/)
+})

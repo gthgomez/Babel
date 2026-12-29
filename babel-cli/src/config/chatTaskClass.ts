@@ -945,7 +945,7 @@ export function approvedSaveDestination(prior: string, reply: string): string | 
   const preview = active.replace(pending, '')
   if (hasExplicitEditDenial(preview) || [...scopedEditProhibitions(preview)].length ||
       PENDING_EXECUTION_LIMIT.test(preview) || DEFERRED_EXECUTION.test(preview)) return
-  const names = [...preview.matchAll(new RegExp(String.raw`\bnew\s+(?:[\w-]+\s+)?(${NAMED_PATH})(?=\s|[.,;:!?]|$)`, 'gi'))]
+  const names = [...preview.matchAll(new RegExp(String.raw`\b(?:in|into|as|preview)\s+(?:a\s+)?new\s+(?:[\w-]+\s+)?(${NAMED_PATH})(?=\s|[.,;:!?]|$)`, 'gi'))]
   const name = names[0]?.[1]
   if (names.length === 1 && isDirectedArtifactDestination(name)) return name
 }
@@ -1004,7 +1004,14 @@ export function directedWorkspaceScope(task: string, newDestination?: (path: str
     // A trailing question may refer to a second, absent input. Keep
     // destinations preceding it without treating that reference as a grant.
     const directive = active.split(secondaryResponse)[0]!.split(QUESTION_WORD)[0]!
+    let previousEnd = 0
     for (const match of directive.matchAll(directedPath)) {
+      // After a destination, accept only a coordinated object or a
+      // repeated directive. A subsequent verb can introduce a new input.
+      const prefix = directive.slice(previousEnd, match.index)
+      if (previousEnd && !/^\s*(?:,\s*)?(?:and\s+)?(?:the|an?)\s+[\w -]+\s+$/i.test(prefix) &&
+          !prefix.trim().toLowerCase().startsWith('and ' + directive.split(/\s+/)[0]!.toLowerCase() + ' ')) continue
+      previousEnd = match.index + match[0].length
       const destination = match[1]
       if (isDirectedArtifactDestination(destination) && newDestination(destination)) destinations.add(destination)
     }

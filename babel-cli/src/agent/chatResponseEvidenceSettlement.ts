@@ -1,4 +1,4 @@
-import { deliveryDiscrepancy, type BranchEvidence } from './chatDeliveryEvidence.js'
+import { deliveryDiscrepancy, deliveryRecovery, type BranchEvidence } from './chatDeliveryEvidence.js'
 import { satisfiesVerifierRequirement } from '../services/verifierIdentity.js'
 import { priorEditReport, unsupportedObservation } from './chatReportEvidence.js'
 import type { ChatEngineStreamingLoopHost, ChatEvent } from './chatEngineContracts.js'
@@ -35,6 +35,7 @@ export function inspectResponseEvidence(input: {
   answer: string
   request: string
   branch?: BranchEvidence
+  deferDeliveryGap?: (gap: string) => void
   translationDiscrepancy?: string
   turn: number
   maxTurns: number
@@ -42,7 +43,9 @@ export function inspectResponseEvidence(input: {
   const { host, retry, request, answer, turn, maxTurns } = input
   const hasWrites = host.hasAnyWrites()
   const history = hasWrites ? {} : priorEditReport(host, answer, request)
-  const fileDiscrepancy = deliveryDiscrepancy(host, request, answer, input.branch) ?? history.discrepancy ??
+  const gap = deliveryDiscrepancy(host, request, answer, input.branch)
+  if (gap) input.deferDeliveryGap?.(gap)
+  const fileDiscrepancy = (gap && !input.deferDeliveryGap ? gap + ' ' + deliveryRecovery : undefined) ?? history.discrepancy ??
     unsupportedObservation(request, answer, host.toolCallLog.some(row =>
       row.processCompleted && !row.simulated && !row.preDispatchNoEffect && !row.error &&
       request.includes(row.target) && row.target.length > 0)) ??
