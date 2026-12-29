@@ -106,6 +106,8 @@ export interface BeginUserSubmissionInput {
   replayOperation?: TaskOperation | 'legacy';
   /** A replay must not infer permission to create files from a read-only event. */
   replayVerificationFiles?: boolean
+  /** Restore the bound artifact ceiling, independently of current file existence. */
+  replayDirectedArtifact?: string | null
   /** Scope a product selection as behavior only for Default Chat admission. */
   scopeAppSelection?: boolean
   modelLedAuto?: boolean
@@ -217,7 +219,8 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   // In AUTO Chat the classifier is not a grant. Keep affirmative ceilings
   // and specialized verification scopes, and otherwise let the model choose
   // an action under the same executor and project permissions.
-  const artifact = modelLedAuto && resolvedShape.operation === 'READ_ONLY' &&
+  const artifact = modelLedAuto && input.projectRoot && input.executionScope?.kind !== 'conversation' &&
+    resolvedShape.operation === 'READ_ONLY' &&
     !resolvedShape.advisory && !resolvedShape.verification && !resolvedShape.verificationOnly &&
     !isInspectionRequest(taskText) &&
     resolveCompletionVerificationContext({
@@ -226,7 +229,9 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
     !hasExplicitEditDenial(taskText, input.scopeAppSelection) && replayOperation === undefined
     ? directedWorkspaceScope(taskText, input.newDestination) : undefined
   const openShape: TaskShape = artifact ? { ...resolvedShape, operation: 'HYBRID' } : resolvedShape
-  const directedArtifact = carryOperation ? prev?.directedArtifact : artifact
+  const recordedArtifact = input.replayDirectedArtifact === undefined ? undefined
+    : input.replayDirectedArtifact === null ? {} : { destination: input.replayDirectedArtifact }
+  const directedArtifact = recordedArtifact ?? (linked ? prev?.directedArtifact : undefined) ?? artifact
   const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
     : openShape
@@ -301,7 +306,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
     taskShape,
     effectiveOperation,
     ...(modelLedAuto ? { modelLedAuto: true as const } : {}),
-    ...(modelLedAuto && directedArtifact && effectiveOperation !== 'READ_ONLY' ? { directedArtifact } : {}),
+    ...(directedArtifact && taskShape.operation !== 'READ_ONLY' ? { directedArtifact } : {}),
     gatePolicy,
     // A status presentation keeps the task's sticky intent so a later explicit
     // `continue` resumes the real task rather than the read-only presentation.

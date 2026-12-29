@@ -29,6 +29,12 @@ function explicitPaths(text: string): string[] {
   return paths as string[]
 }
 
+/** A portable workspace-relative named destination suitable for durable replay. */
+export function isDirectedArtifactDestination(value: unknown): value is string {
+  return typeof value === 'string' && /^[\w./\\-]+$/.test(value) &&
+    value.split(/[\\/]/).every(part => part !== '' && part !== '..') && value !== '.'
+}
+
 /** A complete exclusive path ceiling does not itself request an implementation. */
 export function isExclusivePathEditConstraint(clause: string): boolean {
   const target = new RegExp('^' + EXCLUSIVE_EDIT_SOURCE + '$', 'i').exec(clause)

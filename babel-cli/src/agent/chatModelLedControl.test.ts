@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { ChatEngine, type ChatEvent } from './chatEngine.js'
 import { DeepInfraApiRunner } from '../runners/deepInfraApi.js'
+import { acceptedObjectiveInputDigest } from './taskObjectiveLifecycle.js'
+import { parseThreadEventLog, serializeThreadEventLog } from './threadEventLog.js'
 import type { ToolStreamEvent } from '../runners/base.js'
 
 type ProviderInput = Parameters<DeepInfraApiRunner['executeWithToolsStream']>[0]
@@ -231,6 +233,16 @@ test('a cold Continue retains the original artifact ceiling through a status tur
     await collect(first, 'What is the current status?')
     assert.equal(first.getTurnRuntimeSnapshot()?.effectiveOperation, 'READ_ONLY')
     assert.deepEqual(first.getTurnRuntimeSnapshot()?.directedArtifact, { destination: 'answer.txt' })
+    const journal = first.getParityEventLog()
+    const start = journal.events.filter(event => event.kind === 'turn_started').at(-1)
+    assert.ok(start?.kind === 'turn_started')
+    assert.equal(start.objectiveDirectedArtifact, 'answer.txt')
+    assert.notEqual(acceptedObjectiveInputDigest(start),
+      acceptedObjectiveInputDigest({ ...start, objectiveDirectedArtifact: 'colors.txt' }))
+    const changed = structuredClone(journal)
+    const lastStart = changed.events.filter(event => event.kind === 'turn_started').at(-1)!
+    lastStart.objectiveDirectedArtifact = '../colors.txt'
+    assert.throws(() => parseThreadEventLog(serializeThreadEventLog(changed)), /invalid objectiveDirectedArtifact/)
   } finally {
     first.closeAdmissionStore()
   }

@@ -20,6 +20,7 @@ import { writeCheckpointFileSync } from '../utils/atomicCheckpointFile.js';
 import {assertTaskAttemptBinding,type TaskAttemptBinding} from './taskObjectiveLifecycle.js';
 import {isTaskAcceptanceDescriptor,type TaskAcceptanceDescriptorV1} from './taskAcceptanceRevision.js';
 import {sha256Canonical} from '../acceptance/canonical.js';
+import { isDirectedArtifactDestination } from '../utils/relative-edit-scope.js';
 import {isVerificationDecisionReply,type VerificationDecisionReplyV1} from './verificationDecisionApproval.js';
 
 export const THREAD_EVENT_LOG_VERSION = 1 as const;
@@ -98,6 +99,8 @@ export type ThreadEvent =
       requestedOperation?: import('../config/chatTaskClass.js').RequestedTaskOperation;
       /** Accepted objective operation; status presentation may be narrower. */
       objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
+      /** Named artifact ceiling, or null for the explicit path ceiling in the owner request. */
+      objectiveDirectedArtifact?: string | null;
       /** This admission used Default Chat's product-selection interpretation. */
       scopeAppSelection?: true;
       objectiveVerificationFiles?: boolean
@@ -268,6 +271,7 @@ export function startTurn(
     continuedTask?: boolean;
     requestedOperation?: import('../config/chatTaskClass.js').RequestedTaskOperation;
     objectiveOperation?: import('../config/chatTaskClass.js').TaskOperation;
+    objectiveDirectedArtifact?: string | null;
     scopeAppSelection?: true;
     objectiveVerificationFiles?: boolean
     requestedTaskIntent?: import('./turnRuntime.js').TurnTaskIntent;
@@ -302,6 +306,7 @@ export function startTurn(
     ...(input.continuedTask !== undefined ? { continuedTask: input.continuedTask } : {}),
     ...(input.requestedOperation !== undefined ? { requestedOperation: input.requestedOperation } : {}),
     ...(input.objectiveOperation !== undefined ? { objectiveOperation: input.objectiveOperation } : {}),
+    ...(input.objectiveDirectedArtifact !== undefined ? { objectiveDirectedArtifact: input.objectiveDirectedArtifact } : {}),
     ...(input.scopeAppSelection ? { scopeAppSelection: true as const } : {}),
     ...(input.objectiveVerificationFiles !== undefined ? { objectiveVerificationFiles: input.objectiveVerificationFiles } : {}),
     ...(input.requestedTaskIntent !== undefined ? { requestedTaskIntent: input.requestedTaskIntent } : {}),
@@ -1031,6 +1036,15 @@ function assertThreadEventPayload(event: Record<string, unknown>, kind: string, 
       if(event['requestedOperation']!==undefined&&!['AUTO','READ_ONLY','CHANGE'].includes(event['requestedOperation'] as string))throw new Error(`${context} has invalid requestedOperation`);
       if(event['objectiveOperation']!==undefined&&!['READ_ONLY','MUTATING','HYBRID'].includes(event['objectiveOperation'] as string))throw new Error(`${context} has invalid objectiveOperation`);
       if(event['scopeAppSelection']!==undefined&&event['scopeAppSelection']!==true)throw new Error(`${context} has invalid scopeAppSelection`);
+      if (event['objectiveDirectedArtifact'] !== undefined) {
+        const destination = event['objectiveDirectedArtifact'];
+        const validPath = destination === null || isDirectedArtifactDestination(destination);
+        if (!validPath || !event['projectRoot'] ||
+            (event['executionScope'] as { kind?: unknown } | undefined)?.kind === 'conversation' ||
+            !['HYBRID', 'MUTATING'].includes(String(event['objectiveOperation']))) {
+          throw new Error(`${context} has invalid objectiveDirectedArtifact`);
+        }
+      }
       requireOptionalBoolean(event, 'objectiveVerificationFiles', context);
       if(event['requestedTaskIntent']!==undefined&&!['execute','explain'].includes(event['requestedTaskIntent'] as string))throw new Error(`${context} has invalid requestedTaskIntent`);
       requireOptionalBoolean(event, 'requestedContinueTask', context);

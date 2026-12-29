@@ -10,7 +10,7 @@
  */
 
 import type { ChatEngineLimits } from './chatEngineLimits.js';
-import { CORRECTION_VERBS, hasResolvedRelativeEditLimit, isExclusivePathEditConstraint } from '../utils/relative-edit-scope.js';
+import { CORRECTION_VERBS, hasResolvedRelativeEditLimit, isDirectedArtifactDestination, isExclusivePathEditConstraint } from '../utils/relative-edit-scope.js';
 import { API_SURFACE_OBJECT } from './api-surface.js'
 import { autonomyClassFromEnv, autonomyTaskClassFor } from './autonomyPolicy.js';
 import { Marked, type Token, type Tokens } from 'marked';
@@ -938,7 +938,7 @@ export function directedWorkspaceScope(task: string, newDestination?: (path: str
   for (const clause of clauses) {
     if (QUESTION_WORD.test(clause)) continue
     const destination = directedPath.exec(stripQuotedTaskEvidence(clause))?.[1]
-    if (destination && newDestination(destination)) return { destination }
+    if (isDirectedArtifactDestination(destination) && newDestination(destination)) return { destination }
   }
 }
 

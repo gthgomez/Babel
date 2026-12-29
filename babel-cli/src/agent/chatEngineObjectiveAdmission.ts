@@ -250,6 +250,7 @@ export function admitObjectiveSubmission(
     requestedContinueTask: input.continueTask === true || prepared.decisionContinuation === true,
     ...(prepared.verificationDecisionReply ? { verificationDecisionReply: prepared.verificationDecisionReply } : {}),
     ...(objectiveOperation ? { objectiveOperation } : {}),
+    ...(runtime.directedArtifact ? { objectiveDirectedArtifact: runtime.directedArtifact.destination ?? null } : {}),
     ...(host.executionProfile === 'chat' ? { scopeAppSelection: true as const } : {}),
     ...(runtime.taskShape?.verification ? { objectiveVerificationFiles: runtime.taskShape.verification.allowNewFiles } : {}),
   }
