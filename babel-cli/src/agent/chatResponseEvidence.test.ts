@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { rebuildProviderMessagesFromEvents } from './threadEventLog.js'
 import { ChatEngine, type ChatEvent } from './chatEngine.js'
 import { chatStreamToRunEvent } from '../cli/chatStreamNdjson.js'
 import { dispatchChatEvent } from '../interactive/execution/chatEventDispatch.js'
@@ -150,6 +151,12 @@ for (const recover of [true, false]) test(`only assessed answers reach the CLI s
   }
   assert.equal(runner.turns, recover ? 3 : 2)
   assert.deepEqual(chunks, recover ? [corrected] : [])
+  const projected = rebuildProviderMessagesFromEvents(engine.getParityRuntime().eventLog)
+  for (const history of [engine.getConversation(), projected]) {
+    const replies = history.filter(message => message.role === 'assistant').map(message => message.content)
+    assert.doesNotMatch(JSON.stringify(replies), /I already fixed everything|The change is complete/)
+    assert.equal(replies.filter(text => text === corrected).length, recover ? 1 : 0)
+  }
 })
 
 for (const scenario of ['correction', 'repeated', 'exact_json', 'mutation-correction', 'mutation-repeated', 'mixed-repeated', 'punctuation-correction', 'punctuation-repeated', 'punctuation-final', 'evidence-final'] as const)

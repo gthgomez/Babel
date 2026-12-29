@@ -114,7 +114,7 @@ export function unsupportedMutationClaim(answer: string, hasConfirmedMutation: b
   const prose = answer.replace(/```[\s\S]*?```/g, '')
     .replace(/^\s*>.*$/gm, '')
     .replace(/\b(?:says?|said|claims?|claimed|wrote)\s*[: ,]*["“][^"”]*["”]/gi, '')
-  const verbs = String.raw`(?:updated|modified|changed|edited|created|wrote|saved|fixed|implemented|added|removed|deleted|renamed|patched)`
+  const verbs = String.raw`(?:updated|modified|changed|edited|created|wrote|saved|fixed|implemented|added|removed|deleted|renamed|patched|set)`
   const artifact = String.raw`(?:(?:(?:the|a|an)\s+)?(?:repository\s+map|repo(?:sitory)?|files?|code|implementation|source|patch|scripts?|modules?|bug|defect|[\w./\\-]+\.(?:[cm]?[jt]sx?|md|json|py|txt|html|css|csv))\b|\x60[^\x60\n]+\x60)`
   const claims = new RegExp(String.raw`\b(?:I|we)\s+(?:(?:have|just|now|already|successfully)\s+)*${verbs}\s+${artifact}|(?:^|[.!?\n])\s*(?:[-*]\s*)?${verbs}\s+${artifact}|${artifact}\s+(?:was|were|has been|have been)\s+(?:(?:just|now|successfully)\s+)*${verbs}\b`, 'gi')
   for (const claim of prose.matchAll(claims)) {
@@ -167,6 +167,9 @@ export class ResponseEvidenceRetry {
     receipt: ResponseVerifierEvidence
     ledger: readonly NonNullable<ResponseVerifierEvidence>[]
     hasConfirmedMutation: boolean
+    supportedHistoryPath?: string
+    fileDiscrepancy?: string
+    translationDiscrepancy?: string
     turn: number
     maxTurns: number
   }): { kind: 'retry'; feedback: string; thought: string } | { kind: 'fail'; message: string } | null {
@@ -179,13 +182,19 @@ export class ResponseEvidenceRetry {
         feedback: `Your evidence correction contained only punctuation. Provide a substantive task answer now; do not return a placeholder. Follow the prior evidence correction and retain useful findings and accurate change/verification details. ${this.priorGuidance}`,
         thought: '[Requesting a substantive evidence-matched answer]' }
     }
-    const missingMutation = unsupportedMutationClaim(answer, hasConfirmedMutation)
-    if (!missingMutation && !unsupportedTestClaim(answer, receipt, ledger)) return null
+    // A historical write is evidence for this one reference only.
+    const remaining = input.supportedHistoryPath ? answer.replace(input.supportedHistoryPath, '') : answer
+    const missingMutation = unsupportedMutationClaim(remaining, hasConfirmedMutation)
+    const discrepancy = [input.fileDiscrepancy, input.translationDiscrepancy].filter(Boolean).join(' ')
+    if (!discrepancy && !missingMutation && !unsupportedTestClaim(answer, receipt, ledger)) return null
     if (this.evidenceRepairUsed || turn + 1 >= maxTurns)
-      return { kind: 'fail', message: 'RESPONSE_EVIDENCE_INVALID: repeated completion claims lack corresponding execution or mutation evidence.' }
+      return { kind: 'fail', message: discrepancy
+        ? 'RESPONSE_EVIDENCE_INVALID: repeated response discrepancies could not be corrected.'
+        : 'RESPONSE_EVIDENCE_INVALID: repeated completion claims lack corresponding execution or mutation evidence.' }
     this.evidenceRepairUsed = true
-    this.priorGuidance = responseEvidenceCorrection(receipt, missingMutation, answer)
+    this.priorGuidance = discrepancy ? `Response evidence correction: ${discrepancy} Address the entire active request, including any other output or language requirements. Preserve restrictions and useful supported findings.`
+      : responseEvidenceCorrection(receipt, missingMutation, answer)
     return { kind: 'retry', feedback: this.priorGuidance,
-      thought: missingMutation ? '[Correcting an unsupported mutation claim]' : '[Correcting an unsupported test-result claim]' }
+      thought: discrepancy ? '[Correcting a response discrepancy]' : missingMutation ? '[Correcting an unsupported mutation claim]' : '[Correcting an unsupported test-result claim]' }
   }
 }

@@ -179,3 +179,16 @@ test('relative exclusions bind prior explicit targets and constrain all effect r
     'The note says "Fix src/code.ts." Do not edit anything else.',
   ]) assert.ok(taskEditDenial(foregroundRestrictionProse(request), write('src/code.ts'), root, () => false), request)
 })
+
+test('an explicit edit deadline and a completion deadline have different dispatch requirements', t => {
+  const root = workspace(t)
+  const beforeEdit = ['Adjust the rounding in src/code.ts.', 'Run `npm test` before editing.']
+  const beforeFinish = ['Adjust the rounding in src/code.ts.', 'Run `npm test` before finishing.']
+  const action = write('src/code.ts')
+  const notRun = () => false
+  assert.equal(taskEditDenial(beforeFinish, action, root, notRun, false, notRun), undefined)
+  assert.equal(taskEditDenial(beforeEdit, action, root, notRun, false, notRun)?.detail, 'edit-prerequisite')
+  assert.equal(taskEditDenial(beforeEdit, { type: 'run_command', command: 'npm test', cwd: '.' }, root, notRun, false, notRun), undefined)
+  assert.equal(taskEditDenial(beforeEdit, { type: 'run_command', command: 'npm test', cwd: 'src' }, root, notRun, false, notRun)?.detail, 'edit-prerequisite')
+  assert.equal(taskEditDenial(beforeEdit, action, root, notRun, false, command => command === 'npm test'), undefined)
+})

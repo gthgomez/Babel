@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { normalize } from 'node:path'
 import { parse, type Expression } from 'acorn'
+import { observeShortFile } from './fileAnswerEvidence.js'
 import type { ReadObservationCoverage } from '../../services/readDelivery.js'
 
 // Only literal, ordered identifiers are machine-comparable. Do not attempt to
@@ -256,6 +257,7 @@ const exportsSeen = new WeakMap<ReadObservationCoverage, ExportFacts | undefined
 /** Capture the first or last matching row in the delivered contiguous boundary only. */
 export function observeLiteral(task: string, coverage: ReadObservationCoverage,
     head: readonly string[], tail?: readonly string[]): void {
+  observeShortFile(coverage, head)
   if (coverage.completeFile && exportRequest(task)) {
     exportsSeen.set(coverage, exportFacts(head.join('\n')))
   }

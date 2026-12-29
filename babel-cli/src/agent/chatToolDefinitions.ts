@@ -313,6 +313,8 @@ export interface ChatSystemPromptOptions {
   textTools?: boolean;
   /** When true, include execution-first directives in the system prompt. */
   executionFirst?: boolean;
+  /** Ordinary Chat lets the model interpret the current user objective. */
+  modelLedTask?: boolean;
   /** Truthful caller-provided runtime mode; unknown is used when not supplied. */
   runtimeMode?: ChatRuntimeMode;
   /** Prompt projection of caller-visible tools; runtime admission remains authoritative. */
@@ -333,6 +335,9 @@ export function buildChatSystemPrompt(options: ChatSystemPromptOptions): string 
     ].filter(Boolean).join('\n\n')
   }
   const sections = [CHAT_BEHAVIORAL_CONTRACT, `Runtime mode: ${runtimeMode}.`];
+  if (options.modelLedTask) {
+    sections.push('Apply corrections in order, retaining unrelated requirements. Distinguish prerequisites from deadlines. Respect conditional actions and approval waits. Check every requested deliverable before answering.')
+  }
   if (options.textTools) {
     sections.push(
       buildTextToolProtocolSection(

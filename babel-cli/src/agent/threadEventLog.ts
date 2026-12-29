@@ -30,7 +30,7 @@ export interface ThreadDecisionContext {
   impact: string;
 }
 
-/** Rendered content is presentation evidence; only structured decision context can be projected. */
+/** Completed answers replay verbatim. Pending choices replay only their structured context. */
 export type ThreadTerminalResponse =
   | { kind: 'answer'; content: string; decision_context?: ThreadDecisionContext }
   | { kind: 'error'; content: string };
@@ -610,6 +610,10 @@ export function rebuildProviderMessagesFromEvents(
     }
   }
 
+  // Older sessions recorded proposals before assessment. A settled response
+  // supersedes every unnamed draft in that turn, including failed retries.
+  const settled = new Set(events.flatMap(event =>
+    event.kind === 'turn_ended' && event.response ? [event.turn_id] : []))
   for (let i = startIdx; i < events.length; i++) {
     const e = events[i]!;
     switch (e.kind) {
@@ -621,6 +625,7 @@ export function rebuildProviderMessagesFromEvents(
         });
         break;
       case 'assistant_message':
+        if (!e.name && settled.has(e.turn_id)) break;
         if (e.name === 'working_state' && i !== latestWorkingStateIndex) break;
         messages.push({
           role: 'assistant',
@@ -651,6 +656,9 @@ export function rebuildProviderMessagesFromEvents(
       case 'turn_ended': {
         const decision = e.outcome === 'NEEDS_HUMAN_DECISION' && e.response?.kind === 'answer'
           ? e.response.decision_context : undefined;
+        if (!decision && e.status === 'completed' && e.response?.kind === 'answer' && e.response.content) {
+          messages.push({ role: 'assistant', content: e.response.content });
+        }
         if (decision) messages.push({
           role: 'assistant',
           content: [decision.question, ...decision.options.map(option => `- ${option}`), decision.impact].join('\n'),

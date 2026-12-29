@@ -290,7 +290,11 @@ export class ChatEngineActionExecutor {
         this.conditionalRepair, this.host.currentRecoveryBinding())) return false
       conditional = this.conditionalRepair
       return true
-    }, checks !== undefined || verification !== undefined)
+    }, checks !== undefined || verification !== undefined,
+    this.host.executionProfile === 'chat' ? command => toolCallLog.slice(this.host.submissionToolCallLogStart).some(entry =>
+      (entry.tool === 'run_command' || entry.tool === 'test_run') &&
+      entry.processExecuted === true && entry.processCompleted === true && !entry.simulated &&
+      matchesForegroundCommandLimit(command, entry.target, projectRoot, entry.working_directory)) : undefined)
     if (editDenial) {
       const { detail, observation } = editDenial
       this.host.toolCallLog.push({ tool, target, detail, error: 'blocked', index: meta.index, exit_code: 1, preDispatchNoEffect: true })
@@ -1785,7 +1789,8 @@ export class ChatEngineActionExecutor {
         tool,
         ...(result.preDispatchNoEffect === true ? { preDispatchNoEffect: true as const } : {}),
         target: projectedTarget,
-        ...(frozenVerifierDispatch ? { working_directory: frozenVerifierDispatch.identity.cwd } : {}),
+        ...(frozenVerifierDispatch ? { working_directory: frozenVerifierDispatch.identity.cwd } :
+          (action.type === 'run_command' || action.type === 'test_run') ? { working_directory: action.cwd ?? '.' } : {}),
         ...((action.type === 'run_command' || action.type === 'test_run') ? {
           ...(lastResult?.process_started && lastResult.launch_failure && !lastResult.simulated &&
               !result.policyBlocked && !result.notStarted ? { processUnsettled: true as const } : {}),

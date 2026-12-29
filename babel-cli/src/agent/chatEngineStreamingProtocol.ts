@@ -1,12 +1,6 @@
 import type { ProviderToolCall, ToolStreamEvent } from '../runners/base.js';
 import { WORKING_STATE_MARKER } from './codingLoop/workingState.js';
 
-/** Hold only the canonical top-level controller prefix, including split deltas. */
-export function withholdNativeControllerText(text: string): boolean {
-  const prefix = text.trimStart();
-  return WORKING_STATE_MARKER.startsWith(prefix) || prefix.startsWith(WORKING_STATE_MARKER);
-}
-
 /** Examples and a literal marker are data; an actual reserved block is not an answer. */
 export function isNativeControllerCompletion(text: string): boolean {
   const prefix = text.trimStart();

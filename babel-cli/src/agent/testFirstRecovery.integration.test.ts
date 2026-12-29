@@ -624,3 +624,54 @@ test('conditional repair ignores assertion markers inside a TAP error message', 
   assert.equal(contents('balance.js'), before['balance.js'], blocked)
   assert.equal(host.toolCallLog.at(-1)?.detail, 'repair-prerequisite')
 })
+
+for (const deadline of ['editing', 'finishing']) {
+  test(`a real requested check due before ${deadline} only gates the appropriate edit boundary`, async t => {
+    const task = `Fix debit in balance.js. Run \`npm test\` before ${deadline}.`
+    const { contents, host, inspect, run } = fixture(t, false, {
+      task,
+      existing: { [suite]: "import { test } from 'node:test'\ntest('works', () => {})\n" },
+    })
+    await inspect()
+    const first = await run(fixBalance)
+    if (deadline === 'editing') {
+      assert.match(first, /before editing/)
+      assert.equal(contents('balance.js'), before['balance.js'])
+    } else {
+      assert.equal(contents('balance.js'), after['balance.js'], first)
+    }
+    const execution = await run(verify)
+    const receipt = host.toolCallLog.at(-1)
+    assert.equal(receipt?.processExecuted, true, execution)
+    assert.equal(receipt?.processCompleted, true, execution)
+    assert.equal(receipt?.exit_code, 0, execution)
+    if (deadline === 'editing') {
+      // The streaming loop starts a new tool batch for the next provider turn.
+      Object.assign(host, { _turnToolCallLogStart: host.toolCallLog.length })
+      const second = await run(fixBalance)
+      assert.equal(contents('balance.js'), after['balance.js'], second)
+    }
+  })
+}
+
+for (const reviewOnly of [false, true]) {
+  test(`a model-proposed edit reaches the real permission boundary (review only: ${reviewOnly})`, async t => {
+    const request = 'Feature request: The debit result belongs below the original balance.'
+    const task = reviewOnly ? 'Review only. ' + request : request
+    const { inspect, run, contents, host } = fixture(t, false, { task })
+    await inspect()
+    const observation = await run(fixBalance)
+    assert.equal(contents('balance.js'), reviewOnly ? before['balance.js'] : after['balance.js'], observation)
+    assert.equal(host.writeCount, reviewOnly ? 0 : 1)
+  })
+}
+
+for (const task of ['Count the files in src.', 'Which files contain the loading state?', 'Read balance.js and report its contents.', 'Inspect balance.js.', 'List the files in this directory.']) {
+  test(`automatic operation keeps inspection read-only: ${task}`, async t => {
+    const { inspect, run, contents, host } = fixture(t, false, { task })
+    await inspect()
+    const result = await run(fixBalance)
+    assert.equal(contents('balance.js'), before['balance.js'], result)
+    assert.equal(host.writeCount, 0)
+  })
+}
