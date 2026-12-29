@@ -65,7 +65,7 @@ export function captureRequiredTapSelection(suite, artifactDirectory) {
 }
 
 const suite = process.argv[2]
-if (suite) {
+if (suite && process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const artifactDirectory = process.argv[3] ?? fileURLToPath(new URL(`../artifacts/${suite}/`, import.meta.url))
   captureRequiredTapSelection(suite, artifactDirectory)
 }

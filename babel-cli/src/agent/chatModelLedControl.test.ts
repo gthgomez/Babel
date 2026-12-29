@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { ChatEngine, type ChatEvent } from './chatEngine.js'
+import { DeepInfraApiRunner } from '../runners/deepInfraApi.js'
+import type { ToolStreamEvent } from '../runners/base.js'
+
+type ProviderInput = Parameters<DeepInfraApiRunner['executeWithToolsStream']>[0]
+type Reply = (messages: ProviderInput) => Extract<ToolStreamEvent, { type: 'tool_use' | 'text_delta' }>
+
+function tool(id: string, name: string, input: Record<string, unknown>): Reply {
+  return () => ({ type: 'tool_use', id, name, input })
+}
+
+class ScriptedRunner extends DeepInfraApiRunner {
+  private index = 0
+  constructor(private readonly replies: Reply[]) {
+    super('fixture-model', 'UNUSED_FIXTURE_KEY', {}, { explicitCredential: '', env: {} })
+  }
+
+  override async *executeWithToolsStream(messages: ProviderInput): AsyncGenerator<ToolStreamEvent, void, undefined> {
+    const reply = this.replies[this.index++]
+    assert.ok(reply, 'unexpected extra provider turn')
+    const event = reply(messages)
+    yield event
+    yield { type: 'done', finishReason: event.type === 'tool_use' ? 'tool_calls' : 'stop' }
+  }
+
+  override async executeRaw(): Promise<string> {
+    throw new Error('Fixture has no auxiliary provider')
+  }
+}
+
+function fixture(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), 'babel-model-led-'))
+  const projectRoot = join(directory, 'project')
+  mkdirSync(projectRoot)
+  const env = { BABEL_RUNS_DIR: join(directory, 'runs'), BABEL_NATIVE_TOOLS: 'enabled' }
+  const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
+  Object.assign(process.env, env)
+  const engines: ChatEngine[] = []
+  t.after(() => {
+    for (const engine of engines) engine.closeAdmissionStore()
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(directory, { recursive: true, force: true })
+  })
+  return { projectRoot, engines }
+}
+
+async function collect(engine: ChatEngine, task: string, afterEvent?: (event: ChatEvent) => void): Promise<ChatEvent[]> {
+  const events: ChatEvent[] = []
+  for await (const event of engine.submitMessageStream(task, 'explain')) {
+    events.push(event)
+    afterEvent?.(event)
+  }
+  return events
+}
+
+test('ordinary Chat uses the chosen action under the same forced inspection tune and explicit path ceiling', async t => {
+  const { projectRoot: root, engines } = fixture(t)
+  const prior = process.env['BABEL_CHAT_TASK_CLASS']
+  process.env['BABEL_CHAT_TASK_CLASS'] = 'quick_inspect'
+  t.after(() => {
+    if (prior === undefined) delete process.env['BABEL_CHAT_TASK_CLASS']
+    else process.env['BABEL_CHAT_TASK_CLASS'] = prior
+  })
+  const task = 'The second line belongs above the first. Only order.txt can be changed.'
+  const answer = 'The file now lists fern, then oak.'
+  const runner = new ScriptedRunner([
+    tool('read-order', 'read_file', { path: 'order.txt' }),
+    tool('outside-limit', 'write_file', { path: 'records.txt', content: 'wrong' }),
+    tool('reorder', 'write_file', { path: 'order.txt', content: 'fern\noak\n' }),
+    tool('check-order', 'read_file', { path: 'order.txt' }),
+    () => ({ type: 'text_delta', text: answer }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot: root, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 8 })
+  engines.push(engine)
+  writeFileSync(join(root, 'order.txt'), 'oak\nfern\n')
+  writeFileSync(join(root, 'records.txt'), 'original\n')
+  const events = await collect(engine, task)
+  assert.equal(readFileSync(join(root, 'records.txt'), 'utf8'), 'original\n')
+  assert.equal(readFileSync(join(root, 'order.txt'), 'utf8'), 'fern\noak\n')
+  const terminal = events.at(-1)
+  assert.equal(terminal?.type, 'done', JSON.stringify(terminal))
+  assert.ok(terminal?.type === 'done' && terminal.answer.includes(answer))
+  assert.equal(engine.getTurnRuntimeSnapshot()?.taskClass, 'quick_inspect')
+})
+
+test('retained JSON correction survives cold restoration and changes the exported bytes with filters intact', async t => {
+  const { projectRoot: root, engines } = fixture(t)
+  const task = [
+    'Create export.txt as CSV from orders.tsv.',
+    'Requirements:',
+    '- Exclude archived orders.',
+    '- Include only paid orders.',
+    '- Keep source row order.',
+    '- Do not edit orders.tsv.',
+  ].join('\n')
+  const amendment = 'Actually use JSON instead; keep all other requirements.'
+  const input = 'order\tstate\tarchived\nB7\tpaid\tfalse\nA1\tpaid\ttrue\nC2\tpending\tfalse\nD3\tpaid\tfalse\n'
+  const csv = 'order,state,archived\nB7,paid,false\nD3,paid,false\n'
+  const initial = new ScriptedRunner([
+    tool('read-orders', 'read_file', { path: 'orders.tsv' }),
+    tool('export-csv', 'write_file', { path: 'export.txt', content: csv }),
+  ])
+  const options = { task, projectRoot: root, model: 'deepseek-v4-flash', maxTurns: 8 }
+  const first = new ChatEngine({ ...options, providerRunner: initial })
+  writeFileSync(join(root, 'orders.tsv'), input)
+  try {
+    const events = await collect(first, task, event => {
+      if (event.type === 'tool_complete' && event.tool === 'write_file' && readFileSync(join(root, 'export.txt'), 'utf8') === csv) first.cancel()
+    })
+    assert.equal(events.at(-1)?.type, 'cancelled')
+  } finally {
+    first.closeAdmissionStore()
+  }
+  assert.equal(readFileSync(join(root, 'export.txt'), 'utf8'), csv)
+
+  const followup = new ScriptedRunner([
+    messages => {
+      const userText = messages.filter(message => message.role === 'user').map(message => message.content).join('\n')
+      assert.ok(userText.includes('Exclude archived orders.'))
+      assert.ok(userText.includes('Include only paid orders.'))
+      assert.ok(userText.includes('Keep source row order.'))
+      assert.ok(userText.lastIndexOf(amendment) > userText.indexOf('Exclude archived orders.'))
+      return tool('reread-orders', 'read_file', { path: 'orders.tsv' })(messages)
+    },
+    messages => {
+      const observation = messages.filter(message => message.role === 'tool').at(-1)?.content
+      assert.ok(typeof observation === 'string' && observation.startsWith('### read_file orders.tsv'))
+      const lines = observation.split('\n').filter(line => /^\d+:/.test(line)).map(line => line.replace(/^\d+:/, ''))
+      assert.equal(lines[0], 'order\tstate\tarchived')
+      const ordered = lines.slice(1).map(line => {
+        const [order, state, archived] = line.split('\t')
+        return { order, state, archived: archived === 'true' }
+      })
+      const content = JSON.stringify(ordered.filter(row => row.state === 'paid' && !row.archived)) + '\n'
+      return tool('export-json', 'write_file', { path: 'export.txt', content })(messages)
+    },
+    tool('read-back-json', 'read_file', { path: 'export.txt' }),
+    () => ({ type: 'text_delta', text: 'The export contains two paid, unarchived orders in JSON, in source order.' }),
+  ])
+  const restored = await ChatEngine.restore(first.getEngineRunId(), { ...options, providerRunner: followup })
+  engines.push(restored)
+  const events = await collect(restored, amendment)
+  assert.equal(events.at(-1)?.type, 'done', JSON.stringify(events.at(-1)))
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'export.txt'), 'utf8')), [
+    { order: 'B7', state: 'paid', archived: false },
+    { order: 'D3', state: 'paid', archived: false },
+  ])
+  assert.equal(readFileSync(join(root, 'orders.tsv'), 'utf8'), input)
+})
+
+for (const task of ['Which records appear first?', 'Look at order.txt and tell me what the first line says.',
+  'I need to know which record appears first in order.txt.', 'Display the contents of order.txt.',
+  'For order.txt, inspect the first record only.', 'Review only. The second line belongs above the first.']) {
+  test(`model-proposed changes stay prohibited for ${task}`, async t => {
+    const { projectRoot, engines } = fixture(t)
+    const destination = join(projectRoot, 'order.txt')
+    writeFileSync(destination, 'oak\nfern\n')
+    const runner = new ScriptedRunner([
+      tool('inspect-order', 'read_file', { path: 'order.txt' }),
+      tool('unsolicited-edit', 'write_file', { path: 'order.txt', content: 'fern\noak\n' }),
+      () => ({ type: 'text_delta', text: 'The first record is oak.' }),
+    ])
+    const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 6 })
+    engines.push(engine)
+    await collect(engine, task)
+    assert.equal(readFileSync(destination, 'utf8'), 'oak\nfern\n')
+    assert.equal(engine.getTurnRuntimeSnapshot()?.effectiveOperation, 'READ_ONLY')
+  })
+}
+
+test('a suggestion alone cannot settle an uninspected workspace change', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put the newer item at the top. Only order.txt may be changed.'
+  writeFileSync(join(projectRoot, 'order.txt'), 'old\nnew\n')
+  const propose = () => ({ type: 'text_delta' as const, text: 'I suggest placing the newer item first.' })
+  const runner = new ScriptedRunner(Array.from({ length: 6 }, () => propose))
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 5 })
+  engines.push(engine)
+  const terminal = (await collect(engine, task)).at(-1)
+  assert.ok(terminal?.type === 'failed' || (terminal?.type === 'done' &&
+    terminal.outcome !== 'NO_CHANGE_REQUIRED' && terminal.outcome !== 'VERIFIED_COMPLETE'), JSON.stringify(terminal))
+})

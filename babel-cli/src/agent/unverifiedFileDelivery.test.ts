@@ -116,6 +116,17 @@ test('host distinguishes a pre-dispatch verifier denial from an executed failure
   ]), /denied before dispatch.*did not run.*verifier invocation returned exit status 1/i)
 })
 
+test('host reports the exit of a completed diagnostic without treating it as accepted verification', () => {
+  const check = { tool: 'run_command', target: 'node inspect-output.mjs', exit_code: 0,
+    processExecuted: true, processCompleted: true, verifierExecuted: false }
+  const status = describeUnverifiedVerifierStatus([check])
+  assert.match(status, /completed command returned exit status 0/)
+  assert.match(status, /No authoritative verifier execution is recorded/)
+  for (const flags of [{ processCompleted: false }, { simulated: true }, { preDispatchNoEffect: true as const }]) {
+    assert.doesNotMatch(describeUnverifiedVerifierStatus([{ ...check, ...flags }]), /completed command/)
+  }
+})
+
 test('retained artifacts cannot acquire outside-root or non-file mutation authority', () => {
   for (const change of [{ mutation_paths: ['../escape'] }, { mutation_paths: [resolve(root, '..', 'escape')] }, { mutation_paths: [] }, { tool: 'run_command' }, { tool: 'sub_agent' }, { error: 'blocked' }]) {
     assert.equal(unverifiedFileDeliveryPaths({ ...base(), toolCallLog: [{ ...write, ...change }, read] }), null)

@@ -210,8 +210,10 @@ export async function captureChatVerifierReceipt(input: {
     if (counts) {
       receipt.tests_total = counts.tests_total;
       receipt.tests_skipped = counts.tests_skipped;
-      const native = nativeNodeResultCounts(resolvedCommand ?? input.command, `${input.stdout ?? ''}\n${input.stderr ?? ''}`);
+      const countedCommand = resolvedCommand ?? input.command;
+      const native = nativeNodeResultCounts(countedCommand, `${input.stdout ?? ''}\n${input.stderr ?? ''}`);
       if (native && native.tests_total === counts.tests_total && native.tests_skipped === counts.tests_skipped) Object.assign(receipt, native);
+      if (analyzeVerifierIdentity(countedCommand)?.family === 'doctest') Object.assign(receipt, counts);
     }
     return receipt;
   } catch (error) {

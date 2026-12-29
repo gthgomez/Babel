@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { ChatEngine } from './chatEngine.js'
+import { unsupportedTestClaim } from './chatResponseEvidence.js'
 import { prepareObjectiveSubmission, type ObjectiveAdmissionHost } from './chatEngineObjectiveAdmission.js'
 import { grantWorkspaceTrust, inspectWorkspaceTrust } from '../config/workspaceTrust.js'
 import { attachSessionAdmissionStore } from '../interactive/execution/chatTransport.js'
@@ -38,6 +39,7 @@ const fixDisplay = { type: 'write_file', path: 'display.js', content: after['dis
 function fixture(t: TestContext, git = true, options: {
   task?: string
   script?: string
+  requiredVerifierCommands?: string[]
   existing?: Record<string, string>
 } = {}) {
   const storage = mkdtempSync(join(tmpdir(), 'babel-test-first-'))
@@ -70,7 +72,7 @@ function fixture(t: TestContext, git = true, options: {
   }
   const task = options.task ?? 'Fix debit and the credit label. Add regression tests. Run npm test.'
   grantWorkspaceTrust(inspectWorkspaceTrust(root), process.env)
-  const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task, projectRoot: root, requiredVerifierCommands: ['npm test'] })
+  const engine = new ChatEngine({ model: 'deepseek-v4-flash-openrouter', task, projectRoot: root, requiredVerifierCommands: options.requiredVerifierCommands ?? ['npm test'] })
   admitted = engine
   attachSessionAdmissionStore(engine)
   // Direct action tests still need the stream wrapper's durable attempt owner.
@@ -136,6 +138,72 @@ for (const git of [true, false]) {
       assert.equal(host.writeCount, 3)
     })
   }
+}
+
+function pythonDoctestCommand(): string {
+  const python = ['python', 'python3', 'py'].find(executable =>
+    spawnSync(executable, ['--version'], { stdio: 'ignore', windowsHide: true }).status === 0)
+  assert.ok(python, 'Python is required for the real verifier regression')
+  return `${python} -m doctest solution.py -v`
+}
+
+test('a Python verifier that changes the candidate reports the binding failure despite a green exit', async t => {
+  const command = pythonDoctestCommand()
+  const source = '"""\n>>> from pathlib import Path\n>>> Path("test-output.txt").touch()\n"""\n'
+  const { root, run, host } = fixture(t, false, {
+    task: `Run \`${command}\` to check the example in solution.py.`,
+    requiredVerifierCommands: [command],
+    existing: { 'solution.py': source },
+  })
+  const result = await run({ type: 'run_command', command })
+  assert.match(result, /exit_code: 0/)
+  assert.match(result, /Verifier evidence is unavailable \(workspace_changed\)/)
+  assert.equal(existsSync(join(root, 'test-output.txt')), true)
+  assert.equal(host.lastVerifierReceipt, null)
+})
+
+for (const due of ['before editing', 'before finishing', 'before completion']) {
+  test(`Python doctest ${due} produces a bound receipt for the actual governed edit`, async t => {
+    const command = pythonDoctestCommand()
+    const check = { type: 'run_command', command } as const
+    const original = 'def f():\n    """\n    >>> f()\n    42\n    """\n    return 0\n'
+    const repaired = original.replace('return 0', 'return 42')
+    const edit = { type: 'write_file', path: 'solution.py', content: repaired } as const
+    const read = { type: 'read_file', path: 'solution.py' } as const
+    const { run, host, root, contents } = fixture(t, false, {
+      task: `Fix the failing doctest in solution.py. Run \`${command}\` ${due}. Preserve the example.`,
+      requiredVerifierCommands: [command],
+      existing: { 'solution.py': original },
+    })
+
+    await run(read)
+    if (due === 'before editing') {
+      assert.match(await run(edit), /Run the requested foreground check before editing/)
+      assert.equal(contents('solution.py'), original)
+      const red = await run(check)
+      assert.match(red, /exit_code: 1/)
+      assert.equal(host.lastVerifierReceipt?.tests_failed, 1, red)
+      const failure = host.workingState.settledFailedVerifier
+      assert.ok(failure, red)
+      assert.deepEqual(failure.candidate, host.currentRecoveryBinding(), red)
+      await run(read)
+    }
+    const written = await run(edit)
+    assert.equal(contents('solution.py'), repaired, written)
+    const green = await run(check)
+    assert.match(green, /exit_code: 0/)
+    const receipt = host.lastVerifierReceipt
+    assert.ok(receipt, green)
+    assert.equal(receipt.stale, false)
+    assert.equal(receipt.exit_code, 0)
+    assert.equal(receipt.tests_passed, 1)
+    assert.equal(receipt.tests_failed, 0)
+    assert.equal(unsupportedTestClaim('The test now passes.', receipt), false)
+    assert.equal(unsupportedTestClaim('All tests pass.', receipt), true)
+    assert.equal(existsSync(join(root, '__pycache__')), false)
+    assert.equal(host.workingState.recoveryGate, undefined)
+    assert.equal(host.toolCallLog.filter(row => row.processExecuted).length, due === 'before editing' ? 2 : 1)
+  })
 }
 
 async function observedFailure(t: TestContext, git = true) {

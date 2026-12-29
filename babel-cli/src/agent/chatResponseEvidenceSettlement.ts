@@ -1,3 +1,4 @@
+import { satisfiesVerifierRequirement } from '../services/verifierIdentity.js'
 import { priorEditReport, unsupportedObservation } from './chatReportEvidence.js'
 import type { ChatEngineStreamingLoopHost, ChatEvent } from './chatEngineContracts.js'
 import { ResponseEvidenceRetry, responseVerifierFacts } from './chatResponseEvidence.js'
@@ -38,9 +39,11 @@ export function inspectResponseEvidence(input: {
 }): ResponseEvidenceCorrection {
   const { host, retry, request, answer, turn, maxTurns } = input
   const hasWrites = host.hasAnyWrites()
-  const history = hasWrites ? {} : priorEditReport(host, answer)
+  const history = hasWrites ? {} : priorEditReport(host, answer, request)
   const fileDiscrepancy = history.discrepancy ??
-    (host.toolCallLog.length ? undefined : unsupportedObservation(request, answer)) ??
+    unsupportedObservation(request, answer, host.toolCallLog.some(row =>
+      row.processCompleted && !row.simulated && !row.preDispatchNoEffect && !row.error &&
+      request.includes(row.target) && row.target.length > 0)) ??
     (host.options.projectRoot ? fileAnswerDiscrepancy({
       request, answer, projectRoot: host.options.projectRoot, reads: host.toolCallLog,
     }) : undefined)
@@ -48,6 +51,20 @@ export function inspectResponseEvidence(input: {
     refreshChatVerifierReceiptStalenessSync(host.options.projectRoot, host.lastVerifierReceipt)
     for (const receipt of host.executedVerifierLedger) {
       refreshChatVerifierReceiptStalenessSync(host.options.projectRoot, receipt)
+    }
+  }
+  // A successful preliminary check does not satisfy a different required
+  // command. Surface the gap once, without treating a limitation as a lie.
+  const required = host.options.requiredVerifierCommands
+  if (required?.length && !fileDiscrepancy && host.toolCallLog.some(row => row.processCompleted && row.exit_code === 0 && !row.simulated)) {
+    const receipts = [...host.executedVerifierLedger, host.lastVerifierReceipt]
+    const missing = host.getResolvedRequiredVerifiers().filter(command => required.includes(command) &&
+      !host.toolCallLog.some(row => row.processCompleted && !row.simulated && !row.preDispatchNoEffect &&
+        (row.tool === 'run_command' || row.tool === 'test_run') && satisfiesVerifierRequirement(command, row.target)) &&
+      !receipts.some(receipt => receipt?.authority && receipt.stale === false && satisfiesVerifierRequirement(command, receipt.command)))
+    if (missing.length) {
+      const guidance = retry.missingVerification(missing, turn, maxTurns)
+      if (guidance) return guidance
     }
   }
   return retry.inspect({

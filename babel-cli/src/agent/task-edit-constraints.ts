@@ -119,7 +119,7 @@ function pathLimits(prose: readonly string[], includeNamedPreservations: boolean
       }
     }
     const preserved = [...scopedEditProhibitions(directive, includeNamedPreservations)][0]?.object
-    const text = match?.[1] ?? match?.[2] ?? pathBan.exec(directive)?.[1] ?? preserved ??
+    const text = match?.slice(1).find(Boolean) ?? pathBan.exec(directive)?.[1] ?? preserved ??
       /^(?:no changes? to |keep )(.+?)(?: unchanged| intact)?$/i.exec(directive)?.[1]
     if (!text || (!/^(?:README|CHANGELOG|LICENSE|Makefile|Dockerfile)$/.test(text) && !/[./\\`]/.test(text))) continue
     const targets = text.replace(/^(?:the\s+)?files?\s+/i, '').replace(/\s+to\s+.+$/i, '').split(/,\s*(?:and\s+)?|\s+(?:and|or)\s+/i)

@@ -10,6 +10,7 @@ import { selectReadWindow } from './codingLoop/readWindow.js'
 import { hashFinalRevisionFile } from '../authority/finalRevision.js'
 import { hasRequestedLocalExecution, REQUESTED_LOCAL_EXECUTION_KIND } from './requestedLocalExecution.js'
 import { splitChains, tokenize } from '../authority/commandDecoder.js'
+import { hasUnresolvedOperationEffect } from './mutationTools.js'
 
 function isVersionProbe(command: string): boolean {
   const commands = splitChains(command)
@@ -160,6 +161,31 @@ export function unverifiedFileDeliveryPaths(input: {
   return [...mutations.keys()].sort()
 }
 
+/** Confirm that each settled direct edit has current, subsequently observed bytes. */
+export function hasCurrentFileDelivery(root: string | null, log: ChatEngineStreamingLoopHost['toolCallLog'], required: readonly string[]): boolean {
+  if (!root || log.some(hasUnresolvedOperationEffect)) return false
+  const images = new Map<string, string | undefined>()
+  const completed = new Set<string>()
+  for (const row of log) {
+    if (row.effect_status === 'confirmed_change') {
+      if (!edits.has(row.tool) || row.error || !row.mutation_paths?.length) return false
+      completed.clear()
+      for (const path of row.mutation_paths) images.set(resolve(root, path), undefined)
+    }
+    if ((row.tool === 'test_run' || row.tool === 'run_command') && row.target &&
+        !row.preDispatchNoEffect && !row.simulated && row.processExecuted) {
+      if (!row.processCompleted || row.exit_code !== 0 || row.error || row.effect_status !== 'confirmed_no_change') return false
+      completed.add(row.target)
+    }
+    if (row.tool === 'read_file' && row.readCoverage?.completeFile && !row.readCoverage.byteTruncated &&
+        !row.error && !row.simulated && row.detail !== 'cached' && row.detail !== 'read_limit' &&
+        !row.preDispatchNoEffect && row.exit_code === 0 && row.read_revision_hash && row.target && images.has(resolve(root, row.target))) {
+      images.set(resolve(root, row.target), row.read_revision_hash)
+    }
+  }
+  return images.size > 0 && required.every(command => completed.has(command)) && [...images].every(([path, hash]) => !!hash && hashFinalRevisionFile(root, path) === hash)
+}
+
 /** Explain verification state from host execution records without echoing command output. */
 export function describeUnverifiedVerifierStatus(toolCallLog: readonly GateToolLogEntry[]): string {
   const commands = toolCallLog.filter(entry =>
@@ -182,6 +208,12 @@ export function describeUnverifiedVerifierStatus(toolCallLog: readonly GateToolL
   }
   const lastProbe = probes.at(-1)
   if (lastProbe) facts.push(`A version/availability probe returned exit status ${lastProbe.exit_code}; it was not a test.`)
-  if (!last) facts.push('No authoritative verifier execution is recorded. Task fulfillment is not certified.')
+  if (!last) {
+    const diagnostic = commands.reverse().find(entry =>
+      entry.processExecuted === true && entry.processCompleted === true && entry.simulated !== true &&
+      entry.preDispatchNoEffect !== true && entry.exit_code !== undefined && !isVersionProbe(entry.target))
+    if (diagnostic) facts.push(`The latest completed command returned exit status ${diagnostic.exit_code}. Its execution is diagnostic evidence.`)
+    facts.push('No authoritative verifier execution is recorded. Task fulfillment is not certified.')
+  }
   return facts.join(' ')
 }

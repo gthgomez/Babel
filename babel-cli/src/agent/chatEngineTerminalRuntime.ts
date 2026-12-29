@@ -679,6 +679,8 @@ export interface ChatTerminalSnapshot {
     turnId: string | null
     taskContract: TaskContractV1 | undefined
     acceptedOperation?: import('../config/chatTaskClass.js').TaskOperation | undefined
+    directedArtifact?: boolean
+    modelLedAuto?: boolean
     presentationOnly?: boolean
     conditionalRepairCommand?: string | null | undefined
   }
@@ -898,12 +900,22 @@ function selectRequestedChecks(commands: string[], receipts: readonly BoundChatV
   return [...selected]
 }
 
+function observedAlternative(snapshot: ChatTerminalSnapshot): boolean {
+  if (!snapshot.context.directedArtifact || snapshot.outcome.hasMutation) return false
+  const log = snapshot.evidence.observability.toolCallLog
+  const root = snapshot.context.options.projectRoot
+  return !!root && hasInspectedNoChangeEvidence(log) && log.some(row =>
+    !row.simulated && !row.error && !row.preDispatchNoEffect && row.read_revision_hash &&
+    hashFinalRevisionFile(root, row.target) === row.read_revision_hash)
+}
+
 function implementationRequested(snapshot: ChatTerminalSnapshot): boolean {
-  const { acceptedOperation, options, executionProfile, presentationOnly } = snapshot.context
-  if (presentationOnly || executionProfile === 'plan') return false
+  const { acceptedOperation, options, executionProfile, modelLedAuto, presentationOnly } = snapshot.context
+  if (presentationOnly || executionProfile === 'plan' || observedAlternative(snapshot)) return false
   // Effective permissions may narrow execution, but they cannot replace an
   // implementation request with a successful informational answer.
-  return (acceptedOperation !== undefined && acceptedOperation !== 'READ_ONLY') ||
+  return (acceptedOperation !== undefined && acceptedOperation !== 'READ_ONLY' &&
+    (!modelLedAuto || repositoryInspectionTargets(options.task, false) !== undefined)) ||
     requestsImplementation(options.task)
 }
 
@@ -969,8 +981,8 @@ export function normalizeInspectedNoChange(
     return outcome
   }
   const conditional = condition !== undefined
-  const implementation = implementationRequested(snapshot)
   const log = snapshot.evidence.observability.toolCallLog
+  const implementation = implementationRequested(snapshot)
   // A denied operation is not an inspection proving that no work is needed.
   // Keep a subsequent successful recovery eligible for ordinary settlement.
   if (onlyDeniedCommands(log)) {
@@ -1000,6 +1012,14 @@ export function normalizeInspectedNoChange(
     }
   }
   const requestedCheck = conditional || !implementation || extraReport ? request : undefined
+  // AUTO's capability envelope is not a claim that the user requested a
+  // patch. A checked answer can settle with no change even though writing
+  // was available. Grounding and the kernel still check observed effects.
+  if (snapshot.context.modelLedAuto && !implementation && !conditional && !requestedCheck &&
+      answer?.trim() && !isRecoveryOnlyPlaceholder(answer) && !reportsMissingResult(answer) &&
+      (observedAlternative(snapshot) || !projectRoot || inspectionSupported(log, repositoryInspectionTargets(task, false), projectRoot, task, answer))) {
+    return 'NO_CHANGE_REQUIRED'
+  }
   if (outcome !== 'NO_CHANGE_REQUIRED' && !conditional && !requestedCheck) return outcome
 
   if (requestedCheck || conditional) {

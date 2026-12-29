@@ -1,3 +1,5 @@
+import { isInspectionRequest } from '../chatEngineTaskIntent.js'
+import { translationReviewPrompt } from '../translationAnswerReview.js'
 import { resolve } from 'node:path'
 import { hashFinalRevisionFile } from '../../authority/finalRevision.js'
 import type { ReadObservationCoverage } from '../../services/readDelivery.js'
@@ -64,6 +66,37 @@ function lookupValue(text: string, path: string, field: string | undefined): str
     : undefined
 }
 
+// Resolve a single named source against actual delivered reads. For JSON,
+// select by key identity, independent of word order or question form.
+function observedLookup(input: { request: string; reads: readonly FileReadEvidence[]; answer: string }):
+    { path: string; field?: string } | undefined {
+  if (!isInspectionRequest(input.request) || translationReviewPrompt(input.request, input.answer)) return
+  const named = new Set(input.reads.filter(row => row.readCoverage && row.target &&
+    input.request.split(/[\s`"'“”?!,;()]+/).some(word => word.replace(/\.$/, '') === row.target)).map(row => row.target))
+  if (named.size !== 1) return
+  const path = [...named][0]!
+  const coverage = [...input.reads].reverse().find(row => row.target === path && row.readCoverage)?.readCoverage
+  const text = coverage && shortFileSnapshots.get(coverage)
+  if (!text) return
+  if (!/\.json$/i.test(path)) {
+    // A bare scalar answer to a scalar source is directly comparable.
+    // Leave transformations and prose about the file to the reasoning model.
+    if (!text.trim().includes('\n') && /^[\p{L}\p{N}_-]+$/u.test(text.trim()) &&
+        /^[\p{L}\p{N}_-]+[.!]?$/u.test(input.answer.trim())) return { path }
+    return
+  }
+  let value: unknown
+  try { value = JSON.parse(text) } catch { return }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const words = new Set(input.request.replaceAll(path, '').toLowerCase().match(/[\p{L}\p{N}_-]+/gu))
+  const fields = Object.keys(value).filter(key => words.has(key.toLowerCase()))
+  if (fields.length !== 1) return
+  const field = fields[0]!
+  if (!/^[\p{L}\p{N}_-]+[.!]?$/u.test(input.answer.trim()) &&
+      !input.answer.toLowerCase().split(/[^\p{L}\p{N}_-]+/u).includes(field.toLowerCase())) return
+  return { path, field }
+}
+
 /** Return a concrete discrepancy for an unambiguous short-file lookup. */
 export function fileAnswerDiscrepancy(input: {
   request: string
@@ -72,9 +105,9 @@ export function fileAnswerDiscrepancy(input: {
   reads: readonly FileReadEvidence[]
 }): string | undefined {
   const request = directLookup.exec(input.request)
-  if (!request) return
-  const path = request[1]!
-  const field = request[3]
+  const lookup = request ? { path: request[1]!, field: request[3] } : observedLookup(input)
+  if (!lookup) return
+  const { path, field } = lookup
   const target = canonicalPath(input.projectRoot, path)
   const relevant = input.reads.filter(read => (read.tool === 'read_file' || read.tool === 'read_range') &&
     canonicalPath(input.projectRoot, read.target) === target && read.detail !== 'cached' &&
@@ -103,6 +136,7 @@ export function fileAnswerDiscrepancy(input: {
     return observed === undefined ? [] : [observed]
   }).at(-1)
   if (snapshot === undefined) return
+  if (!request && field && !attributions.length && /\s/.test(answer)) return
   const value = lookupValue(snapshot, path, field)
   if (value === undefined || !value.trim()) return
   const hint = field ? `the "${field}" field in ${path}` : `the contents of ${path}`

@@ -434,6 +434,7 @@ export class ChatEngineActionExecutor {
       const phaseGate = evaluatePhaseToolGate({
         toolName: tool,
         phase: this.host._lastPhase,
+        modelLed: this.host.getTurnRuntimeSnapshot()?.modelLedAuto === true,
         isMutationSubAgent,
         repairInvestigation: this.host.lastVerifierFailed,
       });
@@ -1930,24 +1931,36 @@ export class ChatEngineActionExecutor {
             noteChatWorkspaceMutation(this.host as never);
           }
 
+          let verifierCandidateCurrent: boolean | undefined;
+          const checkVerifierCandidate = (candidate: string | null): boolean => {
+            verifierCandidateCurrent = chatVerifierCandidateCurrent(
+              requireProjectRoot(this.host.options),
+              candidate,
+            );
+            return verifierCandidateCurrent;
+          };
           const staleSettlement = await settleChatVerifierResult({
             host: this.host, action, result: lastResult, target, tool, meta,
             ownerGeneration, confirmedShellMutation, obsParts,
             ...(frozenVerifierDispatch ? { cacheIdentity: frozenVerifierDispatch.identity,
               verifierOwner: frozenVerifierDispatch.owner, foregroundDispatch: frozenVerifierDispatch.foreground ? frozenVerifierDispatch : undefined,
-              canPublish: () => chatVerifierCandidateCurrent(requireProjectRoot(this.host.options), frozenVerifierDispatch.proofInspection.candidate),
+              canPublish: () => checkVerifierCandidate(frozenVerifierDispatch.proofInspection.candidate),
             } : {}),
           });
           if (staleSettlement) return staleSettlement;
-          const bindingFailure = frozenVerifierDispatch?.proofInspection.reason
-          if (bindingFailure && isAuthoritativeVerifierCommand(target) &&
+          if (frozenVerifierDispatch && isAuthoritativeVerifierCommand(target) &&
               lastResult.process_started === true && lastResult.process_termination === 'exited' &&
               lastResult.launch_failure === undefined && lastResult.simulated !== true && !lastResult.denial) {
-            obsParts.push(`### verifier_binding_unavailable\nThe process completed with exit code ${lastResult.exit_code}. ${describeChatVerifierBindingFailure(bindingFailure)}`)
-            // A concurrent change is transient. Only a repeat of the same
-            // deterministic host binding failure suppresses another process.
-            if (bindingFailure !== 'workspace_changed') {
-              this.unboundVerifierAttempts.set(frozenVerifierDispatch.identity.key, { reason: bindingFailure, exitCode: lastResult.exit_code })
+            const inspection = frozenVerifierDispatch.proofInspection;
+            const bindingFailure = inspection.reason ??
+              ((verifierCandidateCurrent ?? checkVerifierCandidate(inspection.candidate)) ? undefined : 'workspace_changed');
+            if (bindingFailure) {
+              obsParts.push(`### verifier_binding_unavailable\nThe process completed with exit code ${lastResult.exit_code}. ${describeChatVerifierBindingFailure(bindingFailure)}`)
+              // A concurrent change is transient. Only a repeat of the same
+              // deterministic host binding failure suppresses another process.
+              if (bindingFailure !== 'workspace_changed') {
+                this.unboundVerifierAttempts.set(frozenVerifierDispatch.identity.key, { reason: bindingFailure, exitCode: lastResult.exit_code })
+              }
             }
           }
           this.conditionalRepair = frozenVerifierDispatch?.foreground

@@ -184,7 +184,9 @@ export async function* settleStreamingCompletion(input: {
       const fileGap = feedback?.noVerifierReceipts && fileOnly()
       if (fileGap) input.recovery.fileGapTurn = turn
       host.gateStrikes = plan.gateStrikesAfter;
-      if (turnResult.type === "completion") {
+      // Ordinary Chat can report the settled effects at exhaustion. Never
+      // resurrect a rejected proposal as that report.
+      if (turnResult.type === "completion" && !input.runtime.modelLedAuto) {
         captureGateRejectedCompletionAttempt(host, answer, submissionGeneration);
       }
 
