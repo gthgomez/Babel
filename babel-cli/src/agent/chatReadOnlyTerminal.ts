@@ -23,12 +23,21 @@ export async function* streamReadOnlyTerminal(input: ReadOnlyTerminalInput): Asy
       { onAnswerChunk: (_chunk: string) => {} },
       userInput,
     );
-  } catch (err: any) {
+  } catch (err: unknown) {
     synthError = err instanceof Error ? err : new Error(String(err));
   }
   // R0-8: synthesis is a suspension point; a superseded generator must not
   // append to the new task's conversation.
   if (!host.isSubmissionCurrent(submissionGeneration)) return;
+  const stop = host.runControl?.owner.generation === submissionGeneration ? host.runControl.stop() : null;
+  if (stop) {
+    yield host.streamStopped(stop);
+    return;
+  }
+  if (host._cancelled || host.abortController.signal.aborted) {
+    yield host.streamCancelled();
+    return;
+  }
 
   if (synthError || !synthAnswer?.trim()) {
     if (synthError?.message.startsWith('RESPONSE_EVIDENCE_INVALID:')) {
@@ -37,8 +46,6 @@ export async function* streamReadOnlyTerminal(input: ReadOnlyTerminalInput): Asy
     }
     const failMsg = `Answer synthesis failed after inspection completed: ${synthError?.message ?? "no answer generated"}`;
     host.conversation.push({ role: "assistant", content: failMsg });
-    yield { type: "answer_chunk", text: failMsg };
-    if (!host.isSubmissionCurrent(submissionGeneration)) return;
     yield host.streamDone(failMsg, {
       blockedReport: attachTerminalReason(
         {
@@ -58,8 +65,6 @@ export async function* streamReadOnlyTerminal(input: ReadOnlyTerminalInput): Asy
   const finalAnswer = synthAnswer.trim();
   const synthBlocked = host.detectAndBuildBlockedReport(finalAnswer);
   host.conversation.push({ role: "assistant", content: finalAnswer });
-  yield { type: "answer_chunk", text: finalAnswer };
-  if (!host.isSubmissionCurrent(submissionGeneration)) return;
   yield host.streamDone(finalAnswer, {
     blockedReport: synthBlocked ?? null,
     ...(arb.terminalReason !== undefined ? { reason: arb.terminalReason } : {}),

@@ -186,14 +186,14 @@ describe('streamed answers are not duplicated', () => {
     assert.equal(reconcileStreamedAnswer('anything', ''), null);
   });
 
-  test('final answer chunk is not re-emitted after live deltas', async () => {
+  test('split provider deltas are published once after settlement', async () => {
     const state = { calls: 0 };
     const options = {
       task: 'hello',
       projectRoot: makeRoot(),
       maxTurns: 4,
     };
-    // Two-delta runner so streamed text accumulates across chunks.
+    // Neither partial delta is an assessed answer.
     const runner: MockRunner = {
       executeWithToolsStream: async function* () {
         state.calls += 1;
@@ -215,7 +215,7 @@ describe('streamed answers are not duplicated', () => {
       | undefined;
 
     assert.ok(done, 'expected done event');
-    assert.equal(chunks.length, 2, `expected exactly the two live deltas, got ${chunks.length}: ${JSON.stringify(chunks)}`);
+    assert.deepEqual(chunks, [done.answer]);
     assert.equal(joined, 'Hello world');
     assert.equal(joined, done.answer, 'streamed text must equal the final answer exactly once');
   });

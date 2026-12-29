@@ -1,3 +1,4 @@
+import { publicationApprovalDecision, publicationApprovalReply, requiresPublicationApproval } from './chatPublicationApproval.js'
 import { isSocialTurn } from './chatEngineTaskIntent.js'
 import type {
   ChatEvent,
@@ -98,6 +99,23 @@ export async function prepareStreamingSubmission(
 
   resetGateRejectedCompletionCapture(host);
   host.conversation.push({ role: "user", content: userInput });
+  if (requiresPublicationApproval(runtime.taskText)) {
+    const reply = publicationApprovalReply(host.parity.eventLog.events, host.parity.turnId, userInput)
+    if (reply === 'decline') {
+      const answer = 'Answer delivery was declined.'
+      host.conversation.push({ role: 'assistant', content: answer })
+      return { halted: true, haltEvent: host.streamDone(answer, {
+        reason: { code: 'permission_denied', cause_class: null, detail: answer },
+      }) } as const
+    }
+    if (reply !== 'approve') {
+      const { answer, context } = publicationApprovalDecision()
+      host.conversation.push({ role: 'assistant', content: answer })
+      return { halted: true, haltEvent: host.streamDone(answer, {
+        needsHumanDecision: true, decisionContext: context,
+      }) } as const
+    }
+  }
   const scopeConflict = host.options.executionScope?.kind === 'conversation' ? null : readOnlyExecutionConflictReport({
     taskText: runtime.taskText, operation: effectiveOperation,
     verification: runtime.taskShape?.verification,

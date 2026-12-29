@@ -1,3 +1,4 @@
+import { priorEditReport, unsupportedObservation } from './chatReportEvidence.js'
 import type { ChatEngineStreamingLoopHost, ChatEvent } from './chatEngineContracts.js'
 import { ResponseEvidenceRetry, responseVerifierFacts } from './chatResponseEvidence.js'
 import { resolveCompletionVerificationContext } from './completionGatePolicy.js'
@@ -6,6 +7,7 @@ import { formatPreservedUnverifiedTerminalAnswer } from './preservedUnverifiedTe
 import { shellBlockedByIsolation } from './capabilityRecoveryScope.js'
 import { refreshChatVerifierReceiptStalenessSync } from '../evidence/chatRevisionBinding.js'
 import { recordChatHarnessFeedback } from './chatHarnessFeedback.js'
+import { fileAnswerDiscrepancy } from './codingLoop/fileAnswerEvidence.js'
 
 export type ResponseEvidenceCorrection =
   | { kind: 'retry'; feedback: string; thought: string }
@@ -29,27 +31,36 @@ export function inspectResponseEvidence(input: {
   host: ChatEngineStreamingLoopHost
   retry: ResponseEvidenceRetry
   answer: string
+  request: string
+  translationDiscrepancy?: string
   turn: number
   maxTurns: number
 }): ResponseEvidenceCorrection {
-  const { host, retry, answer, turn, maxTurns } = input
+  const { host, retry, request, answer, turn, maxTurns } = input
+  const hasWrites = host.hasAnyWrites()
+  const history = hasWrites ? {} : priorEditReport(host, answer)
+  const fileDiscrepancy = history.discrepancy ??
+    (host.toolCallLog.length ? undefined : unsupportedObservation(request, answer)) ??
+    (host.options.projectRoot ? fileAnswerDiscrepancy({
+      request, answer, projectRoot: host.options.projectRoot, reads: host.toolCallLog,
+    }) : undefined)
   if (host.options.projectRoot) {
     refreshChatVerifierReceiptStalenessSync(host.options.projectRoot, host.lastVerifierReceipt)
     for (const receipt of host.executedVerifierLedger) {
       refreshChatVerifierReceiptStalenessSync(host.options.projectRoot, receipt)
     }
   }
-  const correction = retry.inspect({
+  return retry.inspect({
     answer,
     receipt: host.lastVerifierReceipt,
     ledger: host.executedVerifierLedger,
-    hasConfirmedMutation: host.hasAnyWrites(),
+    hasConfirmedMutation: hasWrites,
+    ...(history.supportedPath ? { supportedHistoryPath: history.supportedPath } : {}),
+    ...(fileDiscrepancy === undefined ? {} : { fileDiscrepancy }),
+    ...(input.translationDiscrepancy === undefined ? {} : { translationDiscrepancy: input.translationDiscrepancy }),
     turn,
     maxTurns,
   })
-  if (!correction) return null
-  host.conversation.push({ role: 'assistant', content: answer })
-  return correction
 }
 
 /** Record a retry instruction after the streaming loop has closed its turn span. */
@@ -109,4 +120,18 @@ export function* settleFailedResponseEvidence(
   if (host.isSubmissionCurrent(submissionGeneration)) {
     yield host.streamFailed(correction.message, undefined, delivery)
   }
+}
+
+/** Apply a bounded correction without placing the rejected text in history. */
+export function* settleResponseCorrection(
+  host: ChatEngineStreamingLoopHost,
+  correction: NonNullable<ResponseEvidenceCorrection>,
+  generation: number,
+): Generator<ChatEvent, 'continue' | 'done', undefined> {
+  if (correction.kind === 'fail') {
+    yield* settleFailedResponseEvidence(host, correction, generation)
+    return 'done'
+  }
+  yield responseEvidenceRetryThought(host, correction)
+  return 'continue'
 }

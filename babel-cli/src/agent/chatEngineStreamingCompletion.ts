@@ -1,3 +1,4 @@
+import { settleResponseCorrection, type ResponseEvidenceCorrection } from './chatResponseEvidenceSettlement.js'
 import { SpanStatusCode, type Span } from "@opentelemetry/api";
 import { endSpan } from "../telemetry/tracing.js";
 import { isBabelHeadlessEnv } from "../utils/envFlags.js";
@@ -18,7 +19,6 @@ import {
   syncEffectiveGatePolicyAtCompletion,
 } from "./completionGatePolicy.js";
 import { recordProgressRecovery } from "./sessionEvents.js";
-import { reconcileStreamedAnswer } from "./chatEngineStreamingProtocol.js";
 import { recordChatHarnessFeedback } from "./chatHarnessFeedback.js";
 import { captureGateRejectedCompletionAttempt, formatPreservedUnverifiedTerminalAnswer } from "./preservedUnverifiedTerminal.js";
 import { PROJECT_REQUIRED_MESSAGE, conversationScopeRequiredReport } from './chatToolScopeAdmission.js';
@@ -38,13 +38,13 @@ export interface CompletionRecovery {
 export async function* settleStreamingCompletion(input: {
   host: ChatEngineStreamingLoopHost;
   recovery: CompletionRecovery;
+  recheckEvidence: () => ResponseEvidenceCorrection;
   runtime: TurnRuntimeSnapshot;
   answer: string;
   turnResult: ChatTurn;
   effectiveExecutePolicy: boolean;
   effectiveIntent: TaskIntent;
   submissionGeneration: number;
-  streamedAnswerForTurn: string | null;
   turn: number;
   turnSpan: Span;
 }): AsyncGenerator<ChatEvent, "continue" | "done", undefined> {
@@ -55,7 +55,6 @@ export async function* settleStreamingCompletion(input: {
     effectiveExecutePolicy,
     effectiveIntent,
     submissionGeneration,
-    streamedAnswerForTurn,
     turn,
   } = input;
   let turnSpan: Span | null = input.turnSpan;
@@ -68,9 +67,6 @@ export async function* settleStreamingCompletion(input: {
       host.conversation.push({ role: 'assistant', content: PROJECT_REQUIRED_MESSAGE });
       yield host.streamDone(PROJECT_REQUIRED_MESSAGE, { blockedReport: conversationScopeRequiredReport() });
     } else {
-      const delta = reconcileStreamedAnswer(streamedAnswerForTurn, answer);
-      if (delta !== null) yield { type: 'answer_chunk', text: delta };
-      if (!host.isSubmissionCurrent(submissionGeneration)) return 'done';
       host.conversation.push({ role: 'assistant', content: answer });
       yield host.streamDone(answer);
     }
@@ -219,7 +215,6 @@ export async function* settleStreamingCompletion(input: {
         if (!host.isSubmissionCurrent(submissionGeneration)) return "done";
       }
 
-      host.conversation.push({ role: "assistant", content: answer });
       recordChatHarnessFeedback(
         host,
         fileGap ? FILE_CHECK_FEEDBACK : feedback?.message ?? host.buildRejectionMessage(),
@@ -269,7 +264,6 @@ export async function* settleStreamingCompletion(input: {
       const reasons = receipt.reasons
         .map((r, i) => `${i + 1}. ${r}`)
         .join("\n");
-      host.conversation.push({ role: "assistant", content: answer });
       recordChatHarnessFeedback(
         host,
         [
@@ -301,7 +295,6 @@ export async function* settleStreamingCompletion(input: {
       },
     );
     const blockedAnswer = host.buildCriticBlockedAnswer(report);
-    host.conversation.push({ role: "assistant", content: answer });
     host.conversation.push({
       role: "assistant",
       content: blockedAnswer,
@@ -326,6 +319,19 @@ export async function* settleStreamingCompletion(input: {
     return "done";
   }
 
+  // A critic or its progress event can suspend the owner after the first
+  // assessment. Revalidate mutable observations without another model call.
+  const stop = host.runControl?.stop()
+  if (stop || host._cancelled || host.abortController.signal.aborted) {
+    endSpan(turnSpan, SpanStatusCode.OK)
+    yield stop ? host.streamStopped(stop) : host.streamCancelled()
+    return 'done'
+  }
+  const correction = input.recheckEvidence()
+  if (correction) {
+    endSpan(turnSpan, SpanStatusCode.ERROR)
+    return yield* settleResponseCorrection(host, correction, submissionGeneration)
+  }
   if (retainedPaths) {
     // The critic is a suspension point. Do not retain stale mutation/readback metadata.
     const current = resolveVerification()
@@ -356,17 +362,6 @@ export async function* settleStreamingCompletion(input: {
     return 'done';
   }
 
-  // Emit only the not-yet-streamed remainder of the final answer —
-  // re-emitting identical or prefix-overlapping text duplicates it in
-  // the TUI (see reconcileStreamedAnswer).
-  const answerDelta = reconcileStreamedAnswer(
-    streamedAnswerForTurn,
-    answer,
-  );
-  if (!observedForeground && answerDelta !== null) {
-    yield { type: "answer_chunk", text: answerDelta };
-    if (!host.isSubmissionCurrent(submissionGeneration)) return "done";
-  }
   host.conversation.push({ role: "assistant", content: answer });
   turnSpan.setAttribute("babel.chat.turn", `${turn + 1}:completion`);
   if (host.lastCriticReceipt) {

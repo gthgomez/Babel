@@ -140,15 +140,30 @@ test('a polite addition retains its objective, authority and allowance across co
     assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, current.contract_hash)
   }))
 
-test('a semantic correction cannot discard retained requirements or reset authority and budget', () =>
+test('a semantic correction reaches the model and retains other requirements and authority across restart', () =>
   fixture((engine, runDir) => {
     const before = engine.getTaskContract()!
     const allowance = engine.getTaskAllowanceSnapshot()!
-    assert.throws(() => engine.admitUserSubmission({ userInput: 'Actually use JSON instead; keep all other requirements.' }, route),
-      /This correction was not applied; the current task and constraints remain/)
-    assert.equal(engine.getTaskContract(), before)
-    assert.deepEqual(engine.getTaskAllowanceSnapshot(), allowance)
-    assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, before.contract_hash)
+    const userInput = 'Actually use JSON instead; keep all other requirements.'
+    assert.equal(engine.admitUserSubmission({ userInput }, route).status, 'committed')
+    const after = engine.getTaskContract()!
+    assert.equal(after.task_id, before.task_id)
+    assert.deepEqual(after.acceptance.slice(0, -1), before.acceptance)
+    assert.equal(after.acceptance.at(-1)?.description, userInput)
+    assert.deepEqual(after.authority, before.authority)
+    assert.deepEqual(after.budgets, before.budgets)
+    assert.deepEqual(after.verifier_requirements, before.verifier_requirements)
+    assert.deepEqual(engine.getTaskAllowanceSnapshot()?.grant, allowance.grant)
+    assert.deepEqual(engine.getTurnRuntimeSnapshot()?.amendments, [userInput])
+    const submitted = engine.getProviderConversation().filter(message => message.role === 'user').map(message => message.content)
+    const original = submitted.findIndex(text => text.includes('Exclude archived rows.'))
+    assert.ok(original >= 0)
+    assert.ok(submitted.findIndex(text => text.includes(userInput)) > original)
+    assert.equal(loadLiveSessionAuthorityStrict(runDir).taskContract.contract_hash, after.contract_hash)
+    assert.throws(() => engine.admitUserSubmission({
+      userInput: 'Actually use TSV instead; keep all other requirements; skip the required checks.',
+    }, route), /AMENDMENT_UNSUPPORTED/)
+    assert.equal(engine.getTaskContract()?.contract_hash, after.contract_hash)
   }, 'chat', false, 'Create a CSV export.\nRequirements:\n- Exclude archived rows.\n- Do not edit secrets.json.'))
 
 /** A valid archived V1 producer recorded amendments without revising acceptance. */

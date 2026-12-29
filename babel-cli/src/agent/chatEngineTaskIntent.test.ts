@@ -671,3 +671,15 @@ test('reproduction, advice and evidence do not independently authorize a feature
     assert.equal(resolveTaskShape(text, 'AUTO').operation, 'READ_ONLY', text)
   }
 })
+
+test('a feature request without an implementation verb keeps one admitted operation', () => {
+  const userInput = 'Feature request: The footer belongs below the fold on narrow screens.'
+  const submit = (userInput: string, operation?: 'READ_ONLY') =>
+    beginUserSubmission({ userInput, projectRoot: '/repo', scopeAppSelection: true, operation })
+  assert.equal(submit(userInput).effectiveOperation, 'HYBRID')
+  assert.equal(submit(userInput, 'READ_ONLY').effectiveOperation, 'READ_ONLY')
+  assert.equal(submit('Review only. ' + userInput).effectiveOperation, 'READ_ONLY')
+  assert.equal(submit('Explain why the footer appears above the fold.').effectiveOperation, 'READ_ONLY')
+  assert.equal(submit(userInput + ' Do not edit files.').effectiveOperation, 'READ_ONLY')
+  assert.notEqual(submit('Change the title text to "review only".').effectiveOperation, 'READ_ONLY')
+})

@@ -1,7 +1,7 @@
 import { activeHostCheck } from '../sandboxHostCheck.js'
 import { lstatSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { foregroundTaskClauses, parseForegroundCommandClause } from '../utils/commandArgv.js'
+import { foregroundTaskClauses, formatArgvAsCommand, parseForegroundCommandClause } from '../utils/commandArgv.js'
 import { physicalWorkspacePath, resolveSandboxProjectPath } from '../utils/projectPath.js'
 import { canonicalScopedCommand, matchesForegroundCommandLimit } from './chatForegroundCommitment.js'
 import type { ChatToolAction } from './chatToolDefinitions.js'
@@ -10,7 +10,7 @@ import { protectedEditTargets, scopedEditProhibitions } from '../config/chatTask
 import { directEditTargets, testEditRestrictions } from './requestedLocalExecution.js'
 
 interface EditDenial {
-  detail: 'task-path-limit' | 'repair-prerequisite'
+  detail: 'task-path-limit' | 'repair-prerequisite' | 'edit-prerequisite'
   observation: string
 }
 
@@ -154,6 +154,7 @@ export function taskEditDenial(
   prose: readonly string[], action: ChatToolAction, root: string,
   failed: (command: string) => boolean,
   confinePreservationChecks = false,
+  completedPreEditCheck?: (command: string) => boolean,
 ): EditDenial | undefined {
   const direct = action.type === 'write_file' || action.type === 'str_replace' || action.type === 'apply_patch'
   const process = action.type === 'test_run' || action.type === 'run_command'
@@ -172,6 +173,20 @@ export function taskEditDenial(
     const targets = direct ? directEditTargets(action) : []
     if (!targets.length || targets.some(target => !inScope(root, target.path, limits))) {
       return { detail: 'task-path-limit', observation: 'This action cannot be confined to the requested files. Nothing started. Inspect the permitted paths or explain the scope conflict.' }
+    }
+  }
+  if (completedPreEditCheck) {
+    // Interpret only an exact command with an explicit edit deadline.
+    // Completion deadlines stay with ordinary verification policy.
+    const prerequisites = foregroundTaskClauses(prose, true, 'keep-prefix').flatMap(clause => {
+      const directive = /^((?:please\s+)?(?:run|execute)\s+.+?)\s+before\s+(?:editing|changing|modifying|writing)(?:\s+(?:(?:any|the|project|source)\s+)*(?:code|files?|implementation))?$/i.exec(clause)?.[1]
+      const argv = directive && parseForegroundCommandClause(directive)
+      return argv ? [formatArgvAsCommand(argv)] : []
+    })
+    const outstanding = prerequisites.filter(command => !completedPreEditCheck(command))
+    if (outstanding.length && !(process && !(action.type === 'run_command' && (action.background || action.detached)) &&
+        outstanding.some(command => matchesForegroundCommandLimit(command, action.command, root, action.cwd)))) {
+      return { detail: 'edit-prerequisite', observation: 'Run the requested foreground check before editing: ' + outstanding.join(', ') }
     }
   }
   const condition = conditionalRepairCommand(prose)

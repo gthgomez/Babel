@@ -9,8 +9,7 @@ import type {
 } from "./chatEngineContracts.js";
 import {
   retainNativeToolCall, attachNativeToolMetadata,
-  reconcileStreamedAnswer,
-  withholdNativeControllerText, isNativeControllerCompletion, NATIVE_CONTROLLER_PROTOCOL_CORRECTION,
+  isNativeControllerCompletion, NATIVE_CONTROLLER_PROTOCOL_CORRECTION,
 } from "./chatEngineStreamingProtocol.js";
 import {
   ensureRepositoryContext,
@@ -21,7 +20,7 @@ import { recoverStreamingRequestAdmission } from './chatEngineRequestRecovery.js
 import { ProviderHttpError } from '../runners/providerHttpError.js';
 import { settleStreamingCompletion, type CompletionRecovery } from "./chatEngineStreamingCompletion.js";
 import { requiredLocalExecutionBlock } from './requestedLocalExecution.js';
-import { normalizeChatAnswer, requestedChatJsonKind } from './chatResponseContract.js';
+import { normalizeChatAnswer } from './chatResponseContract.js';
 import { recordChatHarnessFeedback } from "./chatHarnessFeedback.js";
 import { withSessionRecoveryGuidance } from "./chatRecoveryGuidance.js";
 import { retainInterruptedModelOutput } from "./chatInterruptedOutput.js";
@@ -33,8 +32,7 @@ import { isSocialTurn } from './chatEngineTaskIntent.js'
 import {
   beginResponseEvidenceSession,
   inspectResponseEvidence,
-  responseEvidenceRetryThought,
-  settleFailedResponseEvidence,
+  settleResponseCorrection,
 } from './chatResponseEvidenceSettlement.js';
 import type { ChatUsageScope } from './chatEngineProviderAccounting.js';
 
@@ -175,7 +173,6 @@ export class ChatEngineStreamingLoop {
     let textToolProtocolRepairUsed = false;
     const responseEvidenceRetry = beginResponseEvidenceSession(this.host, isSocialTurn(runtime));
     let nativeProtocolRepairUsed = false;
-    const bufferContractAnswer = requestedChatJsonKind(userInput) !== null;
     try {
     for (let turn = 0; turn < maxTurns; turn++) {
       // R0-8: a superseded generator must stop before it executes another
@@ -496,10 +493,6 @@ export class ChatEngineStreamingLoop {
       const providerToolMetadata = new Map<string, import('../runners/base.js').ProviderToolCall['providerMetadata']>();
       let turnResult: ChatTurn;
       let toolsAnnouncedInStream = false;
-      // Visible answer text already emitted chunk-by-chunk by this turn's
-      // provider call. Terminal paths re-emit the full answer only when it
-      // differs — re-emitting identical text duplicates it in the TUI.
-      let streamedAnswerForTurn: string | null = null;
 
       // A host snapshot uses the same governed test_run action on either route.
       // Only native providers receive these schemas. Keep the text protocol unchanged.
@@ -655,7 +648,6 @@ export class ChatEngineStreamingLoop {
             error, exitCode: 1, effect_status: "not_applicable" };
         });
         let answerText = "";
-        let visibleNativeAnswerLength = 0;
         let nativeFinishReason: string | undefined;
         const canRepairNativeProtocol = (finishReason: string): boolean => {
           const owner = this.host.taskAllowance?.taskOwnerId;
@@ -719,10 +711,6 @@ export class ChatEngineStreamingLoop {
                 if (event.text.trim()) markTurn('firstTextDelta');
                 this.host.currentTurnTelemetry?.markFirstToken();
                 answerText += event.text;
-                if (!bufferContractAnswer && !withholdNativeControllerText(answerText)) {
-                  yield { type: "answer_chunk", text: answerText.slice(visibleNativeAnswerLength) };
-                  visibleNativeAnswerLength = answerText.length;
-                }
                 break;
               case "thought_delta":
                 if (event.text.trim()) markTurn('firstReasoning');
@@ -803,7 +791,6 @@ export class ChatEngineStreamingLoop {
             return;
           }
           this.host._streamNativeToolCallIds = nativeToolCallIds;
-          streamedAnswerForTurn = answerText.slice(0,visibleNativeAnswerLength);
           turnResult = nativeTurnFromStream({
             answerText,
             actions: nativeActions,
@@ -878,7 +865,6 @@ export class ChatEngineStreamingLoop {
             ) {
               sameRouteTransportRetryUsed = true;
               answerText = "";
-              visibleNativeAnswerLength = 0;
               nativeFinishReason = undefined;
               nativeStreamExhausted = false;
               nativeIdentityNormalized = false;
@@ -926,7 +912,6 @@ export class ChatEngineStreamingLoop {
           receivedToolCallIds.clear();
           nativeIdentityNormalized = false;
           answerText = "";
-          visibleNativeAnswerLength = 0;
           nativeFinishReason = undefined;
           this.host.assertNativeRequestMatchesDurable(
             providerMessages,
@@ -964,10 +949,6 @@ export class ChatEngineStreamingLoop {
                   if (event.text.trim()) markTurn('firstTextDelta');
                   this.host.currentTurnTelemetry?.markFirstToken();
                   answerText += event.text;
-                  if (!bufferContractAnswer && !withholdNativeControllerText(answerText)) {
-                    yield { type: "answer_chunk", text: answerText.slice(visibleNativeAnswerLength) };
-                    visibleNativeAnswerLength = answerText.length;
-                  }
                   break;
                 case "thought_delta":
                   if (event.text.trim()) markTurn('firstReasoning');
@@ -1015,7 +996,6 @@ export class ChatEngineStreamingLoop {
             if (nativeProtocolInvalid) throw new Error("NATIVE_TOOL_PROTOCOL_INVALID");
             if (nativeActions.length === 0 && isNativeControllerCompletion(answerText)) throw new Error('NATIVE_TOOL_PROTOCOL_INVALID: internal controller completion from fallback.');
             this.host._streamNativeToolCallIds = nativeToolCallIds;
-            streamedAnswerForTurn = answerText.slice(0,visibleNativeAnswerLength);
             turnResult = nativeTurnFromStream({
               answerText,
               actions: nativeActions,
@@ -1492,12 +1472,6 @@ export class ChatEngineStreamingLoop {
           this.host.repetitionDetector.reset();
         }
 
-        // Yield sub-agent lifecycle events collected during execution
-        for (const event of subAgentEvents) {
-          yield event;
-          if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
-        }
-
         recordTurnToolObservability(this.host.obsHandles());
 
         allToolObservations += observations;
@@ -1536,6 +1510,7 @@ export class ChatEngineStreamingLoop {
           });
         }
 
+        const settledEvents: ChatEvent[] = [];
         // Yield tool complete events (slice from this turn's start, sorted by
         // original action index so tool_complete order matches tool_start order
         // even when read tools complete concurrently in a different order).
@@ -1550,7 +1525,7 @@ export class ChatEngineStreamingLoop {
             return;
           }
           tc.toolCallId = toolCallId;
-          yield {
+          settledEvents.push({
             type:
               tc.error || (tc.exit_code !== undefined && tc.exit_code !== 0)
                 ? "tool_failed"
@@ -1568,8 +1543,7 @@ export class ChatEngineStreamingLoop {
             ...(tc.mutation_paths !== undefined
               ? { mutation_paths: [...tc.mutation_paths] }
               : {}),
-          };
-          if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
+          });
         }
 
         // Record progress + durable tool results (contentHash for re-read fidelity).
@@ -1626,7 +1600,7 @@ export class ChatEngineStreamingLoop {
           });
           // Operator cancellation can already have committed the terminal.
           // Persist admitted work's late settlement before the early stop return.
-          if (executedStop) checkpointParityEventLog(this.host.parity, this.host.engineRunDir);
+          if (executedStop || turnSlice.some(row => row.effect_status === 'confirmed_change')) checkpointParityEventLog(this.host.parity, this.host.engineRunDir);
         } catch (err) {
           const captured = captureSessionEventAppendFailure(
             err,
@@ -1643,6 +1617,12 @@ export class ChatEngineStreamingLoop {
         }
         this.host._streamNativeToolCallIds = [];
         this.host._activeToolBatchId = null;
+
+        // Expose settled effects only after recording the matching tool cycle.
+        for (const event of [...subAgentEvents, ...settledEvents]) {
+          yield event;
+          if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
+        }
 
         if (executedStop) {
           endSpan(_turnSpan, SpanStatusCode.OK);
@@ -2032,14 +2012,6 @@ export class ChatEngineStreamingLoop {
           isUnresolvedTextToolAttempt(turnResult.answer))
         const answer = normalizeChatAnswer(turnResult.answer, userInput);
 
-        if (!malformedText && this.host.parity.turnId) {
-          this.host.services.conversation.recordAssistantMessage(
-            this.host.parity.eventLog,
-            this.host.parity.turnId,
-            answer,
-          );
-        }
-
         // R11: Per-round token ceiling — must run BEFORE any continuation
         // mechanism (text-only guard, prefers-patch refusal). Both of those
         // `continue` the loop and would otherwise starve this cost terminal:
@@ -2050,7 +2022,6 @@ export class ChatEngineStreamingLoop {
           _turnSpan?.setAttribute("babel.chat.token_ceiling_blocked", "true");
           endSpan(_turnSpan, SpanStatusCode.OK);
           _turnSpan = null;
-          this.host.conversation.push({ role: "assistant", content: answer });
           this.host.conversation.push({
             role: "assistant",
             content: tokenCeilingBlocked,
@@ -2094,29 +2065,33 @@ export class ChatEngineStreamingLoop {
           return
         }
 
-        const correction = inspectResponseEvidence({ host: this.host, retry: responseEvidenceRetry, answer, turn, maxTurns });
+        const activeRequest = runtime.presentationOnly ? userInput : runtime.taskText
+        const review = this.host.reviewTranslationAnswer?.(activeRequest, answer)
+        const translationDiscrepancy = review ? await review : undefined
+        if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
+        const reviewStop = this.host.runControl?.owner.generation === submissionGeneration ? this.host.runControl.stop() : null;
+        if (reviewStop || this.host._cancelled || this.host.abortController.signal.aborted) {
+          endSpan(_turnSpan, SpanStatusCode.OK)
+          _turnSpan = null
+          if (reviewStop) yield this.host.streamStopped(reviewStop)
+          else yield this.host.streamCancelled()
+          return
+        }
+        const recheckEvidence = () => inspectResponseEvidence({
+          host: this.host, retry: responseEvidenceRetry, request: activeRequest, answer, turn, maxTurns,
+          ...(translationDiscrepancy === undefined ? {} : { translationDiscrepancy }),
+        })
+        const correction = recheckEvidence()
         if (correction) {
-          endSpan(_turnSpan, SpanStatusCode.ERROR);
-          _turnSpan = null;
-          if (correction.kind === 'fail') {
-            yield* settleFailedResponseEvidence(this.host, correction, submissionGeneration);
-            return;
-          }
-          yield responseEvidenceRetryThought(this.host, correction);
-          continue;
+          endSpan(_turnSpan, SpanStatusCode.ERROR)
+          _turnSpan = null
+          if ((yield* settleResponseCorrection(this.host, correction, submissionGeneration)) === 'done') return
+          continue
         }
 
         // R1: Check BLOCKED before the gate even when no writes were made.
         const blockedReport = this.host.detectAndBuildBlockedReport(answer);
         if (blockedReport) {
-          const blockedDelta = reconcileStreamedAnswer(
-            streamedAnswerForTurn,
-            answer,
-          );
-          if (blockedDelta !== null) {
-            yield { type: "answer_chunk", text: blockedDelta };
-            if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
-          }
           this.host.conversation.push({ role: "assistant", content: answer });
           _turnSpan?.setAttribute("babel.chat.blocked", "true");
           endSpan(_turnSpan, SpanStatusCode.OK);
@@ -2130,6 +2105,7 @@ export class ChatEngineStreamingLoop {
         // as missing verifier evidence. Successful inspection may finish with
         // no change; a parallel write-count/text-only escalation is unnecessary.
         const disposition = yield* settleStreamingCompletion({
+          recheckEvidence,
           recovery,
           runtime,
           host: this.host,
@@ -2138,7 +2114,6 @@ export class ChatEngineStreamingLoop {
           effectiveExecutePolicy,
           effectiveIntent,
           submissionGeneration,
-          streamedAnswerForTurn,
           turn,
           turnSpan: _turnSpan!,
         });

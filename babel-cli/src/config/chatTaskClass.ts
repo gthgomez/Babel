@@ -829,6 +829,9 @@ function directiveEvidence(taskText: string): string {
 /** Explicit no-edit language, independent of topic nouns such as "patch" or "fix". */
 export function hasExplicitEditDenial(taskText: string, scopeAppSelection = false): boolean {
   if (hasExplicitNoChangeClause(taskText) || withholdsTaskEffects(taskText)) return true;
+  const reviewLimit = /\b(?:review[ -]only|(?:just|only)\s+review)\b/i
+  if (reviewLimit.test(taskText) && inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse
+    .some(line => reviewLimit.test(stripQuotedTaskEvidence(line)))) return true
   const evidence = directiveEvidence(taskText);
   for (const directive of evidence.matchAll(new RegExp(READ_ONLY_DIRECTIVE_SOURCE, 'gi'))) {
     if (new RegExp(READ_ONLY_MODE, 'i').test(directive[0])) return true
@@ -1286,6 +1289,14 @@ export function resolveTaskShape(
   if (requested === 'READ_ONLY') return { ...shape, operation: 'READ_ONLY',
     ...(shape.verification ? { verification: { allowNewFiles: false } } : {}) }
   if (acceptedOperation) return { ...shape, operation: acceptedOperation }
+  // A user-declared feature request supplies the operation even when
+  // the requested behavior has no imperative implementation verb. Keep
+  // one admitted operation for tooling, dispatch, recovery and completion.
+  if (scopeAppSelection && requested === 'AUTO' && shape.operation === 'READ_ONLY' &&
+      !shape.verification && !shape.verificationOnly && !shape.advisory &&
+      /^ {0,3}feature request:[ \t]+\S/i.test(taskText) && !taskText.trimEnd().endsWith('?')) {
+    return { ...shape, operation: 'HYBRID' }
+  }
   return requested === 'AUTO' ? shape : { ...shape, operation: 'MUTATING' }
 }
 
