@@ -81,9 +81,8 @@ function observedLookup(input: { request: string; reads: readonly FileReadEviden
   if (!/\.json$/i.test(path)) {
     // A bare scalar answer to a scalar source is directly comparable.
     // Leave transformations and prose about the file to the reasoning model.
-    if (!text.trim().includes('\n') && /^[\p{L}\p{N}_ -]+$/u.test(text.trim()) &&
-        /^[\p{L}\p{N}_ -]+[.!]?$/u.test(input.answer.trim()) &&
-        (text.trim().split(/\s+/).length === input.answer.trim().split(/\s+/).length)) return { path }
+    if (!text.trim().includes('\n') && /^[\p{L}\p{N}_-]+$/u.test(text.trim()) &&
+        /^[\p{L}\p{N}_-]+[.!]?$/u.test(input.answer.trim())) return { path }
     return
   }
   let value: unknown
