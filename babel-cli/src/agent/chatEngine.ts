@@ -3374,7 +3374,11 @@ export class ChatEngine {
         const root = this.options.projectRoot
         if (!root || this.options.executionScope?.kind === 'conversation' || isAbsolute(path)) return false
         const target = resolve(root, path)
-        if (!target.startsWith(resolve(root) + sep) || physicalWorkspacePath(root, path) !== target) return false
+        const name = relative(root, target)
+        if (!name || name === '..' || name.startsWith('..' + sep) || isAbsolute(name)) return false
+        // Compare relative to the selected root's physical identity. On Windows
+        // the selected root can use a short path that realpath expands.
+        if (physicalWorkspacePath(root, path) !== resolve(physicalWorkspacePath(root, root), name)) return false
         try { return lstatSync(target, { throwIfNoEntry: false }) === undefined } catch { return false }
       },
       ...(this.options.model !== undefined

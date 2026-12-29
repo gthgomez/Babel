@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -35,10 +35,12 @@ class ScriptedRunner extends DeepInfraApiRunner {
   }
 }
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, aliasProject = false) {
   const directory = mkdtempSync(join(tmpdir(), 'babel-model-led-'))
-  const projectRoot = join(directory, 'project')
-  mkdirSync(projectRoot)
+  const physicalRoot = join(directory, 'project')
+  mkdirSync(physicalRoot)
+  const projectRoot = aliasProject ? join(directory, 'project-alias') : physicalRoot
+  if (aliasProject) symlinkSync(physicalRoot, projectRoot, 'junction')
   const env = { BABEL_RUNS_DIR: join(directory, 'runs'), BABEL_NATIVE_TOOLS: 'enabled' }
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
   Object.assign(process.env, env)
@@ -191,8 +193,8 @@ for (const inspect of [false, true]) test(`a suggestion cannot settle a missing 
     terminal.outcome !== 'NO_CHANGE_REQUIRED' && terminal.outcome !== 'VERIFIED_COMPLETE'), JSON.stringify(terminal))
 })
 
-test('a newly named output does not authorize direct replacement of an input', async t => {
-  const { projectRoot, engines } = fixture(t)
+test('a newly named output under an aliased root does not authorize direct replacement of an input', async t => {
+  const { projectRoot, engines } = fixture(t, true)
   const task = 'Put the sorted colors in palette.txt, one entry per line.'
   const source = join(projectRoot, 'colors.txt')
   writeFileSync(source, 'red\nblue\n')
@@ -212,7 +214,7 @@ test('a newly named output does not authorize direct replacement of an input', a
 })
 
 test('a cold Continue retains the original artifact ceiling through a status turn', async t => {
-  const { projectRoot, engines } = fixture(t)
+  const { projectRoot, engines } = fixture(t, true)
   const task = 'The sorted report belongs in answer.txt.'
   const input = join(projectRoot, 'colors.txt')
   const output = join(projectRoot, 'answer.txt')
@@ -273,4 +275,17 @@ test('explaining quoted instructions does not require inspecting the workspace',
   assert.ok(terminal?.type === 'done')
   assert.equal(terminal.answer, answer)
   assert.equal(terminal.outcome, 'NO_CHANGE_REQUIRED')
+})
+
+test('an aliased project root does not admit a destination through a redirected directory', t => {
+  const { projectRoot, engines } = fixture(t, true)
+  const outside = mkdtempSync(join(tmpdir(), 'babel-model-led-outside-'))
+  t.after(() => rmSync(outside, { recursive: true, force: true }))
+  symlinkSync(outside, join(projectRoot, 'redirect'), 'junction')
+  const task = 'The sorted report belongs in redirect/answer.txt.'
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: new ScriptedRunner([]) })
+  engines.push(engine)
+  const { runtime } = engine.prepareUserSubmission({ userInput: task })
+  assert.equal(runtime.effectiveOperation, 'READ_ONLY')
+  assert.equal(runtime.directedArtifact, undefined)
 })
