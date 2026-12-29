@@ -1450,7 +1450,7 @@ export function buildGreenVerifierRejectionMessage(
         ? `Re-run a listed authoritative project test command and complete only with a current accepted receipt.${cmdHint}`
         : hasRequiredVerifierCommands
           ? `No project test command was discovered, but required verifier command(s) are configured: ${requiredCommands.join(', ')}. Run each required command in the authorized execution environment and complete only with current accepted receipt evidence. A command denied before dispatch did not run; report if the required verifier is unavailable.${cmdHint}`
-          : `No project test command was identified. A command denied before dispatch did not run and is not test evidence. Do not repeat denied probes or invent a version probe or one-off script. State the artifact and observed result accurately, and say when authoritative testing was unavailable; this does not certify completion.`,
+          : `No project test command was identified. A command denied before dispatch did not run and is not test evidence. Do not repeat denied probes or invent a version probe or one-off script. Use read_file on any changed output you have not inspected since the last edit. Compare it with the request before reporting the result. Disclose unavailable testing; this does not certify completion.`,
       strikeEscalation,
     ].filter(Boolean).join(' ');
   }
