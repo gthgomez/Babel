@@ -15,8 +15,8 @@ import type { ToolContext } from '../localTools.js'
 
 export const checks = `import test from 'node:test'
 import assert from 'node:assert/strict'
-import { debit } from '../agent/balance.js'
-import { label } from '../agent/display.js'
+import { debit } from './balance.js'
+import { label } from './display.js'
 
 test('debit', () => assert.equal(debit(15, 7), 8))
 test('label', () => assert.equal(label(8), '8 credits'))
