@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { before, after, suite, verify, fixBalance, fixDisplay, conditionalFailure } from './testFirstRecovery.integration.cases.js'
+import { before, after, suite, verify, fixBalance, fixDisplay, conditionalFailure } from '../test-helpers/testFirstRecovery.js'
 
 for (const timing of ['before dispatch', 'at settlement', 'between writes']) {
   test(`conditional repair stops on an external edit ${timing}`, async t => {

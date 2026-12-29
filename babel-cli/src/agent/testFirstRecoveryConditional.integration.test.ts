@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { before, after, suite, verify, fixBalance, fixDisplay, conditionalFailure } from './testFirstRecovery.integration.cases.js'
+import { before, after, suite, verify, fixBalance, fixDisplay, conditionalFailure } from '../test-helpers/testFirstRecovery.js'
 
 test('conditional repair carries the original failed assertions across two confirmed writes until a green rerun', async t => {
   const { run, host, contents } = await conditionalFailure(t)

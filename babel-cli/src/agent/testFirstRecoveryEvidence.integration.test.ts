@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { checks, before, after, suite, verify, addTests, fixBalance, fixture } from './testFirstRecovery.integration.cases.js'
+import { checks, before, after, suite, verify, addTests, fixBalance, fixture } from '../test-helpers/testFirstRecovery.js'
 
 test('Node TAP locations can bind a new assertion to an unchanged source read', async t => {
   const { run, inspect, contents, host } = fixture(t, false, { script: 'node --test --test-reporter=tap ' + suite })

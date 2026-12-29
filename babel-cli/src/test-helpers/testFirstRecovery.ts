@@ -4,19 +4,19 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
-import { ChatEngine } from './chatEngine.js'
-import { prepareObjectiveSubmission, type ObjectiveAdmissionHost } from './chatEngineObjectiveAdmission.js'
+import { ChatEngine } from '../agent/chatEngine.js'
+import { prepareObjectiveSubmission, type ObjectiveAdmissionHost } from '../agent/chatEngineObjectiveAdmission.js'
 import { grantWorkspaceTrust, inspectWorkspaceTrust } from '../config/workspaceTrust.js'
 import { attachSessionAdmissionStore } from '../interactive/execution/chatTransport.js'
-import { recordToolProposed, recordToolTerminal } from './sessionEvents.js'
-import type { ChatToolAction } from './chatToolDefinitions.js'
-import type { ChatEngineActionExecutorHost } from './chatEngineContracts.js'
+import { recordToolProposed, recordToolTerminal } from '../agent/sessionEvents.js'
+import type { ChatToolAction } from '../agent/chatToolDefinitions.js'
+import type { ChatEngineActionExecutorHost } from '../agent/chatEngineContracts.js'
 import type { ToolContext } from '../localTools.js'
 
 export const checks = `import test from 'node:test'
 import assert from 'node:assert/strict'
-import { debit } from './balance.js'
-import { label } from './display.js'
+import { debit } from '../agent/balance.js'
+import { label } from '../agent/display.js'
 
 test('debit', () => assert.equal(debit(15, 7), 8))
 test('label', () => assert.equal(label(8), '8 credits'))

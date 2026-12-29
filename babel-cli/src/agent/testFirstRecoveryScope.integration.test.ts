@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { checks, before, after, suite, verify, addTests, fixBalance, fixDisplay, fixture, observedFailure } from './testFirstRecovery.integration.cases.js'
+import { checks, before, after, suite, verify, addTests, fixBalance, fixDisplay, fixture, observedFailure } from '../test-helpers/testFirstRecovery.js'
 
 test('earlier implementation edit followed by new failing tests keeps the one-use repair gate', async t => {
   const { run, inspect, contents, host } = fixture(t)

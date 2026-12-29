@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { before, after, suite, fixBalance, fixDisplay, observedFailure, ordinaryFailure } from './testFirstRecovery.integration.cases.js'
+import { before, after, suite, fixBalance, fixDisplay, observedFailure, ordinaryFailure } from '../test-helpers/testFirstRecovery.js'
 
 for (const changed of ['balance.js', 'display.js', 'other.js', suite]) {
   test(`external change to ${changed} between related edits stops the second write`, async t => {

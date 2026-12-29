@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { checks, before, after, suite, verify, fixBalance, fixDisplay, fixture, observedFailure, ordinaryFailure } from './testFirstRecovery.integration.cases.js'
+import { checks, before, after, suite, verify, fixBalance, fixDisplay, fixture, observedFailure, ordinaryFailure } from '../test-helpers/testFirstRecovery.js'
 
 test('plain repair supports reversed target order, a patch, a replacement and one real rerun', async t => {
   const { run, contents, host } = await observedFailure(t, false)

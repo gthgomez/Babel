@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { unsupportedTestClaim } from './chatResponseEvidence.js'
-import { checks, after, suite, verify, addTests, fixBalance, fixDisplay, fixture } from './testFirstRecovery.integration.cases.js'
+import { checks, after, suite, verify, addTests, fixBalance, fixDisplay, fixture } from '../test-helpers/testFirstRecovery.js'
 
 for (const git of [true, false]) {
   for (const schedule of ['test first', 'reread', 'batch']) {
