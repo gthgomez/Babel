@@ -830,7 +830,11 @@ function repositoryInspectionTargets(task: string, hasCheckedResults: boolean): 
     return inspected.flatMap(({ part, verifier }) => verifier ? (verifier.followUp ? [verifier.followUp] : []) : [part])
   }).map(clause => stripScopedEditProhibitions(clause).replace(/https?:\/\/\S+/gi, ''))
   const paths = [...new Set(clauses.flatMap(clause => [...clause.matchAll(NAMED_INSPECTION_PATH)].map(match => match[1]!)))]
-  return paths.length || clauses.some(clause => REPOSITORY_EXPLANATION.test(clause) &&
+  // A quoted passage can mention a repository subject without asking us
+  // to inspect it. Keep named paths and separate follow-up instructions.
+  const subjects = clauses.flatMap(clause => clause.split(/(?<=[.!?]["”])\s+/u))
+    .map(clause => /[:：]\s*["“]/u.test(clause) ? stripQuotedTaskEvidence(clause) : clause)
+  return paths.length || subjects.some(clause => REPOSITORY_EXPLANATION.test(clause) &&
     REPOSITORY_SUBJECT.test(hasCheckedResults ? clause.replace(CHECK_REPORT, '') : clause))
     ? paths : undefined
 }

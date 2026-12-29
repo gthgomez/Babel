@@ -261,3 +261,16 @@ test('a cold Continue retains the original artifact ceiling through a status tur
   const terminal = events.at(-1)
   assert.ok(terminal?.type === 'done' && terminal.answer.includes('The sorted report is in answer.txt.'))
 })
+
+test('explaining quoted instructions does not require inspecting the workspace', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Explain the memo: "Review the tests." Do not change files.'
+  const answer = 'The memo asks its reader to review the tests.'
+  const runner = new ScriptedRunner([() => ({ type: 'text_delta', text: answer })])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 4 })
+  engines.push(engine)
+  const terminal = (await collect(engine, task)).at(-1)
+  assert.ok(terminal?.type === 'done')
+  assert.equal(terminal.answer, answer)
+  assert.equal(terminal.outcome, 'NO_CHANGE_REQUIRED')
+})
