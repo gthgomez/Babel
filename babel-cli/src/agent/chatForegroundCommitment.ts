@@ -1,4 +1,4 @@
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import { approvalForSeparateCheck, isExclusiveTestCreation, isStandaloneCommandApproval, withholdsTaskEffects } from '../config/chatTaskClass.js'
 import { canonicalizeContained } from '../bridge/workspaceBound.js'
 import { acceptedObjectiveInputDigest } from './taskObjectiveLifecycle.js'
@@ -123,6 +123,18 @@ export function matchesForegroundCommandLimit(
 ): boolean {
   return onlyCommand === undefined || (onlyCommand !== null && canonicalScopedCommand(command) === onlyCommand &&
     resolveSandboxProjectPath(projectRoot, cwd, true) === resolve(projectRoot))
+}
+
+/** Compare the recorded dispatch directory to the physical project root. */
+export function matchesCompletedForegroundCommand(
+  required: string, command: string, projectRoot: string, dispatchCwd: string | undefined,
+): boolean {
+  if (!dispatchCwd || !isAbsolute(dispatchCwd) || canonicalScopedCommand(command) !== required) return false
+  try {
+    return dispatchCwd === canonicalizeContained(projectRoot)
+  } catch {
+    return false
+  }
 }
 
 export function prohibitsForegroundCommand(
