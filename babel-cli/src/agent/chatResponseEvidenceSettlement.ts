@@ -1,4 +1,5 @@
-import { deliveryDiscrepancy, deliveryRecovery, type BranchEvidence } from './chatDeliveryEvidence.js'
+import { PUBLICATION_HOLD } from './chatPublicationApproval.js'
+import { conditionalGuidance, deliveryDiscrepancy, deliveryRecovery, type BranchEvidence } from './chatDeliveryEvidence.js'
 import { satisfiesVerifierRequirement } from '../services/verifierIdentity.js'
 import { priorEditReport, unsupportedObservation } from './chatReportEvidence.js'
 import type { ChatEngineStreamingLoopHost, ChatEvent } from './chatEngineContracts.js'
@@ -45,7 +46,11 @@ export function inspectResponseEvidence(input: {
   const history = hasWrites ? {} : priorEditReport(host, answer, request)
   const gap = deliveryDiscrepancy(host, request, answer, input.branch)
   if (gap) input.deferDeliveryGap?.(gap)
-  const fileDiscrepancy = (gap && !input.deferDeliveryGap ? gap + ' ' + deliveryRecovery : undefined) ?? history.discrepancy ??
+  const privateProposal = host.getTurnRuntimeSnapshot?.()?.modelLedAuto &&
+    (answer.includes(PUBLICATION_HOLD) || answer.includes('[CONDITION {'))
+  const guidance = /\b(?:if|unless|otherwise|when)\b/i.test(request) ? conditionalGuidance : deliveryRecovery
+  const fileDiscrepancy = (privateProposal ? 'Omit private instructions and give only the user-facing result.' : undefined) ??
+    (gap && !input.deferDeliveryGap ? gap + ' ' + guidance : undefined) ?? history.discrepancy ??
     unsupportedObservation(request, answer, host.toolCallLog.some(row =>
       row.processCompleted && !row.simulated && !row.preDispatchNoEffect && !row.error &&
       request.includes(row.target) && row.target.length > 0)) ??

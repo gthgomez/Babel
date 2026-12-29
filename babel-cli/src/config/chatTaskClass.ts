@@ -893,12 +893,17 @@ function previewOrWithdrawal(clause: string): boolean {
     /^(?:(?:only|just) )?(?:show(?: me)?|give me|i (?:(?:only|just) )?want) (?:(?:only|just) )?(?:the |a )?(?:diff|preview)\b/i.test(action)
 }
 
+// A review before placement is a limit on effects, not a request to
+// publish the draft on disk. Bind the destination only to the placement.
+const reviewBeforePlacement = /\bfor\s+(?:(?:my|our)\s+)?(?:review|approval)\s+before\s+(?:you\s+)?(?:put(?:ting)?|sav(?:e|ing)|writ(?:e|ing))\b/i
+
 export function withholdsTaskEffects(taskText: string): boolean {
-  if (!/\b(?:wait|hold|pause|ask|check|get|obtain|request|preview|diff|dry|alone|do\s+(?:it|that)|tell\s+me\s+how)\b/i.test(taskText)) return false
+  if (!/\b(?:wait|hold|pause|ask|check|get|obtain|request|review|approval|preview|diff|dry|alone|do\s+(?:it|that)|tell\s+me\s+how)\b/i.test(taskText)) return false
   const active = inferFreshTaskAcceptance(stripFencedCodeBodies(taskText)).activeProse
   const clauses = foregroundTaskClauses(active.map(line => stripQuotedTaskEvidence(line)), true, 'keep-prefix')
   // A check with its own approval decision already has a bounded release
   // path. Do not reapply the consumed approval as an unconditional veto.
+  if (clauses.some(clause => reviewBeforePlacement.test(clause))) return true
   return clauses.some((clause, index) => !approvalForSeparateCheck(clause, clauses[index - 1]) &&
     !(isStandaloneCommandApproval(clause) && requestsBehaviorVerification(taskText)) &&
     clause.split(/[,;:]\s+|\(\s*|\b(?:and|but|then)\s+(?=(?:please\s+)?(?:wait|hold|pause|ask|get|obtain|request|check with)\b)/i).some(previewOrWithdrawal))
@@ -938,13 +943,26 @@ const coordinatedOutput = new RegExp(String.raw`${NAMED_PATH_SEPARATOR}(?:(?:cre
 /** Bind a fresh owner save command to a single, explicitly proposed new file.
  * Neither a continuation nor an assistant's proposed path is a save request. */
 export function approvedSaveDestination(prior: string, reply: string): string | undefined {
-  if (!/^(?:looks good,\s*)?(?:please\s+)?save it[.!]?$/i.test(reply.trim())) return
+  const command = reply.trim()
+  if (stripQuotedTaskEvidence(command) !== command || hasExplicitEditDenial(command) ||
+      PENDING_EXECUTION_LIMIT.test(command) || DEFERRED_EXECUTION.test(command)) return
   const pending = new RegExp(String.raw`(?:^|[.!?]\s+)${APPROVAL_REQUEST}\s+before\s+saving[.!]?$`, 'i')
   const active = inferFreshTaskAcceptance(prior).activeProse.join('\n')
-  if (!pending.test(active) || stripQuotedTaskEvidence(active) !== active) return
-  const preview = active.replace(pending, '')
+  if (stripQuotedTaskEvidence(active) !== active) return
+  const target = new RegExp(String.raw`${reviewBeforePlacement.source}\s+it\s+(?:in|into|as|to)\s+(${NAMED_PATH})[.!]?$`, 'i')
+  const placement = target.exec(active)
+  if (!placement && !pending.test(active)) return
+  const preview = active.replace(placement ? target : pending, '')
   if (hasExplicitEditDenial(preview) || [...scopedEditProhibitions(preview)].length ||
       PENDING_EXECUTION_LIMIT.test(preview) || DEFERRED_EXECUTION.test(preview)) return
+  // A complete, unconditional imperative is required. A positive comment
+  // alone or an answer to a different decision cannot release this scope.
+  if (!/^(?:looks good[,!.]\s*)?(?:please\s+)?(?:save it|put it on disk)(?: now)?[.!]?$/i.test(command)) return
+  if (placement) {
+    const path = placement[1]
+    if (isDirectedArtifactDestination(path) && !preview.includes(path)) return path
+    return
+  }
   const names = [...preview.matchAll(new RegExp(String.raw`\b(?:in|into|as|preview)\s+(?:a\s+)?new\s+(?:[\w-]+\s+)?(${NAMED_PATH})(?=\s|[.,;:!?]|$)`, 'gi'))]
   const name = names[0]?.[1]
   if (names.length === 1 && isDirectedArtifactDestination(name)) return name

@@ -56,7 +56,7 @@ export function reviewSources(root: string | null, request: string, log: readonl
 }
 
 const guidance = [
-  'Use the full request and later corrections. Check every requested result against the latest tool observations before answering. Finish missing work where permitted. Reconcile uncertain effects before retrying. Report actual limitations.',
+  'Keep internal controls private. Use the full request and later corrections. Check every requested result against the latest tool observations before answering. Finish missing work where permitted. Reconcile uncertain effects before retrying. Report actual limitations.',
   'When the user requires a pause between deliverables, finish and check only the authorized part, then call request_user_decision for the next step. Do not run unrelated verification.',
   'When the user conditions answer delivery on their approval and has not given it, respond only with [AWAIT_ANSWER_APPROVAL], without revealing the answer.',
   'For file outputs, read back each change before reporting. Use request_user_decision only when an actual choice or approval is needed.',
@@ -77,10 +77,12 @@ export function splitBranchProposal(text: string): { answer: string; branch?: Br
   if (!header?.endsWith(']') || header.length > 8192) return { answer }
   try {
     const data: unknown = JSON.parse(header.slice(11, -1))
-    if (data && typeof data === 'object' && 'source' in data && typeof data.source === 'string' &&
-      'quotes' in data && Array.isArray(data.quotes) && data.quotes.length &&
-      data.quotes.every(item => typeof item === 'string' && item.trim())) {
-      return { answer, branch: { source: data.source, quotes: data.quotes,
+    if (!data || typeof data !== 'object' || !('source' in data) ||
+        typeof data.source !== 'string' || !('quotes' in data)) return { answer }
+    const quotes = typeof data.quotes === 'string' ? [data.quotes] : data.quotes
+    if (Array.isArray(quotes) && quotes.length &&
+        quotes.every(item => typeof item === 'string' && item.trim())) {
+      return { answer, branch: { source: data.source, quotes,
         ...('output' in data && typeof data.output === 'string' ? { output: data.output } : {}) } }
     }
   } catch { /* Invalid evidence cannot support an alternative. */ }
@@ -109,7 +111,12 @@ function supportsBranch(root: string, request: string, outputs: string[], log: r
   // distinct occurrences or the actual record on which the decision rests.
   if (branch.quotes.length === 1 && remaining.trim().includes('\n') &&
     !/\S\s+\S/.test(branch.quotes[0]!.trim())) return false
-  for (const quote of branch.quotes) {
+  const lines = remaining.split(/\r?\n/)
+  for (const raw of branch.quotes) {
+    // read_file renders a line number. Strip it only on an exact match
+    // with the delivered source line at that location.
+    const numbered = /^(\d+):(.+)$/.exec(raw)
+    const quote = numbered && lines[Number(numbered[1]) - 1] === numbered[2] ? numbered[2]! : raw
     const index = remaining.indexOf(quote)
     if (index < 0) return false
     remaining = remaining.slice(index + quote.length)
@@ -179,7 +186,7 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
   if (gaps.length) return gaps.join(' ')
 }
 
-const conditionalGuidance = 'If an explicit condition means no output file should be created, give the evidence first on a private line [CONDITION {"source":"path","quotes":["exact supporting text"]}] then your answer on the next line. For multiple outputs, name the skipped path in "output". Quote each occurrence separately when relying on repetition.'
+export const conditionalGuidance = 'If an explicit condition means no output file should be created, give the evidence first on a private line [CONDITION {"source":"path","quotes":["exact supporting text"]}] then your answer on the next line. For multiple outputs, name the skipped path in "output". Quote each occurrence separately when relying on repetition.'
 
 export function autoGuidance(request: string, writable: boolean): string {
   return writable && /\b(?:if|unless|otherwise|when)\b/i.test(request)

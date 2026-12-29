@@ -30,7 +30,7 @@ import {
   type TaskShape,
   type RequestedTaskOperation,
 } from '../config/chatTaskClass.js';
-import { isInspectionRequest } from './chatEngineTaskIntent.js'
+import { isConversationalTurnText, isInspectionRequest } from './chatEngineTaskIntent.js'
 import { resolveCompletionVerificationContext } from './completionGatePolicy.js';
 import { verificationRestrictionSources, type VerificationApprovalProjection, type VerificationDecisionReplyV1 } from './verificationDecisionApproval.js';
 
@@ -223,10 +223,12 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   // and specialized verification scopes, and otherwise let the model choose
   // an action under the same executor and project permissions.
   const priorArtifact = linked ? prev?.directedArtifact : undefined
+  const [greeting, ...rest] = input.userInput.split(/(?<=[.!])\s+/)
+  const command = greeting && rest.length && isConversationalTurnText(greeting) ? rest.join(' ') : input.userInput
   const save = modelLedAuto && !linked && prev?.projectRoot === input.projectRoot &&
     prev?.effectiveOperation === 'READ_ONLY' && prev.modelLedAuto && !prev.presentationOnly &&
     !prev.amendments?.length && !prev.taskShape?.verification && !prev.taskShape?.verificationOnly
-    ? approvedSaveDestination(prev.taskText, input.userInput) : undefined
+    ? approvedSaveDestination(prev.taskText, command) : undefined
   const artifact = modelLedAuto && input.projectRoot && input.executionScope?.kind !== 'conversation' &&
     resolvedShape.operation === 'READ_ONLY' &&
     !resolvedShape.advisory && !resolvedShape.verification && !resolvedShape.verificationOnly &&

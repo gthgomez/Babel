@@ -305,3 +305,16 @@ test('a proposal does not grant creation of a missing source', () => {
     userInput: 'Read the new source.txt and preview an English translation. Wait for my approval before saving.' })
   assert.equal(beginUserSubmission({ ...opts, previous, userInput: 'Save it.' }).directedArtifact, undefined)
 })
+
+test('review before placement defers only a fresh explicit save at the named destination', () => {
+  const common = { projectRoot: '/repo', modelLedAuto: true, newDestination: () => true }
+  const previous = beginUserSubmission({ ...common,
+    userInput: 'Draft a caption from title.txt. Show it for my review before you put it in poster.txt.' })
+  assert.equal(previous.effectiveOperation, 'READ_ONLY')
+  for (const suffix of [' Keep it short.', ' Use plain English.', ', please.'])
+    assert.equal(beginUserSubmission({ ...common, userInput: previous.taskText + suffix }).effectiveOperation, 'READ_ONLY')
+  const save = (userInput: string) => beginUserSubmission({ ...common, previous, userInput })
+  assert.deepEqual(save('Perfect. Put it on disk now.').directedArtifact, { destination: 'poster.txt' })
+  for (const reply of ['Continue', 'Do not put it on disk.', 'If ready. Put it on disk.', 'Perfect.', 'Put it on disk?', 'Translate this. Put it on disk now.'])
+    assert.equal(save(reply).directedArtifact, undefined, reply)
+})

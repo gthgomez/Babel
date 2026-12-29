@@ -182,9 +182,13 @@ export function taskEditDenial(
       const named = conditionalArtifactObject(clause)
       if (named && paths.includes(named)) limits.push({ paths: [named], exclude: true, conditionalCreation: true })
     }
-    if (action.type === 'write_file' && paths.includes(action.path) && observedInputs) {
+    if (action.type === 'write_file' && observedInputs) {
+      // Use the same project path identity as inScope. This removes only the
+      // data prerequisite. All independent limits and physical checks remain.
+      const target = resolveSandboxProjectPath(root, action.path, true)
+      const destination = paths.find(path => resolveSandboxProjectPath(root, path, true) === target)
       for (const limit of limits) {
-        if (!limit.conditionalCreation || !limit.paths.includes(action.path)) continue
+        if (!destination || !limit.conditionalCreation || !limit.paths.includes(destination)) continue
         if (!observedInputs(paths)) return {
           detail: 'edit-prerequisite',
           observation: 'No write occurred. Read the named inputs completely, evaluate the user’s condition, and create this file only if the condition permits it.',

@@ -200,6 +200,9 @@ test('a current input cannot override an approval, a second prohibition or path 
   const check = (text: string, action = write('summary.txt')) => taskEditDenial(
     foregroundRestrictionProse(text), action, root, () => false, false, undefined, destinations, () => true)
   assert.equal(check(condition), undefined)
+  assert.equal(check(condition, write(join(root, 'summary.txt'))), undefined)
+  assert.equal(check(condition, write(join(root, '..', 'summary.txt')))?.detail, 'task-path-limit')
+  assert.equal(check(condition + ' Do not create summary.txt.', write(join(root, 'summary.txt')))?.detail, 'task-path-limit')
   for (const text of [
     'If I have not given permission, do not create summary.txt.',
     'If my approval is absent, do not create summary.txt.',

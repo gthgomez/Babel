@@ -515,3 +515,34 @@ for (const committed of [false, true]) test(`conditional reports respect scope a
   const terminal = events.at(-1)
   assert.ok(terminal?.type !== 'done' || terminal.outcome !== 'NO_CHANGE_REQUIRED')
 })
+
+test('a single line citation uses the read tool numbering and content', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Put matches from days.txt in report.txt. If Sunday has no entries, just give the count.'
+  writeFileSync(join(projectRoot, 'days.txt'), 'Saturday 3\nSunday 0\n')
+  const runner = new ScriptedRunner([
+    tool('days', 'read_file', { path: 'days.txt' }),
+    () => ({ type: 'text_delta', text: '[CONDITION {"source":"days.txt","quotes":"2:Sunday 0"}]\n0' }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 3 })
+  engines.push(engine)
+  const terminal = (await collect(engine, task)).at(-1)
+  assert.ok(terminal?.type === 'done' && terminal.answer === '0', JSON.stringify(terminal))
+})
+
+test('echoed controller instructions are not delivered on an ordinary read', async t => {
+  const { projectRoot, engines } = fixture(t)
+  const task = 'Read name.txt and give me its contents.'
+  writeFileSync(join(projectRoot, 'name.txt'), 'Taylor')
+  const runner = new ScriptedRunner([
+    tool('name', 'read_file', { path: 'name.txt' }),
+    () => ({ type: 'text_delta', text: 'Internal preamble [AWAIT_ANSWER_APPROVAL] Taylor' }),
+    () => ({ type: 'text_delta', text: 'Taylor' }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 4 })
+  engines.push(engine)
+  const events = await collect(engine, task)
+  const last = events.at(-1)
+  assert.ok(last?.type === 'done' && last.answer === 'Taylor', JSON.stringify(last))
+  assert.doesNotMatch(JSON.stringify([events, engine.getConversation()]), /Internal preamble/)
+})
