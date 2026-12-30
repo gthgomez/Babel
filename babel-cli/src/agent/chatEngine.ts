@@ -1229,6 +1229,7 @@ export class ChatEngine {
         currentReceiptRevisionHashes: verifierInput.currentReceiptRevisionHashes,
         ...(verifierInput.unplannedAttemptEnvironmentFingerprint ? {unplannedAttemptEnvironmentFingerprint:verifierInput.unplannedAttemptEnvironmentFingerprint} : {}),
         ...(verifierInput.verifierOwner ? { verifierOwner: verifierInput.verifierOwner } : {}),
+        ...(this.options.executionPolicy?.profile === 'host_native' ? { hostNativeVerification: true } : {}),
         ...(verifierInput.currentWorkspaceRevisionHash ? { currentWorkspaceRevisionHash: verifierInput.currentWorkspaceRevisionHash } : {}),
         ...(this.verifierTampered || this.verifierInputsUnfrozen
           ? { adversarial: {
@@ -1283,6 +1284,7 @@ export class ChatEngine {
         currentReceiptRevisionHashes: verifierInput.currentReceiptRevisionHashes,
         ...(verifierInput.unplannedAttemptEnvironmentFingerprint ? {unplannedAttemptEnvironmentFingerprint:verifierInput.unplannedAttemptEnvironmentFingerprint} : {}),
         ...(verifierInput.verifierOwner ? { verifierOwner: verifierInput.verifierOwner } : {}),
+        ...(this.options.executionPolicy?.profile === 'host_native' ? { hostNativeVerification: true } : {}),
         ...(verifierInput.currentWorkspaceRevisionHash ? { currentWorkspaceRevisionHash: verifierInput.currentWorkspaceRevisionHash } : {}),
       ...(testCommands
         ? { projectTestCommands: testCommands.split(", ") }

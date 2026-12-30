@@ -165,12 +165,19 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
       [...clause.matchAll(NAMED_INSPECTION_PATH)].some(match => match[1] === skipped)))
   const alternative = scoped && answer && supportsBranch(root, request, outputs, log, answer, branch)
   const gaps: string[] = []
-  const recent = [...log].reverse()
   for (const path of outputs) {
     const target = resolve(root, path)
-    const effect = recent.find(row => !row.simulated && !row.preDispatchNoEffect &&
-      (row.mutation_paths?.some(name => resolve(root, name) === target) ||
-        (isDirectMutationTool(row.tool) && resolve(root, row.target) === target)))
+    let effectIndex = -1
+    for (let index = log.length - 1; index >= 0; index--) {
+      const row = log[index]!
+      if (!row.simulated && !row.preDispatchNoEffect &&
+        (row.mutation_paths?.some(name => resolve(root, name) === target) ||
+          (isDirectMutationTool(row.tool) && resolve(root, row.target) === target))) {
+        effectIndex = index
+        break
+      }
+    }
+    const effect = effectIndex >= 0 ? log[effectIndex] : undefined
     const hash = images.get(target)
     const uncertain = effect && hasUnresolvedOperationEffect(effect)
     const current = hash && hashFinalRevisionFile(root, path) === hash
@@ -185,6 +192,15 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
       continue
     }
     if (partial) continue
+    // An external edit after our write is reconciled by a fresh current read.
+    const inspectedAfterWrite = hash && !uncertain && !effect?.error && effectIndex >= 0 &&
+      log.some((row, index) => index > effectIndex &&
+        (row.tool === 'read_file' || row.tool === 'read_range') &&
+        resolve(root, row.target) === target && row.readCoverage?.completeFile &&
+        !row.readCoverage.byteTruncated && !row.error && !row.simulated && !row.preDispatchNoEffect &&
+        row.exit_code === 0 && row.read_revision_hash &&
+        hashFinalRevisionFile(root, path) === row.read_revision_hash)
+    if (inspectedAfterWrite) continue
     gaps.push(path + (uncertain ? ' has an uncertain effect. Reconcile it before any retry.'
       : hash ? ' changed after the recorded write. Inspect it before proceeding.'
       : effect?.error ? ' failed. Inspect the tool error.' : ' has no confirmed write.'))

@@ -11,7 +11,7 @@ import { formatPreservedUnverifiedTerminalAnswer } from './preservedUnverifiedTe
 import { shellBlockedByIsolation } from './capabilityRecoveryScope.js'
 import { refreshChatVerifierReceiptStalenessSync } from '../evidence/chatRevisionBinding.js'
 import { recordChatHarnessFeedback } from './chatHarnessFeedback.js'
-import { fileAnswerDiscrepancy } from './codingLoop/fileAnswerEvidence.js'
+import { derivedCountDiscrepancy, fileAnswerDiscrepancy } from './codingLoop/fileAnswerEvidence.js'
 
 export type ResponseEvidenceCorrection =
   | { kind: 'retry'; feedback: string; thought: string }
@@ -67,6 +67,9 @@ export function inspectResponseEvidence(input: {
       row.processCompleted && !row.simulated && !row.preDispatchNoEffect && !row.error &&
       request.includes(row.target) && row.target.length > 0)) ??
     (host.options.projectRoot ? fileAnswerDiscrepancy({
+      request, answer, projectRoot: host.options.projectRoot, reads: host.toolCallLog,
+    }) : undefined) ??
+    (host.options.projectRoot ? derivedCountDiscrepancy({
       request, answer, projectRoot: host.options.projectRoot, reads: host.toolCallLog,
     }) : undefined)
   if (host.options.projectRoot) {
@@ -133,6 +136,7 @@ export function* settleFailedResponseEvidence(
     taskClass: host.taskClass,
     task: host.options.task,
     requiredVerifierCommands: host.getResolvedRequiredVerifiers(),
+    ...(host.options.executionPolicy?.profile === 'host_native' ? { hostNativeVerification: true } : {}),
     toolCallLog: host.toolCallLog,
   })
   const artifactRefs = host.options.projectRoot ? unverifiedFileDeliveryPaths({
