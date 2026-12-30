@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test'
 import { ChatEngine, type ChatEvent } from './chatEngine.js'
 import { DeepInfraApiRunner } from '../runners/deepInfraApi.js'
 import type { ToolStreamEvent } from '../runners/base.js'
+import { hasExplicitEditDenial, resolveTaskShape } from '../config/chatTaskClass.js'
 
 type ProviderInput = Parameters<DeepInfraApiRunner['executeWithToolsStream']>[0]
 type Reply = (messages: ProviderInput) => Extract<ToolStreamEvent, { type: 'tool_use' | 'text_delta' }>
@@ -90,6 +91,16 @@ test('an external edit after the recorded write is reconciled before the answer 
   const leakedInConversation = JSON.stringify(engine.getConversation()).includes(staleAnswer)
   assert.ok(!leakedInEvents, 'events leaked stale answer: ' + JSON.stringify(events.filter(e => JSON.stringify(e).includes(staleAnswer))).slice(0, 1500))
   assert.ok(!leakedInConversation, 'conversation leaked stale answer: ' + JSON.stringify(engine.getConversation().filter(m => JSON.stringify(m).includes(staleAnswer))).slice(0, 1500))
+})
+
+test('preserving application behavior does not ban editing source', t => {
+  const behavior = 'Repair truncate.js without changing its behavior for short inputs.'
+  assert.equal(hasExplicitEditDenial(behavior, true), false)
+  assert.notEqual(resolveTaskShape(behavior, 'AUTO', true, undefined, undefined, true).operation, 'READ_ONLY')
+  const sourceBan = 'Repair truncate.js without editing source.'
+  assert.equal(hasExplicitEditDenial(sourceBan, true), true)
+  assert.equal(resolveTaskShape(sourceBan, 'AUTO', true, undefined, undefined, true).operation, 'READ_ONLY')
+  assert.equal(hasExplicitEditDenial('Fix the bug without changing the application behavior.', true), false)
 })
 
 test('a status question carries the held approval state and the model text cannot release it', async t => {

@@ -182,7 +182,32 @@ export function isStatusPrompt(taskText: string): boolean {
 }
 
 export function isAmendmentPrompt(taskText: string): boolean {
-  return AMENDMENT_PROMPT_RE.test(taskText.trim()) || isRetainedCorrection(taskText);
+  return AMENDMENT_PROMPT_RE.test(taskText.trim()) || isRetainedCorrection(taskText)
+}
+
+const STAGED_PATH = String.raw`[\w./\\-]+\.[A-Za-z0-9_-]{1,12}`
+
+/** Carry an explicit user destination change into the staged scope. */
+function applyStageAmendments(stage: { first: string; pending: string[]; released: boolean } | undefined, amendments: readonly string[]) {
+  if (!stage) return undefined
+  let first = stage.first
+  const pending = [...stage.pending]
+  const replace = (from: string, to: string) => {
+    if (first === from) first = to
+    for (let index = 0; index < pending.length; index++) if (pending[index] === from) pending[index] = to
+  }
+  for (const amendment of amendments) {
+    for (const match of amendment.matchAll(new RegExp(String.raw`(?:to|into|as|at)\s+\`?(${STAGED_PATH})\`?\s+(?:instead of|rather than)\s+\`?(${STAGED_PATH})\`?`, 'gi'))) {
+      replace(match[2]!, match[1]!)
+    }
+    for (const match of amendment.matchAll(new RegExp(String.raw`replace\s+\`?(${STAGED_PATH})\`?\s+with\s+\`?(${STAGED_PATH})\`?`, 'gi'))) {
+      replace(match[1]!, match[2]!)
+    }
+    for (const match of amendment.matchAll(new RegExp(String.raw`change\s+(?:the\s+destination\s+of\s+)?\`?(${STAGED_PATH})\`?\s+to\s+\`?(${STAGED_PATH})\`?`, 'gi'))) {
+      if (match[1] !== match[2]) replace(match[1]!, match[2]!)
+    }
+  }
+  return { first, pending, released: stage.released }
 }
 
 /**
@@ -195,8 +220,8 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const held = modelLedAuto && prev?.projectRoot === input.projectRoot && prev?.modelLedAuto &&
     !prev.outputStage?.released ? prev.outputStage : undefined
   const release = held && held.pending.length > 0 && input.continueTask !== false &&
-    /^i\s+approve\s+the\s+remaining\s+(?:files|outputs|work|deliverables|two)(?:\s+as\s+originally\s+requested)?[.!]?$/i.test(input.userInput.trim()) &&
-    (!/\btwo\b/i.test(input.userInput) || held.pending.length === 2)
+    /^i\s+approve\s+(?:(?:both|all|the|two|remaining)\s+)*(?:remaining\s+)?(?:files|outputs|work|deliverables|cards)(?:\s+as\s+originally\s+requested)?[.!]?$/i.test(input.userInput.trim()) &&
+    (!/\b(?:both|two)\b/i.test(input.userInput) || held.pending.length === 2)
   const continueTask = (input.continueTask === true || release === true) && prev != null;
   const continuationGesture = !continueTask && prev != null && isContinuationPrompt(input.userInput);
   const statusQuestion = prev != null && (isStatusPrompt(input.userInput) ||
@@ -271,11 +296,11 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const stage = modelLedAuto ? stagedOutputLimit(durableObjective) : undefined
   const admitted = directedArtifact?.destination
   const withinScope = (path: string) => !directedArtifact || (!!admitted && [admitted].flat().includes(path))
-  const outputStage = stage?.first && withinScope(stage.first) ? {
+  const outputStage = stage?.first && withinScope(stage.first) ? applyStageAmendments({
     first: stage.first,
     pending: (stage.pending ?? []).filter(withinScope),
     released: release === true || (linked && prev?.outputStage?.released === true),
-  } : undefined
+  }, amendments) : undefined
   const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
     : openShape

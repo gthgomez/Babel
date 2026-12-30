@@ -643,11 +643,15 @@ const PROTECTED_EDIT_OBJECT = '(?:(?:the|any|our|your|this|that)\\s+)?(?:' +
   'permissions?|verification\\s+gates?|provider\\s+accounting|(?:unrelated|other)\\s+(?:files?|code)|' +
   // A preservation clause about the published surface ("do not change public
   // APIs") is scoped to that surface; it must not be read as a global no-edit
-  // directive that erases the requested repair. The same applies to a named
-  // sibling behavior the user wants untouched.
+  // directive that erases the requested repair. The same applies to behavior
+  // preserved while changing source: a behavior constraint is not an edit ban.
   `(?:its\\s+)?${API_SURFACE_OBJECT}|` +
-  'behavior\\s+of\\s+(?!\\s*(?:the|its|this)?\\s*(?:entire|whole)?\\s*(?:application|app|system|service|project|codebase|repository|program|platform|product)\\b)(?:the\\s+|its\\s+|this\\s+)?[A-Za-z_$][\\w$.-]*(?:\\s+[A-Za-z_$][\\w$.-]*){0,3}|' +
-  '(?!\\s*(?:the|its|this)?\\s*(?:entire|whole)?\\s*(?:application|app|system|service|project|codebase|repository|program|platform|product)\\b)[A-Za-z_$][\\w$.-]*[\\u0027’]s\\s+(?:public\\s+)?behaviou?r|' +
+  '(?:(?:the|its|this|an?)\\s+)?(?:(?:entire|whole|existing|current|public|observable)\\s+)*(?:application|app|system|service|project|codebase|repository|program|platform|product)\\s+(?:(?:existing|current|public|observable)\\s+)?behaviou?rs?|' +
+  '(?:(?:the|its|this|an?)\\s+)?(?:application|app|system|service|project|codebase|repository|program|platform|product)[\\u0027’]s\\s+(?:(?:existing|current|public|observable)\\s+)?behaviou?rs?|' +
+  'behavior\\s+of\\s+(?:the\\s+|its\\s+|this\\s+)?[A-Za-z_$][\\w$.-]*(?:\\s+[A-Za-z_$][\\w$.-]*){0,3}|' +
+  '(?:(?:the|its|this)\\s+)?behaviou?rs?(?:\\s+(?:of|for|in|when|under|with|on)\\s+[^,.;!?\\n]{1,120})?|' +
+  '(?:the\\s+)?way\\s+(?:(?:the|its|this)\\s+)?(?:application|app|system|service|project|codebase|repository|program|platform|product|it)\\s+(?:behaves?|works?|operates?|functions?)|' +
+  'how\\s+(?:(?:the|its|this)\\s+)?(?:application|app|system|service|project|codebase|repository|program|platform|product|it)\\s+(?:behaves?|works?|operates?|functions?)|' +
   '[`"\\\']?[\\w./\\\\-]+\\.[A-Za-z0-9_-]{1,12}[`"\\\']?)';
 const PROTECTED_EDIT_OBJECT_LIST = new RegExp(
   `^${PROTECTED_EDIT_OBJECT}(?:${COORD_SEPARATOR}(?:${READ_ONLY_VERB_SOURCE}\\s+)?${PROTECTED_EDIT_OBJECT})*$`, 'i',

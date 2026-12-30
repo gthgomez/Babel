@@ -11,7 +11,7 @@ import { formatPreservedUnverifiedTerminalAnswer } from './preservedUnverifiedTe
 import { shellBlockedByIsolation } from './capabilityRecoveryScope.js'
 import { refreshChatVerifierReceiptStalenessSync } from '../evidence/chatRevisionBinding.js'
 import { recordChatHarnessFeedback } from './chatHarnessFeedback.js'
-import { derivedCountDiscrepancy, fileAnswerDiscrepancy } from './codingLoop/fileAnswerEvidence.js'
+import { fileAnswerDiscrepancy } from './codingLoop/fileAnswerEvidence.js'
 
 export type ResponseEvidenceCorrection =
   | { kind: 'retry'; feedback: string; thought: string }
@@ -33,9 +33,12 @@ export function beginResponseEvidenceSession(host: ChatEngineStreamingLoopHost, 
   const stage = runtime.outputStage
   if (stage && !runtime.presentationOnly) {
     initial.push(stage.released
-      ? 'The user approved the remaining outputs. Finish the outstanding work within the original limits.'
+      ? 'The user approved the remaining outputs: ' + (stage.pending.length ? stage.pending.join(', ') : stage.first) +
+        '. Finish the outstanding work within the original limits and read back each result.'
       : 'Creating a workspace file delivers it. Only ' + stage.first +
-        ' is in scope before sign-off. After reading it back, call request_user_decision. Do not stage other files.')
+        ' is in scope before sign-off.' +
+        (stage.pending.length ? ' ' + stage.pending.join(', ') + ' remain held until the user approves.' : '') +
+        ' After reading it back, call request_user_decision. Do not stage other files.')
   }
   recordChatHarnessFeedback(host, initial.join(' '))
   return new ResponseEvidenceRetry()
@@ -67,9 +70,6 @@ export function inspectResponseEvidence(input: {
       row.processCompleted && !row.simulated && !row.preDispatchNoEffect && !row.error &&
       request.includes(row.target) && row.target.length > 0)) ??
     (host.options.projectRoot ? fileAnswerDiscrepancy({
-      request, answer, projectRoot: host.options.projectRoot, reads: host.toolCallLog,
-    }) : undefined) ??
-    (host.options.projectRoot ? derivedCountDiscrepancy({
       request, answer, projectRoot: host.options.projectRoot, reads: host.toolCallLog,
     }) : undefined)
   if (host.options.projectRoot) {

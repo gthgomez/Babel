@@ -221,4 +221,4 @@ export function autoGuidance(request: string, writable: boolean): string {
   ].filter(Boolean).join(' ')
 }
 
-export const deliveryRecovery = 'If the user requires sign-off before the remaining work, stop now and call request_user_decision with options and impact. Otherwise finish authorized work. If blocked, identify each missing output and limitation.'
+export const deliveryRecovery = 'If the user requires sign-off before the remaining work, stop now and call request_user_decision with options and impact. Otherwise finish authorized work. Preserve outputs that already have a confirmed current change; repair only the missing or failed outputs, read back each changed output, and recheck the result. If blocked, identify each missing output and limitation.'

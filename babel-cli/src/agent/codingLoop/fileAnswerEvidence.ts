@@ -1,6 +1,5 @@
 import { isInspectionRequest } from '../chatEngineTaskIntent.js'
 import { translationReviewPrompt } from '../translationAnswerReview.js'
-import { explicitArtifactPaths } from '../../config/chatTaskClass.js'
 import { resolve } from 'node:path'
 import { hashFinalRevisionFile } from '../../authority/finalRevision.js'
 import type { ReadObservationCoverage } from '../../services/readDelivery.js'
@@ -36,15 +35,56 @@ const numberWords: Record<string, string> = {
   eighteen: '18', nineteen: '19', twenty: '20',
 }
 
+const wordsForDigits: Record<string, string> = Object.fromEntries(
+  Object.entries(numberWords).map(([word, digit]) => [digit, word]),
+)
+
 // Limit this check to direct literal requests. Explanations, diagnosis, edits,
 // translations and multi-source questions require the model's interpretation.
 const directLookup = /^\s*(?:please\s+)?read\s+[`"']?((?:[\w.-]+[/\\])*[\w-][\w.-]*\.[A-Za-z][\w]*)[`"']?\s+and\s+(?:report|return|give|show|tell me)\s+(?:its\s+(contents?)|(?:the\s+)?([\w-]+)\s+(?:field\s+)?in\s+it)\s*(?:[.!?]|$)/i
 const limitation = /^(?:i\s+(?:(?:could|can|was|did)\s+not|couldn['’]t|can['’]t|wasn['’]t|didn['’]t|was unable to)\s+(?:read|open|access|find|locate)\b|(?:the\s+)?file\s+(?:is\s+(?:missing|unavailable|unreadable)|could not be (?:opened|found|read))\b)/i
-const negateValue = /\b(?:not|never|isn['’]t|wasn['’]t)\s+(?:(?:an?|the)\s+)?$/iu
+const negateValue = /\b(?:not|never|isn['’]t|wasn['’]t|aren['’]t|don['’]t|doesn['’]t|didn['’]t)\b(?:\s+(?:contain|have|be|show|say|read|equal|report|list|hold|represent))?\s+(?:(?:an?|the)\s+)?$/iu
 
 function canonicalPath(root: string, path: string): string {
   const absolute = resolve(root, path.replace(/\\/g, '/'))
   return process.platform === 'win32' ? absolute.toLowerCase() : absolute
+}
+
+function numericValue(token: string): number | undefined {
+  let value = token.trim()
+  const word = numberWords[value.toLowerCase()]
+  if (word !== undefined) value = word
+  if (/^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(value)) value = value.replace(/,/g, '')
+  else if (/^-?\d+,\d{1,2}$/.test(value)) value = value.replace(',', '.')
+  if (!/^-?\d+(?:\.\d+)?$/.test(value)) return undefined
+  const numeric = Number(value)
+  return Number.isFinite(numeric) ? numeric : undefined
+}
+
+function numericTokens(text: string): string[] {
+  return [...text.matchAll(/(?<![\p{L}\p{N}_])-?\d+(?:[.,]\d+)*(?![\p{L}\p{N}_])/gu)].map(match => match[0])
+}
+
+function containsNumber(text: string, value: number): boolean {
+  for (const match of text.matchAll(/(?<![\p{L}\p{N}_])-?\d+(?:[.,]\d+)*(?![\p{L}\p{N}_])/gu)) {
+    if (numericValue(match[0]) !== value) continue
+    if (negateValue.test(text.slice(0, match.index).replace(/[`"“']/g, ''))) continue
+    return true
+  }
+  return false
+}
+
+/** A numeric claim must match by value, not by a digit prefix such as 9 in 9.5. */
+function matchesObserved(text: string, expected: string): boolean {
+  const value = numericValue(expected)
+  if (value !== undefined) {
+    if (containsNumber(text, value)) return true
+    const word = wordsForDigits[String(value)]
+    return word !== undefined && containsValue(text, word)
+  }
+  if (containsValue(text, expected)) return true
+  const word = numberWords[expected.trim().toLowerCase()]
+  return word !== undefined && containsValue(text, word)
 }
 
 function containsValue(text: string, value: string): boolean {
@@ -106,6 +146,59 @@ function observedLookup(input: { request: string; reads: readonly FileReadEviden
   return { path, field }
 }
 
+function cleanSubject(raw: string): string {
+  return raw.replace(/[`*"'“”‘’]/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function subjectNamesPath(subject: string, path: string): boolean {
+  const base = path.split(/[/\\]/).at(-1)!
+  const names = new Set([cleanSubject(path), cleanSubject(base), cleanSubject(path).replace(/^\.\//, '')])
+  const cleaned = subject.replace(/^\.\//, '')
+  if (names.has(cleaned)) return true
+  return [...names].some(name => new RegExp(String.raw`(?:^|\s)${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\s)`).test(cleaned) &&
+    /\b(?:contents?|value|text|count|number|total|line|entry)\b/.test(cleaned))
+}
+
+const genericSubjects = new Set([
+  'file', 'it', 'content', 'contents', 'value', 'answer', 'result', 'text', 'count',
+  'number', 'total', 'line', 'entry', 'output',
+])
+
+function isSubjectFor(raw: string, path: string, field: string | undefined, allowGeneric: boolean): boolean {
+  let subject = cleanSubject(raw)
+  subject = subject.replace(/^(?:the|this|that|its)\s+/, '')
+  subject = subject.replace(/^(?:contents?|value|text|count|number|total|line|entry|output)\s+(?:of|from|in)\s+/, '')
+  if (field && (subject === cleanSubject(field) || subject === 'the ' + cleanSubject(field) ||
+      subject.replace(/^(?:the|this|that)\s+/, '') === cleanSubject(field))) return true
+  if (subjectNamesPath(subject, path)) return true
+  return allowGeneric && genericSubjects.has(subject)
+}
+
+/** Split into sentence and coordinated-clause claims without splitting decimals. */
+function attributionSentences(answer: string, path: string, field: string | undefined, allowGeneric: boolean): { subject: string; value: string }[] {
+  const matches: { subject: string; value: string }[] = []
+  for (const sentence of answer.split(/(?<=[.!?])(?:\s+|$)|\r?\n+|;\s*|,\s+(?:and|but|while|whereas)\s+/i)) {
+    const trimmed = sentence.trim()
+    if (!trimmed) continue
+    const claim = /^(.+?)\s+((?:(?:does|do|did|is|are|was|were)\s+not|never|not|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|doesn['’]t|don['’]t|didn['’]t)\s+)?(?:reads?|says?|contains?|has|have|lists?|shows?|holds?|reports?|is|are|was|were|equals?|means?|represents?|stands\s+at)\s+(.+)$/i.exec(trimmed)
+    if (!claim) continue
+    if (!isSubjectFor(claim[1]!, path, field, allowGeneric)) continue
+    let value = claim[3]!.replace(/[`*"'“”]/g, '').replace(/[.!?;]+$/, '').trim()
+    if (claim[2] || /^(?:not|never)\b/i.test(value)) value = 'not ' + value.replace(/^(?:not|never)\s+/i, '')
+    matches.push({ subject: cleanSubject(claim[1]!), value })
+  }
+  return matches
+}
+
+function hasUnsupportedNumbers(claim: string, snapshot: string, path: string, expected: string): boolean {
+  const expectedValue = numericValue(expected)
+  const cleaned = claim.replaceAll(path, ' ')
+  return numericTokens(cleaned).some(token => {
+    if (expectedValue !== undefined && numericValue(token) === expectedValue) return false
+    return !matchesObserved(snapshot, token)
+  })
+}
+
 /** Return a concrete discrepancy for an unambiguous short-file lookup. */
 export function fileAnswerDiscrepancy(input: {
   request: string
@@ -125,16 +218,7 @@ export function fileAnswerDiscrepancy(input: {
   const digest = relevant.some(read => read.read_revision_hash) ? hashFinalRevisionFile(input.projectRoot, path) : null
   const current = relevant.filter(read => digest !== null && read.read_revision_hash === digest)
   const answer = input.answer.trim()
-  // Compare the assertion about the selected source, even when another
-  // sentence mentions the expected value as a guess or an earlier result.
-  const subjects = new Set(['the file', 'it', 'the contents', 'its contents', 'the content', 'its content',
-    path, path.split(/[/\\]/).at(-1)!, ...(field ? [field, 'the ' + field] : [])].map(text => text.toLowerCase()))
-  const attributions = answer.split(/(?<=[.!?;])\s+/).flatMap(sentence => {
-    const claim = /^(.+?)\s+(?:reads?|says?|contains?|is|are)\s+(.+)/i.exec(sentence)
-    if (!claim) return []
-    const subject = claim[1]!.replace(/[`*"“”']/g, '').trim().toLowerCase()
-    return subjects.has(subject) ? [claim[2]!] : []
-  })
+  const attributions = attributionSentences(answer, path, field, true)
   if (!current.length) {
     if (limitation.test(answer) && !attributions.length) return
     return relevant.some(read => read.read_revision_hash)
@@ -146,23 +230,28 @@ export function fileAnswerDiscrepancy(input: {
     return observed === undefined ? [] : [observed]
   }).at(-1)
   if (snapshot === undefined) return
-  if (!request && field && !attributions.length && /\s/.test(answer)) return
-  const value = lookupValue(snapshot, path, field)
-  if (value === undefined || !value.trim()) return
+  const expected = lookupValue(snapshot, path, field)?.trim()
+  if (expected === undefined || !expected) return
+  // Multi-line content needs the reasoning model's interpretation of what a
+  // request asks about specific lines; do not impose literal equality here.
+  if (expected.includes('\n')) return
   const hint = field ? `the "${field}" field in ${path}` : `the contents of ${path}`
-  const expected = value.trim()
-  // Numeric assertions beyond the supplied snapshot cannot be justified by
-  // this direct read. Ignore cited source paths (which may contain digits).
-  const unquoted = answer.replaceAll(path, '').replaceAll(expected, '')
-  const inventedNumber = /\b\d+(?:[.,]\d+)*\b/g
-  const unknownNumber = [...unquoted.matchAll(inventedNumber)]
-    .some(match => !containsValue(snapshot, match[0]))
-  // Quoting the correct value in an earlier sentence cannot corroborate
-  // a conflicting direct attribution. Keep unrelated explanation intact.
-  const conflictingAttribution = answer !== expected && !expected.includes('\n') && attributions.some(claim => !containsValue(claim, expected))
-  if (!containsValue(answer, expected) || unknownNumber || conflictingAttribution) {
+  const mismatch = (): string => {
     const observed = expected.length <= 240 ? ` The observed value is ${JSON.stringify(expected)}.` : ''
     return `The proposed answer does not accurately report ${hint} from the current read.${observed} Give the observed value and remove additional claims that the read cannot support.`
+  }
+  if (attributions.length) {
+    for (const claim of attributions) {
+      if (!matchesObserved(claim.value, expected) || hasUnsupportedNumbers(claim.value, snapshot, path, expected)) {
+        return mismatch()
+      }
+    }
+    return
+  }
+  // A bare scalar or prose answer still has to state the observed value.
+  const expectedIsText = expected.includes('\n')
+  if (!expectedIsText && (!matchesObserved(answer, expected) || hasUnsupportedNumbers(answer, snapshot, path, expected))) {
+    return mismatch()
   }
 }
 
@@ -171,12 +260,6 @@ function mentionsPath(request: string, path: string): boolean {
   const names = new Set([path.toLowerCase(), path.split(/[/\\]/).at(-1)!.toLowerCase()])
   return request.toLowerCase().split(/[^\p{L}\p{N}_.-]+/u)
     .some(token => names.has(token.replace(/[.,;:!?]+$/, '')))
-}
-
-function matchesObserved(text: string, expected: string): boolean {
-  if (containsValue(text, expected)) return true
-  const word = numberWords[expected.toLowerCase()]
-  return word !== undefined && containsValue(text, word)
 }
 
 /** Current short snapshots for named reads, optionally restricted to a path set. */
@@ -207,25 +290,6 @@ function currentSnapshots(input: {
   return [...snapshots.values()]
 }
 
-function attributionSentences(answer: string, path: string): { subject: string; value: string }[] {
-  const base = path.split(/[/\\]/).at(-1)!
-  const subjects = new Set([path, base, 'the file', 'this file', 'it', 'the contents', 'its contents',
-    'the content', 'its content'].map(item => item.replace(/`/g, '').toLowerCase()))
-  const matches: { subject: string; value: string }[] = []
-  for (const sentence of answer.split(/(?<=[.!?;])\s+|\n+/)) {
-    const claim = /^(.+?)\s+(?:reads?|says?|contains?|is|are|equals?|shows?)\s+(.+)$/i.exec(sentence.trim())
-    if (!claim) continue
-    const rawSubject = claim[1]!.replace(/[`*"'“”]/g, '').trim().toLowerCase()
-    const withoutArticle = rawSubject.replace(/^(?:the\s+)?(?:file|contents?)\s+/, '').trim()
-    if (!subjects.has(rawSubject) && !subjects.has(withoutArticle)) continue
-    matches.push({
-      subject: rawSubject,
-      value: claim[2]!.replace(/[`*"'“”]/g, '').replace(/[.!?;]+$/, '').trim(),
-    })
-  }
-  return matches
-}
-
 /** Every named content assertion is checked against its own source, independent of wording. */
 function attributedSourceDiscrepancy(input: {
   request: string
@@ -233,11 +297,13 @@ function attributedSourceDiscrepancy(input: {
   projectRoot: string
   reads: readonly FileReadEvidence[]
 }): string | undefined {
-  for (const { path, text } of currentSnapshots(input)) {
+  const snapshots = currentSnapshots(input)
+  const allowGeneric = snapshots.length === 1
+  for (const { path, text } of snapshots) {
     const expected = lookupValue(text, path, undefined)?.trim()
     if (!expected || expected.includes('\n')) continue
-    for (const claim of attributionSentences(input.answer, path)) {
-      if (matchesObserved(claim.value, expected)) continue
+    for (const claim of attributionSentences(input.answer, path, undefined, allowGeneric)) {
+      if (matchesObserved(claim.value, expected) && !hasUnsupportedNumbers(claim.value, text, path, expected)) continue
       const observed = expected.length <= 240 ? ` The observed value is ${JSON.stringify(expected)}.` : ''
       return `The proposed answer does not accurately report the contents of ${path} from the current read.${observed} Give the observed value and remove additional claims that the read cannot support.`
     }
@@ -257,68 +323,8 @@ function attributedSourceDiscrepancy(input: {
     let current: string | null = null
     try { current = hashFinalRevisionFile(input.projectRoot, path) } catch { /* Unreadable revision. */ }
     if (current === null || current === hash) continue
-    if (!attributionSentences(input.answer, path).length) continue
+    if (!attributionSentences(input.answer, path, undefined, latestRead.size === 1).length) continue
     return `The observed revision of ${path} no longer matches its current revision. Re-read that path if permitted, or explain what cannot be confirmed.`
-  }
-  return
-}
-
-function entryCount(text: string): number | undefined {
-  const trimmed = text.trim()
-  if (!trimmed) return 0
-  if (/^[[{]/.test(trimmed)) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed)
-      if (Array.isArray(parsed)) return parsed.length
-      if (parsed && typeof parsed === 'object') return Object.keys(parsed).length
-    } catch { /* Plain text below. */ }
-  }
-  const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-  if (lines.length === 1 && /[,;]/.test(lines[0]!)) {
-    return lines[0]!.split(/[,;]/).map(item => item.trim()).filter(Boolean).length
-  }
-  return lines.length
-}
-
-/**
- * Ground a derived count in the named source, not only in the output file.
- * A wrong count can agree with the wrong output; the source is authoritative.
- */
-export function derivedCountDiscrepancy(input: {
-  request: string
-  answer: string
-  projectRoot: string
-  reads: readonly FileReadEvidence[]
-}): string | undefined {
-  if (!/\b(?:count|counts|number\s+of)\b/i.test(input.request)) return
-  if (translationReviewPrompt(input.request, input.answer)) return
-  const outputs = new Set([
-    ...explicitArtifactPaths(input.request).map(path => canonicalPath(input.projectRoot, path)),
-    ...input.reads.flatMap(read => read.mutation_paths ?? []).map(path => canonicalPath(input.projectRoot, path)),
-  ])
-  const snapshots = currentSnapshots({
-    request: input.request, projectRoot: input.projectRoot, reads: input.reads,
-  }, () => true)
-  const sources = snapshots.filter(item => !outputs.has(item.canonical) && mentionsPath(input.request, item.path))
-  const numericOutputs = snapshots.filter(item => outputs.has(item.canonical) && /^\d+$/.test(item.text.trim()))
-  if (sources.length !== 1) return
-  const source = sources[0]!
-  const count = entryCount(source.text)
-  if (count === undefined) return
-  for (const output of numericOutputs) {
-    const observed = Number(output.text.trim())
-    if (observed !== count) {
-      return `${output.path} contains ${observed}, but ${source.path} lists ${count} ${count === 1 ? 'entry' : 'entries'}. Repair the count to match the source, then read back the corrected file before reporting.`
-    }
-  }
-  // A reported computation is grounded in the same source even without a read-back file.
-  const claimed = /\b(?:(?:the\s+)?(?:[a-z]+\s+)?count|number\s+of\s+[a-z]+)\s+(?:is|equals?|=|:)\s*(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b/i
-    .exec(input.answer)
-  if (claimed) {
-    const value = Number(numberWords[claimed[1]!.toLowerCase()] ?? claimed[1]!)
-    if (value !== count) {
-      return `The proposed answer reports ${value}, but ${source.path} lists ${count} ${count === 1 ? 'entry' : 'entries'}. Repair the count to match the source and read back the corrected output before reporting.`
-    }
   }
   return
 }

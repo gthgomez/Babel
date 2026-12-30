@@ -660,9 +660,10 @@ export function resolveCompletionVerificationContext(opts: {
       });
   // Plain data/text file deliveries owe no software test unless the task or
   // host actually requires one. Only confirmed plain-artifact mutations qualify.
+  const requestedPlain = opts.toolCallLog !== undefined ? plainArtifactDestinations(opts.task) : undefined
   const plainDelivery = opts.toolCallLog !== undefined && requiredVerifierCommands.length === 0 &&
     !(opts.requiredVerifiers?.length) && !opts.hostNativeVerification && !taskAsksForVerifier(opts.task) &&
-    isPlainArtifactDelivery(opts.toolCallLog) && isPlainArtifactTask(opts.task)
+    requestedPlain !== undefined && isPlainArtifactDelivery(opts.toolCallLog, requestedPlain)
   const policy = plainDelivery ? 'none' : resolvedPolicy
   const noChange =
     opts.toolCallLog !== undefined && hasInspectedNoChangeEvidence(opts.toolCallLog);
@@ -693,22 +694,41 @@ export function resolveCompletionVerificationContext(opts: {
 
 const PLAIN_ARTIFACT_EXTENSION = /\.(?:txt|csv|tsv|json|jsonl|md|log|yaml|yml|xml|html?|css|svg|ini|toml)$/i
 
-/** True only when every declared output of the task is a plain text/data artifact. */
-function isPlainArtifactTask(task: string): boolean {
+/** Requested plain text/data destinations only; no inferred or unrelated file. */
+function plainArtifactDestinations(task: string): string[] | undefined {
   const destination = directedWorkspaceScope(task, () => true)?.destination
   const paths = destination ? [destination].flat() : []
-  return paths.length > 0 && paths.every(path => PLAIN_ARTIFACT_EXTENSION.test(path))
+  return paths.length > 0 && paths.every(path => PLAIN_ARTIFACT_EXTENSION.test(path)) ? paths : undefined
 }
 
-/** True only when every confirmed mutation in this turn is a plain text/data artifact. */
-export function isPlainArtifactDelivery(log: readonly GateToolLogEntry[]): boolean {
+function matchesPlainDestination(path: string, destinations: readonly string[]): boolean {
+  const normalize = (value: string): string => {
+    const cleaned = value.replace(/\\/g, '/').replace(/^\.\//, '')
+    return process.platform === 'win32' ? cleaned.toLowerCase() : cleaned
+  }
+  const observed = normalize(path)
+  return destinations.some(destination => {
+    const requested = normalize(destination)
+    return observed === requested || observed.endsWith('/' + requested)
+  })
+}
+
+/** True only when every confirmed mutation in this turn is a requested plain text/data artifact. */
+export function isPlainArtifactDelivery(log: readonly GateToolLogEntry[], destinations?: readonly string[]): boolean {
   let plain = 0
   for (const entry of log) {
     if (entry.preDispatchNoEffect || entry.simulated || entry.error) continue
+    const confirmed = isConfirmedMutation({
+      tool: entry.tool, error: entry.error, effectStatus: entry.effect_status,
+      mutationPaths: entry.mutation_paths, effectScope: entry.effect_scope,
+    })
+    if (!confirmed) continue
     const paths = entry.mutation_paths?.length ? entry.mutation_paths
       : isDirectMutationTool(entry.tool) && entry.target ? [entry.target] : []
+    if (!paths.length) return false
     for (const path of paths) {
       if (!PLAIN_ARTIFACT_EXTENSION.test(path)) return false
+      if (destinations && !matchesPlainDestination(path, destinations)) return false
       plain++
     }
   }

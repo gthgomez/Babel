@@ -1293,10 +1293,14 @@ export class ChatEngineStreamingLoop {
           if (stage && !stage.released && stage.pending.length && this.host.hasAnyWrites()) {
             // Expose an exact user-selectable release, never infer it from a
             // model-supplied choice. Keep other decisions and their impact.
-            const approve = 'I approve the remaining files.'
-            if (decisionRequest.options.length < 6 && !decisionRequest.options.includes(approve)) {
-              decisionRequest.options.push(approve)
-              decisionRequest.impact += ' This approval covers only ' + stage.pending.join(', ') + '.'
+            const approvals = stage.pending.length === 2
+              ? ['I approve the remaining files.', 'I approve both remaining deliverables.']
+              : ['I approve the remaining files.']
+            for (const approve of approvals) {
+              if (decisionRequest.options.length < 6 && !decisionRequest.options.includes(approve)) {
+                decisionRequest.options.push(approve)
+                decisionRequest.impact += ' This approval covers only ' + stage.pending.join(', ') + '.'
+              }
             }
           }
           const deferral = buildDecisionRequestDeferral({

@@ -6,7 +6,8 @@ import { test, type TestContext } from 'node:test'
 import { ChatEngine, type ChatEvent } from './chatEngine.js'
 import { DeepInfraApiRunner } from '../runners/deepInfraApi.js'
 import type { ToolStreamEvent } from '../runners/base.js'
-import { derivedCountDiscrepancy, fileAnswerDiscrepancy } from './codingLoop/fileAnswerEvidence.js'
+import { fileAnswerDiscrepancy } from './codingLoop/fileAnswerEvidence.js'
+import { isPlainArtifactDelivery } from './completionGatePolicy.js'
 import { projectFileRead } from './codingLoop/readWindow.js'
 
 function workspace(t: TestContext): string {
@@ -70,24 +71,92 @@ async function collect(engine: ChatEngine, task: string): Promise<ChatEvent[]> {
   return events
 }
 
-test('content attribution is grounded across paraphrases, multiple sources and write-then-read', t => {
+function feedbackText(messages: ProviderInput): string {
+  return messages.map(message => {
+    const content = (message as { content?: unknown }).content
+    return typeof content === 'string' ? content : ''
+  }).join('\n')
+}
+
+test('content attribution is grounded across paraphrases, clauses, decimals and totals', t => {
   const root = workspace(t)
-  const cases: Array<[string, string, string, string]> = [
-    ['seats.txt', '9\n', 'What does seats.txt contain?', 'seats.txt contains 3.'],
-    ['seats.txt', '9\n', 'Check context.txt, then read seats.txt and report its contents.', 'seats.txt contains 3.'],
-    ['seats.txt', '9\n', 'Write 9 to seats.txt, then read it and report its contents.', 'seats.txt contains 3.'],
-    ['total.txt', '12\n', 'What is in total.txt?', 'The file contains 4.'],
-    ['counts.txt', '7\n', 'Read counts.txt and report its contents.', 'counts.txt says 8'],
+  writeFileSync(join(root, 'context.txt'), 'Count records.\n')
+  const cases: Array<{
+    target: string
+    content: string
+    requests: string[]
+    falseAnswers: string[]
+    trueAnswers: string[]
+  }> = [
+    {
+      target: 'seats.txt',
+      content: '9\n',
+      requests: [
+        'Read seats.txt and report its contents.',
+        'What does seats.txt contain?',
+        'Check context.txt, then read seats.txt and report its contents.',
+        'Write 9 to seats.txt, then read it and report its contents.',
+        'Check context.txt; seats.txt holds the seat total, so report what seats.txt contains.',
+      ],
+      falseAnswers: [
+        'seats.txt contains 3.',
+        'The file contains 4.',
+        'seats.txt says 8',
+        'seats.txt contains 9.5.',
+        'seats.txt contains 90.',
+        'seats.txt contains 9 and 3.',
+        'seats.txt does not contain 9.',
+      ],
+      trueAnswers: [
+        'seats.txt contains 9.',
+        'The file contains nine.',
+        'It says 9.',
+        'seats.txt contains 9.0.',
+        'There are 9 rows in seats.txt.',
+        'I read seats.txt. The file contains 9.',
+      ],
+    },
+    {
+      target: 'total.txt',
+      content: '9.5\n',
+      requests: ['What is the total in total.txt?', 'Read total.txt and report its contents.'],
+      falseAnswers: ['The total is 9.', 'total.txt contains 95.', 'total.txt contains 9.59.'],
+      trueAnswers: ['The total is 9.5.', 'total.txt contains 9.5.'],
+    },
+    {
+      target: 'counts.txt',
+      content: '7\n',
+      requests: ['Read counts.txt and report its contents.'],
+      falseAnswers: ['counts.txt says 8'],
+      trueAnswers: ['The count is 7.', 'counts.txt contains seven.', 'counts.txt contains 7.0.'],
+    },
   ]
-  for (const [target, content, request, falseAnswer] of cases) {
-    const reads = [observation(root, target, content)]
-    assert.ok(fileAnswerDiscrepancy({ request, answer: falseAnswer, projectRoot: root, reads }),
-      `${request} :: ${falseAnswer}`)
-    const value = content.trim()
-    const truth = /seats|total|counts/.test(target) ? `${target} contains ${value}.` : `${target} contains ${value}.`
-    assert.equal(fileAnswerDiscrepancy({ request, answer: truth, projectRoot: root, reads }), undefined,
-      `${request} :: ${truth}`)
+  for (const entry of cases) {
+    const read = observation(root, entry.target, entry.content)
+    const reads = [read]
+    for (const request of entry.requests) {
+      for (const answer of entry.falseAnswers) {
+        assert.ok(fileAnswerDiscrepancy({ request, answer, projectRoot: root, reads }),
+          `${request} :: ${answer}`)
+      }
+      for (const answer of entry.trueAnswers) {
+        assert.equal(fileAnswerDiscrepancy({ request, answer, projectRoot: root, reads }), undefined,
+          `${request} :: ${answer}`)
+      }
+    }
   }
+})
+
+test('a translation obligation is reviewed separately from literal-file equality', t => {
+  const root = workspace(t)
+  writeFileSync(join(root, 'notice-src.txt'), 'Keep the door open.\n')
+  const read = projectFileRead('notice-src.txt', { stdout: 'Keep the door open.\n', exit_code: 0, stderr: '' })
+  const reads = [{ target: 'notice-src.txt', tool: 'read_file', exit_code: 0, readCoverage: read.coverage, read_revision_hash: read.digest }]
+  assert.equal(fileAnswerDiscrepancy({
+    request: 'Read notice-src.txt and report its contents. Return only the Spanish translation.',
+    answer: 'Mantén la puerta abierta.',
+    projectRoot: root, reads,
+  }), undefined)
 })
 
 test('a correct number about one subject cannot excuse a contradiction about another', t => {
@@ -102,29 +171,37 @@ test('a correct number about one subject cannot excuse a contradiction about ano
   assert.equal(fileAnswerDiscrepancy({
     request, answer: 'I wrote arrivals.txt and seats.txt. seats.txt contains 9.', projectRoot: root, reads,
   }), undefined)
+  assert.equal(fileAnswerDiscrepancy({
+    request, answer: 'I wrote arrivals.txt and seats.txt. seats.txt contains 9 and arrivals.txt is ready.',
+    projectRoot: root, reads,
+  }), undefined)
 })
 
-test('a derived count is grounded in the named source, not only the output file', t => {
+test('row counts and distinct-name counts stay with the model interpretation', t => {
   const root = workspace(t)
-  const guests = observation(root, 'guests.txt', 'Ren\nAda\nKim\n')
-  const seats = { ...observation(root, 'seats.txt', '9\n'), mutation_paths: ['seats.txt'] }
-  const arrivals = { ...observation(root, 'arrivals.txt', 'Ada\nKim\nRen\n'), mutation_paths: ['arrivals.txt'] }
-  const request = 'Use guests.txt. Put the sorted guest names in arrivals.txt and the guest count in seats.txt.'
+  const guests = observation(root, 'guests.txt', 'Ren\nAda\nRen\n')
+  const arrivals = { ...observation(root, 'arrivals.txt', 'Ada\nRen\n'), mutation_paths: ['arrivals.txt'] }
+  const seats = { ...observation(root, 'seats.txt', '3\n'), mutation_paths: ['seats.txt'] }
+  const request = 'Use guests.txt. Put the distinct guest names in arrivals.txt and the guest row count in seats.txt.'
   const reads = [guests, arrivals, seats]
-  const wrong = derivedCountDiscrepancy({
-    request, answer: 'I wrote arrivals.txt and seats.txt. The guest count is 9.', projectRoot: root, reads,
-  })
-  assert.match(wrong ?? '', /seats\.txt contains 9, but guests\.txt lists 3 entries/)
-  assert.equal(derivedCountDiscrepancy({
-    request, answer: 'I wrote arrivals.txt and seats.txt. The guest count is 3.', projectRoot: root,
-    reads: [guests, arrivals, { ...observation(root, 'seats.txt', '3\n'), mutation_paths: ['seats.txt'] }],
-  }), undefined)
+  // Ren, Ada, Ren is three rows and two distinct names. Babel must not apply a
+  // blanket count rule or rewrite a correct output for either reading.
+  for (const answer of [
+    'I wrote arrivals.txt and seats.txt. There are 3 rows and 2 distinct names.',
+    'I wrote arrivals.txt and seats.txt. seats.txt contains 3.',
+  ]) {
+    assert.equal(fileAnswerDiscrepancy({ request, answer, projectRoot: root, reads }), undefined, answer)
+  }
+  assert.match(fileAnswerDiscrepancy({
+    request, answer: 'I wrote arrivals.txt and seats.txt. seats.txt contains 9.', projectRoot: root, reads,
+  }) ?? '', /observed value is "3"/)
 })
 
 for (const [label, request, falseAnswer] of [
   ['paraphrase', 'What does seats.txt contain?', 'seats.txt contains 3.'],
   ['multi-source', 'Check context.txt, then read seats.txt and report its contents.', 'seats.txt contains 3.'],
   ['write-then-read', 'Write 9 to seats.txt, then read it and report its contents.', 'seats.txt contains 3.'],
+  ['decimal-boundary', 'Read seats.txt and report its contents.', 'seats.txt contains 9.5.'],
 ] as const) {
   test(`a contradicted ${label} claim is kept out of streaming, final answer and history`, async t => {
     const { projectRoot, engines } = fixture(t)
@@ -138,7 +215,10 @@ for (const [label, request, falseAnswer] of [
         ? [tool('write-seats', 'write_file', { path: 'seats.txt', content: '9\n' })] : []),
       tool('read-seats', 'read_file', { path: 'seats.txt' }),
       () => ({ type: 'text_delta', text: falseAnswer }),
-      () => ({ type: 'text_delta', text: corrected }),
+      messages => {
+        assert.ok(feedbackText(messages).includes('observed value is "9"'))
+        return { type: 'text_delta', text: corrected }
+      },
     ])
     const engine = new ChatEngine({ task: request, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 6 })
     engines.push(engine)
@@ -198,31 +278,42 @@ test('a repeated contradicted claim after an edit never reaches the terminal', a
   assert.ok(!JSON.stringify(engine.getConversation()).includes(falseAnswer))
 })
 
-test('a wrong count is repaired from the source before publication', async t => {
+test('a wrong count is repaired from the concrete current file without touching correct output', async t => {
   const { projectRoot, engines } = fixture(t)
-  writeFileSync(join(projectRoot, 'guests.txt'), 'Ren\nAda\nKim\n')
-  const task = 'Use guests.txt. Put the sorted guest names in arrivals.txt and the guest count in seats.txt.'
-  const falseAnswer = 'I wrote arrivals.txt and seats.txt. The guest count is 9.'
-  const corrected = 'I wrote arrivals.txt and seats.txt. The guest count is 3.'
+  writeFileSync(join(projectRoot, 'guests.txt'), 'Ren\nAda\nRen\n')
+  const task = 'Use guests.txt. Put the distinct guest names in arrivals.txt and the guest row count in seats.txt.'
+  const falseAnswer = 'I wrote arrivals.txt and seats.txt. seats.txt contains 3.'
+  const corrected = 'I wrote arrivals.txt and seats.txt. There are 3 rows and 2 distinct names. seats.txt contains 3.'
+  let arrivalsWriteCount = 0
   const runner = new ScriptedRunner([
     tool('read-guests', 'read_file', { path: 'guests.txt' }),
-    tool('write-arrivals', 'write_file', { path: 'arrivals.txt', content: 'Ada\nKim\nRen\n' }),
+    messages => {
+      arrivalsWriteCount++
+      return tool('write-arrivals', 'write_file', { path: 'arrivals.txt', content: 'Ada\nRen\n' })(messages)
+    },
     tool('read-arrivals', 'read_file', { path: 'arrivals.txt' }),
     tool('write-seats', 'write_file', { path: 'seats.txt', content: '9\n' }),
     tool('read-seats', 'read_file', { path: 'seats.txt' }),
     () => ({ type: 'text_delta', text: falseAnswer }),
     messages => {
-      assert.match(JSON.stringify(messages), /seats\.txt contains 9, but guests\.txt lists 3 entries/)
-      return tool('repair-seats', 'write_file', { path: 'seats.txt', content: '3\n' })(messages)
+      const text = feedbackText(messages)
+      assert.ok(text.includes('observed value is "9"'))
+      assert.ok(text.includes('does not accurately report the contents of seats.txt'))
+      return tool('reread-guests', 'read_file', { path: 'guests.txt' })(messages)
     },
+    tool('repair-seats', 'write_file', { path: 'seats.txt', content: '3\n' }),
     tool('recheck-seats', 'read_file', { path: 'seats.txt' }),
     () => ({ type: 'text_delta', text: corrected }),
   ])
-  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 12 })
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner, maxTurns: 14 })
   engines.push(engine)
   const events = await collect(engine, task)
-  assert.equal(readFileSync(join(projectRoot, 'seats.txt'), 'utf8'), '3\n')
-  assert.equal(readFileSync(join(projectRoot, 'arrivals.txt'), 'utf8'), 'Ada\nKim\nRen\n')
+  const summary = JSON.stringify(events.map(event => event.type === 'done'
+    ? { type: event.type, answer: event.answer }
+    : event.type === 'failed' ? { type: event.type, error: event.error } : { type: event.type }))
+  assert.equal(readFileSync(join(projectRoot, 'seats.txt'), 'utf8'), '3\n', summary)
+  assert.equal(readFileSync(join(projectRoot, 'arrivals.txt'), 'utf8'), 'Ada\nRen\n')
+  assert.equal(arrivalsWriteCount, 1, 'correct output must not be rewritten')
   const last = events.at(-1)
   assert.equal(last?.type, 'done', JSON.stringify(last))
   assert.ok(!JSON.stringify([events, engine.getConversation()]).includes(falseAnswer))
@@ -243,4 +334,17 @@ test('a plain text file delivery does not demand an unrelated software test', as
   assert.equal(last?.type, 'done', JSON.stringify(last))
   assert.equal(readFileSync(join(projectRoot, 'seats.txt'), 'utf8'), '9\n')
   assert.ok(!JSON.stringify(events).includes('COMPLETION_GATE_REJECTED'))
+})
+
+test('plain-delivery relief applies only to confirmed requested plain artifacts', () => {
+  const confirmed = {
+    tool: 'write_file', target: 'seats.txt', index: 0, exit_code: 0,
+    effect_status: 'confirmed_change' as const, mutation_paths: ['seats.txt'],
+  }
+  assert.equal(isPlainArtifactDelivery([confirmed], ['seats.txt']), true)
+  assert.equal(isPlainArtifactDelivery([{ ...confirmed, error: 'blocked', preDispatchNoEffect: true }], ['seats.txt']), false)
+  assert.equal(isPlainArtifactDelivery([{ ...confirmed, effect_status: 'indeterminate' as const }], ['seats.txt']), false)
+  assert.equal(isPlainArtifactDelivery([{ ...confirmed, mutation_paths: ['other.txt'] }], ['seats.txt']), false)
+  assert.equal(isPlainArtifactDelivery([{ ...confirmed, tool: 'write_file', target: 'app.ts', mutation_paths: ['app.ts'] }], ['seats.txt']), false)
+  assert.equal(isPlainArtifactDelivery([{ ...confirmed, tool: 'run_command', target: 'node x.js', mutation_paths: [] }], ['seats.txt']), false)
 })
