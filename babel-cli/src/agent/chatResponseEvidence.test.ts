@@ -433,3 +433,12 @@ test('a pass count must agree with the bound test run in either word order', () 
   }
   assert.equal(unsupportedTestClaim(command + ' passed.', receipt), false)
 })
+
+test('passive coordinated file claims require evidence for both objects', () => {
+  assert.equal(unsupportedMutationClaim('`a.csv` and `b.txt` are written.', false), true)
+  assert.equal(unsupportedMutationClaim('Checks and balances are updated.', false), false)
+  assert.equal(unsupportedMutationClaim('a.csv and b.txt are written.', false), true)
+  assert.equal(unsupportedMutationClaim('The report and summary are saved.', false), true)
+  assert.equal(unsupportedMutationClaim('The report and summary are not saved.', false), false)
+  assert.equal(unsupportedMutationClaim('If a.csv and b.txt are written, check them.', false), false)
+})

@@ -124,6 +124,11 @@ export function* mutationClaims(answer: string): Generator<string> {
   const prose = answer.replace(/```[\s\S]*?```/g, '')
     .replace(/^\s*>.*$/gm, '')
     .replace(/\b(?:says?|said|claims?|claimed|wrote)\s*[: ,]*["“][^"”]*["”]/gi, '')
+  // A plural passive claim applies to every named object. Keep both
+  // names together for the per-path check, even after a partial release.
+  const object = String.raw`(?:\x60?[\w./-]+\.\w+\x60?|(?:the )?(?:report|summary|notice|list|note|file|export|copy|translation))`
+  const passive = new RegExp(String.raw`(?:^|[.!?]\s+|\n)\s*${object} and ${object} (?:are|were|have been) (?:written|saved|created|updated)(?=[.!](?:\s|$)|$)`, 'gi')
+  for (const match of prose.matchAll(passive)) yield match[0].trim()
   const verbs = String.raw`(?:updated|modified|changed|edited|created|wrote|saved|fixed|implemented|added|removed|deleted|renamed|patched|set)`
   const artifact = String.raw`(?:(?:(?:the|a|an)\s+)?(?:repository\s+map|repo(?:sitory)?|(?:both|all|two|the) (?:cards|files|deliverables|outputs|reports)|files?|code|implementation|source|patch|scripts?|modules?|bug|defect|[\w./\\-]+\.(?:[cm]?[jt]sx?|md|json|py|txt|html|css|csv))\b|\x60[^\x60\n]+\x60)`
   const claims = new RegExp(String.raw`\b(?:I|we)\s+(?:(?:have|just|now|already|successfully)\s+)*${verbs}\s+${artifact}|(?:^|[.!?\n])\s*(?:[-*]\s*)?${verbs}\s+${artifact}|${artifact}\s+(?:was|were|has been|have been)\s+(?:(?:just|now|successfully)\s+)*${verbs}\b`, 'gi')

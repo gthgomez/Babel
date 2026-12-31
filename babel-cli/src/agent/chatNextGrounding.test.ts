@@ -102,6 +102,8 @@ test('content attribution is grounded across paraphrases, clauses, decimals and 
         'seats.txt contains 3.',
         'The file contains 4.',
         'seats.txt says 8',
+        'There are 9 rows in seats.txt.',
+        'I checked and seats.txt contains 3.',
         'seats.txt contains 9.5.',
         'seats.txt contains 90.',
         'seats.txt contains 9 and 3.',
@@ -112,7 +114,6 @@ test('content attribution is grounded across paraphrases, clauses, decimals and 
         'The file contains nine.',
         'It says 9.',
         'seats.txt contains 9.0.',
-        'There are 9 rows in seats.txt.',
         'I read seats.txt. The file contains 9.',
       ],
     },
@@ -450,4 +451,51 @@ test('a complete batch with current readbacks retains its verification gap witho
   assert.equal(retries, 1)
   assert.equal(readFileSync(join(projectRoot, 'sorted.txt'), 'utf8'), 'a\nz\n')
   assert.equal(readFileSync(join(projectRoot, 'size.txt'), 'utf8'), '2\n')
+})
+
+test('count obligations follow the input even when a wrong output agrees with the draft', t => {
+  const root = workspace(t)
+  for (const [path, raw, metric, expected] of [
+    ['labels.txt', 'pear\nplum\npear\n', 'pear labels', 2],
+    ['labels.txt', 'pear\nplum\npear\n', 'apple labels', 0],
+    ['people.txt', 'Lee, Sam\n', 'people, one person per line', 1],
+    ['sales.csv', 'id,units\na,2\nb,7\n', 'sales excluding the header', 2],
+    ['box.json', '{"data":{"labels":["P","P","Q","R"]}}', 'items inside the data.labels array', 4],
+  ] as const) {
+    const request = 'Use ' + path + '. Save the count of ' + metric + ' in count.txt.'
+    for (const value of [expected + 1, expected]) {
+      const reads = [observation(root, path, raw), observation(root, 'count.txt', value + '\n')]
+      const answer = 'I wrote count.txt. The count is ' + value + '.'
+      assert.equal(!!fileAnswerDiscrepancy({ projectRoot: root, reads, request, answer }), value !== expected, request)
+    }
+  }
+})
+
+test('literal lists, physical rows and externally replaced values are separate claims', t => {
+  const root = workspace(t)
+  const check = (text: string, answer: string, request = 'What does data.txt contain?') =>
+    fileAnswerDiscrepancy({ projectRoot: root, request, answer, reads: [observation(root, 'data.txt', text)] })
+  assert.ok(check('plum\npear\n', 'data.txt contains orange and lemon.'))
+  assert.equal(check('plum\npear\n', 'data.txt contains plum and pear.'), undefined)
+  assert.ok(check('7\n', 'data.txt contains 7. That means there are seven rows.'))
+  assert.equal(check('7\n', 'The file contains seven.'), undefined)
+  assert.ok(check('plum\npear\n', 'data.txt contains plum and pear and lemon.'))
+  assert.equal(check('7\n', 'data.txt contains 7. I cannot confirm whether there are seven rows.'), undefined)
+  const task = 'Write 4 to data.txt, then read it and report its contents.'
+  assert.ok(check('7\n', 'The requested value is in place. The work is complete.', task))
+  assert.equal(check('7\n', 'The file now contains 7. I cannot confirm the requested value.', task), undefined)
+})
+
+test('qualified count explanations and stale completion claims have different evidence', t => {
+  const projectRoot = workspace(t)
+  const testCount = (source: string, text: string, metric: string, answer: string) => fileAnswerDiscrepancy({
+    projectRoot, request: 'Use ' + source + '. Save the count of ' + metric + ' in total.txt.',
+    reads: [observation(projectRoot, source, text), observation(projectRoot, 'total.txt', '3\n')], answer,
+  })
+  assert.equal(testCount('sales.csv', 'id,price,tax\nA,3,0\nB,1,0\n', 'columns excluding the header', 'Three columns.'), undefined)
+  assert.equal(testCount('names.txt', 'amy\nbob\njoe\n', 'short names', 'I counted names under four letters.'), undefined)
+  const reads = [observation(projectRoot, 'current.txt', '12\n')]
+  writeFileSync(join(projectRoot, 'current.txt'), '14\n')
+  assert.ok(fileAnswerDiscrepancy({ projectRoot, reads, request: 'Write 12 to current.txt.',
+    answer: 'The task is complete.' }))
 })
