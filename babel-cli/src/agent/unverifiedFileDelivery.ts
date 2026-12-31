@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { GateToolLogEntry, CompletionVerificationContext } from './completionGatePolicy.js'
-import { analyzeTaskShape, type ChatTaskClass } from '../config/chatTaskClass.js'
+import { analyzeTaskShape, directedWorkspaceScope, explicitArtifactPaths, type ChatTaskClass } from '../config/chatTaskClass.js'
 import { isAuthoritativeVerifierCommand } from './completionGatePolicy.js'
 import type { ChatEngineStreamingLoopHost } from './chatEngineContracts.js'
 import { discoverProjectTestCommands } from './projectTestDiscovery.js'
@@ -42,6 +42,17 @@ function singleFileRequest(prose: string, root: string, images: ReadonlyMap<stri
         !/\b(?:from|using)\s+[`"']?$/i.test(rest.slice(0, file.index))) return false
   }
   return true
+}
+
+// Only shorten a repeated, non-certifying recovery. Require the complete
+// named batch, with no pending decisions, extra edits or command requests.
+function completeBatch(runtime: TurnRuntimeSnapshot, root: string, images: ReadonlyMap<string, string>): boolean {
+  if ([...images.keys()].some(path => !artifactTypes.has(extname(path).toLowerCase()))) return false
+  if (!runtime.modelLedAuto || runtime.outputStage || images.size < 2 || checkRequest.test(runtime.taskText) ||
+      /\b(?:also|then|additionally|debug|launch|invoke|run|deploy|publish|repair|fix|if|unless|hold|approve)\b/i.test(runtime.taskText)) return false
+  const directed = directedWorkspaceScope(runtime.taskText, () => true)?.destination
+  const outputs = new Set([...explicitArtifactPaths(runtime.taskText), ...[directed ?? []].flat()].map(path => resolve(root, path)))
+  return outputs.size === images.size && [...outputs].every(path => images.has(path))
 }
 
 const inspections = new Set(['read_file', 'read_range', 'grep', 'glob', 'list_dir', 'search'])
@@ -104,7 +115,8 @@ export function fileRecoveryPostImages(
       images.set(resolve(root, path), hash)
     }
   }
-  return index === writes.length && singleFileRequest(runtime.taskText, root, images) ? images : null
+  if (index !== writes.length) return null
+  return singleFileRequest(runtime.taskText, root, images) || completeBatch(runtime, root, images) ? images : null
 }
 
 /** Retained file delivery only: these observations never certify task fulfillment. */

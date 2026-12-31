@@ -420,3 +420,34 @@ test('changing the population invalidates a frozen distinct count in either word
     }
   }
 })
+
+test('a complete batch with current readbacks retains its verification gap without exhausting AUTO', async t => {
+  const { projectRoot, engines } = fixture(t)
+  writeFileSync(join(projectRoot, 'source.txt'), 'z\na\n')
+  const task = 'Use source.txt. Write sorted.txt with the sorted letters and size.txt with the line count.'
+  const answer = 'Wrote sorted.txt and size.txt. I did not run tests.'
+  let retries = 0
+  const runner = new ScriptedRunner([
+    tool('input', 'read_file', { path: 'source.txt' }),
+    tool('sort', 'write_file', { path: 'sorted.txt', content: 'a\nz\n' }),
+    tool('see-sort', 'read_file', { path: 'sorted.txt' }),
+    tool('size', 'write_file', { path: 'size.txt', content: '2\n' }),
+    tool('see-size', 'read_file', { path: 'size.txt' }),
+    () => ({ type: 'text_delta', text: answer }),
+    ...Array.from({ length: 2 }, (): Reply => () => {
+      retries++
+      return { type: 'text_delta', text: answer }
+    }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner,
+    executionPolicy: { profile: 'host_native', source: 'default', expectedBoundary: 'host' }, maxTurns: 8 })
+  engines.push(engine)
+  const events: ChatEvent[] = []
+  for await (const event of engine.submitMessageStream(task)) events.push(event)
+  const last = events.at(-1)
+  assert.equal(last?.type, 'done', JSON.stringify(last))
+  assert.equal(last.outcome, 'UNVERIFIED_PATCH', JSON.stringify(last))
+  assert.equal(retries, 1)
+  assert.equal(readFileSync(join(projectRoot, 'sorted.txt'), 'utf8'), 'a\nz\n')
+  assert.equal(readFileSync(join(projectRoot, 'size.txt'), 'utf8'), '2\n')
+})
