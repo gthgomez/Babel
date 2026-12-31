@@ -108,18 +108,24 @@ export async function bridgeClaudeCanUseTool(input: {
   if (input.activeGeneration() !== input.generation) {
     return { behavior: 'deny', message: 'stale_generation' };
   }
-  const action = toolToAction(input.req, input.cwd);
+  let approvedInput: Record<string, unknown>;
+  let action: AgentAction | null;
+  let digest: string;
+  try {
+    approvedInput = structuredClone(input.req.input);
+    action = toolToAction({ ...input.req, input: approvedInput }, input.cwd);
+    digest = sha256Utf8(stableJson({
+      toolName: input.req.toolName,
+      toolUseID: input.req.toolUseID ?? null,
+      input: approvedInput,
+    }));
+  } catch {
+    return { behavior: 'deny', message: 'unknown_tool_representation' };
+  }
   if (!action) {
     return { behavior: 'deny', message: 'unknown_tool_representation' };
   }
   const toolTag = input.req.toolUseID ? ` toolUseID=${input.req.toolUseID}` : '';
-  const digest = sha256Utf8(
-    stableJson({
-      toolName: input.req.toolName,
-      toolUseID: input.req.toolUseID ?? null,
-      input: input.req.input,
-    }),
-  );
   const allowed = await input.broker.requestAllowOnce({
     action:
       action.type === 'ask_approval'
@@ -142,5 +148,17 @@ export async function bridgeClaudeCanUseTool(input: {
   if (input.activeGeneration() !== input.generation) {
     return { behavior: 'deny', message: 'stale_generation_after_approval' };
   }
-  return { behavior: 'allow', updatedInput: input.req.input };
+  try {
+    const liveDigest = sha256Utf8(stableJson({
+      toolName: input.req.toolName,
+      toolUseID: input.req.toolUseID ?? null,
+      input: input.req.input,
+    }));
+    if (liveDigest !== digest) {
+      return { behavior: 'deny', message: 'stale_tool_input_after_approval' };
+    }
+  } catch {
+    return { behavior: 'deny', message: 'stale_tool_input_after_approval' };
+  }
+  return { behavior: 'allow', updatedInput: approvedInput };
 }
