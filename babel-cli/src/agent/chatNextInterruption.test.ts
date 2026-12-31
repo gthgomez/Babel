@@ -134,6 +134,21 @@ test('a status question carries the held approval state and the model text canno
   const events = await collect(status, 'What is the current status?')
   assert.equal(events.at(-1)?.type, 'done')
   assert.equal(status.getTurnRuntimeSnapshot()?.outputStage?.released, false)
+  status.closeAdmissionStore()
+  engines.pop()
+  const unrelated = await ChatEngine.restore(runId, { ...options, providerRunner: new ScriptedRunner([
+    tool('inspect', 'read_file', { path: 'inventory.txt' }),
+    tool('forbidden', 'write_file', { path: 'first.txt', content: '5' }),
+    () => ({ type: 'text_delta', text: 'Done.' }),
+  ]) })
+  engines.push(unrelated)
+  const refused = await collect(unrelated, 'I approve both exports.')
+  const terminal = refused.at(-1)
+  assert.ok(terminal?.type === 'done')
+  assert.match(terminal.answer, /BLOCKED_POLICY/)
+  assert.deepEqual(refused.filter(event => JSON.stringify(event).includes('Done.')).map(event => event.type), [])
+  assert.ok(!JSON.stringify(unrelated.getConversation()).includes('Done.'))
+  assert.equal(unrelated.getTurnRuntimeSnapshot()?.outputStage?.released, false)
   assert.throws(() => readFileSync(join(projectRoot, 'first.txt')), { code: 'ENOENT' })
 })
 
