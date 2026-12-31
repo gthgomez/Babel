@@ -1,3 +1,4 @@
+import { autoArtifactContext } from './chatDeliveryEvidence.js'
 import type {
   ChatEvent,
   ChatEngineStreamingLoopHost,
@@ -46,6 +47,7 @@ export async function* finalizeStreamingTurnLimit(input: {
       task: host.options.task,
       requiredVerifierCommands: host.getResolvedRequiredVerifiers(),
       toolCallLog: host.toolCallLog,
+      ...autoArtifactContext(host.options, host.getTurnRuntimeSnapshot?.()),
     });
     const gateResult = host.evaluateCompletionGate(
       { type: "completion", answer: "" },
@@ -91,6 +93,7 @@ export async function* finalizeStreamingTurnLimit(input: {
       task: host.options.task,
       requiredVerifierCommands: host.getResolvedRequiredVerifiers(),
       toolCallLog: host.toolCallLog,
+      ...autoArtifactContext(host.options, host.getTurnRuntimeSnapshot?.()),
     });
     const gateResult = host.evaluateCompletionGate(
       { type: "completion", answer: "" },

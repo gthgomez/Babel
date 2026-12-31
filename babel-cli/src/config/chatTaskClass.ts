@@ -643,11 +643,14 @@ const PROTECTED_EDIT_OBJECT = '(?:(?:the|any|our|your|this|that)\\s+)?(?:' +
   'permissions?|verification\\s+gates?|provider\\s+accounting|(?:unrelated|other)\\s+(?:files?|code)|' +
   // A preservation clause about the published surface ("do not change public
   // APIs") is scoped to that surface; it must not be read as a global no-edit
-  // directive that erases the requested repair. The same applies to a named
-  // sibling behavior the user wants untouched.
+  // directive that erases the requested repair. The same applies to behavior
+  // preserved while changing source: a behavior constraint is not an edit ban.
   `(?:its\\s+)?${API_SURFACE_OBJECT}|` +
-  'behavior\\s+of\\s+(?!\\s*(?:the|its|this)?\\s*(?:entire|whole)?\\s*(?:application|app|system|service|project|codebase|repository|program|platform|product)\\b)(?:the\\s+|its\\s+|this\\s+)?[A-Za-z_$][\\w$.-]*(?:\\s+[A-Za-z_$][\\w$.-]*){0,3}|' +
-  '(?!\\s*(?:the|its|this)?\\s*(?:entire|whole)?\\s*(?:application|app|system|service|project|codebase|repository|program|platform|product)\\b)[A-Za-z_$][\\w$.-]*[\\u0027’]s\\s+(?:public\\s+)?behaviou?r|' +
+  '(?:(?:the|its|this|an?)\\s+)?(?:(?:entire|whole|existing|current|public|observable)\\s+)*(?:application|app|system|service|project|codebase|repository|program|platform|product)\\s+(?:(?:existing|current|public|observable)\\s+)?behaviou?rs?|' +
+  '(?:(?:the|its|this|an?)\\s+)?(?:application|app|system|service|project|codebase|repository|program|platform|product)[\\u0027’]s\\s+(?:(?:existing|current|public|observable)\\s+)?behaviou?rs?|' +
+  '(?:(?:the|its|this)\\s+)?behaviou?rs?(?:\\s+(?:of|for|in|when|under|with|on)\\s+(?!(?:and|or)\\b)[\\w-]+(?:\\s+(?!(?:and|or)\\b)[\\w-]+){0,3})?|' +
+  '(?:the\\s+)?way\\s+(?:(?:the|its|this)\\s+)?(?:application|app|system|service|project|codebase|repository|program|platform|product|it)\\s+(?:behaves?|works?|operates?|functions?)|' +
+  'how\\s+(?:(?:the|its|this)\\s+)?(?:application|app|system|service|project|codebase|repository|program|platform|product|it)\\s+(?:behaves?|works?|operates?|functions?)|' +
   '[`"\\\']?[\\w./\\\\-]+\\.[A-Za-z0-9_-]{1,12}[`"\\\']?)';
 const PROTECTED_EDIT_OBJECT_LIST = new RegExp(
   `^${PROTECTED_EDIT_OBJECT}(?:${COORD_SEPARATOR}(?:${READ_ONLY_VERB_SOURCE}\\s+)?${PROTECTED_EDIT_OBJECT})*$`, 'i',
@@ -943,9 +946,15 @@ const coordinatedOutput = new RegExp(String.raw`${NAMED_PATH_SEPARATOR}(?:(?:cre
 /** Bind a fresh owner save command to a single, explicitly proposed new file.
  * Neither a continuation nor an assistant's proposed path is a save request. */
 export function approvedSaveDestination(prior: string, reply: string): string | undefined {
-  const command = reply.trim()
+  const command = reply.trim().replace(/^(?:(?:yes|approved|looks good)[,!.]\s*|go ahead and\s+)/i, '')
   if (stripQuotedTaskEvidence(command) !== command || hasExplicitEditDenial(command) ||
       PENDING_EXECUTION_LIMIT.test(command) || DEFERRED_EXECUTION.test(command)) return
+  if (!/^(?:please\s+)?(?:save it|put it on disk)(?: now)?[.!]?$/i.test(command)) return
+  return pendingSaveDestination(prior)
+}
+
+/** A proposed destination is a ceiling only. It does not authorize a save. */
+export function pendingSaveDestination(prior: string): string | undefined {
   const pending = new RegExp(String.raw`(?:^|[.!?]\s+)${APPROVAL_REQUEST}\s+before\s+saving[.!]?$`, 'i')
   // A code span containing only a path is a named operand. A quoted
   // instruction, ambiguous second path or further limit cannot grant access.
@@ -958,9 +967,6 @@ export function approvedSaveDestination(prior: string, reply: string): string | 
   const preview = active.replace(placement ? target : pending, '')
   if (hasExplicitEditDenial(preview) || [...scopedEditProhibitions(preview)].length ||
       PENDING_EXECUTION_LIMIT.test(preview) || DEFERRED_EXECUTION.test(preview)) return
-  // A complete, unconditional imperative is required. A positive comment
-  // alone or an answer to a different decision cannot release this scope.
-  if (!/^(?:looks good[,!.]\s*)?(?:please\s+)?(?:save it|put it on disk)(?: now)?[.!]?$/i.test(command)) return
   if (placement) {
     const path = placement[1]
     const tail = active.slice(placement.index + placement[0].length)
@@ -1027,6 +1033,12 @@ export function directedWorkspaceScope(task: string, newDestination?: (path: str
     // A trailing question may refer to a second, absent input. Keep
     // destinations preceding it without treating that reference as a grant.
     const directive = active.split(secondaryResponse)[0]!.split(QUESTION_WORD)[0]!
+    // Parallel objects can name the file before its contents.
+    const pair = /^(?:put|save)\s+([\w./-]+\.\w+)\s+with\s+(?:the\s+)?[\w -]+\s+and\s+([\w./-]+\.\w+)\s+with\s+(?:the\s+)?[\w -]+$/i.exec(directive)
+    if (pair && pair.slice(1).every(path => isDirectedArtifactDestination(path) && newDestination(path))) {
+      for (const path of pair.slice(1)) destinations.add(path)
+      continue
+    }
     let previousEnd = 0
     for (const match of directive.matchAll(directedPath)) {
       // After a destination, accept only a coordinated object or a
@@ -1664,7 +1676,7 @@ export function listCodingProfileSummaries(): CodingProfileSummary[] {
 /** An operator's intermediate sign-off limits writes even when the model
  * proposes all outputs in one batch. Resolve only an unambiguous first
  * destination. A later status question never grants a write. */
-export function stagedOutputLimit(task: string): { first?: string; pending?: string[] } | undefined {
+export function stagedOutputLimit(task: string): { first?: string; pending?: string[]; group?: string; subject?: string; repair?: string } | undefined {
   if (!/\bsign[ -]off\b/i.test(task)) return
   const prose = inferFreshTaskAcceptance(task).activeProse.map(line => stripQuotedTaskEvidence(line))
   const clauses = foregroundTaskClauses(prose, true, 'keep-prefix')
@@ -1706,5 +1718,9 @@ export function stagedOutputLimit(task: string): { first?: string; pending?: str
   if (hasExplicitEditDenial(task) || [...scopedEditProhibitions(task)].length ||
       clauses.some(isExclusivePathEditConstraint) || ![...pending].every(isDirectedArtifactDestination)) return { first: destination }
   pending.delete(destination)
-  return { first: destination, pending: [...pending] }
+  const repair = first === 1 ? /^(?:repair|fix)\s+([\w./-]+\.\w+)$/i.exec(stripTaskRequestPrefix(clauses[0]!))?.[1] : undefined
+  const subject = /\bsign[ -]off on (?:the )?([\w-]+)$/i.exec(boundary)?.[1]
+  return { first: destination, pending: [...pending],
+    ...(repair && isDirectedArtifactDestination(repair) && !pending.has(repair) && repair !== destination ? { repair } : {}),
+    ...(group && separateGroup ? { group } : {}), ...(subject ? { subject } : {}) }
 }

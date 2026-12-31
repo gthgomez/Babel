@@ -4,6 +4,8 @@ import { parseForegroundCommandClause } from './commandArgv.js'
 // consume the whole suffix so later conditions and arguments stay visible.
 const ONE_TIME_COUNT = /(?<!\S)(?:exactly\s+1\s+time|once\s+only|(?:(?:exactly|only|just|at\s+most)\s+)?(?:once|one\s+time))(?:,\s+please$)?(?=\s|$)/gi
 const LOCAL_ARTIFACT_PURPOSE = /\s+to\s+(?:create|generate|produce|write(?:\s+to)?)\s+/i
+// A trailing edit prohibition qualifies the same run; it is not a second command or purpose.
+const EDIT_ONLY_TAIL = /^\s+(?:without\s+(?:editing|changing|modifying|touching|altering)(?:\s+(?:any|the)?\s*(?:files?|code))?|(?:and\s+)?(?:do not|don['’]t|never)\s+(?:edit|change|modify|touch)(?:\s+(?:any|the)?\s*(?:files?|code))?)\s*[.!]?$/i
 
 /** Keep offsets while excluding literal argv and path operands from prose grammar. */
 export function maskQuotedOperands(text: string): string {
@@ -39,7 +41,8 @@ export function oneTimeOperationParts(clause: string): { argv: string[]; purpose
     purpose = body.slice(purposeMarker.index + purposeMarker[0].length, count.index).trim()
   } else {
     const end = purposeMarker?.index ?? body.length
-    if (masked.slice(count.index + count[0].length, end).trim()) return null
+    const tail = body.slice(count.index + count[0].length, end)
+    if (tail.trim() && !EDIT_ONLY_TAIL.test(tail)) return null
     command = body.slice(0, count.index).trim()
   }
   const argv = parseForegroundCommandClause('Run ' + command.trim())

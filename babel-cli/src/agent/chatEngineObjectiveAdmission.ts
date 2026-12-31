@@ -247,7 +247,10 @@ export function admitObjectiveSubmission(
   const acceptedOperation = {
     requestedOperation,
     ...(input.taskIntent !== undefined ? { requestedTaskIntent: input.taskIntent } : {}),
-    requestedContinueTask: input.continueTask === true || prepared.decisionContinuation === true,
+    // An unanswered or rejected sign-off can be presented as status. Never
+    // replay it as an accepted decision just because it matched an option.
+    requestedContinueTask: !(runtime.outputStage && runtime.presentationOnly) &&
+      (input.continueTask === true || prepared.decisionContinuation === true),
     ...(prepared.verificationDecisionReply ? { verificationDecisionReply: prepared.verificationDecisionReply } : {}),
     ...(objectiveOperation ? { objectiveOperation } : {}),
     ...(runtime.directedArtifact ? { objectiveDirectedArtifact: runtime.directedArtifact.destination ?? null } : {}),

@@ -292,6 +292,7 @@ type TerminalAnswerInput = {
   requiredExecutionBlocked?: boolean
   requiredVerifierFailure?: CompletionDecision['requiredVerifierFailure']
   task: string
+  deniedAutoStatusEdit: boolean
   implementation: boolean
   toolCallLog: ChatTerminalSnapshot['evidence']['observability']['toolCallLog']
   verifierReceipt?: BoundChatVerifierReceipt | null | undefined
@@ -491,6 +492,9 @@ function formatTerminalAnswerForOutcome(
   const unverifiedTerminal = input.status === 'completed' && input.outcome === 'UNVERIFIED_PATCH'
   const blockedRecovery = input.status === 'blocked' && input.outcome === 'BLOCKED_POLICY'
   const decisionDeferral = input.outcome === 'NEEDS_HUMAN_DECISION'
+  if (input.deniedAutoStatusEdit && blockedRecovery) {
+    return 'Completion status: BLOCKED_POLICY. The proposed edit was denied. No workspace edits were recorded on this turn.'
+  }
   const observed = observedCheckAnswer(input)
   if (observed) return observed
   // A client may display the bare JSON without our envelope. No claimed
@@ -926,6 +930,12 @@ function hasDeniedEdit(log: TerminalAnswerInput['toolCallLog']): boolean {
   return log.some(entry => entry.error === 'blocked' && isDirectMutationTool(entry.tool))
 }
 
+// A denied edit on a status turn cannot establish completion of the held task.
+function deniedAutoStatusEdit({ context, outcome, evidence }: ChatTerminalSnapshot): boolean {
+  return context.executionProfile === 'chat' && context.modelLedAuto === true &&
+    context.presentationOnly === true && !outcome.hasMutation && hasDeniedEdit(evidence.observability.toolCallLog)
+}
+
 function hasRequestedCheckEvidence(
   snapshot: ChatTerminalSnapshot,
   requestedCheck: ReturnType<typeof requestedCheckReport>,
@@ -965,9 +975,10 @@ export function normalizeInspectedNoChange(
   answer?: string,
 ): TerminalOutcome {
   const { projectRoot, task } = snapshot.context.options
-  if (snapshot.context.presentationOnly || snapshot.context.executionProfile === 'plan') return outcome
-  const condition = snapshot.context.conditionalRepairCommand
+  if (snapshot.context.executionProfile === 'plan') return outcome
   if (outcome !== 'VERIFIED_COMPLETE' && outcome !== 'UNVERIFIED_PATCH' && outcome !== 'NO_CHANGE_REQUIRED') return outcome
+  if (snapshot.context.presentationOnly) return deniedAutoStatusEdit(snapshot) ? 'BLOCKED_POLICY' : outcome
+  const condition = snapshot.context.conditionalRepairCommand
   const request = requestedCheckReport(task)
   const counts = requestedTestCounts(task)
   // The kernel already checks implementation proof. A separate request for
@@ -1211,6 +1222,7 @@ export function completeChatStream(
     status: terminal.status,
     hasMutation,
     task: snapshot.context.options.task,
+    deniedAutoStatusEdit: deniedAutoStatusEdit(snapshot),
     implementation,
     toolCallLog: snapshot.evidence.observability.toolCallLog,
     checkReview: checkFollowUp(snapshot.evidence.sessionEvents.events.filter(event => event.turn_id === snapshot.context.turnId)),
@@ -1783,6 +1795,7 @@ export function assembleChatResult(
         status: terminal.status,
         hasMutation,
         task: snapshot.context.options.task,
+        deniedAutoStatusEdit: deniedAutoStatusEdit(snapshot),
         implementation,
         toolCallLog: snapshot.evidence.observability.toolCallLog,
         verifierReceipt: snapshot.outcome.lastVerifierReceipt,

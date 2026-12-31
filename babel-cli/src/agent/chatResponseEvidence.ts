@@ -35,9 +35,9 @@ function commandAt(text: string, start: number): {command: string; end: number} 
 }
 
 function* explicitClaims(prose: string) {
-  const claims = new RegExp(String.raw`\b(?:(?<count>\d+)\s+)?(?<unit>tests?|test suite|suite)\s+(?:(?:all|already|now)\s+)*(?:pass(?:es|ed)?|(?:is|are|was|were)\s+(?:passing|green|successful))\b|(?<execution>\b(?:I\s+|we\s+)?(?:have\s+)?(?:ran|executed)\s+)(?=\x60?${commandFamily}\b)|\x60?${commandFamily}\b`, 'gi')
+  const claims = new RegExp(String.raw`\b(?<passes>\d+)\s+(?:passes|passed)(?:\s+tests?)?\b|\b(?:(?<count>\d+)\s+)?(?<unit>tests?|test suite|suite)\s+(?:(?:all|already|now)\s+)*(?:pass(?:es|ed)?|(?:is|are|was|were)\s+(?:passing|green|successful))\b|(?<execution>\b(?:I\s+|we\s+)?(?:have\s+)?(?:ran|executed)\s+)(?=\x60?${commandFamily}\b)|\x60?${commandFamily}\b`, 'gi')
   for (let match; (match = claims.exec(prose));) {
-    const generic = /^(?:\d+\s+)?(?:tests?|test suite|suite)\s/i.test(match[0])
+    const generic = match.groups?.passes !== undefined || /^(?:\d+\s+)?(?:tests?|test suite|suite)\s/i.test(match[0])
     const parsed = generic ? null : commandAt(prose,match.groups?.execution ? claims.lastIndex : match.index)
     if (!generic && !parsed) continue
     const end = parsed?.end ?? claims.lastIndex
@@ -45,8 +45,8 @@ function* explicitClaims(prose: string) {
     const result = /^\s*(?:[→:—-]\s*)?(?:passed|succeeded|exit(?:\s+code)?\s*[:=]?\s*0)\b/i.exec(tail)
     if (!generic && !match.groups?.execution && !result) { claims.lastIndex = end; continue }
     yield {index:match.index,text:prose.slice(match.index,end + (result?.[0].length ?? 0)),
-      unit: match.groups?.unit,
-      count: match.groups?.count === undefined ? undefined : Number(match.groups.count),
+      unit: match.groups?.passes ? 'tests' : match.groups?.unit,
+      count: match.groups?.passes ? Number(match.groups.passes) : match.groups?.count === undefined ? undefined : Number(match.groups.count),
       command:parsed?.command,tail,execution:!!match.groups?.execution}
     claims.lastIndex = end + (result?.[0].length ?? 0)
   }
@@ -76,6 +76,8 @@ export function unsupportedTestClaim(answer: string, receipt: ResponseVerifierEv
         /\b(?:no|not|never|cannot|can't|don't|didn't|haven't)\s+(?:\w+\s+){0,3}$/i.test(prefix) ||
         (/^\s*(?:do|does|did|have|has|are|were|was|can|could|would)\b/i.test(prefix) && /^[^.!\n]*\?/.test(tail)) ||
         /^\s*(?:(?:you(?: can| should)?|please|next,?|then|to)\s+)?(?:check|verify|ensure|make sure)\s+(?:that\s+)?$/i.test(prefix)) continue
+    if (/^\d+\s+(?:passes|passed)\b/i.test(match.text) && !ordered.length &&
+        !/\b(?:tests?|suite|pytest|vitest|tap)\b/i.test(prose)) continue
     const numeric = match.count !== undefined
     if (numeric && !/^tests?$/i.test(match.unit ?? '')) return true
     const command = match.command ?? (numeric && priorCommand && !/[.!?\n;]/.test(prose.slice(priorCommand.end, match.index)) ? priorCommand.command : undefined)

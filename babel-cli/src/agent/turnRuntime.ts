@@ -20,6 +20,8 @@ import {
   hasExplicitEditDenial,
   directedWorkspaceScope,
   approvedSaveDestination,
+  pendingSaveDestination,
+  stripQuotedTaskEvidence,
   stagedOutputLimit,
   conditionalArtifactProse,
   permitsVerificationAssets,
@@ -31,6 +33,7 @@ import {
   type TaskShape,
   type RequestedTaskOperation,
 } from '../config/chatTaskClass.js';
+import { isDirectedArtifactDestination } from '../utils/relative-edit-scope.js'
 import { isConversationalTurnText, isInspectionRequest } from './chatEngineTaskIntent.js'
 import { resolveCompletionVerificationContext } from './completionGatePolicy.js';
 import { verificationRestrictionSources, type VerificationApprovalProjection, type VerificationDecisionReplyV1 } from './verificationDecisionApproval.js';
@@ -71,7 +74,7 @@ export interface TurnRuntimeSnapshot extends TurnRuntimeCounters {
   /** The model may choose how to produce a directed artifact in AUTO. */
   directedArtifact?: { destination?: string | string[] };
   /** A restriction within the accepted task. Never an independent grant. */
-  outputStage?: { first: string; pending: string[]; released: boolean }
+  outputStage?: { first: string; pending: string[]; released: boolean; approved?: string[]; repair?: string }
   escalationReason?: string;
   gatePolicy: VerificationPolicy | null;
   /** Last sticky intent retained for explicit continuation. */
@@ -117,6 +120,8 @@ export interface BeginUserSubmissionInput {
   scopeAppSelection?: boolean
   modelLedAuto?: boolean
   newDestination?: (path: string) => boolean
+  /** Live sign-off needs a recorded first delivery from this objective. */
+  delivered?: (path: string) => boolean
   /**
    * Explicit continuation linkage: preserve counters/verifier-facing state
    * from the previous submission. Default false = isolate.
@@ -182,7 +187,84 @@ export function isStatusPrompt(taskText: string): boolean {
 }
 
 export function isAmendmentPrompt(taskText: string): boolean {
-  return AMENDMENT_PROMPT_RE.test(taskText.trim()) || isRetainedCorrection(taskText);
+  return AMENDMENT_PROMPT_RE.test(taskText.trim()) || isRetainedCorrection(taskText)
+}
+
+const STAGED_PATH = String.raw`[\w./\\-]+\.[A-Za-z0-9_-]{1,12}`
+
+/** Carry an explicit user destination change into the staged scope. */
+function applyStageAmendments(stage: { first: string; pending: string[]; released: boolean } | undefined, amendments: readonly string[]) {
+  if (!stage) return undefined
+  let first = stage.first
+  const pending = [...stage.pending]
+  const identity = (path: string) => {
+    const cleaned = path.replaceAll('\\', '/').replace(/(^|\/)(?:\.\/)+/g, '$1')
+    return process.platform === 'win32' ? cleaned.toLowerCase() : cleaned
+  }
+  const replace = (from: string, to: string): boolean => {
+    const key = identity(from)
+    if (identity(first) === key) first = to
+    else {
+      const index = pending.findIndex(path => identity(path) === key)
+      if (index < 0) return false
+      pending[index] = to
+    }
+    return true
+  }
+  for (const amendment of amendments) {
+    const text = amendment.trim().replace(AMENDMENT_PROMPT_RE, '').trim()
+    if (/^(?:i\s+)?(?:approve|go ahead|yes,)\b/i.test(text)) continue
+    const mentioned = pending.filter(path => text.includes(path))
+    if (stripQuotedTaskEvidence(text) !== text || hasExplicitEditDenial(text) ||
+        /\?|\b(?:if|unless|when|before|after|until)\b/i.test(text)) {
+      if (mentioned.length) return
+      continue
+    }
+    const actions = text.replace(/[.!]$/, '').split(/;\s*|\s+and\s+/i)
+    for (const action of actions) {
+      const cancel = /^(?:cancel|drop)\s+(.+)$/i.exec(action)
+      if (cancel) {
+        const index = pending.findIndex(path => identity(path) === identity(cancel[1]!))
+        if (index < 0) return
+        pending.splice(index, 1)
+        continue
+      }
+      const direct = new RegExp('^(?:change (?:the destination of )?|replace )(' + STAGED_PATH +
+        ') (?:to|with) (' + STAGED_PATH + ')$', 'i').exec(action)
+      const redirect = new RegExp('^(?:write|save|put) (?:[\\w-]+ )*(?:to|into|as|at) (' + STAGED_PATH +
+        ') (?:instead of|rather than) (' + STAGED_PATH + ')$', 'i').exec(action)
+      if (direct && !replace(direct[1]!, direct[2]!)) return
+      if (redirect && !replace(redirect[2]!, redirect[1]!)) return
+      // An unresolved reference cannot leave the old destination writable.
+      if (!direct && !redirect && mentioned.some(path => action.includes(path))) return
+    }
+  }
+  if (![first, ...pending].every(isDirectedArtifactDestination) ||
+      new Set([first, ...pending].map(identity)).size !== pending.length + 1) return
+  return { first, pending, released: stage.released }
+}
+
+/** Resolve only complete owner decisions, using the accepted objective's own nouns. */
+function approvedOutputs(previous: TurnRuntimeSnapshot, reply: string): string[] | undefined {
+  const held = previous.outputStage
+  if (!held?.pending.length) return
+  const scope = stagedOutputLimit(previous.durableObjective ?? previous.taskText)
+  if (!scope?.first) return
+  const decision = /^(?:(?:i\s+)?approve|(?:yes,\s*)?go ahead with)\s+(.+?)(?:[.!]\s+(?:please\s+)?create\s+(.+?))?[.!]?$/i.exec(reply.trim())
+  if (!decision) return
+  const resolve = (object: string, allowSubject: boolean): string[] | undefined => {
+    if (held.pending.includes(object)) return [object]
+    const noun = object.toLowerCase().replace(/\s+as originally requested$/, '').replace(/^the\s+/, '')
+    if (allowSubject && scope.subject && noun === scope.subject.toLowerCase()) return held.pending
+    if (/^(?:both|two|remaining two)\b/.test(noun) && held.pending.length !== 2) return
+    if (noun === 'remaining two') return held.pending
+    const head = noun.replace(/^(?:both|all|two)\s+/, '').replace(/^remaining\s+/, '')
+    if (head === scope.group?.toLowerCase() || (head !== noun && /^(?:files|outputs|work|deliverables)$/.test(head))) return held.pending
+  }
+  const selection = resolve(decision[1]!, true)
+  if (!selection || !decision[2]) return selection
+  const requested = resolve(decision[2], false)
+  return requested?.every(path => selection.includes(path)) ? requested : undefined
 }
 
 /**
@@ -192,18 +274,22 @@ export function isAmendmentPrompt(taskText: string): boolean {
 export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntimeSnapshot {
   const prev = input.previous ?? null;
   const modelLedAuto = input.modelLedAuto === true && (input.operation ?? 'AUTO') === 'AUTO'
-  const held = modelLedAuto && prev?.projectRoot === input.projectRoot && prev?.modelLedAuto &&
-    !prev.outputStage?.released ? prev.outputStage : undefined
-  const release = held && held.pending.length > 0 && input.continueTask !== false &&
-    /^i\s+approve\s+the\s+remaining\s+(?:files|outputs|work|deliverables|two)(?:\s+as\s+originally\s+requested)?[.!]?$/i.test(input.userInput.trim()) &&
-    (!/\btwo\b/i.test(input.userInput) || held.pending.length === 2)
-  const continueTask = (input.continueTask === true || release === true) && prev != null;
+  const prior = modelLedAuto && prev?.projectRoot === input.projectRoot && prev?.modelLedAuto ? prev : undefined
+  const held = prior?.outputStage
+  const release = prior && held && input.continueTask !== false && (!input.delivered || input.delivered(held.first))
+    ? approvedOutputs(prior, input.userInput) : undefined
+  const cancellation = !!held && /^(?:please\s+)?(?:cancel|abandon|drop|do not make|don't make)\b/i.test(input.userInput.trim())
+  const decision = !!held && /^(?:i\s+)?(?:approve\b|(?:yes,\s*)?go ahead\b)/i.test(input.userInput.trim())
+  const continueTask = (input.continueTask === true || !!release) && prev != null;
   const continuationGesture = !continueTask && prev != null && isContinuationPrompt(input.userInput);
-  const statusQuestion = prev != null && (isStatusPrompt(input.userInput) ||
+  const statusQuestion = prev != null && (isStatusPrompt(input.userInput) || (decision && !release) ||
+    (!!prior && input.userInput.trim().endsWith('?') && !hasExplicitEditDenial(input.userInput) &&
+      !/\b(?:cancel|instead|forget|drop|abandon)\b/i.test(input.userInput) &&
+      !!pendingSaveDestination(prior.taskText)) ||
     (!!held && /\b(?:outstanding|remaining|pending)\b[^?]*\?\s*$/i.test(input.userInput) && !/[\w-]+\.\w/.test(input.userInput) &&
       !hasExplicitEditDenial(input.userInput) && !/\b(?:cancel|forget|drop|abandon|instead|never)\b/i.test(input.userInput)))
   const amendment = prev != null && !statusQuestion && isAmendmentPrompt(input.userInput)
-  const linked = continueTask || continuationGesture || statusQuestion || amendment
+  const linked = !cancellation && (continueTask || continuationGesture || statusQuestion || amendment)
   const durableObjective = linked && prev ? prev.durableObjective ?? prev.taskText : input.userInput
   const amendments = linked && prev ? [...(prev.amendments ?? [])] : []
   const newDenial = continueTask && (hasExplicitEditDenial(input.userInput, input.scopeAppSelection) ||
@@ -236,7 +322,7 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const [greeting, ...rest] = input.userInput.split(/(?<=[.!])\s+/)
   const command = greeting && rest.length && isConversationalTurnText(greeting) ? rest.join(' ') : input.userInput
   const save = modelLedAuto && !linked && prev?.projectRoot === input.projectRoot &&
-    prev?.effectiveOperation === 'READ_ONLY' && prev.modelLedAuto && !prev.presentationOnly &&
+    prev?.effectiveOperation === 'READ_ONLY' && prev.modelLedAuto &&
     !prev.amendments?.length && !prev.taskShape?.verification && !prev.taskShape?.verificationOnly
     ? approvedSaveDestination(prev.taskText, command) : undefined
   const artifact = modelLedAuto && input.projectRoot && input.executionScope?.kind !== 'conversation' &&
@@ -271,11 +357,20 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   const stage = modelLedAuto ? stagedOutputLimit(durableObjective) : undefined
   const admitted = directedArtifact?.destination
   const withinScope = (path: string) => !directedArtifact || (!!admitted && [admitted].flat().includes(path))
-  const outputStage = stage?.first && withinScope(stage.first) ? {
+  const amended = stage?.first && withinScope(stage.first) ? applyStageAmendments({
     first: stage.first,
     pending: (stage.pending ?? []).filter(withinScope),
-    released: release === true || (linked && prev?.outputStage?.released === true),
-  } : undefined
+    released: !!release || (linked && held?.released === true),
+  }, amendments) : undefined
+  // Never promote a held copy into permission to overwrite a file created
+  // while the app was closed. Replaying the decision restores its old ceiling.
+  const selected = release ?? (linked ? held?.approved : undefined)
+  const approved = selected?.filter(path => amended?.pending.includes(path) &&
+    (input.replayOperation !== undefined || !input.newDestination || input.newDestination(path)))
+  const firstAllowed = amended && (amended.first === stage?.first ||
+    (withinScope(amended.first) && (held?.first === amended.first || input.replayOperation !== undefined || input.newDestination?.(amended.first))))
+  const outputStage = firstAllowed && amended ? { ...amended, ...(approved ? { approved } : {}),
+    ...(stage?.repair && withinScope(stage.repair) && !amended.pending.includes(stage.repair) ? { repair: stage.repair } : {}) } : undefined
   const proposedShape = carryOperation && prev?.taskShape
     ? prev.taskShape
     : openShape
@@ -292,12 +387,12 @@ export function beginUserSubmission(input: BeginUserSubmissionInput): TurnRuntim
   // submission is required to replace a read-only grant.
   const preserveReadOnly = input.replayOperation !== 'legacy' &&
     linked && prev?.taskShape?.operation === 'READ_ONLY'
-  const taskShape: TaskShape = (stage && !outputStage) || preserveReadOnly || newDenial || input.operation === 'READ_ONLY' || replayOperation === 'READ_ONLY'
+  const taskShape: TaskShape = cancellation || (stage && !outputStage) || preserveReadOnly || newDenial || input.operation === 'READ_ONLY' || replayOperation === 'READ_ONLY'
     ? { ...classifiedShape, operation: 'READ_ONLY',
       ...((newDenial || input.operation === 'READ_ONLY') && classifiedShape.verification
         ? { verification: { allowNewFiles: false } } : {}) }
     : classifiedShape
-  const effectiveOperation: TaskOperation = statusPresentation ? 'READ_ONLY' : taskShape.operation
+  const effectiveOperation: TaskOperation = statusPresentation || approved?.length === 0 ? 'READ_ONLY' : taskShape.operation
 
   // An accepted operation is stronger evidence than classifying a gesture or
   // an isolated amendment as if it were a fresh user request.
