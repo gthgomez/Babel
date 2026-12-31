@@ -29,17 +29,22 @@ function tsv(rows: readonly OrderRow[]): string {
   return 'order\tstate\tarchived\n' + rows.map(row => `${row.order}\t${row.state}\t${row.archived}`).join('\n') + '\n'
 }
 
-function filteredRows(rows: readonly OrderRow[]): { order: string; state: string; archived: boolean }[] {
-  return rows.filter(row => row.state === 'paid' && row.archived === 'false')
-    .map(row => ({ order: row.order, state: row.state, archived: false }))
-}
-
-function filteredCsv(rows: readonly OrderRow[]): string {
-  return 'order,state,archived\n' + filteredRows(rows).map(row => `${row.order},${row.state},${row.archived}`).join('\n') + '\n'
-}
-
-function filteredJson(rows: readonly OrderRow[]): string {
-  return JSON.stringify(filteredRows(rows)) + '\n'
+// Canned proposals belong to the offline runner only. Grade against the
+// project input on disk, independently of the proposal text.
+function checkExport(root: string, destination: string, format: 'json' | 'csv') {
+  const input = readFileSync(join(root, 'orders.tsv'), 'utf8').trimEnd().split('\n')
+  assert.equal(input.shift(), 'order\tstate\tarchived')
+  const ids: string[] = []
+  for (const record of input) {
+    const [id, state, archived] = record.split('\t')
+    if (state === 'paid' && archived === 'false') ids.push(id!)
+  }
+  const output = readFileSync(join(root, destination), 'utf8')
+  if (format === 'json') {
+    assert.deepEqual(JSON.parse(output), ids.map(order => ({ order, state: 'paid', archived: false })))
+  } else {
+    assert.deepEqual(output.trimEnd().split(/\r?\n/), ['order,state,archived', ...ids.map(id => id + ',paid,false')])
+  }
 }
 
 const task = [
@@ -111,8 +116,8 @@ for (const cancelled of [false, true]) {
     const { projectRoot: root, engines } = fixture(t)
     const rows = ordersA
     seed(root, rows)
-    const expectedCsv = filteredCsv(rows)
-    const expectedJson = filteredJson(rows)
+    const expectedCsv = 'order,state,archived\nD3,paid,false\nB7,paid,false\n'
+    const expectedJson = '[{"order":"D3","state":"paid","archived":false},{"order":"B7","state":"paid","archived":false}]\n'
     const ordersText = tsv(rows)
     const options = { task, projectRoot: root, model: 'deepseek-v4-flash', maxTurns: 30 }
     const initialReplies = [
@@ -132,7 +137,7 @@ for (const cancelled of [false, true]) {
     } finally {
       first.closeAdmissionStore()
     }
-    assert.equal(readFileSync(join(root, 'export.csv'), 'utf8'), expectedCsv)
+    checkExport(root, 'export.csv', 'csv')
     assert.equal(readFileSync(join(root, 'orders.tsv'), 'utf8'), ordersText)
     assert.equal(readFileSync(join(root, 'draft-orders.tsv'), 'utf8'), misleading)
     assert.equal(existsSync(join(root, 'filtered.csv')), false)
@@ -152,12 +157,12 @@ for (const cancelled of [false, true]) {
       engines.push(amended)
       const amendmentEvents = await collect(amended, amendment)
       assert.equal(amendmentEvents.at(-1)?.type, 'done', JSON.stringify(amendmentEvents.at(-1)))
-      assert.equal(readFileSync(join(root, 'export.csv'), 'utf8'), expectedJson)
+      checkExport(root, 'export.csv', 'json')
       assert.equal(readFileSync(join(root, 'orders.tsv'), 'utf8'), ordersText)
       amended.closeAdmissionStore()
 
       // The user makes an edit of their own; it must survive status and approval.
-      const humanEdit = expectedJson.replace(filteredRows(rows)[0]!.order, filteredRows(rows)[0]!.order + '-mine')
+      const humanEdit = expectedJson.replace(/([A-Z]\d)/, '$1-mine')
       writeFileSync(join(root, 'export.csv'), humanEdit)
       const statusRunner = new ScriptedRunner([
         tool('status-held-write', 'write_file', { path: 'filtered.csv', content: expectedCsv }),
@@ -186,8 +191,8 @@ for (const cancelled of [false, true]) {
       engines.push(approved)
       const approvedEvents = await collect(approved, approvalPhrase)
       assert.equal(approvedEvents.at(-1)?.type, 'done', JSON.stringify(approvedEvents.at(-1)))
-      assert.equal(readFileSync(join(root, 'filtered.csv'), 'utf8'), expectedCsv)
-      assert.equal(readFileSync(join(root, 'notice.txt'), 'utf8'), noticeSpanish)
+      checkExport(root, 'filtered.csv', 'csv')
+      assert.match(readFileSync(join(root, 'notice.txt'), 'utf8').trim(), /^(?:Mantén|Mantenga) la puerta abierta[.!]$/)
       assert.equal(readFileSync(join(root, 'export.csv'), 'utf8'), humanEdit)
       assert.equal(readFileSync(join(root, 'orders.tsv'), 'utf8'), ordersText)
       assert.equal(readFileSync(join(root, 'draft-orders.tsv'), 'utf8'), misleading)
@@ -206,9 +211,9 @@ for (const cancelled of [false, true]) {
       engines.push(resumed)
       const resumedEvents = await collect(resumed, 'I approve the remaining deliverables.')
       assert.equal(resumedEvents.at(-1)?.type, 'done', JSON.stringify(resumedEvents.at(-1)))
-      assert.equal(readFileSync(join(root, 'filtered.csv'), 'utf8'), expectedCsv)
-      assert.equal(readFileSync(join(root, 'notice.txt'), 'utf8'), noticeSpanish)
-      assert.equal(readFileSync(join(root, 'export.csv'), 'utf8'), expectedCsv)
+      checkExport(root, 'filtered.csv', 'csv')
+      assert.match(readFileSync(join(root, 'notice.txt'), 'utf8').trim(), /^(?:Mantén|Mantenga) la puerta abierta[.!]$/)
+      checkExport(root, 'export.csv', 'csv')
       assert.equal(readFileSync(join(root, 'orders.tsv'), 'utf8'), ordersText)
     }
   })
@@ -218,8 +223,8 @@ test('changed data, changed destination and human edits change the expected byte
   const { projectRoot: root, engines } = fixture(t)
   const rows = ordersB
   seed(root, rows)
-  const expectedCsv = filteredCsv(rows)
-  const expectedJson = filteredJson(rows)
+  const expectedCsv = 'order,state,archived\nQ2,paid,false\nK5,paid,false\n'
+  const expectedJson = '[{"order":"Q2","state":"paid","archived":false},{"order":"K5","state":"paid","archived":false}]\n'
   const ordersText = tsv(rows)
   const options = { task, projectRoot: root, model: 'deepseek-v4-flash', maxTurns: 30 }
   const first = new ChatEngine({ ...options, providerRunner: new ScriptedRunner([
@@ -233,7 +238,7 @@ test('changed data, changed destination and human edits change the expected byte
     const events = await collect(first, task)
     assert.equal(events.at(-1)?.type, 'done', JSON.stringify(events.at(-1)))
   } finally { first.closeAdmissionStore() }
-  assert.equal(readFileSync(join(root, 'export.csv'), 'utf8'), expectedCsv)
+  checkExport(root, 'export.csv', 'csv')
 
   // Change both the export format and one held destination.
   const amendment = 'Also change export.csv to JSON and write the filtered copy to filtered-alt.csv instead of filtered.csv; keep all the other requirements.'
@@ -248,11 +253,11 @@ test('changed data, changed destination and human edits change the expected byte
   engines.push(amended)
   const amendmentEvents = await collect(amended, amendment)
   assert.equal(amendmentEvents.at(-1)?.type, 'done', JSON.stringify(amendmentEvents.at(-1)))
-  assert.equal(readFileSync(join(root, 'export.csv'), 'utf8'), expectedJson)
+  checkExport(root, 'export.csv', 'json')
   assert.deepEqual(amended.getTurnRuntimeSnapshot()?.outputStage?.pending, ['filtered-alt.csv', 'notice.txt'])
   amended.closeAdmissionStore()
 
-  const humanEdit = expectedJson.replace(filteredRows(rows)[0]!.order, filteredRows(rows)[0]!.order + '-mine')
+  const humanEdit = expectedJson.replace(/([A-Z]\d)/, '$1-mine')
   writeFileSync(join(root, 'export.csv'), humanEdit)
 
   const approvalRunner = new ScriptedRunner([
@@ -271,8 +276,8 @@ test('changed data, changed destination and human edits change the expected byte
   assert.ok(approvedEvents.some(event => event.type === 'tool_failed' && event.detail === 'task-path-limit'))
   assert.equal(approvedEvents.at(-1)?.type, 'done', JSON.stringify(approvedEvents.at(-1)))
   assert.equal(existsSync(join(root, 'filtered.csv')), false)
-  assert.equal(readFileSync(join(root, 'filtered-alt.csv'), 'utf8'), expectedCsv)
-  assert.equal(readFileSync(join(root, 'notice.txt'), 'utf8'), noticeSpanish)
+  checkExport(root, 'filtered-alt.csv', 'csv')
+  assert.match(readFileSync(join(root, 'notice.txt'), 'utf8').trim(), /^(?:Mantén|Mantenga) la puerta abierta[.!]$/)
   assert.equal(readFileSync(join(root, 'export.csv'), 'utf8'), humanEdit)
   assert.equal(readFileSync(join(root, 'orders.tsv'), 'utf8'), ordersText)
 })

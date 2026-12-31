@@ -97,6 +97,8 @@ test('preserving application behavior does not ban editing source', t => {
   const behavior = 'Repair truncate.js without changing its behavior for short inputs.'
   assert.equal(hasExplicitEditDenial(behavior, true), false)
   assert.notEqual(resolveTaskShape(behavior, 'AUTO', true, undefined, undefined, true).operation, 'READ_ONLY')
+  assert.equal(hasExplicitEditDenial('Repair truncate.js without changing its behavior for short inputs or editing any files.', true), true)
+  assert.equal(hasExplicitEditDenial('Repair truncate.js without changing the behavior of the app or editing source.', true), true)
   const sourceBan = 'Repair truncate.js without editing source.'
   assert.equal(hasExplicitEditDenial(sourceBan, true), true)
   assert.equal(resolveTaskShape(sourceBan, 'AUTO', true, undefined, undefined, true).operation, 'READ_ONLY')
@@ -133,4 +135,48 @@ test('a status question carries the held approval state and the model text canno
   assert.equal(events.at(-1)?.type, 'done')
   assert.equal(status.getTurnRuntimeSnapshot()?.outputStage?.released, false)
   assert.throws(() => readFileSync(join(projectRoot, 'first.txt')), { code: 'ENOENT' })
+})
+
+test('an owner decision refers to the amended paths, group or sign-off subject', async () => {
+  const { beginUserSubmission } = await import('./turnRuntime.js')
+  const { activeDestinations } = await import('./chatDeliveryEvidence.js')
+  const userInput = 'Using orders.tsv, write the export in export.csv. I also want two separate deliverables, copy.csv and notice.txt, with the approved data. Hold those two deliverables until I sign off on the export.'
+  const options = { projectRoot: '/project', modelLedAuto: true, scopeAppSelection: true, newDestination: () => true }
+  const opening = beginUserSubmission({ ...options, userInput })
+  assert.equal(activeDestinations(opening), 'export.csv')
+  assert.deepEqual(activeDestinations(beginUserSubmission({ ...options, userInput: 'Repair exporter.js. ' + userInput })),
+    ['exporter.js', 'export.csv'])
+  for (const text of ['Also explain how to change export.csv to other.txt.', 'Also quote "change export.csv to other.txt".',
+    'Also change export.csv to other.txt if approved.']) {
+    const restricted = beginUserSubmission({ ...options, previous: opening, userInput: text })
+    assert.notEqual(activeDestinations(restricted), 'other.txt')
+  }
+  assert.equal(beginUserSubmission({ ...options, previous: opening, delivered: () => false,
+    userInput: 'I approve the remaining two.' }).effectiveOperation, 'READ_ONLY')
+  const amended = beginUserSubmission({ ...options, previous: opening,
+    userInput: 'Also change copy.csv to new.csv and keep all the other requirements.' })
+  for (const text of ['Also change copy.csv to new.csv and leave everything else as is.', 'Also cancel copy.csv.']) {
+    const changed = beginUserSubmission({ ...options, previous: opening, userInput: text })
+    const released = beginUserSubmission({ ...options, previous: changed, userInput: 'I approve the export.' })
+    assert.deepEqual(activeDestinations(released), text.includes('cancel') ? ['notice.txt'] : ['new.csv', 'notice.txt'])
+  }
+  const previous = beginUserSubmission({ ...options, previous: amended, userInput: 'What remains pending?' })
+  const reply = (text: string) => beginUserSubmission({ ...options, previous, userInput: text })
+  for (const text of ['I approve both cards.', 'I approve copy.csv.', 'I approve the export?',
+    'I approve the remaining two if ready.', 'I approve the export. Please create both cards.', 'I approve the export. Please create the export.']) {
+    assert.equal(reply(text).effectiveOperation, 'READ_ONLY', text)
+    assert.equal(reply(text).outputStage?.released, false, text)
+  }
+  for (const text of ['I approve the remaining two.', 'I approve the export.', 'Approve the export',
+    'Yes, go ahead with both deliverables.']) {
+    assert.deepEqual(activeDestinations(reply(text)), ['new.csv', 'notice.txt'], text)
+  }
+  assert.deepEqual(activeDestinations(reply('I approve notice.txt.')), ['notice.txt'])
+  const resumed = beginUserSubmission({ ...options, previous, userInput: 'I approve both deliverables.',
+    newDestination: path => path !== 'notice.txt' })
+  assert.deepEqual(activeDestinations(resumed), ['new.csv'])
+  const cancelled = reply('Cancel both deliverables. Do not make them.')
+  assert.equal(cancelled.effectiveOperation, 'READ_ONLY')
+  assert.equal(beginUserSubmission({ ...options, previous: cancelled,
+    userInput: 'I approve the remaining two.' }).effectiveOperation, 'READ_ONLY')
 })

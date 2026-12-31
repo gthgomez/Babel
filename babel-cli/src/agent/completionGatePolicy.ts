@@ -639,7 +639,7 @@ export function resolveCompletionVerificationContext(opts: {
   verifierOwner?: VerifierEvidenceOwner;
   toolCallLog?: GateToolLogEntry[];
   /** A host-native verification contract owns its checks; plain-delivery relief never weakens it. */
-  hostNativeVerification?: boolean;
+  autoArtifactRoot?: string;
 }): CompletionVerificationContext {
   const tune = getChatTaskTune(opts.taskClass);
   const tunePolicy = tune.verificationPolicy;
@@ -662,8 +662,8 @@ export function resolveCompletionVerificationContext(opts: {
   // host actually requires one. Only confirmed plain-artifact mutations qualify.
   const requestedPlain = opts.toolCallLog !== undefined ? plainArtifactDestinations(opts.task) : undefined
   const plainDelivery = opts.toolCallLog !== undefined && requiredVerifierCommands.length === 0 &&
-    !(opts.requiredVerifiers?.length) && !opts.hostNativeVerification && !taskAsksForVerifier(opts.task) &&
-    requestedPlain !== undefined && isPlainArtifactDelivery(opts.toolCallLog, requestedPlain)
+    !(opts.requiredVerifiers?.length) && resolvedPolicy !== 'strict' && !!opts.autoArtifactRoot && !taskAsksForVerifier(opts.task) &&
+    requestedPlain !== undefined && isPlainArtifactDelivery(opts.toolCallLog, requestedPlain, opts.autoArtifactRoot)
   const policy = plainDelivery ? 'none' : resolvedPolicy
   const noChange =
     opts.toolCallLog !== undefined && hasInspectedNoChangeEvidence(opts.toolCallLog);
@@ -701,20 +701,20 @@ function plainArtifactDestinations(task: string): string[] | undefined {
   return paths.length > 0 && paths.every(path => PLAIN_ARTIFACT_EXTENSION.test(path)) ? paths : undefined
 }
 
-function matchesPlainDestination(path: string, destinations: readonly string[]): boolean {
+function matchesPlainDestination(observation: string, destinations: readonly string[], root?: string): boolean {
   const normalize = (value: string): string => {
     const cleaned = value.replace(/\\/g, '/').replace(/^\.\//, '')
     return process.platform === 'win32' ? cleaned.toLowerCase() : cleaned
   }
-  const observed = normalize(path)
+  const observed = normalize(root ? path.relative(root, path.resolve(root, observation)) : observation)
   return destinations.some(destination => {
     const requested = normalize(destination)
-    return observed === requested || observed.endsWith('/' + requested)
+    return observed === requested
   })
 }
 
 /** True only when every confirmed mutation in this turn is a requested plain text/data artifact. */
-export function isPlainArtifactDelivery(log: readonly GateToolLogEntry[], destinations?: readonly string[]): boolean {
+export function isPlainArtifactDelivery(log: readonly GateToolLogEntry[], destinations: readonly string[], root?: string): boolean {
   let plain = 0
   for (const entry of log) {
     if (entry.preDispatchNoEffect || entry.simulated || entry.error) continue
@@ -728,7 +728,7 @@ export function isPlainArtifactDelivery(log: readonly GateToolLogEntry[], destin
     if (!paths.length) return false
     for (const path of paths) {
       if (!PLAIN_ARTIFACT_EXTENSION.test(path)) return false
-      if (destinations && !matchesPlainDestination(path, destinations)) return false
+      if (!matchesPlainDestination(path, destinations, root)) return false
       plain++
     }
   }
@@ -744,7 +744,7 @@ export function resolveEffectiveGatePolicyForEngineGate(opts: {
   requiredVerifiers?: readonly RequiredVerifierRecord[];
   verifierOwner?: VerifierEvidenceOwner;
   toolCallLog: GateToolLogEntry[];
-  hostNativeVerification?: boolean;
+  autoArtifactRoot?: string;
 }): VerificationPolicy {
   return resolveCompletionVerificationContext({
     taskClass: opts.taskClass,
@@ -755,7 +755,7 @@ export function resolveEffectiveGatePolicyForEngineGate(opts: {
       : {}),
     ...(opts.requiredVerifiers !== undefined ? { requiredVerifiers: opts.requiredVerifiers } : {}),
     ...(opts.verifierOwner ? { verifierOwner: opts.verifierOwner } : {}),
-    ...(opts.hostNativeVerification ? { hostNativeVerification: true } : {}),
+    ...(opts.autoArtifactRoot ? { autoArtifactRoot: opts.autoArtifactRoot } : {}),
     toolCallLog: opts.toolCallLog,
   }).effectiveGatePolicy;
 }
@@ -766,7 +766,7 @@ export function syncEffectiveGatePolicyAtCompletion(opts: {
   /** Host-resolved verifier list (includes discovered project tests when applicable). */
   requiredVerifierCommands: readonly string[];
   toolCallLog: GateToolLogEntry[];
-  hostNativeVerification?: boolean;
+  autoArtifactRoot?: string;
 }): VerificationPolicy {
   return resolveEffectiveGatePolicyForEngineGate({
     taskClass: opts.taskClass,
@@ -774,7 +774,7 @@ export function syncEffectiveGatePolicyAtCompletion(opts: {
     projectTestCommands: [],
     requiredVerifierCommands: opts.requiredVerifierCommands,
     toolCallLog: opts.toolCallLog,
-    ...(opts.hostNativeVerification ? { hostNativeVerification: true } : {}),
+    ...(opts.autoArtifactRoot ? { autoArtifactRoot: opts.autoArtifactRoot } : {}),
   });
 }
 
@@ -1842,7 +1842,7 @@ export function evaluateCompletionGateForEngine(opts: {
   currentReceiptRevisionHashes?: Readonly<Record<string, string>>;
   /** Host dispatch environment for truthful unplanned-attempt delivery only. */
   unplannedAttemptEnvironmentFingerprint?: string;
-  hostNativeVerification?: boolean;
+  autoArtifactRoot?: string;
   /**
    * Optional explicit adversarial signals from trusted specialized detectors.
    * Free-text summaries and write-target names are not authoritative signals.
@@ -1873,7 +1873,7 @@ export function evaluateCompletionGateForEngine(opts: {
       : {}),
     ...(opts.requiredVerifiers !== undefined ? { requiredVerifiers: opts.requiredVerifiers } : {}),
     ...(opts.verifierOwner ? { verifierOwner: opts.verifierOwner } : {}),
-    ...(opts.hostNativeVerification ? { hostNativeVerification: true } : {}),
+    ...(opts.autoArtifactRoot ? { autoArtifactRoot: opts.autoArtifactRoot } : {}),
     toolCallLog: log,
   });
   const policy = verification.resolvedPolicy;
@@ -2034,7 +2034,7 @@ export function buildGateFeedbackForEngine(opts: {
   currentReceiptRevisionHashes?: Readonly<Record<string, string>>;
   /** Host dispatch environment for truthful unplanned-attempt delivery only. */
   unplannedAttemptEnvironmentFingerprint?: string;
-  hostNativeVerification?: boolean;
+  autoArtifactRoot?: string;
   gateStrikes?: number;
   /** Canonical executed verifier ledger — when supplied, toolCallLog is not used for requirement satisfaction. */
   executedVerifierLedger?: readonly VerifierReceipt[] | readonly import('../executor/contracts.js').ExecutorVerifierReceipt[] | null;
@@ -2056,7 +2056,7 @@ export function buildGateFeedbackForEngine(opts: {
       : {}),
     ...(opts.requiredVerifiers !== undefined ? { requiredVerifiers: opts.requiredVerifiers } : {}),
     ...(opts.verifierOwner ? { verifierOwner: opts.verifierOwner } : {}),
-    ...(opts.hostNativeVerification ? { hostNativeVerification: true } : {}),
+    ...(opts.autoArtifactRoot ? { autoArtifactRoot: opts.autoArtifactRoot } : {}),
     toolCallLog: log,
   });
   const selection = selectEngineProof(opts, verification,

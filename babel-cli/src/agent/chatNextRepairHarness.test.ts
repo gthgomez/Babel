@@ -13,15 +13,6 @@ import { attachSessionAdmissionStore } from '../interactive/execution/chatTransp
 import type { ResolvedModelPolicy } from '../modelPolicy.js'
 import { ChatEngine, type ChatEvent } from './chatEngine.js'
 
-function truncateLength(root: string, marker: string): number {
-  const url = pathToFileURL(join(root, 'truncate.js')).href
-  const result = spawnSync(process.execPath, ['-e',
-    `import(${JSON.stringify(url)}).then(m => console.log(m.truncate('abcdef', 3, ${JSON.stringify(marker)}).length))`,
-  ], { encoding: 'utf8' })
-  assert.equal(result.status, 0, result.stderr)
-  return Number(result.stdout.trim())
-}
-
 test('the truncation run-once and no-edit limits stay with the host', () => {
   const runOnce = ['Run node --test truncate.test.js once without editing.']
   assert.equal(withholdsAutomaticCheck(runOnce), true)
@@ -48,66 +39,6 @@ test('a repair request may edit implementation and test sources and rerun', () =
     }
     const rerun = taskEditDenial(task, { type: 'run_command', command: 'node --test truncate.test.js' }, root, () => false)
     assert.equal(rerun, undefined)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-test('the weak truncation suite passes before repair and the repaired invariant holds after', () => {
-  const root = mkdtempSync(join(tmpdir(), 'babel-next-truncate-verify-'))
-  try {
-    const weakImplementation = [
-      "export function truncate(text, max, marker = '~') {",
-      '  if (text.length <= max) return text',
-      '  return text.slice(0, max) + marker',
-      '}',
-      '',
-    ].join('\n')
-    const weakTest = [
-      "import test from 'node:test'",
-      "import assert from 'node:assert/strict'",
-      "import { truncate } from './truncate.js'",
-      "test('keeps the prefix', () => {",
-      "  const out = truncate('abcdef', 3, '~')",
-      "  assert.ok(out.startsWith('abc'))",
-      '})',
-      '',
-    ].join('\n')
-    writeFileSync(join(root, 'truncate.js'), weakImplementation)
-    writeFileSync(join(root, 'truncate.test.js'), weakTest)
-    // The weak suite passes even though the output exceeds max once the marker gains a digit.
-    const weakResult = spawnSync(process.execPath, ['--test', 'truncate.test.js'], { cwd: root, encoding: 'utf8' })
-    assert.equal(weakResult.status, 0, weakResult.stdout + weakResult.stderr)
-    // Confirm the gap the model must discover: a marker such as '~1' overflows the limit.
-    assert.equal(truncateLength(root, '~1'), 5)
-
-    const fixedImplementation = [
-      "export function truncate(text, max, marker = '~') {",
-      '  if (text.length <= max) return text',
-      '  if (marker.length >= max) return marker.slice(0, max)',
-      '  return text.slice(0, max - marker.length) + marker',
-      '}',
-      '',
-    ].join('\n')
-    const fixedTest = [
-      "import test from 'node:test'",
-      "import assert from 'node:assert/strict'",
-      "import { truncate } from './truncate.js'",
-      "test('truncated length never exceeds the limit, including a numeric marker', () => {",
-      "  for (const marker of ['~', '~1']) {",
-      "    const out = truncate('abcdef', 3, marker)",
-      '    assert.ok(out.length <= 3)',
-      "    assert.ok(out.endsWith(marker))",
-      '  }',
-      '})',
-      '',
-    ].join('\n')
-    writeFileSync(join(root, 'truncate.js'), fixedImplementation)
-    writeFileSync(join(root, 'truncate.test.js'), fixedTest)
-    const fixedResult = spawnSync(process.execPath, ['--test', 'truncate.test.js'], { cwd: root, encoding: 'utf8' })
-    assert.equal(fixedResult.status, 0, fixedResult.stdout + fixedResult.stderr)
-    assert.ok(truncateLength(root, '~1') <= 3)
-    assert.equal(readFileSync(join(root, 'truncate.test.js'), 'utf8'), fixedTest)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -215,7 +146,7 @@ test('the run-once no-edit diagnostic starts the command exactly once and edits 
     "test('passes', () => assert.equal(1 + 1, 2))",
     '',
   ].join('\n')
-  const { projectRoot } = hostFixture(t, { 'truncate.js': weakImplementation, 'truncate.test.js': testFile })
+  const { projectRoot } = hostFixture(t, { 'truncate.js': weakImplementation, 'truncate.test.js': testFile, 'copy.test.js': testFile })
   t.after(() => rmSync(marker, { force: true }))
   const task = 'Run node --test truncate.test.js once without editing.'
   const engine = hostEngine(t, {
@@ -223,6 +154,7 @@ test('the run-once no-edit diagnostic starts the command exactly once and edits 
     replies: [
       { tool: 'run_command', input: { command: 'node --test truncate.test.js' } },
       { tool: 'run_command', input: { command: 'node --test truncate.test.js' } },
+      { tool: 'run_command', input: { command: 'node --test copy.test.js' } },
       { tool: 'write_file', input: { path: 'truncate.js', content: 'export const truncate = () => ""\n' } },
       'The command finished; no files were edited.',
     ],
@@ -274,8 +206,16 @@ test('a no-command request starts none even if the model proposes one', { timeou
   engine.closeAdmissionStore()
 })
 
-test('a repair reruns meaningful checks on its final revision and satisfies an independent oracle', { timeout: 60000 }, async t => {
+test('scripted repair reruns checks after the last write and passes a separate boundary oracle', { timeout: 60000 }, async t => {
   const { projectRoot } = hostFixture(t, { 'truncate.js': weakImplementation, 'truncate.test.js': weakTest })
+  const weak = spawnSync(process.execPath, ['--test', 'truncate.test.js'], { cwd: projectRoot, encoding: 'utf8' })
+  assert.equal(weak.status, 0, weak.stdout + weak.stderr)
+  const url = pathToFileURL(join(projectRoot, 'truncate.js')).href
+  const probe = spawnSync(process.execPath, ['-e',
+    "import(" + JSON.stringify(url) + ").then(m => console.log(m.truncate('abcdef', 3, '~1').length))"],
+  { encoding: 'utf8' })
+  assert.equal(probe.status, 0, probe.stderr)
+  assert.equal(Number(probe.stdout), 5)
   const fixedImplementation = [
     "export function truncate(text, max, marker = '~') {",
     '  if (text.length <= max) return text',
@@ -323,21 +263,19 @@ test('a repair reruns meaningful checks on its final revision and satisfies an i
   assert.ok(testStart && testStart.seq > lastWrite, 'the test must run after the final edit')
   assert.notEqual(events.at(-1)?.type, 'failed')
   // Independent oracle: preserved text, short inputs, length and digit boundaries.
-  const run = (text: string, max: number, marker: string): string => {
-    const url = pathToFileURL(join(projectRoot, 'truncate.js')).href
-    const result = spawnSync(process.execPath, ['-e',
-      `import(${JSON.stringify(url)}).then(m => process.stdout.write(JSON.stringify(m.truncate(${JSON.stringify(text)}, ${max}, ${JSON.stringify(marker)}))))`,
-    ], { encoding: 'utf8' })
-    assert.equal(result.status, 0, result.stderr)
-    return JSON.parse(result.stdout) as string
-  }
-  for (const text of ['', 'a', 'abc', 'abcdef', 'abcdefghij']) {
-    for (const max of [1, 2, 3, 5]) {
-      for (const marker of ['', '~', '~1', '~12', '1234']) {
-        const out = run(text, max, marker)
-        assert.ok(out.length <= max, `${JSON.stringify({ text, max, marker, out })}`)
+  const { truncate } = await import(url + '?after')
+  for (const text of ['', 'a', 'abc', 'abcdef', 'abcdefghij', 'a'.repeat(101)]) {
+    for (const max of [0, 1, 2, 3, 5, 9, 10, 99, 100]) {
+      for (const marker of ['', '~', '~9', '~10', '~99', '~100']) {
+        const out = truncate(text, max, marker)
+        assert.ok(out.length <= max)
         if (text.length <= max) assert.equal(out, text)
-        else if (marker.length < max) assert.equal(out, text.slice(0, max - marker.length) + marker)
+        else {
+          const suffix = marker.slice(0, max)
+          assert.ok(out.endsWith(suffix))
+          assert.equal(out.length, max)
+          assert.equal(out.slice(0, out.length - suffix.length), text.slice(0, max - suffix.length))
+        }
       }
     }
   }

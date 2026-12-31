@@ -286,7 +286,7 @@ import type { AdmissionStore } from "../runtime/admission.js";
 import { captureSessionEventAppendFailure } from "./sessionEventDiagnostics.js";
 import { buildChatEngineRepoMapPreamble } from "./repoMapPreamble.js";
 import { normalizeChatAnswer } from './chatResponseContract.js';
-import { reviewSources } from './chatDeliveryEvidence.js'
+import { autoArtifactContext, reviewSources } from './chatDeliveryEvidence.js'
 import { ResponseEvidenceRetry } from './chatResponseEvidence.js'
 import { executeOptionalTranslationReview, parseTranslationReview, translationReviewPrompt } from './translationAnswerReview.js'
 import { inspectResponseEvidence } from './chatResponseEvidenceSettlement.js'
@@ -1229,7 +1229,7 @@ export class ChatEngine {
         currentReceiptRevisionHashes: verifierInput.currentReceiptRevisionHashes,
         ...(verifierInput.unplannedAttemptEnvironmentFingerprint ? {unplannedAttemptEnvironmentFingerprint:verifierInput.unplannedAttemptEnvironmentFingerprint} : {}),
         ...(verifierInput.verifierOwner ? { verifierOwner: verifierInput.verifierOwner } : {}),
-        ...(this.options.executionPolicy?.profile === 'host_native' ? { hostNativeVerification: true } : {}),
+        ...autoArtifactContext(this.options, this.getTurnRuntimeSnapshot?.()),
         ...(verifierInput.currentWorkspaceRevisionHash ? { currentWorkspaceRevisionHash: verifierInput.currentWorkspaceRevisionHash } : {}),
         ...(this.verifierTampered || this.verifierInputsUnfrozen
           ? { adversarial: {
@@ -1284,7 +1284,7 @@ export class ChatEngine {
         currentReceiptRevisionHashes: verifierInput.currentReceiptRevisionHashes,
         ...(verifierInput.unplannedAttemptEnvironmentFingerprint ? {unplannedAttemptEnvironmentFingerprint:verifierInput.unplannedAttemptEnvironmentFingerprint} : {}),
         ...(verifierInput.verifierOwner ? { verifierOwner: verifierInput.verifierOwner } : {}),
-        ...(this.options.executionPolicy?.profile === 'host_native' ? { hostNativeVerification: true } : {}),
+        ...autoArtifactContext(this.options, this.getTurnRuntimeSnapshot?.()),
         ...(verifierInput.currentWorkspaceRevisionHash ? { currentWorkspaceRevisionHash: verifierInput.currentWorkspaceRevisionHash } : {}),
       ...(testCommands
         ? { projectTestCommands: testCommands.split(", ") }
@@ -3375,6 +3375,13 @@ export class ChatEngine {
       operation: input.operation ?? this.options.operation,
       scopeAppSelection: this.executionProfile === 'chat',
       modelLedAuto: this.executionProfile === 'chat' && !this.hardPlanMode,
+      delivered: path => {
+        const root = this.options.projectRoot
+        if (!root || !lstatSync(resolve(root, path), { throwIfNoEntry: false })?.isFile()) return false
+        return activeObjectiveSessionLog(this.parity.sessionEvents, this.parity.liveAuthority?.taskObjectiveLifecycle)
+          .events.some(event => event.kind === 'mutation_batch' && event.status === 'committed' &&
+            event.paths.some(name => resolve(root, name) === resolve(root, path)))
+      },
       newDestination: path => {
         const root = this.options.projectRoot
         if (!root || this.options.executionScope?.kind === 'conversation' || isAbsolute(path)) return false
@@ -3399,7 +3406,7 @@ export class ChatEngine {
       ...(verificationDecision ? { verificationApproval: verificationDecision.projection } : {}),
     });
     return {input:{...input},runtime,objectiveDisposition:previous===null?'initial':runtime.objectiveContinuation?'preserve':'replace',
-      ...(decisionContinuation || (runtime.outputStage?.released && !previous?.outputStage?.released)
+      ...(decisionContinuation || (runtime.outputStage?.released && runtime.continuedTask && !runtime.presentationOnly)
         ? { decisionContinuation: true } : {}),
       ...(verificationDecision ? { verificationDecisionReply: verificationDecision.reply } : {})};
   }

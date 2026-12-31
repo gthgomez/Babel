@@ -1,6 +1,6 @@
 import type { TurnRuntimeSnapshot } from './turnRuntime.js'
 import { PUBLICATION_HOLD } from './chatPublicationApproval.js'
-import { autoGuidance, conditionalGuidance, deliveryDiscrepancy, deliveryRecovery, type BranchEvidence } from './chatDeliveryEvidence.js'
+import { autoArtifactContext, autoGuidance, conditionalGuidance, deliveryDiscrepancy, deliveryRecovery, type BranchEvidence } from './chatDeliveryEvidence.js'
 import { satisfiesVerifierRequirement } from '../services/verifierIdentity.js'
 import { priorEditReport, unsupportedObservation } from './chatReportEvidence.js'
 import type { ChatEngineStreamingLoopHost, ChatEvent } from './chatEngineContracts.js'
@@ -33,10 +33,9 @@ export function beginResponseEvidenceSession(host: ChatEngineStreamingLoopHost, 
   const stage = runtime.outputStage
   if (stage && !runtime.presentationOnly) {
     initial.push(stage.released
-      ? 'The user approved the remaining outputs: ' + (stage.pending.length ? stage.pending.join(', ') : stage.first) +
+      ? 'The user approved the remaining outputs: ' + (stage.approved ?? stage.pending).join(', ') +
         '. Finish the outstanding work within the original limits and read back each result.'
-      : 'Creating a workspace file delivers it. Only ' + stage.first +
-        ' is in scope before sign-off.' +
+      : 'Creating a workspace file delivers it. Before sign-off restrict edits to ' + [stage.repair, stage.first].filter(Boolean).join(', ') + '.' +
         (stage.pending.length ? ' ' + stage.pending.join(', ') + ' remain held until the user approves.' : '') +
         ' After reading it back, call request_user_decision. Do not stage other files.')
   }
@@ -136,7 +135,7 @@ export function* settleFailedResponseEvidence(
     taskClass: host.taskClass,
     task: host.options.task,
     requiredVerifierCommands: host.getResolvedRequiredVerifiers(),
-    ...(host.options.executionPolicy?.profile === 'host_native' ? { hostNativeVerification: true } : {}),
+    ...autoArtifactContext(host.options, host.getTurnRuntimeSnapshot?.()),
     toolCallLog: host.toolCallLog,
   })
   const artifactRefs = host.options.projectRoot ? unverifiedFileDeliveryPaths({

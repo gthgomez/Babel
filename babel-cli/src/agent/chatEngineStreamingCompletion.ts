@@ -1,4 +1,4 @@
-import { deliveryRecovery } from './chatDeliveryEvidence.js'
+import { autoArtifactContext, deliveryRecovery } from './chatDeliveryEvidence.js'
 import { settleResponseCorrection, type ResponseEvidenceCorrection } from './chatResponseEvidenceSettlement.js'
 import { SpanStatusCode, type Span } from "@opentelemetry/api";
 import { endSpan } from "../telemetry/tracing.js";
@@ -102,7 +102,7 @@ export async function* settleStreamingCompletion(input: {
     task: host.options.task,
     requiredVerifierCommands: host.getResolvedRequiredVerifiers(),
     toolCallLog: host.toolCallLog,
-    ...(host.options.executionPolicy?.profile === 'host_native' ? { hostNativeVerification: true } : {}),
+    ...autoArtifactContext(host.options, host.getTurnRuntimeSnapshot?.()),
   });
   const gateResult = host.evaluateCompletionGate(
     turnResult,
@@ -114,7 +114,7 @@ export async function* settleStreamingCompletion(input: {
     taskClass: host.taskClass,
     task: host.options.task,
     requiredVerifierCommands: host.getResolvedRequiredVerifiers(),
-    ...(host.options.executionPolicy?.profile === 'host_native' ? { hostNativeVerification: true } : {}),
+    ...autoArtifactContext(host.options, host.getTurnRuntimeSnapshot?.()),
     toolCallLog: host.toolCallLog,
   });
   const verification = resolveVerification()

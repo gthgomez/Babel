@@ -209,7 +209,7 @@ export function fileAnswerDiscrepancy(input: {
   const request = directLookup.exec(input.request)
   if (request && translationReviewPrompt(input.request, input.answer)) return
   const lookup = request ? { path: request[1]!, field: request[3] } : observedLookup(input)
-  if (!lookup) return attributedSourceDiscrepancy(input)
+  if (!lookup) return attributedSourceDiscrepancy(input) ?? countDeliveryDiscrepancy(input)
   const { path, field } = lookup
   const target = canonicalPath(input.projectRoot, path)
   const relevant = input.reads.filter(read => (read.tool === 'read_file' || read.tool === 'read_range') &&
@@ -232,13 +232,25 @@ export function fileAnswerDiscrepancy(input: {
   if (snapshot === undefined) return
   const expected = lookupValue(snapshot, path, field)?.trim()
   if (expected === undefined || !expected) return
-  // Multi-line content needs the reasoning model's interpretation of what a
-  // request asks about specific lines; do not impose literal equality here.
-  if (expected.includes('\n')) return
   const hint = field ? `the "${field}" field in ${path}` : `the contents of ${path}`
   const mismatch = (): string => {
     const observed = expected.length <= 240 ? ` The observed value is ${JSON.stringify(expected)}.` : ''
     return `The proposed answer does not accurately report ${hint} from the current read.${observed} Give the observed value and remove additional claims that the read cannot support.`
+  }
+  if (expected.includes('\n')) {
+    // A literal content request can change layout, but not omit or reorder entries.
+    if (request?.[2]) {
+      let rest = answer.toLowerCase()
+      for (const line of expected.split(/\r?\n/)) {
+        const item = line.trim().toLowerCase()
+        const index = rest.indexOf(item)
+        if (index < 0) return mismatch()
+        rest = rest.slice(index + item.length)
+      }
+    }
+    if (request && (attributions.length ? attributions.map(item => item.value) : [answer])
+      .some(claim => hasUnsupportedNumbers(claim, snapshot, path, expected))) return mismatch()
+    return
   }
   if (attributions.length) {
     for (const claim of attributions) {
@@ -249,17 +261,84 @@ export function fileAnswerDiscrepancy(input: {
     return
   }
   // A bare scalar or prose answer still has to state the observed value.
-  const expectedIsText = expected.includes('\n')
-  if (!expectedIsText && (!matchesObserved(answer, expected) || hasUnsupportedNumbers(answer, snapshot, path, expected))) {
+  if (!matchesObserved(answer, expected) || hasUnsupportedNumbers(answer, snapshot, path, expected)) {
     return mismatch()
   }
 }
 
-/** Whether a request mentions a file by its path or basename, independent of prose form. */
+/** Check only a stated reduction over a single, fully observed source.
+ * Never use a sibling output as the population, or guess at a filter. */
+function countDeliveryDiscrepancy(input: {
+  request: string; answer: string; projectRoot: string; reads: readonly FileReadEvidence[]
+}): string | undefined {
+  const source = /^(?:use|read|using)\s+([\w./-]+\.(?:txt|csv|tsv|json))(?:[.,]\s+|\s+and\s+)/i.exec(input.request)
+  if (!source) return
+  const directive = input.request.slice(source[0].length).replace(
+    /\b([\w./-]+\.\w+) with (?:the )?((?:[\w.-]+ ){0,3})count([.!]?)$/i, 'the $2count in $1$3')
+  const count = /(?:^| and )(?:put |write |save |create )?(?:the )?((?:[\w.-]+ ){0,3})count (?:in|to) ([\w./-]+\.\w+)[.!]?$/i.exec(directive)
+  if (!count || !/^(?:put|write|save|create)\s/i.test(directive)) return
+  const destination = count[2]!
+  const path = source[1]!
+  const key = (name: string) => canonicalPath(input.projectRoot, name)
+  const snapshots = currentSnapshots(input, name => name === key(path) || name === key(destination))
+  const output = snapshots.find(row => row.canonical === key(destination))
+  if (!output || numericValue(output.text) === undefined || key(path) === output.canonical) return
+  const raw = snapshots.find(row => row.canonical === key(path))?.text
+  if (raw === undefined) return 'Read the current source ' + path + ' before confirming the count in ' + destination + '.'
+  const metric = count[1]!.trim().toLowerCase()
+  const lines = raw === '' ? [] : raw.replace(/\r?\n$/, '').split(/\r?\n/)
+  let expected: number
+  if (/\.txt$/i.test(path)) {
+    const stem = path.split('/').at(-1)!.slice(0, -4).toLowerCase().replace(/s$/, '')
+    const unit = metric.replace(/^(?:distinct|unique) /, '')
+    if (!['row', 'line', stem, stem + ' row', stem + ' name', 'name'].includes(unit)) return
+    if (/\b(?:only|where|except|exclude|excluding|filter\w*|header|nonblank|nonempty|if)\b/i.test(directive)) return
+    if (lines.some(line => !line.trim())) return
+    expected = unit === metric ? lines.length : new Set(lines).size
+  } else if (/\.json$/i.test(path)) {
+    const field = /^([\w-]+(?:\.[\w-]+)*) (?:item|row)$/.exec(count[1]!.trim())?.[1]
+    if (!field && !/^(?:item|row)$/.test(metric)) return
+    let value: unknown
+    try { value = JSON.parse(raw) } catch { return }
+    for (const part of field?.split('.') ?? []) {
+      if (!value || typeof value !== 'object' || !Object.hasOwn(value, part)) return
+      value = Reflect.get(value, part)
+    }
+    if (!Array.isArray(value)) return
+    expected = value.length
+  } else {
+    if (!lines.length || /"/.test(raw) || !metric.endsWith(' row')) return
+    const [header, ...rows] = lines.map(line => line.split(/\.csv$/i.test(path) ? ',' : '\t'))
+    if (!header || new Set(header).size !== header.length || rows.some(row => row.length !== header.length)) return
+    const filters = metric.slice(0, -4).split(' ').filter(word => word !== 'data')
+    const conditions = new Map<number, string>()
+    for (const word of filters) {
+      const column = header.indexOf(word.replace(/^un/, ''))
+      if (column >= 0 && rows.every(row => /^(true|false)$/.test(row[column]!))) {
+        conditions.set(column, String(!word.startsWith('un')))
+      } else {
+        const states = header.filter(name => name === 'status' || name === 'state')
+        if (states.length !== 1 || !rows.some(row => row[header.indexOf(states[0]!)] === word)) return
+        conditions.set(header.indexOf(states[0]!), word)
+      }
+    }
+    if (conditions.size !== filters.length) return
+    expected = rows.filter(row => [...conditions].every(([i, value]) => row[i] === value)).length
+  }
+  if (numericValue(output.text) !== expected) {
+    return destination + ' contains ' + output.text.trim() + ', inconsistent with the requested ' + metric +
+      ' count from ' + path + '. Recheck the source, correct only the wrong output and read it back.'
+  }
+}
+
+/** Preserve directory identity when matching evidence to a named input. */
 function mentionsPath(request: string, path: string): boolean {
-  const names = new Set([path.toLowerCase(), path.split(/[/\\]/).at(-1)!.toLowerCase()])
-  return request.toLowerCase().split(/[^\p{L}\p{N}_.-]+/u)
-    .some(token => names.has(token.replace(/[.,;:!?]+$/, '')))
+  const normalize = (name: string) => {
+    const clean = name.replaceAll('\\', '/').replace(/^\.\//, '')
+    return process.platform === 'win32' ? clean.toLowerCase() : clean
+  }
+  return request.split(/[^\p{L}\p{N}_./\\-]+/u)
+    .some(token => normalize(token.replace(/\.$/, '')) === normalize(path))
 }
 
 /** Current short snapshots for named reads, optionally restricted to a path set. */
@@ -280,11 +359,10 @@ function currentSnapshots(input: {
     if (!allow && !mentionsPath(input.request, read.target)) continue
     const text = shortFileSnapshots.get(read.readCoverage)
     if (text === undefined) continue
-    if (read.read_revision_hash) {
-      let current: string | null = null
-      try { current = hashFinalRevisionFile(input.projectRoot, read.target) } catch { /* Unreadable revision. */ }
-      if (current !== read.read_revision_hash) continue
-    }
+    if (!read.read_revision_hash) continue
+    let current: string | null = null
+    try { current = hashFinalRevisionFile(input.projectRoot, read.target) } catch { continue }
+    if (current !== read.read_revision_hash) continue
     snapshots.set(canonical, { path: read.target, canonical, text })
   }
   return [...snapshots.values()]
@@ -322,7 +400,7 @@ function attributedSourceDiscrepancy(input: {
   for (const { path, hash } of latestRead.values()) {
     let current: string | null = null
     try { current = hashFinalRevisionFile(input.projectRoot, path) } catch { /* Unreadable revision. */ }
-    if (current === null || current === hash) continue
+    if (current === hash) continue
     if (!attributionSentences(input.answer, path, undefined, latestRead.size === 1).length) continue
     return `The observed revision of ${path} no longer matches its current revision. Re-read that path if permitted, or explain what cannot be confirmed.`
   }

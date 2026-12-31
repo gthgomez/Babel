@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { activeHostCheck, pinHostCheckRoot, withHostCheck } from '../sandboxHostCheck.js'
 import { readLocalNodeCheck } from './safe-node-check.js'
@@ -286,6 +287,12 @@ export class ChatEngineActionExecutor {
     try {
     const activeProse = turnRuntime && ['run_command', 'test_run', 'write_file', 'str_replace', 'apply_patch', 'await_command', 'sub_agent', 'mcp_request'].includes(action.type)
       ? this.host.getForegroundRestrictionProse() : [];
+    const destinations = activeDestinations(turnRuntime)
+    // Held outputs are creations. Recheck at dispatch, including another
+    // action in this same tool batch or a user edit since admission.
+    const writable = turnRuntime?.outputStage?.released && Array.isArray(destinations)
+      ? destinations.filter(path => !lstatSync(resolve(projectRoot, path), { throwIfNoEntry: false }))
+      : destinations
     const editDenial = taskEditDenial(activeProse, action, projectRoot, command => {
       if (!this.conditionalRepair || !currentConditionalRepair(this.host, projectRoot, command,
         this.conditionalRepair, this.host.currentRecoveryBinding())) return false
@@ -296,7 +303,7 @@ export class ChatEngineActionExecutor {
       (entry.tool === 'run_command' || entry.tool === 'test_run') &&
       entry.processExecuted === true && entry.processCompleted === true && !entry.simulated &&
       matchesCompletedForegroundCommand(command, entry.target, projectRoot, entry.working_directory)) : undefined,
-    activeDestinations(turnRuntime),
+    writable,
     turnRuntime?.modelLedAuto ? destinations => !!currentSourcePaths(projectRoot, turnRuntime.taskText, destinations,
       toolCallLog.slice(this.host.submissionToolCallLogStart, this.host._turnToolCallLogStart)) : undefined)
     if (editDenial) {

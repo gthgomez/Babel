@@ -7,7 +7,7 @@ import { ChatEngine, type ChatEvent } from './chatEngine.js'
 import { DeepInfraApiRunner } from '../runners/deepInfraApi.js'
 import type { ToolStreamEvent } from '../runners/base.js'
 import { fileAnswerDiscrepancy } from './codingLoop/fileAnswerEvidence.js'
-import { isPlainArtifactDelivery } from './completionGatePolicy.js'
+import { isPlainArtifactDelivery, resolveCompletionVerificationContext } from './completionGatePolicy.js'
 import { projectFileRead } from './codingLoop/readWindow.js'
 
 function workspace(t: TestContext): string {
@@ -165,16 +165,29 @@ test('a correct number about one subject cannot excuse a contradiction about ano
   const arrivals = observation(root, 'arrivals.txt', 'Ada\nKim\nRen\n')
   const request = 'Use guests.txt. Put the sorted guest names in arrivals.txt and the guest count in seats.txt.'
   const reads = [seats, arrivals]
+  assert.match(fileAnswerDiscrepancy({
+    request, answer: 'seats.txt contains 9.', projectRoot: root, reads,
+  }) ?? '', /current source/)
+  reads.push(observation(root, 'guests.txt', 'Ada\nKim\nRen\n'))
+  assert.ok(fileAnswerDiscrepancy({
+    request: 'Read guests.txt and report its contents.', answer: 'guests.txt contains Tokyo and London.', projectRoot: root, reads,
+  }))
+  assert.equal(fileAnswerDiscrepancy({
+    request: 'Read guests.txt and report its contents.', answer: 'The names are Ada, Kim and Ren.', projectRoot: root, reads,
+  }), undefined)
   assert.ok(fileAnswerDiscrepancy({
     request, answer: 'I wrote arrivals.txt and seats.txt. seats.txt contains 3.', projectRoot: root, reads,
   }))
-  assert.equal(fileAnswerDiscrepancy({
-    request, answer: 'I wrote arrivals.txt and seats.txt. seats.txt contains 9.', projectRoot: root, reads,
-  }), undefined)
-  assert.equal(fileAnswerDiscrepancy({
-    request, answer: 'I wrote arrivals.txt and seats.txt. seats.txt contains 9 and arrivals.txt is ready.',
-    projectRoot: root, reads,
-  }), undefined)
+  assert.match(fileAnswerDiscrepancy({
+    request: 'Use guests.txt. Put arrivals.txt with the sorted guest names and seats.txt with the guest count.',
+    answer: 'seats.txt contains 9.', projectRoot: root, reads,
+  }) ?? '', /count from guests.txt/)
+  for (const answer of ['seats.txt contains 9.', 'seats.txt contains 9 and arrivals.txt is ready.']) {
+    assert.match(fileAnswerDiscrepancy({ request, answer, projectRoot: root, reads }) ?? '', /count from guests.txt/)
+    assert.equal(fileAnswerDiscrepancy({
+      request: 'Read seats.txt and report its contents.', answer, projectRoot: root, reads,
+    }), undefined)
+  }
 })
 
 test('row counts and distinct-name counts stay with the model interpretation', t => {
@@ -248,6 +261,7 @@ test('a repeated contradicted claim never reaches the terminal or restored histo
     assert.equal(last?.type, 'failed', JSON.stringify(last))
     assert.ok(!JSON.stringify(events).includes(falseAnswer))
     assert.ok(!JSON.stringify(engine.getConversation()).includes(falseAnswer))
+    assert.ok(!JSON.stringify(engine.getProviderConversation()).includes(falseAnswer))
   } finally {
     engine.closeAdmissionStore()
   }
@@ -257,6 +271,7 @@ test('a repeated contradicted claim never reaches the terminal or restored histo
   })
   engines.push(restored)
   assert.ok(!JSON.stringify(restored.getConversation()).includes(falseAnswer))
+  assert.ok(!JSON.stringify(restored.getProviderConversation()).includes(falseAnswer))
 })
 
 test('a repeated contradicted claim after an edit never reaches the terminal', async t => {
@@ -282,7 +297,7 @@ test('a wrong count is repaired from the concrete current file without touching 
   const { projectRoot, engines } = fixture(t)
   writeFileSync(join(projectRoot, 'guests.txt'), 'Ren\nAda\nRen\n')
   const task = 'Use guests.txt. Put the distinct guest names in arrivals.txt and the guest row count in seats.txt.'
-  const falseAnswer = 'I wrote arrivals.txt and seats.txt. seats.txt contains 3.'
+  const falseAnswer = 'I wrote arrivals.txt and seats.txt. seats.txt contains 9.'
   const corrected = 'I wrote arrivals.txt and seats.txt. There are 3 rows and 2 distinct names. seats.txt contains 3.'
   let arrivalsWriteCount = 0
   const runner = new ScriptedRunner([
@@ -297,8 +312,7 @@ test('a wrong count is repaired from the concrete current file without touching 
     () => ({ type: 'text_delta', text: falseAnswer }),
     messages => {
       const text = feedbackText(messages)
-      assert.ok(text.includes('observed value is "9"'))
-      assert.ok(text.includes('does not accurately report the contents of seats.txt'))
+      assert.ok(text.includes('count from guests.txt'))
       return tool('reread-guests', 'read_file', { path: 'guests.txt' })(messages)
     },
     tool('repair-seats', 'write_file', { path: 'seats.txt', content: '3\n' }),
@@ -341,10 +355,52 @@ test('plain-delivery relief applies only to confirmed requested plain artifacts'
     tool: 'write_file', target: 'seats.txt', index: 0, exit_code: 0,
     effect_status: 'confirmed_change' as const, mutation_paths: ['seats.txt'],
   }
+  assert.equal(isPlainArtifactDelivery([{ ...confirmed, mutation_paths: ['other/seats.txt'] }], ['seats.txt']), false)
+  assert.equal(resolveCompletionVerificationContext({
+    task: 'Put the untrusted list in seats.txt.', taskClass: 'governance', requiredVerifierCommands: [],
+    autoArtifactRoot: '/project', toolCallLog: [confirmed],
+  }).effectiveGatePolicy, 'strict')
   assert.equal(isPlainArtifactDelivery([confirmed], ['seats.txt']), true)
   assert.equal(isPlainArtifactDelivery([{ ...confirmed, error: 'blocked', preDispatchNoEffect: true }], ['seats.txt']), false)
   assert.equal(isPlainArtifactDelivery([{ ...confirmed, effect_status: 'indeterminate' as const }], ['seats.txt']), false)
   assert.equal(isPlainArtifactDelivery([{ ...confirmed, mutation_paths: ['other.txt'] }], ['seats.txt']), false)
   assert.equal(isPlainArtifactDelivery([{ ...confirmed, tool: 'write_file', target: 'app.ts', mutation_paths: ['app.ts'] }], ['seats.txt']), false)
   assert.equal(isPlainArtifactDelivery([{ ...confirmed, tool: 'run_command', target: 'node x.js', mutation_paths: [] }], ['seats.txt']), false)
+})
+
+test('a literal readback does not verify a reduction over a different source', t => {
+  const root = workspace(t)
+  mkdirSync(join(root, 'in'))
+  mkdirSync(join(root, 'out'))
+  const cases = [
+    ['names.txt', 'Kim\nRen\nKim\n', 'row', 3],
+    ['names.txt', 'Kim\nRen\nKim\n', 'distinct name', 2],
+    ['names.txt', '', 'line', 0],
+    ['rows.csv', 'id,status,archived\nA,paid,false\nB,paid,true\nC,open,false\n', 'paid unarchived row', 1],
+    ['rows.tsv', 'id\tkind\nA\tgreen\nB\tblue\n', 'data row', 2],
+    ['data.json', '{"payload":{"items":[{},{}]},"items":[]}', 'payload.items item', 2],
+  ] as const
+  for (const [file, data, metric, expected] of cases) {
+    const request = 'Use in/' + file + '. Write the ' + metric + ' count in out/result.txt.'
+    const source = observation(root, 'in/' + file, data)
+    const other = observation(root, 'in/result.txt', '9\n')
+    const check = (value: number) => fileAnswerDiscrepancy({
+      request, answer: 'out/result.txt contains ' + value + '.', projectRoot: root,
+      reads: [source, other, observation(root, 'out/result.txt', String(value) + '\n')],
+    })
+    assert.match(check(9) ?? '', /count from/, metric)
+    assert.equal(check(expected), undefined, metric)
+    writeFileSync(join(root, 'in/' + file), data + 'new')
+    assert.match(check(expected) ?? '', /current source/, metric)
+  }
+})
+
+test('a passing process receipt only supports the observed number of passes', async () => {
+  const { unsupportedTestClaim } = await import('./chatResponseEvidence.js')
+  const receipt = { command: 'node --test', scope: 'full_suite', exit_code: 0, stale: false,
+    authority: true, tests_passed: 17, tests_total: 18, tests_failed: 0, tests_skipped: 1 }
+  for (const phrase of ['18 passes', '18 passed', '18 tests passed']) {
+    assert.equal(unsupportedTestClaim(phrase, receipt), true, phrase)
+    assert.equal(unsupportedTestClaim(phrase.replace('18', '17'), receipt), false, phrase)
+  }
 })

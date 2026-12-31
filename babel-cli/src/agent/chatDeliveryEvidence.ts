@@ -120,14 +120,19 @@ function supportsBranch(root: string, request: string, outputs: string[], log: r
   return true
 }
 
-/**
- * Use the same accepted scope before dispatch and at publication.
- * Only the operator's decision can move the boundary.
- */
+/** Only AUTO Chat can use plain-delivery evidence in place of test discovery. */
+export function autoArtifactContext(options: ChatEngineStreamingLoopHost['options'], runtime: TurnRuntimeSnapshot | null | undefined): { autoArtifactRoot?: string } {
+  const { projectRoot, executionPolicy } = options
+  return projectRoot && executionPolicy?.profile !== 'host_native' && runtime?.modelLedAuto
+    ? { autoArtifactRoot: projectRoot } : {}
+}
+
+/** Dispatch and publication use the same accepted scope. */
 export function activeDestinations(runtime: TurnRuntimeSnapshot | null | undefined): string | string[] | undefined {
   const stage = runtime?.outputStage
   if (!stage) return runtime?.directedArtifact?.destination
-  return stage.released ? stage.pending : stage.first
+  if (stage.released) return stage.approved ?? stage.pending
+  return stage.repair ? [stage.repair, stage.first] : stage.first
 }
 
 /** Reconcile individual deliveries with committed effects, never a submission-wide write count. */
