@@ -87,10 +87,10 @@ async function completed(response: Response, model: string, observe: (value: Rec
       if (typeof event.response?.model === 'string' && /^[a-zA-Z0-9._-]{1,100}$/.test(event.response.model) &&
           (event.response.usage || event.response.model !== model)) observe(event.response)
       if (event.response?.model && event.response.model !== model) throw new PlanError('Model identity differs from request.')
+      if (['error', 'response.failed', 'response.incomplete'].includes(event.type)) throw new PlanError(event.type + ' ' + failureCode(event.response?.error ?? event) + reference)
       if (event.response?.error || event.response?.incomplete_details) throw new PlanError('Incomplete response.')
       if (event.type === 'response.completed' && event.response?.status === 'completed' &&
           event.response.model === model && Array.isArray(event.response.output)) return event.response
-      if (['error', 'response.failed', 'response.incomplete'].includes(event.type)) throw new PlanError(event.type + ' ' + failureCode(event.response?.error ?? event) + reference)
     }
   }
   throw new PlanError('Missing completion.')

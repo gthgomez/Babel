@@ -5,14 +5,31 @@ const prerequisites = [
   'Harness and installed CLI (ubuntu-latest)', 'Harness and installed CLI (windows-latest)',
 ]
 
+// Partial refreshes can omit a terminal result even after it was observed.
+function combineJob(old, job) {
+  if (!old) return job
+  const result = old.conclusion && !job.conclusion ? old : job
+  if (!old.steps && !job.steps) return result
+  const steps = new Map()
+  for (const step of [...(old.steps ?? []), ...(job.steps ?? [])]) {
+    const key = step.number ?? step.name
+    const prior = steps.get(key)
+    if (prior && (prior.name !== step.name ||
+        (prior.conclusion && step.conclusion && prior.conclusion !== step.conclusion)))
+      throw new Error('Conflicting step observations')
+    if (!prior?.conclusion || step.conclusion) steps.set(key, step)
+  }
+  return { ...result, steps: [...steps.values()].sort((a, b) => (a.number ?? 0) - (b.number ?? 0)) }
+}
+
 /** Combine snapshots without erasing failures when the same run is retried. */
 export function summarizeAttempts(rows) {
   const attempts = new Map()
   for (const row of rows) {
     const key = row.id + ':' + row.run_attempt
     const prior = attempts.get(key)
-    const latest = !prior || row.updated_at > prior.updated_at ||
-      (row.updated_at === prior.updated_at && !prior.conclusion) ? row : prior
+    const latest = !prior || (row.conclusion && !prior.conclusion) ||
+      (row.conclusion === prior.conclusion && row.updated_at > prior.updated_at) ? row : prior
     if (prior && prior.head_sha !== row.head_sha) throw new Error('Conflicting run identity')
     if (prior?.conclusion && row.conclusion && prior.conclusion !== row.conclusion)
       throw new Error('Conflicting attempt conclusions')
@@ -23,7 +40,7 @@ export function summarizeAttempts(rows) {
       const old = jobs.get(job.id)
       if (old?.conclusion && job.conclusion && old.conclusion !== job.conclusion)
         throw new Error('Conflicting job conclusions')
-      if (!old?.conclusion || (job.conclusion && (job.steps?.length ?? 0) > (old.steps?.length ?? 0))) jobs.set(job.id, job)
+      jobs.set(job.id, combineJob(old, job))
     }
     attempts.set(key, { ...latest, jobs, prs: latest.prs ?? latest.pull_requests?.map(pr => pr.number) ?? [] })
   }

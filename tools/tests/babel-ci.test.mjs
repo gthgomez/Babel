@@ -185,3 +185,17 @@ test('a later retry follows a changed head and preserves failures inside cancell
   assert.equal(result[0].jobs[0].steps[0].number, 2)
   assert.equal(result[2].next, null)
 })
+
+test('a partial refresh cannot hide the only failed step or reopen a cancelled attempt', () => {
+  const run = { id: 13, run_attempt: 1, head_sha: 'abc', name: 'Public Release Gate', prs: [12] }
+  const job = { id: 19, run_id: 13, run_attempt: 1, head_sha: 'abc', name: 'Build immutable npm candidate', conclusion: 'cancelled' }
+  const snapshot = (conclusion, updated_at) => ({ ...run, updated_at, conclusion,
+    jobs: [{ ...job, steps: [{ name: 'package', number: 4, conclusion: conclusion ? 'failure' : null }] }] })
+  const done = snapshot('cancelled', '2026-01-01T10:00:00Z')
+  const partial = snapshot(null, '2026-01-01T10:00:01Z')
+  for (const rows of [[done, partial], [partial, done]]) {
+    const [attempt] = summarizeAttempts(rows)
+    assert.equal(attempt.conclusion, 'cancelled')
+    assert.deepEqual(attempt.jobs[0].failedSteps, ['package'])
+  }
+})

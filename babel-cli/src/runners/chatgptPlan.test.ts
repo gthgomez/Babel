@@ -1,4 +1,7 @@
 import test from 'node:test'
+import { createInterface } from 'node:readline/promises'
+import { PassThrough } from 'node:stream'
+import { bindTerminalStop, terminalStatus } from '../commands/chatgptCommand.js'
 import assert from 'node:assert/strict'
 import { availableModels, planModels, PlanRunner } from './chatgptPlan.js'
 import { acceptCallback } from './chatgptSignIn.js'
@@ -183,4 +186,24 @@ test('incomplete calls and substituted models never execute, observed usage surv
     assert.equal(runner.getLastInvocationMetadata()?.total_tokens, 11)
     assert.equal(runner.remaining, 0)
   }
+})
+
+test('terminal interrupts and EOF cancel active work once and unblock the prompt', async () => {
+  for (const interrupt of [true, false]) {
+    const input = new PassThrough()
+    const terminal = createInterface({ input, output: new PassThrough(), terminal: true })
+    let cancellations = 0
+    const signal = bindTerminalStop(terminal, () => { cancellations++ })
+    const pending = assert.rejects(terminal.question('> ', { signal }), { name: 'AbortError' })
+    if (interrupt) input.write(String.fromCharCode(3))
+    else input.end()
+    await pending
+    terminal.close()
+    assert.equal(cancellations, 1)
+  }
+})
+
+test('interactive terminal keeps host disposition visible even when prose omits it', () => {
+  assert.match(terminalStatus({ outcome: 'UNVERIFIED_PATCH', budgetExceeded: true }),
+    /UNVERIFIED_PATCH.*Behavior verified unknown.*Budget exhausted/)
 })
