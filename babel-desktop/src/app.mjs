@@ -1,4 +1,4 @@
-import { escapeHtml, contextPercent, normalizeEvent, rememberChange, sessionIdFromResult, absorbFileChange, reviewFromResult, liveModelFromResult, liveRequestTokens, toolsFromResult, verifiedStatus, modeUnavailableReason,isConversationOnlyConnection,hydrateArchivedMessage,setupDockerLabel,runtimeProviderLabel,runtimeDockerLabel,runtimeReadinessLabel,composerSendBlockMessage,executionBoundaryLabel,deliveryStatusLabels } from './core.mjs';
+import { safeProjectPath, escapeHtml, contextPercent, normalizeEvent, rememberChange, sessionIdFromResult, absorbFileChange, reviewFromResult, liveModelFromResult, liveRequestTokens, toolsFromResult, verifiedStatus, modeUnavailableReason,isConversationOnlyConnection,hydrateArchivedMessage,setupDockerLabel,runtimeProviderLabel,runtimeDockerLabel,runtimeReadinessLabel,composerSendBlockMessage,executionBoundaryLabel,deliveryStatusLabels } from './core.mjs';
 import { icon } from './icons.mjs';
 import { createConversationDom } from './conversation-dom.mjs';
 const MODE_OPTIONS=[{id:'chat',label:'Chat',description:'Coding tasks'},{id:'plan',label:'Plan',description:'Read-only planning'},{id:'deep',label:'Deep',description:'Governed workflow'}];
@@ -95,6 +95,13 @@ async function flushComposerDrafts(){
 }
 function selectSession(session){
   captureComposerDraft();state.activeId=session.id;
+  // Match the project sidebar to the selected transcript, even after a new chat.
+  changedFiles=[]
+  for(const message of session.messages){
+    for(const file of message.observedFiles??[]){
+      changedFiles=rememberChange(changedFiles,file.path,file.additions,file.deletions)
+    }
+  }
   $('#composer-input').value=session.draft??'';resizeComposer();
   void refreshExecutionProfile();
 }
@@ -121,11 +128,10 @@ function setMode(mode) {
   announce(`${mode} mode selected.`);
 }
 function renderTabs() {
-  $('#top-tabs').innerHTML = MODE_OPTIONS.map(m => `<button class="top-tab ${state.mode === m.id ? 'active' : ''}" data-action="mode" data-mode="${m.id}" aria-pressed="${state.mode === m.id}" ${activeRun || modeBlockReason(m.id,configuredRoute?.provider) ? 'disabled' : ''} title="${e(modeBlockReason(m.id,configuredRoute?.provider) || `${m.label} · ${m.description} (Alt+${MODE_OPTIONS.indexOf(m)+1})`)}"><span class="tab-bracket">[ </span>${m.label}<span class="tab-bracket"> ]</span></button>`).join('');
+  $('#top-tabs').innerHTML = MODE_OPTIONS.map(m => `<button class="top-tab mode-option ${state.mode === m.id ? 'active' : ''}" data-action="mode" data-mode="${m.id}" aria-pressed="${state.mode === m.id}" ${activeRun || modeBlockReason(m.id,configuredRoute?.provider) ? 'disabled' : ''} title="${e(modeBlockReason(m.id,configuredRoute?.provider) || `${m.label} · ${m.description} (Alt+${MODE_OPTIONS.indexOf(m)+1})`)}"><span class="tab-bracket">[ </span>${m.label}<span class="tab-bracket"> ]</span></button>`).join('');
 }
 function renderControls() {
   renderTabs();
-  $('#mode-controls').innerHTML = MODE_OPTIONS.map(m => `<button class="mode-option ${state.mode === m.id ? 'selected' : ''}" data-action="mode" data-mode="${m.id}" aria-pressed="${state.mode === m.id}" ${activeRun || modeBlockReason(m.id,configuredRoute?.provider) ? 'disabled' : ''} title="${e(modeBlockReason(m.id,configuredRoute?.provider))}"><span class="radio-dot"></span><span class="mode-name">${m.label}</span><span class="mode-description">${m.description}</span></button>`).join('');
   const selected=providerCatalog.flatMap(provider=>provider.routes??[]).find(route=>route.id===(state.model||configuredRoute?.model));
   const liveModelLabel = liveModel || selected?.label || configuredRouteLabel || 'Choose provider';
   const liveRoutes = providerCatalog.find(p=>p.id===configuredRoute?.provider)?.routes?.filter(route=>route.enabled!==false&&route.selectable!==false) ?? [];
@@ -222,6 +228,15 @@ function renderStatus(status) {
   $('#main-status').textContent = !activeRun&&executionBlocked() ? (!nativeInfo&&!connectionError&&native?'Connecting':'Setup required') : names[s] ?? 'Ready';
   $('#main-status-dot').className = `status-dot ${['failed','blocked'].includes(s) ? s : ''}`;
   $('.status-main').className = `status-main ${['failed','blocked'].includes(s) ? s : ''}`;
+  const waiting=Boolean(activeRun?.message.pendingApproval&&!activeRun.stopping)
+  const indicator=$('#workspace-status')
+  indicator.textContent=waiting?'Waiting for approval':$('#main-status').textContent
+  indicator.dataset.state=waiting?'blocked':executionBlocked()?'setup':s
+  indicator.dataset.action=waiting?'locate-approval':'connection'
+  $('#compose-project').disabled=Boolean(activeRun)||projectSwitching
+  $('#compose-project').textContent=projectName==='No project'?'Open project':projectName
+  $('#compose-boundary').textContent=isConversationOnlyConnection(nativeInfo)?'Conversation only':executionBoundaryLabel({executionProfile:activeRun?.executionProfile??nativeInfo?.engine?.executionProfile})
+  $('#draft-notice').textContent=activeRun?.admitted?'Draft only · send after this run':''
   const changedNote = transport === 'live' && changedFiles.length ? ` ${changedFiles.length} changed file${changedFiles.length === 1 ? '' : 's'}.` : '';
   const liveRunning = activeRun?.stopping ? 'Stopping the Babel CLI.' : (messageHasWork(msg) ? `Babel CLI is working on this task.${changedNote}` : 'Starting the Babel CLI.');
   const detail=s==='finishing'?'Response received; waiting for the CLI to exit.':s==='running'?liveRunning:s==='unverified'?'Run ended; verification not established.':s==='failed'?'See the run details in the conversation.':s==='blocked'?'Babel is waiting for a decision.':`Connected to the Babel CLI.${changedNote}`;
@@ -236,10 +251,21 @@ function renderStatus(status) {
   if (emergencyButton) emergencyButton.hidden = !emergencyHostStop;
   if (activeRun) $('.composer-hints').style.display = 'none'; else $('.composer-hints').style.removeProperty('display');
 }
+// Keep a single keyboard-accessible list when the rail collapses.
+const launchLayout=window.matchMedia('(min-width:1001px) and (min-height:691px)')
+function placeSessions(){
+  const rail=launchLayout.matches&&$('.center-panel').classList.contains('launch')&&!$('.workspace').classList.contains('rail-expanded')
+  $('.workspace').classList.toggle('rail',rail)
+  const destination=rail?$('#launch-recent'):$('.sessions-section')
+  if($('#sessions').parentElement!==destination)destination.append($('#sessions'),$('#show-more'))
+  $('.rail-toggle').setAttribute('aria-expanded',String(!rail))
+  $('.rail-toggle').title=rail?'Expand navigation':'Collapse navigation'
+}
+launchLayout.addEventListener('change',placeSessions)
 function renderSessions() {
   const cap = showAllSessions ? state.sessions.length : Math.max(sessionsVisibleLimit, 8);
   const visible = state.sessions.slice(0, cap);
-  $('#sessions').innerHTML = visible.map(s => `<button class="session-button ${s.id === state.activeId ? 'active' : ''}" data-action="session" data-id="${e(s.id)}" aria-current="${s.id === state.activeId ? 'page' : 'false'}" title="${e(s.title)}${' · Babel session'}"><span>${e(s.title)}</span></button>`).join('');
+  $('#sessions').innerHTML = visible.map(s => `<button class="session-button ${s.id === state.activeId ? 'active' : ''}" data-action="session" data-id="${e(s.id)}" aria-current="${s.id === state.activeId ? 'page' : 'false'}" title="${e(s.title)}${' · Babel session'}">${icon('code')}<span>${e(s.title)}</span><small>${s.draft?'Draft':'Resume'}</small>${icon('chevron')}</button>`).join('');
   const moreOnDisk=savedSessionList.total > state.sessions.filter(s => s.saved).length;
   const canExpandLocal=state.sessions.length > visible.length;
   $('#show-more').hidden = !moreOnDisk && !canExpandLocal && !showAllSessions;
@@ -257,7 +283,7 @@ function treeMarkup(nodes, parent = '') {
 }
 function renderTree() {
   const changed = transport === 'live' && changedFiles.length ? `<div class="changed-files"><div class="section-heading"><h2>CHANGED</h2></div>${changedFiles.map(file => `<button class="tree-row tree-file" data-action="diff" data-path="${e(file.path)}" title="View diff: ${e(file.path)}">${icon('code')}<span class="tree-label">${e(file.path)}</span>${file.additions == null ? '' : `<span class="tool-meta">+${file.additions} -${file.deletions ?? 0}</span>`}</button>`).join('')}</div>` : '';
-  $('#project-tree').innerHTML = `${changed}<button class="tree-row tree-root" data-action="folder" data-path="." aria-expanded="${expandedFolders.has('.')}">${icon(expandedFolders.has('.') ? 'down':'chevron')}${icon('folderOpen')}<span class="tree-label">${e(projectName)}</span></button>${expandedFolders.has('.') ? `<div class="tree-children root-children">${treeMarkup(files)}</div>` : ''}`;
+  $('#project-tree').innerHTML = `${changed}<button class="tree-row tree-root" aria-label="${e(projectName)}" data-action="folder" data-path="." aria-expanded="${expandedFolders.has('.')}">${icon(expandedFolders.has('.') ? 'down':'chevron')}${icon('folderOpen')}<span class="tree-label">${e(projectName)}</span></button>${expandedFolders.has('.') ? `<div class="tree-children root-children">${treeMarkup(files)}</div>` : ''}`;
 }
 function toolRows(rows) {
   return `<div class="tool-feed">${rows.map(t => `<div class="tool-item" data-tool-key="${e(t.id)}"><button class="tool-row ${e(t.status)}" data-action="expand-tool" data-id="${e(t.id)}" aria-expanded="${expandedTools.has(t.id)}" title="Expand ${e(t.label)}">${icon('chevron')}<span class="tool-label">${t.action ? `<span class="tool-action">${e(t.action)}</span><span class="tool-path">${e(t.path)}</span>` : `<span class="tool-path">${e(t.label)}</span>`}</span><span class="tool-meta"><span>${e(t.meta ?? (t.status === 'running' ? 'running...' : ''))}</span>${t.duration ? `<span class="duration-dot">•</span><span class="duration">${e(t.duration)}</span>` : ''}</span><span class="tool-status ${e(t.status)}">${t.status === 'complete' ? icon('check') : t.status === 'failed' ? icon('close') : ''}</span></button>${expandedTools.has(t.id) ? `<pre class="tool-detail">${e(t.detail ?? 'No additional output was reported.')}</pre>` : ''}</div>`).join('')}</div>`;
@@ -296,7 +322,7 @@ function messageMarkup(m, index) {
   const expansion=m.textTruncated||m.fullActivityAvailable?`<p class="fine-print">${m.fullActivityAvailable?'Tool previews are bounded. Complete retained arguments and output are available in sections.':'Message preview truncated. The complete retained text is available in sections.'}</p><button class="button" data-action="view-full-message" data-message-index="${e(m.archiveIndex)}" data-source-event-id="${e(m.sourceEventId??'')}" ${native?.readSessionMessage?'':'disabled'}>${m.fullActivityAvailable?'View retained tool details':'View full message'}</button>`:'';
   if (m.role === 'user') return `<article class="message user-message"${identity}><div class="message-label">YOU</div><div class="message-body message-text">${e(m.text)}${expansion}</div></article>`;
   const canApprove=m.approval&&m.approval.run_id===activeRun?.runId&&Date.parse(m.approval.expires_at)>Date.now()&&!activeRun?.stopping;
-  const approval = m.pendingApproval ? `<div class="approval-card"><p>${e(m.pendingApproval)}</p>${m.approvalCommand?`<p>Operation</p><pre class="tool-detail">${e(m.approvalCommand)}</pre>${m.approvalCwd?`<p>Working directory: ${e(m.approvalCwd)}</p>`:''}${m.approvalDetails?`<details><summary>Operation payload</summary><pre class="tool-detail">${e(m.approvalDetails)}</pre></details>`:''}`:'<p class="fine-print">Operation details unavailable. Deny this request and update the runtime before retrying.</p>'}${!canApprove?'<p class="fine-print">Approval identity is missing, expired or superseded. Update an older runtime before retrying this operation.</p>':''}<div class="dialog-actions"><button class="button primary" data-action="approve-run" ${canApprove&&m.approvalCommand?'':'disabled'}>Allow</button><button class="button" data-action="deny-run" ${canApprove?'':'disabled'}>Deny</button></div></div>` : '';
+  const approval = m.pendingApproval ? `<div class="approval-card live-approval" tabindex="-1"><strong>Review operation</strong><p>${e(m.pendingApproval)}</p>${m.approvalCommand?`<p>Operation</p><pre class="tool-detail">${e(m.approvalCommand)}</pre>${m.approvalCwd?`<p>Working directory: ${e(m.approvalCwd)}</p>`:''}${m.approvalDetails?`<details><summary>Operation payload</summary><pre class="tool-detail">${e(m.approvalDetails)}</pre></details>`:''}`:'<p class="fine-print">Operation details unavailable. Deny this request and update the runtime before retrying.</p>'}${!canApprove?'<p class="fine-print">Approval identity is missing, expired or superseded. Update an older runtime before retrying this operation.</p>':''}<div class="dialog-actions"><button class="button primary" data-action="approve-run" ${canApprove&&m.approvalCommand?'':'disabled'}>Allow once</button><button class="button" data-action="deny-run" ${canApprove?'':'disabled'}>Deny</button></div></div>` : '';
   const review = m.review?.reasons?.length ? `<section class="approval-card"><strong>${e(m.review.title || 'REVIEW')}</strong><ul>${m.review.reasons.map(reason=>`<li>${e(reason)}</li>`).join('')}</ul></section>` : '';
   // The CLI may still exit abnormally after sending its terminal frame.
   const waiting=activeRun?.message===m && activeRun.terminalReceived;
@@ -304,7 +330,8 @@ function messageMarkup(m, index) {
   const delivery = m.status && m.status !== 'running' && (m.result?.delivery || m.historical) ? deliveryStatusLabels(m.result,{historical:m.historical===true,displayStatus:waiting?'finishing':displayStatus}) : null;
   const deliveryMarkup = delivery ? `<p class="fine-print">${e(delivery.review)} · ${e(delivery.behavior)}${delivery.historical?' · Historical evidence needs revalidation.':''}</p>` : '';
   const evidence = m.result && ['failed','blocked','unverified'].includes(m.status) ? `<details class="raw-result"><summary>CLI result / evidence</summary><pre class="tool-detail">${e(JSON.stringify(m.result,null,2))}</pre></details>` : '';
-  return `<article class="message assistant-message"${identity}><img class="assistant-avatar" src="${LOGO}" alt=""><div class="message-label">BABEL</div><div class="message-body">${assistantBody(m)}${liveLimit}${warnings}${expansion}${archiveInfo}${m.toolsTruncated?'<p class="fine-print">Tool preview limited to 100 entries. Complete retained details are available in message sections.</p>':''}${m.terminalConflict?'<p class="fine-print">Terminal records disagree. Refresh or inspect the session evidence.</p>':''}${review}${approval}${m.status && m.status !== 'running' ? `<div class="message-status ${e(displayStatus)}">${e(({finishing:'Waiting for CLI exit',historical:'Historical result',complete:'Response complete',plan_ready:'Plan ready · not applied',no_change:'No change required',failed:'Run failed',blocked:'Approval or environment action required',cancelled:'Response stopped',unverified:'Run ended · not verified'})[displayStatus] ?? displayStatus)}</div>` : ''}${deliveryMarkup}${evidence}</div><div class="message-actions"><button data-action="copy-message" data-index="${index}" ${!m.text || m.status === 'running' ? 'disabled' : ''}>${icon('copy')} Copy</button></div></article>`;
+  const changes=(m.observedFiles??[]).map(file=>`<button class="change-link" data-action="diff" data-path="${e(file.path)}">${icon('git')}<span>${e(file.path)}</span> Review diff ${icon('chevron')}</button>`).join('')
+  return `<article class="message assistant-message"${identity}><img class="assistant-avatar" src="${LOGO}" alt=""><div class="message-label">BABEL</div><div class="message-body">${assistantBody(m)}${liveLimit}${warnings}${expansion}${archiveInfo}${m.toolsTruncated?'<p class="fine-print">Tool preview limited to 100 entries. Complete retained details are available in message sections.</p>':''}${m.terminalConflict?'<p class="fine-print">Terminal records disagree. Refresh or inspect the session evidence.</p>':''}${changes}${review}${approval}${m.status && m.status !== 'running' ? `<div class="message-status ${e(displayStatus)}">${e(({finishing:'Waiting for CLI exit',historical:'Historical result',complete:'Response complete',plan_ready:'Plan ready · not applied',no_change:'No change required',failed:'Run failed',blocked:'Approval or environment action required',cancelled:'Response stopped',unverified:'Run ended · not verified'})[displayStatus] ?? displayStatus)}</div>` : ''}${deliveryMarkup}${evidence}</div><div class="message-actions"><button data-action="copy-message" data-index="${index}" ${!m.text || m.status === 'running' ? 'disabled' : ''}>${icon('copy')} Copy</button></div></article>`;
 }
 let conversationFrame = null;
 const conversationDom = createConversationDom($('#conversation'));
@@ -325,12 +352,16 @@ function renderConversation(forceBottom = false, reset = false) {
   const atBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 90;
   const previousTop = scroller.scrollTop;
   const session = activeSession();
-  if (!session.fixture && session.messages.length === 0) {
-    conversationDom.render({currentSession:session,empty:`<div class="empty-state"><img src="${LOGO}" alt=""><h1>Run. Verify. Understand.</h1><div class="empty-state-body">${emptyStateBody()}</div><div class="preview-note">${icon('info')}${'Babel CLI · permissions and verification built in'}</div></div>`,history:'',messages:[],messageMarkup});
+  const launch=!session.fixture && session.messages.length===0
+  $('.center-panel').classList.toggle('launch',launch)
+  placeSessions()
+  $('#review-work').hidden=launch
+  if (launch) {
+    conversationDom.render({currentSession:session,empty:`<div class="empty-state"><div class="launch-mark">${blueContours()}<img src="${LOGO}" alt=""></div><strong>BABEL</strong><h1>What are we building?</h1><div class="empty-state-body">${emptyStateBody()}</div></div>`,history:'',messages:[],messageMarkup});
   } else {
     const viewingOlder=(session.history?.olderOffset ?? 0) > 0;
     const historyWarnings=[session.history?.tailOnly?'Legacy archive reader returned a tail window only.':null,session.history?.skippedOversizedLines?'Oversized archive records could not be displayed; the original archive is preserved.':null,session.history?.snapshotChanged?'The archive changed while loading. Reload the latest messages before relying on this view.':null,session.history?.outcomesBounded?'Terminal evidence exceeds this reader’s limit; status remains unverified where evidence is unavailable.':null].filter(Boolean).map(text=>`<p class="fine-print history-banner">${e(text)}</p>`).join('');
-    const historyBanner=(session.history?.hasOlder || viewingOlder ? `<div class="history-banner"><p class="muted">Showing ${session.messages.length} of ${session.history.totalMessages ?? 'unknown'} messages.</p><div class="dialog-actions">${session.history?.hasOlder ? '<button class="button" data-action="load-older-messages">Load earlier messages</button>' : ''}${viewingOlder ? '<button class="button" data-action="load-latest-messages">Return to latest messages</button>' : ''}</div></div>` : '')+historyWarnings;
+    const historyBanner=(session.messages.some(m=>m.historical)&&!activeRun&&session.messages.at(-1)?.historical?resumeStrip(session):'')+(session.history?.hasOlder || viewingOlder ? `<div class="history-banner"><p class="muted">Showing ${session.messages.length} of ${session.history.totalMessages ?? 'unknown'} messages.</p><div class="dialog-actions">${session.history?.hasOlder ? '<button class="button" data-action="load-older-messages">Load earlier messages</button>' : ''}${viewingOlder ? '<button class="button" data-action="load-latest-messages">Return to latest messages</button>' : ''}</div></div>` : '')+historyWarnings;
     conversationDom.render({currentSession:session,empty:null,history:historyBanner,messages:session.messages,messageMarkup});
   }
   if (reset) scroller.scrollTop = 0;
@@ -347,7 +378,7 @@ function newSession(initializing=false) {
   const session = {id:id(),title:'New session',messages:[]};
   state.sessions.unshift(session);
   if(state.sessions.length>60){const removable=state.sessions.findLastIndex(item=>item!==session&&!item.draft&&!item.pendingDraft);if(removable>=0)state.sessions.splice(removable,1);}
-  state.activeId = session.id;$('#composer-input').value='';
+  state.activeId = session.id;changedFiles=[];$('#composer-input').value='';
   if(!initializing)void refreshExecutionProfile();
   persist(); renderAll(true); resizeComposer(); $('#composer-input').focus();
   $('.workspace').classList.remove('show-left');
@@ -388,6 +419,7 @@ function openDialog(title,content,focusSelector) {
   if (!dialog.open) focusBeforeDialog = document.activeElement;
   $('#dialog-title').textContent = title;
   $('#dialog-content').innerHTML = content;
+  $('#dialog-content').scrollTop=0
   if (!dialog.open) dialog.showModal();
   if (focusSelector) $(focusSelector)?.focus();
 }
@@ -682,6 +714,67 @@ async function openFile(path) {
     toast('Open a project in Babel Desktop to inspect files.');
   }
 }
+// Decorative only. Keep the canonical bitmap independent from the scalable lines.
+function blueContours(){
+  const lines=Array.from({length:9},(_,i)=>`<path d="M0 ${14+i*9} C110 ${-22+i*13} 85 ${158-i*7} 210 ${85+i*4} S330 ${56+i*6} 372 65" opacity="${0.3+i*.06}"/>`).join('')
+  return `<svg aria-hidden="true" viewBox="0 0 900 150" preserveAspectRatio="none" fill="none" stroke="#338bff" stroke-width="1">${lines}<g transform="translate(900 0) scale(-1 1)">${lines}</g></svg>`
+}
+
+function resumeStrip(session){
+  const recentEdit=session.messages.flatMap(message=>message.tools??[]).findLast(tool=>tool.action==='edit'&&safeProjectPath(tool.path))
+  const inspect=recentEdit?`<button class="button" data-action="diff" data-path="${e(safeProjectPath(recentEdit.path))}">Current diff · ${e(recentEdit.path)}</button>`:''
+  return `<div class="resume-strip"><div><strong>Resumed · ${e(session.title)}</strong><p>Saved history · earlier checks do not verify the current workspace.</p></div>${inspect}<button class="button" data-action="review-work">Inspect changes</button></div>`
+}
+
+function sessionLibrary(){
+  const list=state.sessions.map(item=>`<button class="session-pick" data-action="peek-session" data-id="${e(item.id)}">${icon('folder')}<span>${e(item.title)}</span><small>${item.id===state.activeId?'Current':item.draft?'Draft':item.saved?'Saved':'Local'}</small></button>`).join('')
+  openDialog('Sessions',`<div class="session-grid"><section><h3>${e(projectName)}</h3><input class="credential-control" id="filter-sessions" aria-label="Filter loaded sessions" placeholder="Filter loaded sessions"><div class="session-picks">${list}</div><button class="button" data-action="search">Search archive</button></section><section id="session-preview"></section></div>`,'#filter-sessions')
+  previewSession(state.activeId)
+  $('#filter-sessions').addEventListener('input',event=>{
+    const query=event.target.value.toLocaleLowerCase()
+    for(const button of document.querySelectorAll('.session-pick'))button.hidden=!button.textContent.toLocaleLowerCase().includes(query)
+  })
+}
+
+function previewSession(id){
+  const item=state.sessions.find(entry=>entry.id===id)
+  if(!item)return
+  for(const button of document.querySelectorAll('.session-pick'))button.setAttribute('aria-pressed',String(button.dataset.id===id))
+  const count=item.history?.totalMessages??item.messageCount??item.messages.length
+  const summary=item.messages.filter(m=>m.text&&!m.activity).slice(-3).map(m=>`<li><strong>${m.role==='user'?'You':'Babel'}</strong> ${e(m.text.slice(0,150))}</li>`).join('')
+  const current=item.id===state.activeId
+  $('#session-preview').innerHTML=`<h2>${e(item.title)}</h2><p>${e(count)} messages${item.draft?' · unsent draft':''}</p><button class="button primary" data-action="${current?'close-dialog':'session'}" data-id="${e(item.id)}" ${!current&&activeRun?'disabled':''}>${current?'Return to session':'Open session'}</button>${activeRun?'<p>Session switching is paused during execution.</p>':''}${summary?`<h3>Recent messages in memory</h3><ol class="activity-list">${summary}</ol>`:item.saved?'<p>Open the session to load its history.</p>':''}`
+}
+
+function highlightDiff(diff){
+  return diff.split('\n').map(line=>{
+    const style=line.startsWith('@@')?'hunk':line.startsWith('+')?'added':line.startsWith('-')?'removed':''
+    return style?`<span class="${style}">${e(line)}</span>`:e(line)
+  }).join('\n')
+}
+
+function reviewInspector(showList=false){
+  const message=activeSession().messages.filter(m=>m.role==='assistant'&&!m.activity).at(-1)
+  const historical=message?.historical
+  const delivery=deliveryStatusLabels(message?.result,{historical,displayStatus:activeRun?'running':message?.status})
+  const tools=(message?.tools??[]).slice(-6).map(tool=>`<li>${e(tool.label??tool.path)} · ${e(tool.status??'unknown')}</li>`).join('')
+  return `<section><h2>Review changes</h2><h3>${historical?'Historical response':'Latest response'} · ${e(projectName)}</h3><p>${e(delivery.review)}</p><p>${e(delivery.behavior)}</p>${historical?'<p class="warning">Previous checks need revalidation.</p>':''}${activeRun?.message.pendingApproval?'<button class="button primary" data-action="locate-approval">Review pending operation</button>':''}${tools?`<h3>Reported activity</h3><ol class="activity-list">${tools}</ol>`:''}${showList?'<button class="button" data-action="review-work">All session changes</button>':''}</section>`
+}
+
+function reviewWork(){
+  const session=activeSession()
+  const paths=new Set()
+  for(const message of session.messages){
+    for(const file of message.observedFiles??[])paths.add(file.path)
+    for(const tool of message.tools??[]){
+      const path=tool.action==='edit'?safeProjectPath(tool.path):null
+      if(path)paths.add(path)
+    }
+  }
+  const links=[...paths].map(path=>`<button class="change-link" data-action="diff" data-path="${e(path)}">${icon('git')}<span>${e(path)}</span> View diff ${icon('chevron')}</button>`).join('')
+  openDialog('Session review',`<div class="review-grid"><section><h2>${e(session.title)}</h2><h3>Edited or targeted files · loaded messages</h3><p>Open the current Git diff to check what changed. Other edits may be included.</p>${links||'<p>No edit paths reported in this window.</p>'}<button class="button" data-action="search">Find a project file</button></section>${reviewInspector()}</div>`)
+}
+
 async function openDiff(path){
   if(!native?.readDiff){toast('This runtime does not support the diff viewer. Update Babel Desktop.');return;}
   openDialog(`DIFF · ${path}`,'<p id="diff-loading" role="status">Loading project diff…</p>');
@@ -690,7 +783,7 @@ async function openDiff(path){
     const result=await native.readDiff(path);
     if(!pending.isConnected||!$('#dialog').open)return;
     const baseline=result.baseRevision?`HEAD ${result.baseRevision}`:'No HEAD baseline · preview against empty content';
-    openDialog(`DIFF · ${path}`,`<p class="fine-print">${e(baseline)} → current working tree. Includes staged and unstaged changes. This view does not establish verification.</p>${result.truncated?'<p role="status">Diff preview is truncated. Review the complete patch in Git before relying on this view.</p>':''}<pre class="tool-detail">${e(result.diff|| (result.truncated?'Incomplete diff output.':'No difference from the displayed baseline.'))}</pre><div class="dialog-actions"><button class="button" data-action="file" data-path="${e(path)}">View current file</button></div>`);
+    openDialog(`DIFF · ${path}`,`<div class="review-grid"><section><p class="fine-print">${e(baseline)} → current working tree. Includes staged and unstaged changes. This view does not establish verification.</p>${result.truncated?'<p role="status">Diff preview is truncated. Review the complete patch in Git before relying on this view.</p>':''}<pre class="diff-content">${highlightDiff(result.diff|| (result.truncated?'Incomplete diff output.':'No difference from the displayed baseline.'))}</pre><div class="dialog-actions"><button class="button" data-action="file" data-path="${e(path)}">View current file</button></div></section>${reviewInspector(true)}</div>`);
   }catch(error){if(pending.isConnected&&$('#dialog').open)pending.textContent=error.message||'Project diff is unavailable.';}
 }
 async function toggleFolder(path) {
@@ -884,6 +977,7 @@ function handleNativeEvent(packet) {
     const ev=normalizeEvent(packet.event);
     if (packet.event?.type === 'file.changed') {
       const item = packet.event.item ?? {};
+      message.observedFiles=rememberChange(message.observedFiles,item.path,Number(item.additions),Number(item.deletions))
       changedFiles = rememberChange(changedFiles, item.path, Number(item.additions), Number(item.deletions));
       renderTree();
       const row = absorbFileChange(message.tools, item);
@@ -966,7 +1060,7 @@ function handleNativeEvent(packet) {
       const requestTokens = liveRequestTokens(ev.raw);
       if (requestTokens != null) liveTokens = requestTokens;
       if (Array.isArray(ev.raw?.changed_files)) {
-        for (const path of ev.raw.changed_files) changedFiles = rememberChange(changedFiles, path, null, null);
+        for (const path of ev.raw.changed_files) {changedFiles = rememberChange(changedFiles, path, null, null);message.observedFiles=rememberChange(message.observedFiles,path,null,null)}
         renderTree();
       }
       // Keep activeRun until the process exits; prevents overlapping children.
@@ -1099,10 +1193,28 @@ async function loadMoreSavedSessions() {
 $('.skip-link').addEventListener('click',event=>{event.preventDefault();$('#composer-input').focus();});
 function updateClock(){ $('#clock').textContent=new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}); }
 
-$('#quick-actions').innerHTML = [['new-session','new','New session'],['open-file','file','Open file'],['search','search','Search'],['run-tests','test','Run tests'],['git-status','git','Git status'],['settings','settings','Settings']].map(([action,symbol,label])=>`<button class="quick-action" data-action="${action}">${icon(symbol)}<span>${label}</span></button>`).join('');
+$('#quick-actions').innerHTML = [['new-session','new','New session'],['open-file','file','Open file'],['search','search','Search'],['run-tests','test','Run tests'],['git-status','git','Git status'],['settings','settings','Settings']].map(([action,symbol,label])=>`<button class="quick-action" data-action="${action}" title="${label}" aria-label="${label}">${icon(symbol)}<span>${label}</span></button>`).join('');
 document.addEventListener('click',async event=>{
   const button=event.target.closest('button[data-action]'); if(!button||button.disabled)return;
   const a=button.dataset.action;
+  if(a==='rail-toggle'){$('.workspace').classList.toggle('rail-expanded');placeSessions();return}
+  if(a==='browse-sessions'){$('.workspace').classList.remove('show-left');sessionLibrary();return}
+  if(a==='peek-session'){previewSession(button.dataset.id);return}
+  if(a==='review-work'){reviewWork();return}
+  if(a==='locate-approval'){
+    closeDialog()
+    // Re-read the current operation, never a snapshot of its authority from a diff.
+    renderConversation()
+    const card=activeRun?.message.pendingApproval?Array.from(document.querySelectorAll('.live-approval')).at(-1):null
+    if(card){card.focus();card.scrollIntoView({block:'center'})}
+    else toast('No active approval request.')
+    return
+  }
+  if(a==='dock-toggle'){
+    const open=$('.workspace').classList.toggle('dock-open')
+    button.setAttribute('aria-expanded',String(open))
+    return
+  }
   if(a==='refresh-models')return;
   if(a==='mode')setMode(button.dataset.mode);
   else if(a==='model'||a==='select-dialog-model'){if(activeRun){toast('Wait for the active response before changing models.');return;}if(native){if(button.dataset.model){state.model=button.dataset.model;liveModel='';renderControls();}else providerCredentialsDialog();}}
@@ -1188,7 +1300,7 @@ document.addEventListener('click',async event=>{
       if(result?.accepted)run.message.pendingApproval='';
       else toast('This approval expired or was superseded. No new authority was granted.');
     }catch{toast('Could not deliver the approval reply. Recheck the active request before retrying.');}
-    finally{renderConversation();}
+    finally{renderConversation();renderStatus();}
   }
   else if(a==='stop')stopRun();
   else if(a==='emergency-host-stop')void emergencyHostStopRun();
@@ -1207,7 +1319,7 @@ document.addEventListener('keydown',ev=>{
   if((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==='k'){ev.preventDefault();searchDialog();}
   else if((ev.ctrlKey||ev.metaKey)&&ev.altKey&&ev.key.toLowerCase()==='n'){ev.preventDefault();newSession();}
   else if(ev.altKey&&['1','2','3'].includes(ev.key)&&!$('#dialog').open){ev.preventDefault();setMode(MODE_OPTIONS[Number(ev.key)-1].id);}
-  else if(ev.key==='Escape'&&!$('#dialog').open){$('.workspace').classList.remove('show-left','show-right');}
+  else if(ev.key==='Escape'&&!$('#dialog').open){$('.workspace').classList.remove('show-left','show-right','dock-open');$('.dock-toggle').setAttribute('aria-expanded','false')}
 });
 try{if(localStorage.getItem('babel-motion')==='reduce')document.body.classList.add('reduce-motion');}catch{}
 if(native){native.onPrepareDraftClose?.(async token=>{persist();const saved=await flushComposerDrafts();await native.completeDraftClose?.({token,saved});});native.getInfo().then(async info=>{

@@ -343,3 +343,51 @@ test('a corrected terminal answer controls display and copy, while a clean exit 
   await page.locator('[data-action="copy-message"]').click();
   assert.deepEqual(await page.evaluate(()=>window.__copies),[answer]);
 }));
+
+test('session review shows observed edits, keeps paths inert and leaves a draft alone',async()=>withRun(async(page,emit)=>{
+  await page.evaluate(()=>{
+    window.babelDesktop.readDiff=async path=>({path,baseRevision:'a'.repeat(40),diff:'@@ -1 +1 @@\n-before\n+<script>after</script>\n'})
+  })
+  await emit({kind:'event',event:{type:'file.changed',item:{path:'src/export.ts',additions:1,deletions:1}}})
+  await emit({kind:'event',event:{type:'file.changed',item:{path:'../wrong.ts',additions:1}}})
+  await page.locator('#composer-input').fill('Check duplicates later')
+  await page.locator('#review-work').click()
+  assert.equal(await page.locator('.review-grid .change-link').count(),1)
+  await page.locator('.review-grid .change-link').click()
+  assert.equal(await page.locator('.diff-content .added').textContent(),'+<script>after</script>')
+  assert.equal(await page.locator('.diff-content .removed').textContent(),'-before')
+  assert.equal(await page.locator('.diff-content script').count(),0)
+  assert.match(await page.locator('.review-grid').innerText(),/Behavior verification not established/)
+  await page.keyboard.press('Escape')
+  assert.equal(await page.locator('#composer-input').inputValue(),'Check duplicates later')
+  assert.equal(await page.evaluate(()=>window.__runs.length),1)
+}))
+
+test('diff inspector cannot authorize a replaced or expired operation',async()=>withRun(async(page,emit)=>{
+  const approval=await page.evaluate(()=>{
+    window.__calls=[]
+    window.babelDesktop.decide=async reply=>window.__calls.push(reply)
+    return {schemaVersion:2,request_id:'one',thread_id:'thread',turn_id:'turn',operation_digest:'a'.repeat(64),run_id:window.__runs[0].runId,expires_at:new Date(Date.now()+60000).toISOString()}
+  })
+  await emit({kind:'event',event:{type:'approval.required',message:'First request',item:{command:'first',approval}}})
+  await page.locator('#review-work').click()
+  assert.equal(await page.locator('#dialog [data-action="approve-run"]').count(),0)
+  await emit({kind:'event',event:{type:'approval.required',message:'Replacement',item:{command:'second',approval:{...approval,request_id:'two',operation_digest:'b'.repeat(64)}}}})
+  await page.evaluate(()=>{const now=Date.now();Date.now=()=>now+120000})
+  await page.locator('#dialog [data-action="locate-approval"]').click()
+  assert.match(await page.locator('.live-approval').innerText(),/Replacement/)
+  assert.equal(await page.locator('[data-action="approve-run"]').isDisabled(),true)
+  assert.deepEqual(await page.evaluate(()=>window.__calls),[])
+}))
+
+test('the changed file list follows the selected session',async()=>withRun(async(page,emit)=>{
+  await emit({kind:'event',event:{type:'file.changed',item:{path:'src/export.ts',additions:1,deletions:1}}})
+  await emit({kind:'event',event:{type:'run_complete',result:{}}})
+  await emit({kind:'exit',code:0})
+  assert.equal(await page.locator('.changed-files button').count(),1)
+  await page.keyboard.press('Control+Alt+n')
+  assert.equal(await page.locator('.changed-files button').count(),0)
+  await page.locator('.session-button',{hasText:'Test the fixture'}).click()
+  assert.match(await page.locator('.changed-files').innerText(),/src\/export.ts/)
+  assert.equal(await page.evaluate(()=>window.__runs.length),1)
+}))
