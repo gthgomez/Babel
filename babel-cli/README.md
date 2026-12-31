@@ -12,6 +12,16 @@ mature coding-agent CLIs. Evidence for live provider-backed governance remains
 limited because those pipeline tests can require credentials and may be skipped
 in normal local runs.
 
+## ChatGPT plan preview
+
+Run `babel chatgpt --check` in an interactive terminal. Open the displayed loopback link on the same computer and continue with ChatGPT. This checks the account catalog without making an inference request. Only listed models among `gpt-6-luna`, `gpt-6.2-sol` and `gpt-6.1-terra` are available here.
+
+From a trusted, non-sensitive project, run `babel chatgpt --model gpt-6.2-sol` or use `babel chatgpt` to choose a listed model. Check [ChatGPT Usage](https://chatgpt.com/settings/usage) before confirming. The client cannot read the remaining allowance or disable credit spending. Stop if paid credit use is enabled or the included allowance is uncertain. The local limit of 12 requests per invocation includes tool follow-ups. It is not a billing limit.
+
+By default this starts a new interactive AUTO session. To continue after exit, run `babel chatgpt --resume SESSION_ID` from the same trusted project and sign in again. Use the session ID printed on the first request. Enter a request, then follow up at the prompt. An empty line or `/exit` ends the session. Project context, tool definitions and tool results are sent to OpenAI. Babel controls local tool execution. This preview does not offer child agents, model fallback, API key fallback or automatic session resume.
+
+Babel uses the [open-source ChatGPT authorization flow](https://developers.openai.com/siwc/token-sharing-open-source) and streaming Responses API. The local registration stores a host ID, issued client ID and account fingerprint for one account. Tokens stay in memory. Sign in again after expiry or process exit. Exiting does not revoke the app. Manage access in ChatGPT settings.
+
 Deeper references:
 
 - [CLI quickstart](../docs/CLI_QUICKSTART.md)

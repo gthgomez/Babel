@@ -20,6 +20,12 @@ export function createCliProgram(): Command {
   registerWorktreeCommands(program);
   registerWorkspaceTrustCommands(program);
   registerRemoteCommands(program);
+  program.command('chatgpt')
+    .description('Use ChatGPT plan usage for interactive AUTO Chat')
+    .option('--check', 'Sign in and list available models without inference')
+    .option('--resume <session>', 'Resume a ChatGPT AUTO session in this project after fresh sign-in')
+    .option('--model <id>', 'Select an exact account-listed GPT-6 Luna, GPT-6.2 Sol or GPT-6.1 Terra model')
+    .action(async options => (await import('../commands/chatgptCommand.js')).runChatGPT(options))
   applyUserFocusedHelpTiers(program);
 
   return program;

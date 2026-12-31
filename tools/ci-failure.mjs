@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // License: Apache-2.0 — see LICENSE
+import { summarizeAttempts } from './ci-attempts.mjs'
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -396,14 +397,46 @@ export function collectFailureReport(options, github = { getJson, getJobLog, get
   }
 }
 
+// Read explicit run IDs so a moved PR head or cancelled workflow cannot hide an earlier attempt.
+export function historicalReport(repo, runs, read = getJson) {
+  requireEvidence(REPOSITORY.test(repo) && runs.length <= 50 && runs.every(id), 'Expected repository and run IDs')
+  const records = []
+  for (const run of new Set(runs)) {
+    const path = `repos/${repo}/actions/runs/${run}`
+    const latest = read(path)
+    requireEvidence(latest.id === run && id(latest.run_attempt), 'Invalid run identity')
+    let prs = latest.pull_requests?.map(pr => pr.number) ?? []
+    let linkSource = prs.length ? 'workflow' : null
+    if (!prs.length && latest.head_repository?.id && latest.event === 'pull_request' && SHA.test(latest.head_sha)) {
+      const matches = read(`repos/${repo}/commits/${latest.head_sha}/pulls?per_page=100`)
+        .filter(pr => pr.head.repo?.id === latest.head_repository.id && pr.head.ref === latest.head_branch && sameRepo(pr.base.repo.full_name, repo))
+      if (matches.length === 1) {
+        prs = [matches[0].number]
+        linkSource = 'inferred from commit, repository and branch'
+      }
+    }
+    for (let n = 1; n <= latest.run_attempt; n++) {
+      const endpoint = path + '/attempts/' + n
+      const attempt = n === latest.run_attempt ? latest : read(endpoint)
+      requireEvidence(attempt.id === run && attempt.run_attempt === n && attempt.head_sha === latest.head_sha,
+        'Invalid attempt identity')
+      records.push({ ...attempt, prs, linkSource, jobs: enumerate(read, endpoint + '/jobs', 'jobs') })
+    }
+  }
+  return { authoritative: false, attempts: summarizeAttempts(records) }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const { values } = parseArgs({ options: {
-      repo: { type: 'string' }, pr: { type: 'string' }, head: { type: 'string' },
+      history: { type: 'string' }, repo: { type: 'string' }, pr: { type: 'string' }, head: { type: 'string' },
       run: { type: 'string' }, attempt: { type: 'string' }, logs: { type: 'boolean' },
       'log-dir': { type: 'string' }, 'retry-guidance': { type: 'boolean' }, help: { type: 'boolean' },
     } })
-    if (values.help) {
+    if (values.history !== undefined) {
+      const runs = values.history.split(',').map(value => /^[1-9]\d*$/.test(value) ? Number(value) : NaN)
+      process.stdout.write(JSON.stringify(historicalReport(values.repo, runs), null, 2) + '\n')
+    } else if (values.help) {
       process.stdout.write('node tools/ci-failure.mjs --repo OWNER/REPO --pr N --head SHA [--run ID --attempt N] [--logs | --log-dir DIR] [--retry-guidance]\n')
     } else {
       const numeric = value => value === undefined ? undefined : /^[1-9]\d*$/.test(value) ? Number(value) : NaN

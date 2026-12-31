@@ -6,3 +6,5 @@
 4. Push the repair normally and verify the new head. Rerun an existing attempt only for a clearly transient setup failure, not a product failure. An old green result cannot qualify a newer head.
 
 Keep private details and downloaded logs outside the public checkout. After merge, check the push workflow on the actual merge commit.
+
+After cancellation or a new push, run `node tools/ci-failure.mjs --repo OWNER/REPO --history RUN_ID,NEXT_RUN_ID` outside the workflow. Supply the run IDs to compare. The report retrieves every attempt of those runs and separates failed prerequisites from the aggregate. Missing roles describe that attempt alone, including partial reruns. Empty PR lists mean no association was established. The next observed attempt or revision of the same PR and workflow is a comparison point and does not establish the cause of cancellation or recovery. This diagnostic never grants merge permission.

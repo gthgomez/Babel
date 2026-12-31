@@ -154,13 +154,7 @@ export function deliveryDiscrepancy(host: ChatEngineStreamingLoopHost, request: 
   }
   if (!outputs.length) return
   const log = host.toolCallLog
-  const images = new Map<string, string | undefined>()
-  const lifecycle = host.parity.liveAuthority?.taskObjectiveLifecycle
-  for (const event of activeObjectiveSessionLog(host.parity.sessionEvents, lifecycle).events) {
-    if (!lifecycle && event.turn_id !== host.parity.turnId) continue
-    if (event.kind !== 'mutation_batch' || event.status !== 'committed') continue
-    for (const path of event.paths) images.set(resolve(root, path), event.post_image_hashes?.[path])
-  }
+  const images = committedImages(host, root)
   // A citation alone can only settle an explicitly conditional output.
   // An implicit alternative needs the model's structured proposal.
   const skipped = branch?.output ?? (outputs.length === 1 ? outputs[0] : undefined)
@@ -227,3 +221,35 @@ export function autoGuidance(request: string, writable: boolean): string {
 }
 
 export const deliveryRecovery = 'If the user requires sign-off before the remaining work, stop now and call request_user_decision with options and impact. Otherwise finish authorized work. Preserve outputs that already have a confirmed current change; repair only the missing or failed outputs, read back each changed output, and recheck the result. If blocked, identify each missing output and limitation.'
+
+function committedImages(host: ChatEngineStreamingLoopHost, root: string): Map<string, string | undefined> {
+  const images = new Map<string, string | undefined>()
+  const lifecycle = host.parity.liveAuthority?.taskObjectiveLifecycle
+  for (const event of activeObjectiveSessionLog(host.parity.sessionEvents, lifecycle).events) {
+    if (!lifecycle && event.turn_id !== host.parity.turnId) continue
+    if (event.kind !== 'mutation_batch' || event.status !== 'committed') continue
+    for (const path of event.paths) images.set(resolve(root, path), event.post_image_hashes?.[path])
+  }
+  return images
+}
+
+/** A late-turn reminder, never proof of fulfillment or permission. */
+export function autoProgress(host: ChatEngineStreamingLoopHost, runtime: TurnRuntimeSnapshot, remaining: number): string {
+  const root = host.options.projectRoot
+  const outputs = activeDestinations(runtime)
+  const hints = ['Loop turns left including this one: ' + remaining + '.']
+  if (root && outputs && host.parity.sessionEvents) {
+    const images = committedImages(host, root)
+    for (const path of [outputs].flat().slice(0, 8)) {
+      const hash = images.get(resolve(root, path))
+      const state = !hash ? 'no confirmed image' : hashFinalRevisionFile(root, path) === hash
+        ? 'write current, preserve' : 'changed externally or unavailable, reconcile first'
+      hints.push(JSON.stringify(path) + ': ' + state + '.')
+    }
+  }
+  const last = host.toolCallLog.at(-1)
+  if (last?.error || (last?.exit_code !== undefined && last.exit_code !== 0))
+    hints.push('Inspect the last failure and change approach. Respect denials and run-once limits.')
+  hints.push('Prioritize missing checks on the latest changes. Report any gaps honestly.')
+  return hints.join(' ')
+}

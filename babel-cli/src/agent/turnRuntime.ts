@@ -177,9 +177,18 @@ export function isContinuationPrompt(taskText: string): boolean {
 const STATUS_PROMPT_RE = /^(?:(?:also|and|additionally)[,:]?\s+)?(?:(?:current\s+)?status|what(?:['’]s| is) (?:the )?(?:current )?status|where are we|how(?:['’]s| is) it going|any updates?)\??$/i
 const AMENDMENT_PROMPT_RE = /^(?:please\s+)?(?:also|additionally|and)\b/i;
 
+const STAGED_PATH = String.raw`[\w./\\-]+\.[A-Za-z0-9_-]{1,12}`
+const STAGED_REDIRECT = '(?:write|save|put) (?:[\\w-]+ )*(?:to|into|as|at) (' + STAGED_PATH +
+  ') (?:instead of|rather than) (' + STAGED_PATH + ')'
+const stagedRedirect = new RegExp('^' + STAGED_REDIRECT + '$', 'i')
+const retainedRedirect = new RegExp('^(?:also|additionally|and) (?:change ' + STAGED_PATH +
+  ' to [a-z0-9-]+ and )?' + STAGED_REDIRECT + '[.!]?$', 'i')
+
 /** A correction retaining the task cannot silently replace its objective. */
 export function isRetainedCorrection(taskText: string): boolean {
-  return /\b(?:keep|retain|preserve)\s+(?:all\s+)?(?:the\s+)?(?:other|remaining|previous|existing)\s+(?:requirements|constraints|instructions)\b/i.test(taskText)
+  // An explicit destination substitution retains the underlying objective.
+  // The stage resolver still has to bind both paths and reject collisions.
+  return retainedRedirect.test(taskText.trim()) || /\b(?:keep|retain|preserve)\s+(?:all\s+)?(?:the\s+)?(?:other|remaining|previous|existing)\s+(?:requirements|constraints|instructions)\b/i.test(taskText)
 }
 
 export function isStatusPrompt(taskText: string): boolean {
@@ -190,7 +199,6 @@ export function isAmendmentPrompt(taskText: string): boolean {
   return AMENDMENT_PROMPT_RE.test(taskText.trim()) || isRetainedCorrection(taskText)
 }
 
-const STAGED_PATH = String.raw`[\w./\\-]+\.[A-Za-z0-9_-]{1,12}`
 
 /** Carry an explicit user destination change into the staged scope. */
 function applyStageAmendments(stage: { first: string; pending: string[]; released: boolean } | undefined, amendments: readonly string[]) {
@@ -231,8 +239,7 @@ function applyStageAmendments(stage: { first: string; pending: string[]; release
       }
       const direct = new RegExp('^(?:change (?:the destination of )?|replace )(' + STAGED_PATH +
         ') (?:to|with) (' + STAGED_PATH + ')$', 'i').exec(action)
-      const redirect = new RegExp('^(?:write|save|put) (?:[\\w-]+ )*(?:to|into|as|at) (' + STAGED_PATH +
-        ') (?:instead of|rather than) (' + STAGED_PATH + ')$', 'i').exec(action)
+      const redirect = stagedRedirect.exec(action)
       if (direct && !replace(direct[1]!, direct[2]!)) return
       if (redirect && !replace(redirect[2]!, redirect[1]!)) return
       // An unresolved reference cannot leave the old destination writable.
@@ -253,7 +260,16 @@ function approvedOutputs(previous: TurnRuntimeSnapshot, reply: string): string[]
   const decision = /^(?:(?:i\s+)?approve|(?:yes,\s*)?go ahead with)\s+(.+?)(?:[.!]\s+(?:please\s+)?create\s+(.+?))?[.!]?$/i.exec(reply.trim())
   if (!decision) return
   const resolve = (object: string, allowSubject: boolean): string[] | undefined => {
-    if (held.pending.includes(object)) return [object]
+    const limited = /^only\s+(.+)$/i.exec(object)
+    const target = limited?.[1] ?? object
+    if (held.pending.includes(target)) return [target]
+    if (limited) {
+      // A short name is safe only when it identifies one pending file.
+      const label = target.replace(/^the\s+/i, '')
+      if (!/^[\w-]+$/.test(label)) return
+      const matches = held.pending.filter(path => path.split(/[\\/]/).at(-1)?.replace(/\.[^.]+$/, '') === label)
+      return matches.length === 1 ? matches : undefined
+    }
     const noun = object.toLowerCase().replace(/\s+as originally requested$/, '').replace(/^the\s+/, '')
     if (allowSubject && scope.subject && noun === scope.subject.toLowerCase()) return held.pending
     if (/^(?:both|two|remaining two)\b/.test(noun) && held.pending.length !== 2) return

@@ -275,7 +275,9 @@ function countDeliveryDiscrepancy(input: {
   if (!source) return
   const directive = input.request.slice(source[0].length).replace(
     /\b([\w./-]+\.\w+) with (?:the )?((?:[\w.-]+ ){0,3})count([.!]?)$/i, 'the $2count in $1$3')
-  const count = /(?:^| and )(?:put |write |save |create )?(?:the )?((?:[\w.-]+ ){0,3})count (?:in|to) ([\w./-]+\.\w+)[.!]?$/i.exec(directive)
+  const normalized = directive.replace(/\b(?:number|count) of ((?:[\w.-]+ ){0,2})([\w-]+)s (?=(?:in|to) [\w./-]+\.\w+[.!]?$)/i,
+    '$1$2 count ')
+  const count = /(?:^| and )(?:put |write |save |create )?(?:the )?((?:[\w.-]+ ){0,3})count (?:in|to) ([\w./-]+\.\w+)[.!]?$/i.exec(normalized)
   if (!count || !/^(?:put|write|save|create)\s/i.test(directive)) return
   const destination = count[2]!
   const path = source[1]!

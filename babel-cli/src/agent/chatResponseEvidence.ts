@@ -42,11 +42,13 @@ function* explicitClaims(prose: string) {
     if (!generic && !parsed) continue
     const end = parsed?.end ?? claims.lastIndex
     const tail = prose.slice(end)
-    const result = /^\s*(?:[→:—-]\s*)?(?:passed|succeeded|exit(?:\s+code)?\s*[:=]?\s*0)\b/i.exec(tail)
-    if (!generic && !match.groups?.execution && !result) { claims.lastIndex = end; continue }
+    const result = /^\s*(?:[→:—-]\s*)?(?:passed(?:\s+(\d+)\s+tests?)?|succeeded|exit(?:\s+code)?\s*[:=]?\s*0)\b/i.exec(tail)
+    const countFollows = /^\s*[:—-]?\s*\d+\s+(?:tests?\s+)?passed\b/i.test(tail)
+    if (!generic && !match.groups?.execution && !result && !countFollows) { claims.lastIndex = end; continue }
+    const count = result?.[1] ?? match.groups?.passes ?? match.groups?.count
     yield {index:match.index,text:prose.slice(match.index,end + (result?.[0].length ?? 0)),
-      unit: match.groups?.passes ? 'tests' : match.groups?.unit,
-      count: match.groups?.passes ? Number(match.groups.passes) : match.groups?.count === undefined ? undefined : Number(match.groups.count),
+      unit: result?.[1] || match.groups?.passes ? 'tests' : match.groups?.unit,
+      count: count === undefined ? undefined : Number(count),
       command:parsed?.command,tail,execution:!!match.groups?.execution}
     claims.lastIndex = end + (result?.[0].length ?? 0)
   }
@@ -123,7 +125,7 @@ export function* mutationClaims(answer: string): Generator<string> {
     .replace(/^\s*>.*$/gm, '')
     .replace(/\b(?:says?|said|claims?|claimed|wrote)\s*[: ,]*["“][^"”]*["”]/gi, '')
   const verbs = String.raw`(?:updated|modified|changed|edited|created|wrote|saved|fixed|implemented|added|removed|deleted|renamed|patched|set)`
-  const artifact = String.raw`(?:(?:(?:the|a|an)\s+)?(?:repository\s+map|repo(?:sitory)?|files?|code|implementation|source|patch|scripts?|modules?|bug|defect|[\w./\\-]+\.(?:[cm]?[jt]sx?|md|json|py|txt|html|css|csv))\b|\x60[^\x60\n]+\x60)`
+  const artifact = String.raw`(?:(?:(?:the|a|an)\s+)?(?:repository\s+map|repo(?:sitory)?|(?:both|all|two|the) (?:cards|files|deliverables|outputs|reports)|files?|code|implementation|source|patch|scripts?|modules?|bug|defect|[\w./\\-]+\.(?:[cm]?[jt]sx?|md|json|py|txt|html|css|csv))\b|\x60[^\x60\n]+\x60)`
   const claims = new RegExp(String.raw`\b(?:I|we)\s+(?:(?:have|just|now|already|successfully)\s+)*${verbs}\s+${artifact}|(?:^|[.!?\n])\s*(?:[-*]\s*)?${verbs}\s+${artifact}|${artifact}\s+(?:was|were|has been|have been)\s+(?:(?:just|now|successfully)\s+)*${verbs}\b`, 'gi')
   for (const claim of prose.matchAll(claims)) {
     const prefix = prose.slice(0, claim.index).split(/[.!?\n;]/).at(-1) ?? ''

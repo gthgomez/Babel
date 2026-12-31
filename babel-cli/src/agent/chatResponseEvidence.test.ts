@@ -414,3 +414,22 @@ test('completed file-work claims require confirmed mutations, while inspected no
   assert.match(todoCorrection, /zero passing tests/)
   assert.match(todoCorrection, /actual output/)
 })
+
+test('an unexecuted batch cannot be described as created', () => {
+  assert.equal(unsupportedMutationClaim('Created both reports.', false), true)
+  assert.equal(unsupportedMutationClaim('I did not create both reports.', false), false)
+})
+
+test('a pass count must agree with the bound test run in either word order', () => {
+  const receipt = { command: 'node --test math.test.js', authority: true, stale: false, exit_code: 0,
+    scope: 'targeted', tests_total: 17, tests_passed: 17, tests_failed: 0, tests_skipped: 0 }
+  const command = '`node --test math.test.js`'
+  for (const count of [17, 18]) {
+    for (const claim of [command + ' passed ' + count + ' tests.', command + ': ' + count + ' tests passed.']) {
+      assert.equal(unsupportedTestClaim(claim, receipt), count !== 17, claim)
+      assert.equal(unsupportedTestClaim(claim, null), true)
+      assert.equal(unsupportedTestClaim(claim, { ...receipt, stale: true }), true)
+    }
+  }
+  assert.equal(unsupportedTestClaim(command + ' passed.', receipt), false)
+})

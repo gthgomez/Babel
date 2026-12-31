@@ -377,6 +377,7 @@ test('a literal readback does not verify a reduction over a different source', t
     ['names.txt', 'Kim\nRen\nKim\n', 'distinct name', 2],
     ['names.txt', '', 'line', 0],
     ['rows.csv', 'id,status,archived\nA,paid,false\nB,paid,true\nC,open,false\n', 'paid unarchived row', 1],
+    ['none.csv', 'id,status,archived\nA,paid,true\nB,open,false\n', 'paid unarchived row', 0],
     ['rows.tsv', 'id\tkind\nA\tgreen\nB\tblue\n', 'data row', 2],
     ['data.json', '{"payload":{"items":[{},{}]},"items":[]}', 'payload.items item', 2],
   ] as const
@@ -402,5 +403,20 @@ test('a passing process receipt only supports the observed number of passes', as
   for (const phrase of ['18 passes', '18 passed', '18 tests passed']) {
     assert.equal(unsupportedTestClaim(phrase, receipt), true, phrase)
     assert.equal(unsupportedTestClaim(phrase.replace('18', '17'), receipt), false, phrase)
+  }
+})
+
+test('changing the population invalidates a frozen distinct count in either word order', t => {
+  const root = workspace(t)
+  for (const metric of ['distinct guest count', 'number of unique guests', 'count of distinct guest names']) {
+    const request = 'Using guests.txt, save the ' + metric + ' in total.txt.'
+    const rows = ['Kai', 'Jo', 'Kai']
+    for (const changed of [false, true]) {
+      if (changed) rows[2] = 'Li'
+      const reads = [observation(root, 'guests.txt', rows.join('\n') + '\n'),
+        { ...observation(root, 'total.txt', '2\n'), mutation_paths: ['total.txt'] }]
+      const gap = fileAnswerDiscrepancy({ request, answer: 'I wrote total.txt.', projectRoot: root, reads })
+      assert.equal(Boolean(gap), new Set(rows).size !== 2, request)
+    }
   }
 })
