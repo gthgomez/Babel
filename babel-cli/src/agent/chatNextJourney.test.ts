@@ -230,7 +230,7 @@ for (const cancelled of [false, true]) {
   })
 }
 
-for (const suffix of ['; keep all the other requirements.', '.']) test('changed data, changed destination and human edits change the expected bytes without rewriting correct work' + suffix, async t => {
+for (const suffix of ['; keep all the other requirements.', '.', '. Retain the previous constraints.']) test('changed data, changed destination and human edits change the expected bytes without rewriting correct work' + suffix, async t => {
   const { projectRoot: root, engines } = fixture(t)
   const rows = ordersB
   seed(root, rows)
@@ -299,6 +299,23 @@ test('only narrows approval to one identifiable pending output', () => {
   assert.deepEqual(previous.outputStage?.pending, ['filtered.csv', 'notice.txt'])
   const decide = (userInput: string, delivered = true) =>
     beginUserSubmission({ ...options, userInput, previous, delivered: () => delivered }).outputStage?.approved
+  const partial = beginUserSubmission({ ...options, previous, delivered: () => true, userInput: 'I approve only notice.txt.' })
+  assert.deepEqual(partial.outputStage?.approved, ['notice.txt'])
+  assert.ok(partial.effectiveOperation)
+  for (const prior of [partial, beginUserSubmission({ ...options, previous, userInput: 'I approve only notice.txt.',
+    replayOperation: partial.effectiveOperation, continueTask: true })]) {
+    assert.deepEqual(prior.outputStage?.approved, ['notice.txt'])
+    const changed = beginUserSubmission({ ...options, previous: prior, delivered: () => true,
+      userInput: 'Also write the translation to spanish.txt instead of notice.txt and write the copy to notice.txt instead of filtered.csv. Retain the previous constraints.' })
+    assert.equal(changed.effectiveOperation, 'READ_ONLY')
+    assert.equal(changed.outputStage, undefined)
+    const retry = beginUserSubmission({ ...options, previous: changed, delivered: () => true, userInput: 'I approve both deliverables.' })
+    assert.equal(retry.outputStage?.approved, undefined)
+    assert.equal(retry.effectiveOperation, 'READ_ONLY')
+  }
+  assert.deepEqual(decide('Go ahead with both items you held.'), ['filtered.csv', 'notice.txt'])
+  assert.equal(decide('Go ahead with both items you held.', false), undefined)
+  assert.equal(decide('Go ahead with both items you held if approved.'), undefined)
   for (const request of ['I approve notice.txt.', 'I approve only notice.txt.', 'I approve only the notice.']) {
     assert.deepEqual(decide(request), ['notice.txt'], request)
     assert.equal(decide(request, false), undefined)

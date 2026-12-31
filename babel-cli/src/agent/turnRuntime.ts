@@ -180,6 +180,7 @@ const AMENDMENT_PROMPT_RE = /^(?:please\s+)?(?:also|additionally|and)\b/i;
 const STAGED_PATH = String.raw`[\w./\\-]+\.[A-Za-z0-9_-]{1,12}`
 const STAGED_REDIRECT = '(?:write|save|put) (?:[\\w-]+ )*(?:to|into|as|at) (' + STAGED_PATH +
   ') (?:instead of|rather than) (' + STAGED_PATH + ')'
+const retentionTail = /[.!]\s+(?:keep|retain|preserve)\s+(?:all\s+)?(?:the\s+)?(?:other|remaining|previous|existing)\s+(?:requirements|constraints|instructions)$/i
 const stagedRedirect = new RegExp('^' + STAGED_REDIRECT + '$', 'i')
 const retainedRedirect = new RegExp('^(?:also|additionally|and) (?:change ' + STAGED_PATH +
   ' to [a-z0-9-]+ and )?' + STAGED_REDIRECT + '[.!]?$', 'i')
@@ -209,8 +210,13 @@ function applyStageAmendments(stage: { first: string; pending: string[]; release
     const cleaned = path.replaceAll('\\', '/').replace(/(^|\/)(?:\.\/)+/g, '$1')
     return process.platform === 'win32' ? cleaned.toLowerCase() : cleaned
   }
+  // A decision belongs to a deliverable, not to a reusable filename.
+  // Reject aliases, swaps and reusing a cancelled or redirected destination.
+  const occupied = new Set([first, ...pending].map(identity))
   const replace = (from: string, to: string): boolean => {
     const key = identity(from)
+    if (occupied.has(identity(to))) return false
+    occupied.add(identity(to))
     if (identity(first) === key) first = to
     else {
       const index = pending.findIndex(path => identity(path) === key)
@@ -228,7 +234,9 @@ function applyStageAmendments(stage: { first: string; pending: string[]; release
       if (mentioned.length) return
       continue
     }
-    const actions = text.replace(/[.!]$/, '').split(/;\s*|\s+and\s+/i)
+    // A separate retention sentence can follow the substitution. Do not
+    // split the period in a filename or accept an arbitrary trailing edit.
+    const actions = text.replace(/[.!]$/, '').replace(retentionTail, '').split(/;\s*|\s+and\s+/i)
     for (const action of actions) {
       const cancel = /^(?:cancel|drop)\s+(.+)$/i.exec(action)
       if (cancel) {
@@ -273,7 +281,7 @@ function approvedOutputs(previous: TurnRuntimeSnapshot, reply: string): string[]
     const noun = object.toLowerCase().replace(/\s+as originally requested$/, '').replace(/^the\s+/, '')
     if (allowSubject && scope.subject && noun === scope.subject.toLowerCase()) return held.pending
     if (/^(?:both|two|remaining two)\b/.test(noun) && held.pending.length !== 2) return
-    if (noun === 'remaining two') return held.pending
+    if (noun === 'remaining two' || /^(?:both|two) (?:items|files|deliverables|outputs) (?:you held|on hold)$/.test(noun)) return held.pending
     const head = noun.replace(/^(?:both|all|two)\s+/, '').replace(/^remaining\s+/, '')
     if (head === scope.group?.toLowerCase() || (head !== noun && /^(?:files|outputs|work|deliverables)$/.test(head))) return held.pending
   }

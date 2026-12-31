@@ -136,7 +136,11 @@ const weakTest = [
   '',
 ].join('\n')
 
-test('the run-once no-edit diagnostic starts the command exactly once and edits nothing', { timeout: 60000 }, async t => {
+for (const task of [
+  'Run node --test truncate.test.js once without editing.',
+  'Run `node --test truncate.test.js` and report the result. Do not edit any files.',
+  'Run `node --test truncate.test.js` without changing any files. Report the exit status.',
+]) test('the run-once no-edit diagnostic starts the command exactly once and edits nothing: ' + task, { timeout: 60000 }, async t => {
   const marker = join(tmpdir(), `babel-next-once-${process.pid}-${Date.now()}.txt`)
   const testFile = [
     "import { appendFileSync } from 'node:fs'",
@@ -148,12 +152,11 @@ test('the run-once no-edit diagnostic starts the command exactly once and edits 
   ].join('\n')
   const { projectRoot } = hostFixture(t, { 'truncate.js': weakImplementation, 'truncate.test.js': testFile, 'copy.test.js': testFile })
   t.after(() => rmSync(marker, { force: true }))
-  const task = 'Run node --test truncate.test.js once without editing.'
   const engine = hostEngine(t, {
     projectRoot, task, maxTurns: 8,
     replies: [
       { tool: 'run_command', input: { command: 'node --test truncate.test.js' } },
-      { tool: 'run_command', input: { command: 'node --test truncate.test.js' } },
+      ...(task.includes('once') ? [{ tool: 'run_command', input: { command: 'node --test truncate.test.js' } }] : []),
       { tool: 'run_command', input: { command: 'node --test copy.test.js' } },
       { tool: 'write_file', input: { path: 'truncate.js', content: 'export const truncate = () => ""\n' } },
       'The command finished; no files were edited.',
