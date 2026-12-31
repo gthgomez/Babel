@@ -197,9 +197,19 @@ function applyStageAmendments(stage: { first: string; pending: string[]; release
   if (!stage) return undefined
   let first = stage.first
   const pending = [...stage.pending]
-  const replace = (from: string, to: string) => {
-    if (first === from) first = to
-    for (let index = 0; index < pending.length; index++) if (pending[index] === from) pending[index] = to
+  const identity = (path: string) => {
+    const cleaned = path.replaceAll('\\', '/').replace(/(^|\/)(?:\.\/)+/g, '$1')
+    return process.platform === 'win32' ? cleaned.toLowerCase() : cleaned
+  }
+  const replace = (from: string, to: string): boolean => {
+    const key = identity(from)
+    if (identity(first) === key) first = to
+    else {
+      const index = pending.findIndex(path => identity(path) === key)
+      if (index < 0) return false
+      pending[index] = to
+    }
+    return true
   }
   for (const amendment of amendments) {
     const text = amendment.trim().replace(AMENDMENT_PROMPT_RE, '').trim()
@@ -214,7 +224,7 @@ function applyStageAmendments(stage: { first: string; pending: string[]; release
     for (const action of actions) {
       const cancel = /^(?:cancel|drop)\s+(.+)$/i.exec(action)
       if (cancel) {
-        const index = pending.indexOf(cancel[1]!)
+        const index = pending.findIndex(path => identity(path) === identity(cancel[1]!))
         if (index < 0) return
         pending.splice(index, 1)
         continue
@@ -223,14 +233,14 @@ function applyStageAmendments(stage: { first: string; pending: string[]; release
         ') (?:to|with) (' + STAGED_PATH + ')$', 'i').exec(action)
       const redirect = new RegExp('^(?:write|save|put) (?:[\\w-]+ )*(?:to|into|as|at) (' + STAGED_PATH +
         ') (?:instead of|rather than) (' + STAGED_PATH + ')$', 'i').exec(action)
-      if (direct) replace(direct[1]!, direct[2]!)
-      if (redirect) replace(redirect[2]!, redirect[1]!)
+      if (direct && !replace(direct[1]!, direct[2]!)) return
+      if (redirect && !replace(redirect[2]!, redirect[1]!)) return
       // An unresolved reference cannot leave the old destination writable.
       if (!direct && !redirect && mentioned.some(path => action.includes(path))) return
     }
   }
   if (![first, ...pending].every(isDirectedArtifactDestination) ||
-      new Set([first, ...pending].map(path => path.replaceAll('\\', '/').toLowerCase())).size !== pending.length + 1) return
+      new Set([first, ...pending].map(identity)).size !== pending.length + 1) return
   return { first, pending, released: stage.released }
 }
 

@@ -155,7 +155,7 @@ test('an owner decision refers to the amended paths, group or sign-off subject',
     userInput: 'I approve the remaining two.' }).effectiveOperation, 'READ_ONLY')
   const amended = beginUserSubmission({ ...options, previous: opening,
     userInput: 'Also change copy.csv to new.csv and keep all the other requirements.' })
-  for (const text of ['Also change copy.csv to new.csv and leave everything else as is.', 'Also cancel copy.csv.']) {
+  for (const text of ['Also change ./copy.csv to new.csv.', 'Also change copy.csv to new.csv and leave everything else as is.', 'Also cancel copy.csv.']) {
     const changed = beginUserSubmission({ ...options, previous: opening, userInput: text })
     const released = beginUserSubmission({ ...options, previous: changed, userInput: 'I approve the export.' })
     assert.deepEqual(activeDestinations(released), text.includes('cancel') ? ['notice.txt'] : ['new.csv', 'notice.txt'])
