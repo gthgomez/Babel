@@ -1,3 +1,4 @@
+import { parseProcessObservationRequest, singleProcessObservationCommand } from '../utils/processObservationRequest.js'
 import { isVerifierCommand } from '../services/terminalStatus.js'
 import { maskQuotedOperands, oneTimeOperationParts } from '../utils/oneTimeProcess.js'
 import { lstatSync } from 'node:fs'
@@ -42,6 +43,16 @@ type LocalRun = Extract<ChatToolAction, { type: 'run_command' | 'test_run' }>
 type DirectEdit = Extract<ChatToolAction, { type: 'write_file' | 'str_replace' | 'apply_patch' }>
 type ExecutionScope = 'standalone' | 'mixed'
 export type MissingLocalExecutionAuthority = 'no_lease' | 'missing_capability' | 'unresolved'
+
+// The reporting suffix is an obligation, not another command argument.
+// Only a single literal verifier in fresh user text may use this path.
+// A frozen contract must still carry its exact source and operation digests.
+function observedCheck(clause: string, request: string): string[] | undefined {
+  const argv = parseProcessObservationRequest(clause)
+  if (!argv) return
+  const command = formatArgvAsCommand(argv)
+  if (isVerifierCommand(command) && singleProcessObservationCommand(request) === command) return argv
+}
 
 /** A fresh owner's literal process and one-time limit name one governed effect. */
 function parseOneTimeOperation(clause: string, request: string): { argv: string[]; observedOutputPath?: string | null } | null {
@@ -145,7 +156,8 @@ export function requestedLocalExecutionAcceptance(input: {
     // bind a repeated active clause by digest without inventing a span.
     if (input.amendment && !uniqueSource) continue
     const exactArgv = parseForegroundCommandClause(clause, input.foregroundGrammar ?? (input.amendment ? 'quoted' : 'argv')) ??
-      (input.amendment ? null : parseOneTimeOperation(clause, input.request)?.argv)
+      (input.amendment ? null : parseOneTimeOperation(clause, input.request)?.argv ??
+        (input.replayV3 ? undefined : observedCheck(clause, input.request)))
     // Frozen amendment descriptors replay their original operation grammar.
     const argvAlternatives = (exactArgv ? [exactArgv] : jobArgv(clause, declaredScripts, !input.amendment))
       .filter(argv => !prohibits(input.activeProse, formatArgvAsCommand(argv)))
@@ -245,7 +257,7 @@ export function frozenExactForegroundCommands(
     if (!source?.clauses.includes(clause)) continue
     const literal = parseForegroundCommandClause(clause)
     const once = literal || source.amendment ? null : parseOneTimeOperation(clause, contract.user_request)
-    const exact = literal ?? once?.argv
+    const exact = literal ?? once?.argv ?? (source.amendment ? undefined : observedCheck(clause, contract.user_request))
     const sourceProse = [...activeProse, ...source.clauses]
     const candidates = (exact ? [exact] : jobArgv(clause, source.scripts, !source.amendment)).filter(argv => {
       const command = formatArgvAsCommand(argv)

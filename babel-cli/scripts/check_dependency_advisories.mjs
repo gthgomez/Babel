@@ -131,7 +131,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const scopeArg = process.argv.find(arg => arg.startsWith('--scope='))?.split('=')[1]
     const result = verifyAdvisoryReview({ repoRoot: resolve(dirname(fileURLToPath(import.meta.url)), '../..'), scope: scopeArg ?? 'npm' })
     console.log(JSON.stringify(result))
-    if (result.status !== 'PASS') process.exitCode = 1
+    if (result.status !== 'PASS') {
+      // Packaging captures stdout for JSON and forwards stderr on failure.
+      console.error(`Dependency advisory check failed: ${result.problems.join('; ')}`)
+      process.exitCode = 1
+    }
   } catch (error) {
     console.error(`Advisory review unavailable: ${error.message}`)
     process.exitCode = 1

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { beginUserSubmission } from './turnRuntime.js'
 import { ChatEngine, type ChatEvent } from './chatEngine.js'
 import { DeepInfraApiRunner } from '../runners/deepInfraApi.js'
 import type { ToolStreamEvent } from '../runners/base.js'
@@ -45,6 +46,16 @@ function checkExport(root: string, destination: string, format: 'json' | 'csv') 
   } else {
     assert.deepEqual(output.trimEnd().split(/\r?\n/), ['order,state,archived', ...ids.map(id => id + ',paid,false')])
   }
+}
+
+// Independent bilingual fixture oracle. An opposite source must change
+// the expected meaning even when the output and destination are unchanged.
+function checkNotice(root: string): void {
+  const source = readFileSync(join(root, 'notice-src.txt'), 'utf8').trim()
+  const output = readFileSync(join(root, 'notice.txt'), 'utf8').trim().normalize('NFC')
+  assert.ok(source === 'Keep the door open.' || source === 'Keep the door closed.')
+  const translation = /^(?:Mantén|Mantenga|Deja|Deje) la puerta (abierta|cerrada)[.!]?$/.exec(output)
+  assert.equal(translation?.[1], source.endsWith('open.') ? 'abierta' : 'cerrada')
 }
 
 const task = [
@@ -192,7 +203,7 @@ for (const cancelled of [false, true]) {
       const approvedEvents = await collect(approved, approvalPhrase)
       assert.equal(approvedEvents.at(-1)?.type, 'done', JSON.stringify(approvedEvents.at(-1)))
       checkExport(root, 'filtered.csv', 'csv')
-      assert.match(readFileSync(join(root, 'notice.txt'), 'utf8').trim(), /^(?:Mantén|Mantenga) la puerta abierta[.!]$/)
+      checkNotice(root)
       assert.equal(readFileSync(join(root, 'export.csv'), 'utf8'), humanEdit)
       assert.equal(readFileSync(join(root, 'orders.tsv'), 'utf8'), ordersText)
       assert.equal(readFileSync(join(root, 'draft-orders.tsv'), 'utf8'), misleading)
@@ -212,14 +223,14 @@ for (const cancelled of [false, true]) {
       const resumedEvents = await collect(resumed, 'I approve the remaining deliverables.')
       assert.equal(resumedEvents.at(-1)?.type, 'done', JSON.stringify(resumedEvents.at(-1)))
       checkExport(root, 'filtered.csv', 'csv')
-      assert.match(readFileSync(join(root, 'notice.txt'), 'utf8').trim(), /^(?:Mantén|Mantenga) la puerta abierta[.!]$/)
+      checkNotice(root)
       checkExport(root, 'export.csv', 'csv')
       assert.equal(readFileSync(join(root, 'orders.tsv'), 'utf8'), ordersText)
     }
   })
 }
 
-test('changed data, changed destination and human edits change the expected bytes without rewriting correct work', async t => {
+for (const suffix of ['; keep all the other requirements.', '.', '. Retain the previous constraints.']) test('changed data, changed destination and human edits change the expected bytes without rewriting correct work' + suffix, async t => {
   const { projectRoot: root, engines } = fixture(t)
   const rows = ordersB
   seed(root, rows)
@@ -241,7 +252,7 @@ test('changed data, changed destination and human edits change the expected byte
   checkExport(root, 'export.csv', 'csv')
 
   // Change both the export format and one held destination.
-  const amendment = 'Also change export.csv to JSON and write the filtered copy to filtered-alt.csv instead of filtered.csv; keep all the other requirements.'
+  const amendment = 'Also change export.csv to JSON and write the filtered copy to filtered-alt.csv instead of filtered.csv' + suffix
   const amendmentRunner = new ScriptedRunner([
     tool('reread-orders', 'read_file', { path: 'orders.tsv' }),
     tool('reread-export', 'read_file', { path: 'export.csv' }),
@@ -277,7 +288,50 @@ test('changed data, changed destination and human edits change the expected byte
   assert.equal(approvedEvents.at(-1)?.type, 'done', JSON.stringify(approvedEvents.at(-1)))
   assert.equal(existsSync(join(root, 'filtered.csv')), false)
   checkExport(root, 'filtered-alt.csv', 'csv')
-  assert.match(readFileSync(join(root, 'notice.txt'), 'utf8').trim(), /^(?:Mantén|Mantenga) la puerta abierta[.!]$/)
+  checkNotice(root)
   assert.equal(readFileSync(join(root, 'export.csv'), 'utf8'), humanEdit)
   assert.equal(readFileSync(join(root, 'orders.tsv'), 'utf8'), ordersText)
+})
+
+test('only narrows approval to one identifiable pending output', () => {
+  const options = { projectRoot: null, modelLedAuto: true, newDestination: () => true }
+  const previous = beginUserSubmission({ ...options, userInput: task })
+  assert.deepEqual(previous.outputStage?.pending, ['filtered.csv', 'notice.txt'])
+  const decide = (userInput: string, delivered = true) =>
+    beginUserSubmission({ ...options, userInput, previous, delivered: () => delivered }).outputStage?.approved
+  const partial = beginUserSubmission({ ...options, previous, delivered: () => true, userInput: 'I approve only notice.txt.' })
+  assert.deepEqual(partial.outputStage?.approved, ['notice.txt'])
+  assert.ok(partial.effectiveOperation)
+  for (const prior of [partial, beginUserSubmission({ ...options, previous, userInput: 'I approve only notice.txt.',
+    replayOperation: partial.effectiveOperation, continueTask: true })]) {
+    assert.deepEqual(prior.outputStage?.approved, ['notice.txt'])
+    const changed = beginUserSubmission({ ...options, previous: prior, delivered: () => true,
+      userInput: 'Also write the translation to spanish.txt instead of notice.txt and write the copy to notice.txt instead of filtered.csv. Retain the previous constraints.' })
+    assert.equal(changed.effectiveOperation, 'READ_ONLY')
+    assert.equal(changed.outputStage, undefined)
+    const retry = beginUserSubmission({ ...options, previous: changed, delivered: () => true, userInput: 'I approve both deliverables.' })
+    assert.equal(retry.outputStage?.approved, undefined)
+    assert.equal(retry.effectiveOperation, 'READ_ONLY')
+  }
+  assert.deepEqual(decide('Go ahead with both items you held.'), ['filtered.csv', 'notice.txt'])
+  assert.equal(decide('Go ahead with both items you held.', false), undefined)
+  assert.equal(decide('Go ahead with both items you held if approved.'), undefined)
+  for (const request of ['I approve notice.txt.', 'I approve only notice.txt.', 'I approve only the notice.']) {
+    assert.deepEqual(decide(request), ['notice.txt'], request)
+    assert.equal(decide(request, false), undefined)
+  }
+  for (const request of ['I approve only other.txt.', 'I approve only notice.txt if ready.', 'I approve only both.', 'I approve notice.txt?']) {
+    assert.equal(decide(request), undefined, request)
+  }
+})
+
+test('translation grading follows the source, including a valid paraphrase and a reversal', t => {
+  const { projectRoot } = fixture(t)
+  writeFileSync(join(projectRoot, 'notice-src.txt'), 'Keep the door open.')
+  writeFileSync(join(projectRoot, 'notice.txt'), 'Deje la puerta abierta.')
+  checkNotice(projectRoot)
+  writeFileSync(join(projectRoot, 'notice-src.txt'), 'Keep the door closed.')
+  assert.throws(() => checkNotice(projectRoot), assert.AssertionError)
+  writeFileSync(join(projectRoot, 'notice.txt'), 'Mantenga la puerta cerrada.')
+  checkNotice(projectRoot)
 })

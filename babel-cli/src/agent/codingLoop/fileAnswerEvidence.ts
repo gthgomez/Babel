@@ -178,7 +178,7 @@ function isSubjectFor(raw: string, path: string, field: string | undefined, allo
 function attributionSentences(answer: string, path: string, field: string | undefined, allowGeneric: boolean): { subject: string; value: string }[] {
   const matches: { subject: string; value: string }[] = []
   for (const sentence of answer.split(/(?<=[.!?])(?:\s+|$)|\r?\n+|;\s*|,\s+(?:and|but|while|whereas)\s+/i)) {
-    const trimmed = sentence.trim()
+    const trimmed = sentence.trim().replace(/^(?:I|we) (?:checked|looked|verified|read it) and\s+/i, '')
     if (!trimmed) continue
     const claim = /^(.+?)\s+((?:(?:does|do|did|is|are|was|were)\s+not|never|not|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|doesn['’]t|don['’]t|didn['’]t)\s+)?(?:reads?|says?|contains?|has|have|lists?|shows?|holds?|reports?|is|are|was|were|equals?|means?|represents?|stands\s+at)\s+(.+)$/i.exec(trimmed)
     if (!claim) continue
@@ -199,15 +199,32 @@ function hasUnsupportedNumbers(claim: string, snapshot: string, path: string, ex
   })
 }
 
-/** Return a concrete discrepancy for an unambiguous short-file lookup. */
+/** Only count explicit, affirmative claims about physical lines. */
+function physicalRowMismatch(input: {
+  request: string; answer: string; projectRoot: string; reads: readonly FileReadEvidence[]
+}): boolean {
+  const claims = [...input.answer.matchAll(/(?:^|[.!]\s+)(?:that means |so )?there (?:are|is) (\d+|[a-z]+) (?:rows?|lines?)(?: in ([\w./-]+\.\w+))?(?=[.!?](?:\s|$)|$)/gi)]
+  if (!claims.length) return false
+  const snapshots = currentSnapshots(input)
+  return claims.some(([, token, path]) => {
+    const count = numericValue(token!)
+    const row = path ? snapshots.find(s => s.canonical === canonicalPath(input.projectRoot, path))
+      : snapshots.length === 1 && /\b(?:contain|contents?)\b/i.test(input.request) ? snapshots[0] : undefined
+    return count !== undefined && !!row && /\.txt$/i.test(row.path) &&
+      count !== (row.text === '' ? 0 : row.text.replace(/\r?\n$/, '').split(/\r?\n/).length)
+  })
+}
+
 export function fileAnswerDiscrepancy(input: {
   request: string
   answer: string
   projectRoot: string
   reads: readonly FileReadEvidence[]
 }): string | undefined {
-  const request = directLookup.exec(input.request)
+  const request = directLookup.exec(input.request) ??
+    /^\s*what does [\x60"']?([\w./-]+\.txt)[\x60"']? (contain)\??\s*$/i.exec(input.request)
   if (request && translationReviewPrompt(input.request, input.answer)) return
+  if (physicalRowMismatch(input)) return 'The claimed number of file rows differs from the observed line count. Distinguish the file value from its layout.'
   const lookup = request ? { path: request[1]!, field: request[3] } : observedLookup(input)
   if (!lookup) return attributedSourceDiscrepancy(input) ?? countDeliveryDiscrepancy(input)
   const { path, field } = lookup
@@ -240,6 +257,14 @@ export function fileAnswerDiscrepancy(input: {
   if (expected.includes('\n')) {
     // A literal content request can change layout, but not omit or reorder entries.
     if (request?.[2]) {
+      const lines = expected.split(/\r?\n/).map(line => line.trim().toLowerCase())
+      if (lines.every(line => /^[a-z]+$/.test(line))) {
+        for (const { value } of attributions) {
+          const items = value.toLowerCase().split(/,\s*(?:and\s+)?|\s+and\s+/)
+          if (items.length > 1 && items.every(item => /^[a-z]+$/.test(item)) &&
+              (items.length !== lines.length || items.some((item, i) => item !== lines[i]))) return mismatch()
+        }
+      }
       let rest = answer.toLowerCase()
       for (const line of expected.split(/\r?\n/)) {
         const item = line.trim().toLowerCase()
@@ -275,10 +300,20 @@ function countDeliveryDiscrepancy(input: {
   if (!source) return
   const directive = input.request.slice(source[0].length).replace(
     /\b([\w./-]+\.\w+) with (?:the )?((?:[\w.-]+ ){0,3})count([.!]?)$/i, 'the $2count in $1$3')
-  const count = /(?:^| and )(?:put |write |save |create )?(?:the )?((?:[\w.-]+ ){0,3})count (?:in|to) ([\w./-]+\.\w+)[.!]?$/i.exec(directive)
+  const path = source[1]!
+  const stem = path.split('/').at(-1)!.replace(/\.[^.]+$/, '').toLowerCase().replace(/s$/, '')
+  const normalized = directive
+    .replace(/\bcount of ([\w-]+) excluding (?:the )?header (?=(?:in|to) )/i,
+      (text, noun: string) => ['row', 'record', stem].includes(noun.toLowerCase().replace(/s$/, '')) ? 'data row count ' : text)
+    .replace(/\bcount of ([\w-]+), one ([\w-]+) per line (?=(?:in|to) )/i,
+      (text, plural: string, unit: string) => plural.toLowerCase() === unit.toLowerCase() + 's' ||
+        (plural.toLowerCase() === 'people' && unit.toLowerCase() === 'person') ? 'line count ' : text)
+    .replace(/\bcount of (?:items|rows) (?:inside|in) (?:the )?([\w.-]+) array (?=(?:in|to) )/i, '$1 item count ')
+    .replace(/\b(?:number|count) of ((?:[\w.-]+ ){0,2})([\w-]+)s (?=(?:in|to) [\w./-]+\.\w+[.!]?$)/i,
+    '$1$2 count ')
+  const count = /(?:^| and )(?:put |write |save |create )?(?:the )?((?:[\w.-]+ ){0,3})count (?:in|to) ([\w./-]+\.\w+)[.!]?$/i.exec(normalized)
   if (!count || !/^(?:put|write|save|create)\s/i.test(directive)) return
   const destination = count[2]!
-  const path = source[1]!
   const key = (name: string) => canonicalPath(input.projectRoot, name)
   const snapshots = currentSnapshots(input, name => name === key(path) || name === key(destination))
   const output = snapshots.find(row => row.canonical === key(destination))
@@ -289,12 +324,25 @@ function countDeliveryDiscrepancy(input: {
   const lines = raw === '' ? [] : raw.replace(/\r?\n$/, '').split(/\r?\n/)
   let expected: number
   if (/\.txt$/i.test(path)) {
-    const stem = path.split('/').at(-1)!.slice(0, -4).toLowerCase().replace(/s$/, '')
     const unit = metric.replace(/^(?:distinct|unique) /, '')
-    if (!['row', 'line', stem, stem + ' row', stem + ' name', 'name'].includes(unit)) return
+    const filter = unit === metric && unit.endsWith(' ' + stem) ? unit.slice(0, -stem.length - 1) : ''
+    if (!filter && !['row', 'line', stem, stem + ' row', stem + ' name', 'name'].includes(unit)) return
     if (/\b(?:only|where|except|exclude|excluding|filter\w*|header|nonblank|nonempty|if)\b/i.test(directive)) return
     if (lines.some(line => !line.trim())) return
-    expected = unit === metric ? lines.length : new Set(lines).size
+    // A qualified count of a single-token list can have zero matches.
+    // Abstain on prose, multi-column data or ambiguous modifiers.
+    if (filter) {
+      if (!/^[a-z]+$/.test(filter) || /^(?:all|total|different|valid|other|remaining|new|active|each)$/.test(filter) ||
+          !lines.every(line => /^[a-z]+$/.test(line))) return
+      expected = lines.filter(line => line === filter).length
+      if (!expected && numericValue(output.text) !== 0) {
+        // No literal matches can also mean that the modifier describes
+        // a property. Never instruct a rewrite based on that inference.
+        if (!/\b(?:defined as|treated as|interpreted as|meaning|because|assuming|under|over|fewer than|more than|at least|at most)\b/i.test(input.answer))
+          return 'No line matches the qualifier literally. Check whether it denotes a property or a value. Explain the selection rule before confirming the count.'
+        return
+      }
+    } else expected = unit === metric ? lines.length : new Set(lines).size
   } else if (/\.json$/i.test(path)) {
     const field = /^([\w-]+(?:\.[\w-]+)*) (?:item|row)$/.exec(count[1]!.trim())?.[1]
     if (!field && !/^(?:item|row)$/.test(metric)) return
@@ -376,6 +424,13 @@ function attributedSourceDiscrepancy(input: {
   reads: readonly FileReadEvidence[]
 }): string | undefined {
   const snapshots = currentSnapshots(input)
+  const literal = /^write\s+(-?\d+)\s+to\s+([\w./-]+\.txt)(?=[,.;]|$)/i.exec(input.request)
+  const assertsCompletion = /(?:^|[.!]\s+)(?:the )?(?:work|task|request) is (?:complete|done)\b/i.test(input.answer)
+  if (literal && assertsCompletion) {
+    const observed = snapshots.find(row => row.canonical === canonicalPath(input.projectRoot, literal[2]!))
+    if (observed && numericValue(observed.text) !== Number(literal[1]))
+      return 'The current file no longer contains the requested value. Report the difference and preserve any external edit.'
+  }
   const allowGeneric = snapshots.length === 1
   for (const { path, text } of snapshots) {
     const expected = lookupValue(text, path, undefined)?.trim()
@@ -401,7 +456,8 @@ function attributedSourceDiscrepancy(input: {
     let current: string | null = null
     try { current = hashFinalRevisionFile(input.projectRoot, path) } catch { /* Unreadable revision. */ }
     if (current === hash) continue
-    if (!attributionSentences(input.answer, path, undefined, latestRead.size === 1).length) continue
+    if (!(literal && assertsCompletion && canonicalPath(input.projectRoot, literal[2]!) === canonicalPath(input.projectRoot, path)) &&
+        !attributionSentences(input.answer, path, undefined, latestRead.size === 1).length) continue
     return `The observed revision of ${path} no longer matches its current revision. Re-read that path if permitted, or explain what cannot be confirmed.`
   }
   return

@@ -414,3 +414,46 @@ test('completed file-work claims require confirmed mutations, while inspected no
   assert.match(todoCorrection, /zero passing tests/)
   assert.match(todoCorrection, /actual output/)
 })
+
+test('an unexecuted batch cannot be described as created', () => {
+  assert.equal(unsupportedMutationClaim('Created both reports.', false), true)
+  assert.equal(unsupportedMutationClaim('I did not create both reports.', false), false)
+})
+
+test('a pass count must agree with the bound test run in either word order', () => {
+  const receipt = { command: 'node --test math.test.js', authority: true, stale: false, exit_code: 0,
+    scope: 'targeted', tests_total: 17, tests_passed: 17, tests_failed: 0, tests_skipped: 0 }
+  const command = '`node --test math.test.js`'
+  for (const suffix of [' passed 17 tests.', ': 17 tests passed.']) {
+    assert.equal(unsupportedTestClaim('Full suite: ' + command + suffix, receipt), true)
+  }
+  for (const count of [17, 18]) {
+    for (const claim of [command + ' passed ' + count + ' tests.', command + ': ' + count + ' tests passed.']) {
+      assert.equal(unsupportedTestClaim(claim, receipt), count !== 17, claim)
+      assert.equal(unsupportedTestClaim(claim, null), true)
+      assert.equal(unsupportedTestClaim(claim, { ...receipt, stale: true }), true)
+    }
+  }
+  assert.equal(unsupportedTestClaim(command + ' passed.', receipt), false)
+})
+
+test('passive coordinated file claims require evidence for both objects', () => {
+  assert.equal(unsupportedMutationClaim('`a.csv` and `b.txt` are written.', false), true)
+  assert.equal(unsupportedMutationClaim('Checks and balances are updated.', false), false)
+  assert.equal(unsupportedMutationClaim('a.csv and b.txt are written.', false), true)
+  assert.equal(unsupportedMutationClaim('The report and summary are saved.', false), true)
+  assert.equal(unsupportedMutationClaim('The report and summary are not saved.', false), false)
+  assert.equal(unsupportedMutationClaim('If a.csv and b.txt are written, check them.', false), false)
+})
+
+test('passive save confirmations require an observed mutation even without a path', () => {
+  for (const answer of ['The result is saved. The rest is pending.', 'The count has been written.',
+    'The revised estimate was saved.', 'The result is saved, but the rest is pending.', '`forecast.txt` is saved.']) {
+    assert.equal(unsupportedMutationClaim(answer, false), true, answer)
+    assert.equal(unsupportedMutationClaim(answer, true), false, answer)
+  }
+  for (const answer of ['The planet was saved.', 'The estimate is saved, but only if approved.', 'The estimate is not saved.', 'The result is saved if approved.',
+    'Check whether the file is saved.', 'The result is saved?', 'The time is saved by caching.',
+    '> The estimate was saved.', 'If the result is saved, stop.'])
+    assert.equal(unsupportedMutationClaim(answer, false), false, answer)
+})

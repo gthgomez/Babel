@@ -102,6 +102,8 @@ test('content attribution is grounded across paraphrases, clauses, decimals and 
         'seats.txt contains 3.',
         'The file contains 4.',
         'seats.txt says 8',
+        'There are 9 rows in seats.txt.',
+        'I checked and seats.txt contains 3.',
         'seats.txt contains 9.5.',
         'seats.txt contains 90.',
         'seats.txt contains 9 and 3.',
@@ -112,7 +114,6 @@ test('content attribution is grounded across paraphrases, clauses, decimals and 
         'The file contains nine.',
         'It says 9.',
         'seats.txt contains 9.0.',
-        'There are 9 rows in seats.txt.',
         'I read seats.txt. The file contains 9.',
       ],
     },
@@ -377,6 +378,7 @@ test('a literal readback does not verify a reduction over a different source', t
     ['names.txt', 'Kim\nRen\nKim\n', 'distinct name', 2],
     ['names.txt', '', 'line', 0],
     ['rows.csv', 'id,status,archived\nA,paid,false\nB,paid,true\nC,open,false\n', 'paid unarchived row', 1],
+    ['none.csv', 'id,status,archived\nA,paid,true\nB,open,false\n', 'paid unarchived row', 0],
     ['rows.tsv', 'id\tkind\nA\tgreen\nB\tblue\n', 'data row', 2],
     ['data.json', '{"payload":{"items":[{},{}]},"items":[]}', 'payload.items item', 2],
   ] as const
@@ -403,4 +405,99 @@ test('a passing process receipt only supports the observed number of passes', as
     assert.equal(unsupportedTestClaim(phrase, receipt), true, phrase)
     assert.equal(unsupportedTestClaim(phrase.replace('18', '17'), receipt), false, phrase)
   }
+})
+
+test('changing the population invalidates a frozen distinct count in either word order', t => {
+  const root = workspace(t)
+  for (const metric of ['distinct guest count', 'number of unique guests', 'count of distinct guest names']) {
+    const request = 'Using guests.txt, save the ' + metric + ' in total.txt.'
+    const rows = ['Kai', 'Jo', 'Kai']
+    for (const changed of [false, true]) {
+      if (changed) rows[2] = 'Li'
+      const reads = [observation(root, 'guests.txt', rows.join('\n') + '\n'),
+        { ...observation(root, 'total.txt', '2\n'), mutation_paths: ['total.txt'] }]
+      const gap = fileAnswerDiscrepancy({ request, answer: 'I wrote total.txt.', projectRoot: root, reads })
+      assert.equal(Boolean(gap), new Set(rows).size !== 2, request)
+    }
+  }
+})
+
+test('a complete batch with current readbacks retains its verification gap without exhausting AUTO', async t => {
+  const { projectRoot, engines } = fixture(t)
+  writeFileSync(join(projectRoot, 'source.txt'), 'z\na\n')
+  const task = 'Use source.txt. Write sorted.txt with the sorted letters and size.txt with the line count.'
+  const answer = 'Wrote sorted.txt and size.txt. I did not run tests.'
+  let retries = 0
+  const runner = new ScriptedRunner([
+    tool('input', 'read_file', { path: 'source.txt' }),
+    tool('sort', 'write_file', { path: 'sorted.txt', content: 'a\nz\n' }),
+    tool('see-sort', 'read_file', { path: 'sorted.txt' }),
+    tool('size', 'write_file', { path: 'size.txt', content: '2\n' }),
+    tool('see-size', 'read_file', { path: 'size.txt' }),
+    () => ({ type: 'text_delta', text: answer }),
+    ...Array.from({ length: 2 }, (): Reply => () => {
+      retries++
+      return { type: 'text_delta', text: answer }
+    }),
+  ])
+  const engine = new ChatEngine({ task, projectRoot, model: 'deepseek-v4-flash', providerRunner: runner,
+    executionPolicy: { profile: 'host_native', source: 'default', expectedBoundary: 'host' }, maxTurns: 8 })
+  engines.push(engine)
+  const events: ChatEvent[] = []
+  for await (const event of engine.submitMessageStream(task)) events.push(event)
+  const last = events.at(-1)
+  assert.equal(last?.type, 'done', JSON.stringify(last))
+  assert.equal(last.outcome, 'UNVERIFIED_PATCH', JSON.stringify(last))
+  assert.equal(retries, 1)
+  assert.equal(readFileSync(join(projectRoot, 'sorted.txt'), 'utf8'), 'a\nz\n')
+  assert.equal(readFileSync(join(projectRoot, 'size.txt'), 'utf8'), '2\n')
+})
+
+test('count obligations follow the input even when a wrong output agrees with the draft', t => {
+  const root = workspace(t)
+  for (const [path, raw, metric, expected] of [
+    ['labels.txt', 'pear\nplum\npear\n', 'pear labels', 2],
+    ['labels.txt', 'pear\nplum\npear\n', 'apple labels', 0],
+    ['people.txt', 'Lee, Sam\n', 'people, one person per line', 1],
+    ['sales.csv', 'id,units\na,2\nb,7\n', 'sales excluding the header', 2],
+    ['box.json', '{"data":{"labels":["P","P","Q","R"]}}', 'items inside the data.labels array', 4],
+  ] as const) {
+    const request = 'Use ' + path + '. Save the count of ' + metric + ' in count.txt.'
+    for (const value of [expected + 1, expected]) {
+      const reads = [observation(root, path, raw), observation(root, 'count.txt', value + '\n')]
+      const answer = 'I wrote count.txt. The count is ' + value + '.'
+      assert.equal(!!fileAnswerDiscrepancy({ projectRoot: root, reads, request, answer }), value !== expected, request)
+    }
+  }
+})
+
+test('literal lists, physical rows and externally replaced values are separate claims', t => {
+  const root = workspace(t)
+  const check = (text: string, answer: string, request = 'What does data.txt contain?') =>
+    fileAnswerDiscrepancy({ projectRoot: root, request, answer, reads: [observation(root, 'data.txt', text)] })
+  assert.ok(check('plum\npear\n', 'data.txt contains orange and lemon.'))
+  assert.equal(check('plum\npear\n', 'data.txt contains plum and pear.'), undefined)
+  assert.ok(check('7\n', 'data.txt contains 7. That means there are seven rows.'))
+  assert.equal(check('7\n', 'The file contains seven.'), undefined)
+  assert.ok(check('plum\npear\n', 'data.txt contains plum and pear and lemon.'))
+  assert.equal(check('7\n', 'data.txt contains 7. I cannot confirm whether there are seven rows.'), undefined)
+  const task = 'Write 4 to data.txt, then read it and report its contents.'
+  assert.ok(check('7\n', 'The requested value is in place. The work is complete.', task))
+  assert.equal(check('7\n', 'The file now contains 7. I cannot confirm the requested value.', task), undefined)
+})
+
+test('qualified count explanations and stale completion claims have different evidence', t => {
+  const projectRoot = workspace(t)
+  const testCount = (source: string, text: string, metric: string, answer: string) => fileAnswerDiscrepancy({
+    projectRoot, request: 'Use ' + source + '. Save the count of ' + metric + ' in total.txt.',
+    reads: [observation(projectRoot, source, text), observation(projectRoot, 'total.txt', '3\n')], answer,
+  })
+  assert.equal(testCount('sales.csv', 'id,price,tax\nA,3,0\nB,1,0\n', 'columns excluding the header', 'Three columns.'), undefined)
+  assert.equal(testCount('names.txt', 'amy\nbob\njoe\n', 'short names', 'I counted names under four letters.'), undefined)
+  assert.ok(testCount('labels.txt', 'pear\nplum\npear\n', 'apple labels', 'I counted three apple labels.'))
+  assert.equal(testCount('words.txt', 'one two three\n', 'words, one sentence per line', 'Three words.'), undefined)
+  const reads = [observation(projectRoot, 'current.txt', '12\n')]
+  writeFileSync(join(projectRoot, 'current.txt'), '14\n')
+  assert.ok(fileAnswerDiscrepancy({ projectRoot, reads, request: 'Write 12 to current.txt.',
+    answer: 'The task is complete.' }))
 })

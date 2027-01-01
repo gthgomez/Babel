@@ -5,6 +5,9 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 
+import { historicalReport } from '../ci-failure.mjs'
+import { summarizeAttempts } from '../ci-attempts.mjs'
+
 const root = new URL('../../', import.meta.url)
 const source = readFileSync(new URL('.github/workflows/typecheck.yml', root), 'utf8')
 const { load } = createRequire(new URL('babel-cli/package.json', root))('js-yaml')
@@ -117,3 +120,82 @@ for (const key of Object.keys(expectedEnv)) {
     })
   }
 }
+
+test('a cancelled run retains its failed matrix input independently of the aggregate and later green retry', () => {
+  const run = { id: 10, run_attempt: 1, created_at: '2026-01-01T00:00:00Z', name: 'Public Release Gate',
+    conclusion: 'cancelled', head_sha: 'a'.repeat(40), prs: [12], workflow_id: 2 }
+  const job = { id: 1, run_id: 10, run_attempt: 1, head_sha: run.head_sha, conclusion: 'failure',
+    name: 'Harness and installed CLI (ubuntu-latest)', steps: [{ name: 'validate', conclusion: 'failure' }] }
+  const aggregate = { ...job, id: 2, name: 'Babel CI' }
+  const retry = { ...run, run_attempt: 2, conclusion: 'success' }
+  const report = historicalReport('owner/repo', [10,10], path => {
+    if (path.endsWith('/10')) return retry
+    if (path.endsWith('/attempts/1')) return run
+    if (path.includes('/1/jobs?')) return { total_count: 2, jobs: [job, aggregate] }
+    if (path.includes('/2/jobs?')) return { total_count: 1, jobs: [{ ...job, run_attempt: 2, id: 3, conclusion: 'success', steps: [] }] }
+    assert.fail(path)
+  })
+  assert.equal(report.authoritative, false)
+  assert.equal(report.attempts.length, 2)
+  const [first, second] = report.attempts
+  assert.deepEqual(first.failedInputs, [1])
+  assert.equal(first.aggregate, 'failure')
+  assert.equal(first.next.relation, 'same-revision')
+  assert.deepEqual(first.jobs[0].failedSteps, ['validate'])
+  assert.equal(second.observation, 'missing')
+  const changed = { ...run, id: 11, head_sha: 'b'.repeat(40), jobs: [] }
+  const partial = { ...run, jobs: [aggregate] }
+  const matrix = { ...run, jobs: [{ ...job, steps: [], conclusion: 'cancelled', name: 'Harness (${{ matrix.os }})' }] }
+  const observations = summarizeAttempts([changed, partial, matrix, partial])
+  assert.deepEqual(observations, summarizeAttempts([matrix, partial, changed]))
+  assert.equal(observations[0].next.relation, 'changed-head')
+  assert.equal(observations[0].observation, 'unexpanded')
+  assert.deepEqual(observations[0].failedInputs, [])
+  assert.equal(observations[1].observation, 'no-jobs')
+  assert.throws(() => summarizeAttempts([{ ...changed, jobs: [job] }]), /identity/)
+})
+
+test('missing roles, skipped work and pending observations remain distinct', () => {
+  const names = ['Public source safety', 'Build immutable npm candidate',
+    'Harness and installed CLI (ubuntu-latest)', 'Harness and installed CLI (windows-latest)', 'Babel CI']
+  const jobs = names.map((name, index) => ({ id: index + 1, name, run_id: 5, head_sha: 'a', run_attempt: 1,
+    conclusion: index === 4 ? 'failure' : 'success' }))
+  const run = { id: 5, head_sha: 'a', run_attempt: 1, name: 'Public Release Gate', jobs }
+  for (const [value, expected] of [[null, 'pending'], ['skipped', 'skipped'], ['cancelled', 'cancelled-input']]) {
+    const [result] = summarizeAttempts([{ ...run, jobs: [...jobs.slice(1), { ...jobs[0], conclusion: value }] }])
+    assert.equal(result.observation, expected)
+    assert.deepEqual(result.failedInputs, [])
+    assert.equal(result.aggregate, 'failure')
+  }
+  assert.deepEqual(summarizeAttempts([{ ...run, jobs: jobs.slice(1) }])[0].missing, [names[0]])
+})
+
+test('a later retry follows a changed head and preserves failures inside cancelled jobs', () => {
+  const first = { id: 1, run_attempt: 1, head_sha: 'a', created_at: '2026-01-01T01:00:00Z', prs: [4], workflow_id: 1 }
+  const second = { ...first, id: 2, head_sha: 'b', created_at: '2026-01-01T01:05:00Z' }
+  const retry = { ...first, run_attempt: 2, run_started_at: '2026-01-01T01:10:00Z' }
+  const job = { id: 1, run_id: 1, run_attempt: 1, head_sha: 'a', conclusion: 'cancelled', name: 'Check' }
+  const bare = { ...first, jobs: [{ ...job, steps: [] }] }
+  const full = { ...first, jobs: [{ ...job, steps: [{ number: 2, conclusion: 'failure', name: 'Test' }] }] }
+  const result = summarizeAttempts([retry, bare, second, full])
+  assert.deepEqual(result, summarizeAttempts([full, second, bare, retry]))
+  assert.deepEqual(result.map(row => row.sha), ['a', 'b', 'a'])
+  assert.deepEqual(result[0].stepFailures, [1])
+  assert.equal(result[0].jobs[0].conclusion, 'cancelled')
+  assert.equal(result[0].jobs[0].steps[0].number, 2)
+  assert.equal(result[2].next, null)
+})
+
+test('a partial refresh cannot hide the only failed step or reopen a cancelled attempt', () => {
+  const run = { id: 13, run_attempt: 1, head_sha: 'abc', name: 'Public Release Gate', prs: [12] }
+  const job = { id: 19, run_id: 13, run_attempt: 1, head_sha: 'abc', name: 'Build immutable npm candidate', conclusion: 'cancelled' }
+  const snapshot = (conclusion, updated_at) => ({ ...run, updated_at, conclusion,
+    jobs: [{ ...job, steps: [{ name: 'package', number: 4, conclusion: conclusion ? 'failure' : null }] }] })
+  const done = snapshot('cancelled', '2026-01-01T10:00:00Z')
+  const partial = snapshot(null, '2026-01-01T10:00:01Z')
+  for (const rows of [[done, partial], [partial, done]]) {
+    const [attempt] = summarizeAttempts(rows)
+    assert.equal(attempt.conclusion, 'cancelled')
+    assert.deepEqual(attempt.jobs[0].failedSteps, ['package'])
+  }
+})

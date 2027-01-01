@@ -42,11 +42,13 @@ function* explicitClaims(prose: string) {
     if (!generic && !parsed) continue
     const end = parsed?.end ?? claims.lastIndex
     const tail = prose.slice(end)
-    const result = /^\s*(?:[→:—-]\s*)?(?:passed|succeeded|exit(?:\s+code)?\s*[:=]?\s*0)\b/i.exec(tail)
-    if (!generic && !match.groups?.execution && !result) { claims.lastIndex = end; continue }
+    const result = /^\s*(?:[→:—-]\s*)?(?:passed(?:\s+(\d+)\s+tests?)?|succeeded|exit(?:\s+code)?\s*[:=]?\s*0)\b/i.exec(tail)
+    const countFollows = /^\s*[:—-]?\s*\d+\s+(?:tests?\s+)?passed\b/i.test(tail)
+    if (!generic && !match.groups?.execution && !result && !countFollows) { claims.lastIndex = end; continue }
+    const count = result?.[1] ?? match.groups?.passes ?? match.groups?.count
     yield {index:match.index,text:prose.slice(match.index,end + (result?.[0].length ?? 0)),
-      unit: match.groups?.passes ? 'tests' : match.groups?.unit,
-      count: match.groups?.passes ? Number(match.groups.passes) : match.groups?.count === undefined ? undefined : Number(match.groups.count),
+      unit: result?.[1] || match.groups?.passes ? 'tests' : match.groups?.unit,
+      count: count === undefined ? undefined : Number(count),
       command:parsed?.command,tail,execution:!!match.groups?.execution}
     claims.lastIndex = end + (result?.[0].length ?? 0)
   }
@@ -66,7 +68,7 @@ export function unsupportedTestClaim(answer: string, receipt: ResponseVerifierEv
   const prose = answer.replace(/```[\s\S]*?```/g, '')
     .replace(/^\s*>.*$/gm, '')
     .replace(/\b(?:says?|said|claims?|claimed|wrote)\s*[: ,]*["“][^"”]*["”]/gi, '')
-  let priorCommand: { command: string; end: number } | undefined
+  let priorCommand: { command: string; end: number; prefix: string } | undefined
   for (const match of explicitClaims(prose)) {
     const prefix = prose.slice(0, match.index).split(/[.!?\n;]/).at(-1) ?? ''
     const tail = match.tail
@@ -81,7 +83,7 @@ export function unsupportedTestClaim(answer: string, receipt: ResponseVerifierEv
     const numeric = match.count !== undefined
     if (numeric && !/^tests?$/i.test(match.unit ?? '')) return true
     const command = match.command ?? (numeric && priorCommand && !/[.!?\n;]/.test(prose.slice(priorCommand.end, match.index)) ? priorCommand.command : undefined)
-    if (match.command) priorCommand = { command: match.command, end: match.index + match.text.length }
+    if (match.command) priorCommand = { command: match.command, prefix, end: match.index + match.text.length }
     const candidates = [...current.values()].filter(entry => entry.authority === true &&
       (command ? satisfiesVerifierRequirement(command, entry.command) :
         (analyzeVerifierIdentity(entry.command)?.family ?? 'unknown') !== 'unknown' &&
@@ -92,13 +94,14 @@ export function unsupportedTestClaim(answer: string, receipt: ResponseVerifierEv
       (candidates[0]!.tests_passed ?? 0) > (candidates[0]!.tests_total ?? -1))) return true
     const singleTest = !command && /^test$/i.test(match.unit ?? '') && candidates.length === 1 &&
       candidates[0]!.tests_total === 1 && candidates[0]!.tests_passed === 1 && candidates[0]!.tests_failed === 0
-    const scopePrefix = numeric && command && priorCommand ? prose.slice(priorCommand.end, match.index) : prefix
+    const scopePrefix = numeric && !match.command && command && priorCommand
+      ? priorCommand.prefix + ' ' + prose.slice(priorCommand.end, match.index) : prefix
     // A red/stale receipt supports an execution report, not a passing/current result.
     const executionOnly = match.execution &&
       !/\b(?:successfully|passed|green|exit(?:\s+code)?\s*0)\b/i.test(suffix)
     const assertsPassingTests = !/\bexit(?:\s+code)?\s*[:=]?\s*0\b/i.test(match.text)
     if (!executionOnly && candidates.some(entry => entry.exit_code !== 0 || entry.stale !== false ||
-        (((!command && !singleTest) || (numeric && /\b(?:all|(?:entire|whole|full)\s+(?:test\s+)?suite)\b/i.test(`${scopePrefix} ${match.text} ${suffix}`))) && entry.scope !== 'full_suite') ||
+        (((!command && !singleTest) || (numeric && /\b(?:all|(?:entire|whole|full)\s+(?:test\s+)?suite)\b/i.test(`${scopePrefix} ${match.command ? '' : match.text} ${suffix}`))) && entry.scope !== 'full_suite') ||
         (assertsPassingTests && (!Number.isFinite(entry.tests_total) ||
           (entry.tests_total ?? 0) <= (entry.tests_skipped ?? 0) ||
           verifierEvidenceCaveats({ exit_code: entry.exit_code,
@@ -122,8 +125,18 @@ export function* mutationClaims(answer: string): Generator<string> {
   const prose = answer.replace(/```[\s\S]*?```/g, '')
     .replace(/^\s*>.*$/gm, '')
     .replace(/\b(?:says?|said|claims?|claimed|wrote)\s*[: ,]*["“][^"”]*["”]/gi, '')
+  // Keep coordinated names together for the per-path check. Only accept
+  // a complete affirmative clause here so conditions stay out of scope.
+  const path = String.raw`\x60?[\w./-]+\.\w+\x60?`
+  const noun = '(?:report|summary|notice|list|note|file|export|copy|translation|output|result|total|count|estimate|draft|document|patch)'
+  const object = String.raw`(?:${path}|(?:the )?(?:(?:new|updated|revised|final) )?${noun})`
+  const plural = String.raw`${object} and ${object} (?:are|were|have been) (?:written|saved|created|updated)`
+  const singular = String.raw`${object} (?:is|was|has been) (?:written|saved)`
+  const pending = String.raw`(?:, but (?:the rest|${object}) (?:is pending|awaits approval))?`
+  const passive = new RegExp(String.raw`(?:^|[.!?]\s+|\n)\s*(?:${plural}|${singular})(?=${pending}(?:[.!](?:\s|$)|$))`, 'gi')
+  for (const match of prose.matchAll(passive)) yield match[0].trim()
   const verbs = String.raw`(?:updated|modified|changed|edited|created|wrote|saved|fixed|implemented|added|removed|deleted|renamed|patched|set)`
-  const artifact = String.raw`(?:(?:(?:the|a|an)\s+)?(?:repository\s+map|repo(?:sitory)?|files?|code|implementation|source|patch|scripts?|modules?|bug|defect|[\w./\\-]+\.(?:[cm]?[jt]sx?|md|json|py|txt|html|css|csv))\b|\x60[^\x60\n]+\x60)`
+  const artifact = String.raw`(?:(?:(?:the|a|an)\s+)?(?:repository\s+map|repo(?:sitory)?|(?:both|all|two|the) (?:cards|files|deliverables|outputs|reports)|files?|code|implementation|source|patch|scripts?|modules?|bug|defect|[\w./\\-]+\.(?:[cm]?[jt]sx?|md|json|py|txt|html|css|csv))\b|\x60[^\x60\n]+\x60)`
   const claims = new RegExp(String.raw`\b(?:I|we)\s+(?:(?:have|just|now|already|successfully)\s+)*${verbs}\s+${artifact}|(?:^|[.!?\n])\s*(?:[-*]\s*)?${verbs}\s+${artifact}|${artifact}\s+(?:was|were|has been|have been)\s+(?:(?:just|now|successfully)\s+)*${verbs}\b`, 'gi')
   for (const claim of prose.matchAll(claims)) {
     const prefix = prose.slice(0, claim.index).split(/[.!?\n;]/).at(-1) ?? ''

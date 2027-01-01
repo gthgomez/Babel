@@ -1,4 +1,4 @@
-import { splitBranchProposal } from './chatDeliveryEvidence.js'
+import { autoProgress, splitBranchProposal } from './chatDeliveryEvidence.js'
 import { publicationApprovalDecision, PUBLICATION_HOLD } from './chatPublicationApproval.js'
 import { markTurn } from '../utils/turnDiagnostics.js';
 import { prepareMissingLocalCheck } from './missing-local-check.js'
@@ -210,6 +210,12 @@ export class ChatEngineStreamingLoop {
         if (!this.host.isSubmissionCurrent(submissionGeneration)) return;
         yield this.host.streamCancelled();
         return;
+      }
+
+      // Give one early warning through the durable, non-authoritative feedback
+      // channel so the provider request still reconstructs from the event log.
+      if (runtime.modelLedAuto && turn > 0 && maxTurns - turn === 3 && runtime.effectiveOperation !== 'READ_ONLY') {
+        recordChatHarnessFeedback(this.host, autoProgress(this.host, runtime, maxTurns - turn))
       }
 
       // Neither compaction nor the last-chance critic may consume a provider
