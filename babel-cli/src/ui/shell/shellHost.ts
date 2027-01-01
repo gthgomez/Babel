@@ -149,6 +149,8 @@ export function createShellHost(options: ShellHostOptions): ShellHost {
       let releaseRendererFence: (() => void) | undefined
       try {
         releaseRendererFence = suspendActiveRendererForExclusiveSurface()
+        // A foreground image placement must not cover a picker or approval.
+        if (exclusiveDepth === 1) frameRenderer.invalidate('exclusive-start')
         // Setup uses a line-oriented prompt on stderr. Start it on a clean
         // viewport with a visible cursor, leaving existing scrollback intact.
         if (setupPrompt) control(`${resetPromptModes}\x1b[2J\x1b[H`)

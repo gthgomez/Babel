@@ -1,5 +1,8 @@
+import { welcomeInset } from './taskGuide.js'
+import type { MascotProtocol } from './mascot.js'
 import {
   accent,
+  accentBright,
   bgSelected,
   bgSurface,
   border,
@@ -30,6 +33,10 @@ export interface ShellMeter {
 }
 
 export interface ShellPanelSnapshot {
+  readonly artwork?: MascotProtocol
+  readonly hero?: boolean
+  readonly sessionIds?: readonly string[]
+  readonly activity?: 'idle' | 'running' | 'preparing' | 'cancelling'
   readonly account?: string
   readonly composerHint?: string
   mode: string
@@ -67,10 +74,7 @@ function surface(id: string, rect: ShellLayout['header'], rows: readonly string[
 }
 
 function clip(text: string, width: number): string {
-  if (width <= 0) return ''
-  if (measureDisplayWidth(text) <= width) return text
-  if (width === 1) return truncateDisplay(text, 1)
-  return `${truncateDisplay(text, Math.max(0, width - 1))}…`
+  return truncateDisplay(text, width)
 }
 
 function pad(text: string, width: number): string {
@@ -98,7 +102,10 @@ function headerRows(snapshot: ShellPanelSnapshot, width: number): readonly strin
   const tabs = MODE_CHOICES.map((choice) =>
     choice.id === active ? accent(`[ ${choice.label} ]`) : muted(choice.label),
   ).join('  ')
-  const left = `${accent('◎')} ${primary('BABEL')}  ${tabs}`
+  const busy = snapshot.activity && snapshot.activity !== 'idle'
+  const face = busy ? '[· ·]' : '[o o]'
+  const left = (snapshot.hero ? '' : accentBright(face) + ' ' + primary('BABEL') + '  ') + tabs
+    + (busy && width >= 72 ? '  ' + accentBright(snapshot.activity === 'cancelling' ? 'Cancelling' : 'Working') : '')
   const rightParts = [snapshot.account, snapshot.model].filter(Boolean)
   if (snapshot.meter && snapshot.meter.limit > 0) {
     rightParts.push(`${Math.round((snapshot.meter.used / snapshot.meter.limit) * 100)}%`)
@@ -235,7 +242,25 @@ function rightRows(snapshot: ShellPanelSnapshot, width: number): readonly string
   return rows
 }
 
-function conversationRows(snapshot: ShellPanelSnapshot, width: number): readonly string[] {
+function conversationRows(snapshot: ShellPanelSnapshot, width: number, height: number): readonly string[] {
+  const cursor = snapshot.presentation
+  if (cursor?.focus === 'sessions' && snapshot.sessionIds?.length && snapshot.sessions?.length) {
+    const selected = cursor.selectedSurface === 'sessions' ? cursor.selectedIndex : 0
+    const count = Math.max(1, height - 6)
+    const start = Math.max(0, selected - count + 1)
+    const tasks = snapshot.sessions.slice(start, start + count)
+    return [
+      accentBright('  Sessions  /  ' + (selected + 1) + ' of ' + snapshot.sessions.length),
+      '',
+      ...tasks.map((task, i) => {
+        const active = start + i === selected
+        return paint((active ? '▸ ' : '  ') + task, width, active)
+      }),
+      '',
+      muted(clip('  ' + snapshot.sessionIds[selected], width)),
+      clip('  ↑↓ Move   Enter Resume   Esc Back', width),
+    ]
+  }
   if (snapshot.presentation?.focus !== 'conversation') {
     return snapshot.conversation.map((line) => pad(line, width))
   }
@@ -281,7 +306,7 @@ export function buildShellFrameInput(
     add(surface('left', layout.left, leftRows(snapshot, layout.left.width)))
   }
   if (layout.conversation) {
-    add(surface('conversation', layout.conversation, conversationRows(snapshot, layout.conversation.width)))
+    add(surface('conversation', layout.conversation, conversationRows(snapshot, layout.conversation.width, layout.conversation.height)))
   }
   if (snapshot.presentation?.rightDrawerOpen !== false && layout.right) {
     add(surface('right', layout.right, rightRows(snapshot, layout.right.width)))
@@ -331,6 +356,10 @@ export function buildShellFrameInput(
 
   return {
     cols: layout.effectiveCols,
+    ...(snapshot.artwork && layout.conversation && layout.conversationText ? {
+      mascot: { protocol: snapshot.artwork, row: layout.conversation.y + 1,
+        col: layout.conversation.x + welcomeInset(layout.conversationText.width) + 1 },
+    } : {}),
     rows: layout.rows,
     background: ' ',
     surfaces,

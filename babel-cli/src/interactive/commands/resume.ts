@@ -28,9 +28,23 @@ export function parseResumeArguments(args:string[]): {sessionId?:string;options:
   return {...(sessionId!==undefined?{sessionId}:{}),options:{confirmUnknownIdentity,...(executionProfile!==undefined?{executionProfile}:{})}};
 }
 
+function resumeError(ctx: ReplContext, message: string): void {
+  if (ctx.shellRuntime) {
+    ctx.shellRuntime.appendNotice(message);
+    ctx.shellHost?.renderNow();
+    return;
+  }
+  OutputBuffer.getInstance().write(error(`\n  ${message}\n`));
+}
+
 export async function handleResume(ctx: ReplContext, args: string[]): Promise<void> {
   let parsed:ReturnType<typeof parseResumeArguments>;
-  try{parsed=parseResumeArguments(args);}catch(problem){OutputBuffer.getInstance().write(error(`\n  ${problem instanceof Error?problem.message:'Invalid resume arguments.'}\n`));return;}
+  try {
+    parsed = parseResumeArguments(args);
+  } catch (problem) {
+    resumeError(ctx, problem instanceof Error ? problem.message : 'Invalid resume arguments.');
+    return;
+  }
   const {sessionId,options}=parsed;
 
   if (!sessionId) {
@@ -49,6 +63,8 @@ export async function handleResume(ctx: ReplContext, args: string[]): Promise<vo
         if (restored) adapter.setInputText?.(restored);
         if (choice.action === 'resume') {
           await resumeSession(ctx, choice.sessionId, options);
+        } else {
+          ctx.shellHost?.renderNow()
         }
         return;
       }
@@ -70,13 +86,10 @@ async function resumeSession(
   const outcome = await resumeChatSession(ctx, sessionId, options);
   const buf = OutputBuffer.getInstance();
   if (!outcome.ok) {
-    if (outcome.reason === 'missing' || outcome.reason === 'cancelled') {
-      buf.write(error(`\n  ${outcome.message}\n`));
-    } else if (outcome.reason === 'repo_identity_unknown') {
-      buf.write(error(`\n  ${outcome.message}\n`));
-    } else {
-      buf.write(error(`\n  Failed to resume session "${sessionId}": ${outcome.message}\n`));
-    }
+    const message = ['missing', 'cancelled', 'repo_identity_unknown'].includes(outcome.reason)
+      ? outcome.message
+      : `Failed to resume session "${sessionId}": ${outcome.message}`;
+    resumeError(ctx, message);
     return;
   }
 
@@ -101,7 +114,12 @@ async function listSessionsText(_ctx: ReplContext): Promise<void> {
   const sessions = await listResumableSessions({ limit: 30 });
   const buf = OutputBuffer.getInstance();
   if (sessions.length === 0) {
-    buf.write(muted('\n  No saved chat sessions found.\n'));
+    if (_ctx.shellRuntime) {
+      _ctx.shellRuntime.appendNotice('No saved chat sessions found.');
+      _ctx.shellHost?.renderNow();
+    } else {
+      buf.write(muted('\n  No saved chat sessions found.\n'));
+    }
     return;
   }
 

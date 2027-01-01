@@ -18,7 +18,7 @@ import { Component } from './component.js';
 import { HistoryCellViewport } from './historyCells/viewport.js';
 import { TranscriptSearchIndex } from './historyCells/transcriptSearch.js';
 import { ScrollbackBuffer, type ScrollInfo } from './scrollback.js';
-import { parseKeypress, type KeyEvent } from './keyInput.js';
+import { installKeyHandler, type KeyEvent } from './keyInput.js';
 import { KeybindingManager } from './keybindings.js';
 import { stripAnsi, truncate, bgAccent } from './theme.js';
 import { OutputBuffer } from './outputBuffer.js';
@@ -160,14 +160,15 @@ export class PagerOverlay extends Component {
       await new Promise<void>((resolve) => {
         this.resolvePromise = resolve;
 
-        const onData = (data: Buffer): void => {
-          if (this.tryConsumeMouse(data)) return;
-          const event = parseKeypress(data);
-          if (event === null) return;
-          this.handleKeyInternal(event);
-        };
-        stdin.on('data', onData);
-        this.cleanupFns.push(() => stdin.off('data', onData));
+        this.cleanupFns.push(installKeyHandler(stdin, event => {
+          if (event.name === 'mouse') this.tryConsumeMouse(Buffer.from(event.sequence))
+          else if (event.name === 'paste') {
+            if (this.searchPending) {
+              this.searchQuery += event.sequence.replace(/[\x00-\x1f\x7f-\x9f]/g, '')
+              this.renderToScreen()
+            }
+          } else this.handleKeyInternal(event)
+        }, undefined, () => true))
 
         this.renderToScreen();
       });

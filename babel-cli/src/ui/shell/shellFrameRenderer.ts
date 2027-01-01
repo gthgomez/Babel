@@ -1,3 +1,4 @@
+import { displayMark, clearKittyMark } from './mascot.js'
 import { graphemeClusters } from '../textUtils.js'
 import { measureDisplayWidth, truncateDisplay } from '../textLayout.js'
 import { scanTerminalTokens, type TerminalToken } from '../terminalSequenceScanner.js'
@@ -185,6 +186,11 @@ function cursorPosition(cursor: LocalCursor): { row: number; col: number } {
 /** Create a root renderer backed by an injected, capability-independent output port. */
 export function createShellFrameRenderer(output: ShellOutputPort): ShellFrameRenderer {
   let committed: readonly string[] | null = null
+  let mascot: ShellFrameInput['mascot']
+  function removeMark(): void {
+    if (mascot?.protocol === 'kitty') output.writeControl?.(clearKittyMark)
+    mascot = undefined
+  }
   let committedCols = -1
   let committedRows = -1
   let committedCacheKey: string | undefined
@@ -194,7 +200,9 @@ export function createShellFrameRenderer(output: ShellOutputPort): ShellFrameRen
     render(frame) {
       const rows = composeShellRows(frame)
       const cursor = frame.cursor ?? null
+      const next = frame.mascot
       const fullInvalidation =
+        mascot?.protocol !== next?.protocol || mascot?.row !== next?.row || mascot?.col !== next?.col ||
         committed === null ||
         committedCols !== frame.cols ||
         committedRows !== frame.rows ||
@@ -211,11 +219,18 @@ export function createShellFrameRenderer(output: ShellOutputPort): ShellFrameRen
       let began = false
       let primaryError: unknown = null
       try {
+        const refresh = fullInvalidation || (next && changedRows.some(i => i >= next.row - 1 && i < next.row + 6))
+        if (refresh) removeMark()
         output.beginFrame()
         began = true
         for (const row of changedRows) {
           output.moveCursor(row + 1, 1)
           output.write(rows[row]!)
+        }
+        if (refresh && next && output.writeControl) {
+          output.moveCursor(next.row, next.col)
+          mascot = next
+          output.write(displayMark(next.protocol))
         }
         if (cursor) {
           const position = cursorPosition(cursor)
@@ -246,6 +261,7 @@ export function createShellFrameRenderer(output: ShellOutputPort): ShellFrameRen
     },
 
     invalidate() {
+      removeMark()
       committed = null
       committedCols = -1
       committedRows = -1

@@ -821,8 +821,8 @@ export class PermissionDialog extends Dialog<boolean> {
 
   protected override buildContent(): string {
     const actionLabel = this.getActionLabel();
-    const innerW = this.dialogWidth - 4;
-    const contentLines: string[] = [];
+
+    const contentLines: string[] = [warning('  [o o]  Waiting for approval')]
 
     // Path
     if (this.path) {
@@ -833,7 +833,7 @@ export class PermissionDialog extends Dialog<boolean> {
     // Metadata
     if (this.metadata) {
       for (const m of this.metadata) {
-        contentLines.push(dim(`  ${m}`));
+        contentLines.push(muted(`  ${m}`));
       }
       if (this.metadata.length > 0) contentLines.push('');
     }
@@ -856,7 +856,7 @@ export class PermissionDialog extends Dialog<boolean> {
         if (maxPreviewLines > 0) {
           contentLines.push(muted('  ── Preview ──'));
           for (let i = 0; i < maxPreviewLines; i++) {
-            contentLines.push(ghost(`  ${previewLines[i]}`));
+            contentLines.push(primary(`  ${previewLines[i]}`));
           }
           if (previewLines.length > maxPreviewLines) {
             contentLines.push(ghost(`  ... ${previewLines.length - maxPreviewLines} more lines`));
@@ -867,7 +867,9 @@ export class PermissionDialog extends Dialog<boolean> {
     }
 
     // Buttons
-    const approveLabel = this.actionType === 'delete_file' ? 'Delete' : 'Approve';
+    const approveLabel = this.actionType === 'delete_file' ? 'Delete'
+      : this.actionType === 'write_file' ? 'Write file'
+        : this.actionType === 'apply_patch' ? 'Apply patch' : 'Approve'
     const approveStyled =
       this.currentFocus === 'approve'
         ? this.actionType === 'delete_file'
@@ -878,7 +880,7 @@ export class PermissionDialog extends Dialog<boolean> {
     const rejectStyled =
       this.currentFocus === 'reject' ? buttonFocused('Deny', false) : muted(' Deny ');
 
-    const buttonsLine = `  ${approveStyled}  ${rejectStyled}  ${ghost('(Enter=select  arrows=switch)')}`;
+    const buttonsLine = `  ${approveStyled}  ${rejectStyled}  ${muted('Y approve · Esc deny')}`
     contentLines.push(buttonsLine);
 
     // Build frame with action label prepended to title

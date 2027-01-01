@@ -1,3 +1,6 @@
+import { truncateDisplay, measureDisplayWidth } from './textLayout.js'
+import { sanitizeUntrustedTerminalField } from './sanitize.js'
+import { formatRelativeTime } from '../interactive/repl/startupResumeHint.js'
 /**
  * Session resume picker for chat sessions.
  *
@@ -14,16 +17,13 @@
  */
 
 import process from "node:process";
-import { parseKeypress, type KeyEvent } from "./keyInput.js";
+import { installKeyHandler, type KeyEvent } from "./keyInput.js";
 import {
   accentBright,
   bgSelected,
-  focusedBorder,
   headerBg,
   muted,
-  padRight,
   primary,
-  dim,
 } from "./theme.js";
 import { OutputBuffer } from "./outputBuffer.js";
 import { withExclusiveTerminalSurface, drainStdinResiduals } from "./inputCoordinator.js";
@@ -31,6 +31,25 @@ import { notifyShellSurfaceReleased } from "./shell/shellInputRouter.js";
 import { shouldAvoidAltScreen } from "./a11y.js";
 import { fuzzyScore } from "../utils/fuzzy.js";
 import type { ChatSessionInfo } from "../services/chatSessionIndex.js";
+
+function fitColumn(content: string, width: number): string {
+  const clipped = truncateDisplay(content, Math.max(0, width))
+  return clipped + ' '.repeat(Math.max(0, width - measureDisplayWidth(clipped)))
+}
+
+/** Render the same transcript identity in numbered and arrow-key selection modes. */
+export function sessionLine(session: ChatSessionInfo | undefined, marker: string, width: number, now = Date.now()): string {
+  const columns = Math.max(0, width - 4)
+  const age = columns >= 42 ? 11 : 0
+  const count = columns >= 55 ? 9 : 0
+  const id = columns >= 66 ? 26 : 0
+  const task = session ? sanitizeUntrustedTerminalField(session.preview) || '(no preview)' : 'TASK'
+  const fields = fitColumn(task, columns - age - count - id)
+    + (id ? '  ' + fitColumn(session ? sanitizeUntrustedTerminalField(session.id) : 'SESSION', id - 2) : '')
+    + (count ? '  ' + fitColumn(session ? String(session.turnCount) : 'MSGS', count - 2) : '')
+    + (age ? '  ' + fitColumn(session ? formatRelativeTime(session.mtimeMs, now) : 'AGE', age - 2) : '')
+  return truncateDisplay(marker.padStart(2) + '  ' + fields, width)
+}
 
 export type SessionPickerResult =
   | { action: "resume"; sessionId: string }
@@ -119,16 +138,17 @@ export class SessionPicker {
     SessionPicker.activeCount += 1;
     try {
       // Pause REPL readline for the entire picker lifetime (plain or interactive).
-      const result = await withExclusiveTerminalSurface("session-picker", async () => {
-        if (wantInteractivePicker()) {
-          const picker = new SessionPicker(sessions);
-          return picker.run();
+      return await withExclusiveTerminalSurface("session-picker", async () => {
+        try {
+          return wantInteractivePicker()
+            ? await new SessionPicker(sessions).run()
+            : await SessionPicker.showPlain(sessions);
+        } finally {
+          // Drain while the picker still owns stdin. The shell resumes its raw
+          // reader on release, and a later drain would pause that reader.
+          drainStdinResiduals({ preserveRaw: true });
         }
-        return SessionPicker.showPlain(sessions);
       });
-      // Drop any leftover keystrokes so the first REPL line is not "11".
-      drainStdinResiduals();
-      return result;
     } finally {
       SessionPicker.activeCount -= 1;
       notifyShellSurfaceReleased();
@@ -143,7 +163,8 @@ export class SessionPicker {
     sessions: ChatSessionInfo[],
   ): Promise<SessionPickerResult> {
     const buf = OutputBuffer.getInstance();
-    buf.writeControl("\x1b[?25h");
+    // Remove the old composer below the cursor before printing the numbered list.
+    if (process.stdout.isTTY) buf.writeControl("\x1b[?25h\r\x1b[J");
 
     buf.write("\n");
     buf.write(primary("  Resume chat session\n"));
@@ -151,14 +172,13 @@ export class SessionPicker {
       muted("  Enter # to resume · n = new session · empty = cancel\n\n"),
     );
 
-    const limit = Math.min(sessions.length, 30);
+    const limit = Math.min(sessions.length, 30)
+    const width = Math.max(1, (process.stdout.columns || 80) - 1)
+    buf.write(accentBright(sessionLine(undefined, '#', width)) + '\n')
     for (let i = 0; i < limit; i++) {
-      const s = sessions[i]!;
-      const num = String(i + 1).padStart(2, " ");
-      const id = s.id.slice(0, 28).padEnd(28);
-      const msgs = `${s.turnCount} msgs`.padEnd(8);
-      const preview = s.preview.slice(0, 48);
-      buf.write(`  ${primary(num)}  ${id}  ${muted(msgs)}  ${dim(preview)}\n`);
+      const session = sessions[i]!
+      buf.write(primary(sessionLine(session, String(i + 1), width)) + '\n')
+      if (width < 70) buf.write(muted('    ' + sanitizeUntrustedTerminalField(session.id)) + '\n')
     }
     if (sessions.length > limit) {
       buf.write(muted(`  … ${sessions.length - limit} more not shown\n`));
@@ -234,14 +254,7 @@ export class SessionPicker {
     process.stdout.on("resize", onResize);
     this.cleanupFns.push(() => process.stdout.off("resize", onResize));
 
-    const onData = (chunk: Buffer | string) => {
-      const bufData = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-      const key = parseKeypress(bufData);
-      if (!key) return;
-      this.handleKey(key);
-    };
-    stdin.on("data", onData);
-    this.cleanupFns.push(() => stdin.off("data", onData));
+    this.cleanupFns.push(installKeyHandler(stdin, key => this.handleKey(key)))
   }
 
   private handleKey(key: KeyEvent): void {
@@ -256,7 +269,7 @@ export class SessionPicker {
       }
       return;
     }
-    if (key.name === "n" && !key.ctrl) {
+    if (key.name === "n" && key.ctrl) {
       this.unmount({ action: "new" });
       return;
     }
@@ -267,25 +280,23 @@ export class SessionPicker {
     }
     if (key.name === "down") {
       this.selectedIdx = Math.min(
-        this.filtered.length - 1,
+        Math.max(0, this.filtered.length - 1),
         this.selectedIdx + 1,
       );
       this.render();
       return;
     }
     if (key.name === "backspace") {
-      this.query = this.query.slice(0, -1);
+      this.query = Array.from(this.query).slice(0, -1).join('')
       this.applyFilter();
       this.render();
       return;
     }
-    if (
-      key.sequence &&
-      key.sequence.length === 1 &&
-      !key.ctrl &&
-      key.name !== "tab"
-    ) {
-      this.query += key.sequence;
+    if (!key.ctrl && !key.meta && (key.name === 'paste' || Array.from(key.sequence).length === 1)) {
+      const text = key.name === 'space' ? ' ' : sanitizeUntrustedTerminalField(key.sequence)
+      if (!text) return
+      this.query += text
+      this.selectedIdx = 0
       this.applyFilter();
       this.render();
     }
@@ -312,49 +323,27 @@ export class SessionPicker {
   }
 
   private buildLines(): string[] {
-    const width = Math.min(this.colCount, 100);
-    const maxTotal = Math.max(5, this.rowCount - 1);
-    const headerLines = 3;
-    const maxSessions = Math.max(1, maxTotal - headerLines);
-
-    const lines: string[] = [];
-    lines.push(headerBg(" Resume chat session ".padEnd(width - 2)));
-    lines.push(
-      muted(
-        `  Filter: ${this.query || "(type to filter)"}  │  n=new  Esc=cancel`,
-      ),
-    );
-    lines.push("");
-
-    const maxRows = Math.min(this.filtered.length, maxSessions);
-    let start = 0;
-    if (this.selectedIdx >= maxRows) {
-      start = this.selectedIdx - maxRows + 1;
-    }
-    const end = Math.min(this.filtered.length, start + maxRows);
-
-    for (let i = start; i < end; i++) {
-      const s = this.filtered[i]!;
-      const selected = i === this.selectedIdx;
-      const marker = selected ? focusedBorder("›") : muted("·");
-      const id = selected
-        ? accentBright(s.id.slice(0, 28).padEnd(28))
-        : primary(s.id.slice(0, 28).padEnd(28));
-      const meta = muted(`${s.turnCount} msgs`);
-      const preview = dim(s.preview.slice(0, width - 40));
-      const row = `${marker} ${id} ${meta}  ${preview}`;
-      lines.push(selected ? bgSelected(padRight(row, width)) : row);
-    }
-
-    if (this.filtered.length === 0) {
-      lines.push(muted("  No sessions match filter."));
-    } else if (this.filtered.length > maxRows) {
-      lines.push(
-        muted(`  … ${this.filtered.length - maxRows} more (type to filter)`),
-      );
-    }
-
-    return lines.slice(0, maxTotal);
+    const width = Math.max(1, this.colCount - 1)
+    const maxTotal = Math.max(1, this.rowCount - 1)
+    const limit = Math.max(1, maxTotal - 6)
+    const active = this.filtered[this.selectedIdx]
+    const lines: string[] = [
+      headerBg(fitColumn(' [o o] BABEL   /   Resume chat session', width)),
+      muted(truncateDisplay('  Filter: ' + sanitizeUntrustedTerminalField(this.query || '(type to filter)'), width)),
+      accentBright(sessionLine(undefined, '', width)),
+    ]
+    const start = Math.max(0, this.selectedIdx - limit + 1)
+    this.filtered.slice(start, start + limit).forEach((session, index) => {
+      const selected = index + start === this.selectedIdx
+      const line = sessionLine(session, selected ? '›' : '', width)
+      lines.push(selected ? bgSelected(line) : primary(line))
+    })
+    if (active) {
+      lines.push(accentBright(truncateDisplay('  ' + sanitizeUntrustedTerminalField(active.id), width)))
+      lines.push(truncateDisplay('  ' + sanitizeUntrustedTerminalField(active.preview), width))
+    } else lines.push(muted(truncateDisplay('  No sessions match filter.', width)))
+    lines.push(muted(truncateDisplay('  ↑↓ move   Enter resume   Esc cancel   Ctrl+N new', width)))
+    return lines.slice(0, maxTotal)
   }
 
   private render(): void {

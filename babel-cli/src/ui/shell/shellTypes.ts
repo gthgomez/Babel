@@ -58,6 +58,7 @@ export interface LocalCursor {
 
 /** Immutable input captured for one complete root frame. */
 export interface ShellFrameInput {
+  readonly mascot?: { protocol: import('./mascot.js').MascotProtocol; row: number; col: number }
   readonly cols: number
   readonly rows: number
   readonly background: string
