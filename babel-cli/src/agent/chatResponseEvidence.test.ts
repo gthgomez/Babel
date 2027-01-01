@@ -424,6 +424,9 @@ test('a pass count must agree with the bound test run in either word order', () 
   const receipt = { command: 'node --test math.test.js', authority: true, stale: false, exit_code: 0,
     scope: 'targeted', tests_total: 17, tests_passed: 17, tests_failed: 0, tests_skipped: 0 }
   const command = '`node --test math.test.js`'
+  for (const suffix of [' passed 17 tests.', ': 17 tests passed.']) {
+    assert.equal(unsupportedTestClaim('Full suite: ' + command + suffix, receipt), true)
+  }
   for (const count of [17, 18]) {
     for (const claim of [command + ' passed ' + count + ' tests.', command + ': ' + count + ' tests passed.']) {
       assert.equal(unsupportedTestClaim(claim, receipt), count !== 17, claim)

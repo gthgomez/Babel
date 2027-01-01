@@ -305,7 +305,9 @@ function countDeliveryDiscrepancy(input: {
   const normalized = directive
     .replace(/\bcount of ([\w-]+) excluding (?:the )?header (?=(?:in|to) )/i,
       (text, noun: string) => ['row', 'record', stem].includes(noun.toLowerCase().replace(/s$/, '')) ? 'data row count ' : text)
-    .replace(/\bcount of [\w-]+, one [\w-]+ per line (?=(?:in|to) )/i, 'line count ')
+    .replace(/\bcount of ([\w-]+), one ([\w-]+) per line (?=(?:in|to) )/i,
+      (text, plural: string, unit: string) => plural.toLowerCase() === unit.toLowerCase() + 's' ||
+        (plural.toLowerCase() === 'people' && unit.toLowerCase() === 'person') ? 'line count ' : text)
     .replace(/\bcount of (?:items|rows) (?:inside|in) (?:the )?([\w.-]+) array (?=(?:in|to) )/i, '$1 item count ')
     .replace(/\b(?:number|count) of ((?:[\w.-]+ ){0,2})([\w-]+)s (?=(?:in|to) [\w./-]+\.\w+[.!]?$)/i,
     '$1$2 count ')
@@ -336,7 +338,7 @@ function countDeliveryDiscrepancy(input: {
       if (!expected && numericValue(output.text) !== 0) {
         // No literal matches can also mean that the modifier describes
         // a property. Never instruct a rewrite based on that inference.
-        if (!/\b(?:counted|defined|treated|interpreted|meaning|because|assuming)\b/i.test(input.answer))
+        if (!/\b(?:defined as|treated as|interpreted as|meaning|because|assuming|under|over|fewer than|more than|at least|at most)\b/i.test(input.answer))
           return 'No line matches the qualifier literally. Check whether it denotes a property or a value. Explain the selection rule before confirming the count.'
         return
       }

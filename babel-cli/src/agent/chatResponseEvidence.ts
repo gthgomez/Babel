@@ -68,7 +68,7 @@ export function unsupportedTestClaim(answer: string, receipt: ResponseVerifierEv
   const prose = answer.replace(/```[\s\S]*?```/g, '')
     .replace(/^\s*>.*$/gm, '')
     .replace(/\b(?:says?|said|claims?|claimed|wrote)\s*[: ,]*["“][^"”]*["”]/gi, '')
-  let priorCommand: { command: string; end: number } | undefined
+  let priorCommand: { command: string; end: number; prefix: string } | undefined
   for (const match of explicitClaims(prose)) {
     const prefix = prose.slice(0, match.index).split(/[.!?\n;]/).at(-1) ?? ''
     const tail = match.tail
@@ -83,7 +83,7 @@ export function unsupportedTestClaim(answer: string, receipt: ResponseVerifierEv
     const numeric = match.count !== undefined
     if (numeric && !/^tests?$/i.test(match.unit ?? '')) return true
     const command = match.command ?? (numeric && priorCommand && !/[.!?\n;]/.test(prose.slice(priorCommand.end, match.index)) ? priorCommand.command : undefined)
-    if (match.command) priorCommand = { command: match.command, end: match.index + match.text.length }
+    if (match.command) priorCommand = { command: match.command, prefix, end: match.index + match.text.length }
     const candidates = [...current.values()].filter(entry => entry.authority === true &&
       (command ? satisfiesVerifierRequirement(command, entry.command) :
         (analyzeVerifierIdentity(entry.command)?.family ?? 'unknown') !== 'unknown' &&
@@ -94,13 +94,14 @@ export function unsupportedTestClaim(answer: string, receipt: ResponseVerifierEv
       (candidates[0]!.tests_passed ?? 0) > (candidates[0]!.tests_total ?? -1))) return true
     const singleTest = !command && /^test$/i.test(match.unit ?? '') && candidates.length === 1 &&
       candidates[0]!.tests_total === 1 && candidates[0]!.tests_passed === 1 && candidates[0]!.tests_failed === 0
-    const scopePrefix = numeric && command && priorCommand ? prose.slice(priorCommand.end, match.index) : prefix
+    const scopePrefix = numeric && !match.command && command && priorCommand
+      ? priorCommand.prefix + ' ' + prose.slice(priorCommand.end, match.index) : prefix
     // A red/stale receipt supports an execution report, not a passing/current result.
     const executionOnly = match.execution &&
       !/\b(?:successfully|passed|green|exit(?:\s+code)?\s*0)\b/i.test(suffix)
     const assertsPassingTests = !/\bexit(?:\s+code)?\s*[:=]?\s*0\b/i.test(match.text)
     if (!executionOnly && candidates.some(entry => entry.exit_code !== 0 || entry.stale !== false ||
-        (((!command && !singleTest) || (numeric && /\b(?:all|(?:entire|whole|full)\s+(?:test\s+)?suite)\b/i.test(`${scopePrefix} ${match.text} ${suffix}`))) && entry.scope !== 'full_suite') ||
+        (((!command && !singleTest) || (numeric && /\b(?:all|(?:entire|whole|full)\s+(?:test\s+)?suite)\b/i.test(`${scopePrefix} ${match.command ? '' : match.text} ${suffix}`))) && entry.scope !== 'full_suite') ||
         (assertsPassingTests && (!Number.isFinite(entry.tests_total) ||
           (entry.tests_total ?? 0) <= (entry.tests_skipped ?? 0) ||
           verifierEvidenceCaveats({ exit_code: entry.exit_code,

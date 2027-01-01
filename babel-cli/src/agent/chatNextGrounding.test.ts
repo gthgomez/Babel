@@ -494,6 +494,8 @@ test('qualified count explanations and stale completion claims have different ev
   })
   assert.equal(testCount('sales.csv', 'id,price,tax\nA,3,0\nB,1,0\n', 'columns excluding the header', 'Three columns.'), undefined)
   assert.equal(testCount('names.txt', 'amy\nbob\njoe\n', 'short names', 'I counted names under four letters.'), undefined)
+  assert.ok(testCount('labels.txt', 'pear\nplum\npear\n', 'apple labels', 'I counted three apple labels.'))
+  assert.equal(testCount('words.txt', 'one two three\n', 'words, one sentence per line', 'Three words.'), undefined)
   const reads = [observation(projectRoot, 'current.txt', '12\n')]
   writeFileSync(join(projectRoot, 'current.txt'), '14\n')
   assert.ok(fileAnswerDiscrepancy({ projectRoot, reads, request: 'Write 12 to current.txt.',
