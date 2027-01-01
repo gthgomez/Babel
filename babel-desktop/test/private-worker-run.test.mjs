@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { PrivateWorkerRun, approvalToDesktop, buildWorkerEnvironment, workerEventToDesktop } from '../native/private-worker-run.mjs'
 
@@ -12,13 +13,15 @@ const entry = fileURLToPath(new URL('./fixtures/fake-private-worker.mjs', import
  * Remove a temp fixture directory. On Windows a just-killed child can hold its
  * cwd open briefly, so retry with a real budget rather than racing the OS.
  */
-function removeFixtureDir(root) {
-  try {
-    rmSync(root, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 })
-  } catch (error) {
-    if (process.platform !== 'win32' || error?.code !== 'EBUSY') throw error
-    // A leaked handle on the runner is not a product failure; the OS will
-    // reclaim the temp directory. Do not fail the assertion under test.
+async function removeFixtureDir(root) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rmSync(root, { recursive: true, force: true })
+      return
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error?.code) || attempt >= 40) throw error
+      await delay(250)
+    }
   }
 }
 
@@ -85,7 +88,7 @@ test('resident worker reuses one process and one thread across sequential turns'
     assert.equal(spawns.length, 1, 'two turns must reuse the resident worker process')
   } finally {
     await runner.shutdown()
-    removeFixtureDir(root)
+    await removeFixtureDir(root)
   }
 })
 
@@ -108,7 +111,7 @@ test('coalesced admission and terminal frames preserve the second turn without s
     assert.equal(readFileSync(join(root, 'spawns.txt'), 'utf8').trim().split('\n').length, 1)
   } finally {
     await runner.shutdown()
-    removeFixtureDir(root)
+    await removeFixtureDir(root)
   }
 })
 
@@ -125,7 +128,7 @@ test('a new conversation without a session id creates a new thread', async () =>
     assert.equal(readFileSync(join(root, 'threads.txt'), 'utf8').trim().split('\n').length, 2)
   } finally {
     await runner.shutdown()
-    removeFixtureDir(root)
+    await removeFixtureDir(root)
   }
 })
 
@@ -145,7 +148,7 @@ test('approvals surface through the Desktop binding and deny stays deny', async 
     await take(packets, packet => packet.kind === 'exit')
   } finally {
     await runner.shutdown()
-    removeFixtureDir(root)
+    await removeFixtureDir(root)
   }
 })
 
@@ -161,7 +164,7 @@ test('cancellation is sent to the worker and its terminal is preserved', async (
     await take(packets, packet => packet.kind === 'exit')
   } finally {
     await runner.shutdown()
-    removeFixtureDir(root)
+    await removeFixtureDir(root)
   }
 })
 
@@ -187,7 +190,7 @@ test('a failed worker handshake tears down its owned process instead of leaking 
   } finally {
     await runner.shutdown()
     // A killed child can hold its cwd briefly on Windows after the PID is gone.
-    removeFixtureDir(root)
+    await removeFixtureDir(root)
   }
 })
 
@@ -236,7 +239,7 @@ test('switching releases the previous thread, rotates at the lifetime limit and 
     assert.deepEqual(lines('resumed.txt'), ['chat-fixture-1'])
   } finally {
     await runner.shutdown()
-    removeFixtureDir(root)
+    await removeFixtureDir(root)
   }
 })
 
@@ -252,7 +255,7 @@ test('unacknowledged release blocks switching without losing the current thread'
     assert.equal(packets.filter(p => p.event?.type === 'run_complete').length, 2)
   } finally {
     await runner.shutdown()
-    removeFixtureDir(root)
+    await removeFixtureDir(root)
   }
 })
 
@@ -270,7 +273,7 @@ test('failed resume retires a possible hidden owner before the next request', as
     assert.equal(packets.filter(p => p.event?.type === 'run_complete').length, 1)
   } finally {
     await runner.shutdown()
-    removeFixtureDir(root)
+    await removeFixtureDir(root)
   }
 })
 

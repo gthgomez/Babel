@@ -660,3 +660,34 @@ test('quick commands preserve user drafts when idle, busy and reopened', async (
     assert.deepEqual(await page.evaluate(() => window.__runs), [])
   }, 'ready', null, saved)
 })
+
+test('blue launch, session preview and resume use retained records without running work',async()=>{
+  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE})
+  try{
+    const page=await browser.newPage({viewport:{width:1366,height:768}})
+    await page.evaluate(()=>{
+      window.__commands=[]
+      window.babelDesktop={
+        getInfo:async()=>({ready:true,officialCliReady:true,projectName:'demo',diagnostics:{ready:true}}),
+        listDirectory:async()=>[],readProviderRoute:async()=>({provider:'openrouter',model:'fixture'}),
+        listSessions:async()=>({sessions:[{id:'history',title:'Previous <edit>',messages:2}],total:1}),
+        openSession:async()=>({messages:[{role:'user',text:'Earlier request'},{role:'assistant',status:'complete',text:'Earlier answer'}]}),
+        run:async r=>window.__commands.push(r),onEvent:()=>{}
+      }
+    })
+    await page.setContent(html)
+    await page.locator('#launch-recent .session-button:not(.active)').waitFor()
+    await page.setViewportSize({width:390,height:844})
+    await page.locator('[data-action="toggle-left"]').click()
+    await page.locator('.browse-sessions').click()
+    await page.locator('#filter-sessions').fill('previous')
+    await page.locator('.session-pick:visible').click()
+    assert.equal(await page.locator('#session-preview h2').innerText(),'Previous <edit>')
+    assert.equal(await page.locator('#session-preview edit').count(),0)
+    await page.locator('#session-preview .primary').click()
+    assert.match(await page.locator('.resume-strip').innerText(),/earlier checks do not verify/)
+    await page.locator('.resume-strip button').click()
+    assert.match(await page.locator('.review-grid').innerText(),/Previous checks need revalidation/)
+    assert.deepEqual(await page.evaluate(()=>window.__commands),[])
+  }finally{await browser.close()}
+})
