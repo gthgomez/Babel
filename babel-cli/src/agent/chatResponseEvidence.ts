@@ -128,10 +128,12 @@ export function* mutationClaims(answer: string): Generator<string> {
   // Keep coordinated names together for the per-path check. Only accept
   // a complete affirmative clause here so conditions stay out of scope.
   const path = String.raw`\x60?[\w./-]+\.\w+\x60?`
-  const object = String.raw`(?:${path}|(?:the )?(?:report|summary|notice|list|note|file|export|copy|translation))`
+  const noun = '(?:report|summary|notice|list|note|file|export|copy|translation|output|result|total|count|estimate|draft|document|patch)'
+  const object = String.raw`(?:${path}|(?:the )?(?:(?:new|updated|revised|final) )?${noun})`
   const plural = String.raw`${object} and ${object} (?:are|were|have been) (?:written|saved|created|updated)`
-  const singular = String.raw`(?:${path}|the (?:[\w-]+ ){0,2}[\w-]+) (?:is|was|has been) (?:written|saved)`
-  const passive = new RegExp(String.raw`(?:^|[.!?]\s+|\n)\s*(?:${plural}|${singular})(?=[.!](?:\s|$)|$)`, 'gi')
+  const singular = String.raw`${object} (?:is|was|has been) (?:written|saved)`
+  const pending = String.raw`(?:, but (?:the rest|${object}) (?:is pending|awaits approval))?`
+  const passive = new RegExp(String.raw`(?:^|[.!?]\s+|\n)\s*(?:${plural}|${singular})(?=${pending}(?:[.!](?:\s|$)|$))`, 'gi')
   for (const match of prose.matchAll(passive)) yield match[0].trim()
   const verbs = String.raw`(?:updated|modified|changed|edited|created|wrote|saved|fixed|implemented|added|removed|deleted|renamed|patched|set)`
   const artifact = String.raw`(?:(?:(?:the|a|an)\s+)?(?:repository\s+map|repo(?:sitory)?|(?:both|all|two|the) (?:cards|files|deliverables|outputs|reports)|files?|code|implementation|source|patch|scripts?|modules?|bug|defect|[\w./\\-]+\.(?:[cm]?[jt]sx?|md|json|py|txt|html|css|csv))\b|\x60[^\x60\n]+\x60)`

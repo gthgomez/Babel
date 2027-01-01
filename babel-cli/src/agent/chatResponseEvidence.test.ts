@@ -448,11 +448,11 @@ test('passive coordinated file claims require evidence for both objects', () => 
 
 test('passive save confirmations require an observed mutation even without a path', () => {
   for (const answer of ['The result is saved. The rest is pending.', 'The count has been written.',
-    'The revised estimate was saved.', '`forecast.txt` is saved.']) {
+    'The revised estimate was saved.', 'The result is saved, but the rest is pending.', '`forecast.txt` is saved.']) {
     assert.equal(unsupportedMutationClaim(answer, false), true, answer)
     assert.equal(unsupportedMutationClaim(answer, true), false, answer)
   }
-  for (const answer of ['The estimate is not saved.', 'The result is saved if approved.',
+  for (const answer of ['The planet was saved.', 'The estimate is saved, but only if approved.', 'The estimate is not saved.', 'The result is saved if approved.',
     'Check whether the file is saved.', 'The result is saved?', 'The time is saved by caching.',
     '> The estimate was saved.', 'If the result is saved, stop.'])
     assert.equal(unsupportedMutationClaim(answer, false), false, answer)
