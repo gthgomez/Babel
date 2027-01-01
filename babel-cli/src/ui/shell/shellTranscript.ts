@@ -1,14 +1,11 @@
-import { border, dim, error, sectionLabel, success, wrapText } from '../theme.js'
+import { accentBright, border, error, sectionLabel, success, wrapText } from '../theme.js'
 import { measureDisplayWidth, truncateDisplay } from '../textLayout.js'
 import type { ToolCallPayload } from '../historyCells/types.js'
 
 const markdownHeading = /^#{1,3}\s+(\S.*)$/
 
 function clip(text: string, width: number): string {
-  if (width <= 0) return ''
-  if (measureDisplayWidth(text) <= width) return text
-  if (width === 1) return truncateDisplay(text, 1)
-  return `${truncateDisplay(text, width - 1)}…`
+  return truncateDisplay(text, width)
 }
 
 function cardLine(left: string, body: string, right: string, width: number): string {
@@ -30,7 +27,7 @@ function renderCard(title: string, bodyLines: readonly string[], width: number):
 
 /** YOU / BABEL label on its own line, with markdown headings drawn as cards. */
 export function formatShellSpeaker(label: 'YOU' | 'BABEL', body: string, width: number): string[] {
-  const lines: string[] = [sectionLabel(label)]
+  const lines: string[] = [clip((label === 'YOU' ? accentBright('❯ ') : accentBright('◆ ')) + sectionLabel(label), width)]
   const source = body.replace(/\r\n/g, '\n').split('\n')
   let index = 0
   while (index < source.length) {
@@ -66,13 +63,14 @@ export function formatShellTool(payload: ToolCallPayload, width: number): string
   if (width <= 0) return []
   const mark =
     payload.status === 'running'
-      ? dim('…')
+      ? accentBright('…')
       : payload.status === 'failed' || payload.status === 'cancelled'
         ? error('✗')
         : success('✓')
-  const left = `> ${payload.tool}  ${payload.target}`
+  const left = accentBright('  └─ ') + `> ${payload.tool}  ${payload.target}`
   const right = payload.detail?.trim() ? `${payload.detail.trim()} ${mark}` : mark
   const gap = width - measureDisplayWidth(left) - measureDisplayWidth(right)
   if (gap >= 1) return [`${left}${' '.repeat(gap)}${right}`]
-  return [clip(`${left}  ${payload.detail?.trim() ?? ''} ${mark}`.replace(/\s+/g, ' ').trim(), width)]
+  const compact = clip(left + (payload.detail?.trim() ? '  ' + payload.detail.trim() : ''), width - 2)
+  return [compact + ' '.repeat(Math.max(0, width - 1 - measureDisplayWidth(compact))) + mark]
 }

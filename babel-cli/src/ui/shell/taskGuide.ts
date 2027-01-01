@@ -36,26 +36,41 @@ export function guideChoices(draft: string, ready: boolean, repair?: string, pro
   return choices
 }
 
-/** Fit the welcome into the live conversation rectangle, including narrow split panes. */
-export function welcomeRows(width: number, height: number, ready: boolean, message: string): string[] {
+/** Center the hero independently from the composer and the recent list. */
+export function welcomeInset(width: number): number {
+  return Math.max(0, Math.floor((width - 76) / 2))
+}
+
+/** Keep the connectivity action visible even at the smallest usable grid. */
+export function welcomeRows(
+  width: number, height: number, ready: boolean, message: string,
+  sessions: readonly string[] = [], artwork = false,
+): string[] {
   if (height < 1 || width < 1) return []
-  const wide = width >= 66 && height >= 9
-  const inset = Math.max(0, Math.floor((width - (wide ? 64 : 42)) / 2))
-  const fit = (text: string) => truncateDisplay(text, width - inset)
-  const title = 'What would you like to work on?'
+  const inset = welcomeInset(width)
+  const span = Math.min(width, 76)
   const action = ready ? 'F2  Account and model' : 'F2  Connection options'
-  const rows = wide ? [
-    accent('       ▌▀▀') + '        ' + muted('HELLO, I’M BABEL'),
-    accent('     ▄█▀█▄') + '        ' + bold(title),
-    accent('    █ ▪ ▪ █'),
-    accentSecondary('  ▄█▀▀▀▀▀▀▀█▄') + '     ' + accent(action),
-    accentSecondary('  █ ▪ ▐█▌ ▪ █') + '     ' + (ready ? 'Or type your own task below.' : 'Write your task now. Connect when ready.'),
-    muted(' ▀▀▀▀▀▀▀▀▀▀▀▀▀'),
-    '',
-    ready ? '  Build a feature    ·    Fix a bug    ·    Understand code' : truncateDisplay(message, 64),
-  ] : [accent(fit(action)), fit(title), fit(ready ? 'Build  ·  Fix  ·  Understand' : message)]
-  return [...Array<string>(Math.max(0, Math.floor((height - rows.length) / 2))).fill(''),
-    ...rows.slice(0, height).map(line => ' '.repeat(inset) + line)]
+  const title = 'What are we building?'
+  const summary = ready ? 'Build a feature  ·  Fix a bug  ·  Understand code' : message
+  const rows: string[] = []
+  if (span >= 60 && height >= 9) {
+    const face = [' ▟██▘        ▝██▙ ', ' ██  ▗▄▄▄▄▄▄▖  ██ ', ' ██ ▐ ▌    ▐ ▌ ██ ',
+      ' ██ ▐ ▘    ▝ ▌ ██ ', ' ▜██▖▝▀▀▀▀▀▀▘▗██▛ ', '     ▟▛    ▜▙     ', '     ▘      ▝     ']
+    const intro = [
+      muted('⣀⠤⠒⠉⠉⠒⠤⣀⣀⠤⠒⠉⠉⠒⠤⣀⣀⠤⠒⠉⠉⠒⠤⣀'),
+      bold('BABEL'), '', bold(title), accentSecondary(action),
+      ready ? 'Type a task below.' : 'Write your task now. Connect when ready.',
+    ]
+    face.forEach((line, i) => rows.push((artwork ? ' '.repeat(18) : accent(line)) + '   ' + (intro[i] ?? '')))
+    rows.push(summary)
+  } else {
+    rows.push(accentSecondary(action), bold(title), summary)
+  }
+  if (sessions.length && height >= rows.length + 3) {
+    rows.push('', accentSecondary('Recent sessions') + muted('   /resume'))
+    for (const session of sessions.slice(0, Math.min(3, height - rows.length))) rows.push('  ' + session)
+  }
+  return rows.slice(0, height).map(line => ' '.repeat(inset) + truncateDisplay(line, span))
 }
 
 /** A successful connection check never sends a previously blocked draft. */

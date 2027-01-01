@@ -164,9 +164,9 @@ export function formatResumedTerminalNotice(
     ? ` Missing acceptance evidence: ${formatMissingCriteria(missingAcceptanceCriteria)}.`
     : '';
   const historical = verifierFreshness === 'stale'
-    ? ' Previous check passed (exit 0). Its result is stale for the current files.'
+    ? '\n! Recheck needed  ·  Previous check passed (exit 0). Its result is stale for the current files.\n  Inspect with /diff before requesting another check.'
     : verifierFreshness === 'unconfirmed'
-      ? ' Verification is archived. Current-file freshness could not be established.'
+      ? '\n! Verification is archived. Current-file freshness could not be established.\n  Inspect with /diff before requesting another check.'
       : '';
   const axes = delivery ? ' Ready for review: not established. Behavior verified: not established. Historical delivery facts require revalidation.' : '';
   return outcome ? `Latest turn: ${outcome}${reason}.${verification}${criteria}${historical}${axes}` : 'No durable outcome recorded for the latest turn.';

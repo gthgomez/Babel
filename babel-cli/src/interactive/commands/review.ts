@@ -44,18 +44,21 @@ function setDraft(ctx: ReplContext, text: string): void {
 export async function handleDiffReview(ctx: ReplContext): Promise<void> {
   const draft = getDraft(ctx);
   const target = ctx.resolveCurrentTarget();
+  const history = ctx.shellRuntime?.getSnapshot().lastOutcome
   const runReview = () =>
     openLastReviewDiff({
       getComposerDraft: () => draft,
       // Restore only after the exclusive terminal lease reattaches input.
       setComposerDraft: () => undefined,
       cwd: target.targetRoot,
+      ...(history ? { history } : {}),
     });
   const result = ctx.withExclusiveTerminal
     ? await ctx.withExclusiveTerminal('diff-review', runReview)
     : await withExclusiveStdin(runReview, ctx.rl);
   // Replacing unchanged editor text discards the backing data for collapsed pastes.
   if (getDraft(ctx) !== result.restoredDraft) setDraft(ctx, result.restoredDraft);
+  ctx.shellHost?.renderNow()
 }
 
 export function handleCancelTurn(ctx: ReplContext): void {

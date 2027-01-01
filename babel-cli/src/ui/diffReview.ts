@@ -3,6 +3,8 @@
  * Reuses git + pager primitives; does not invent a new diff engine.
  */
 
+import { accentBright, error, muted, success } from './theme.js'
+import { sanitizeUntrustedTerminalBlock } from './sanitize.js'
 import { runGitCommand } from '../utils/gitExec.js';
 import { PagerOverlay } from './pagerOverlay.js';
 import { ScrollbackBuffer } from './scrollback.js';
@@ -14,6 +16,7 @@ export interface ReviewDiffState {
 }
 
 export interface DiffReviewPorts {
+  history?: string
   getDiff: () => Promise<string> | string;
   getComposerDraft: () => string;
   setComposerDraft: (text: string) => void;
@@ -54,6 +57,9 @@ export async function collectWorkspaceDiff(cwd: string): Promise<string> {
     ['ls-files', '--others', '--exclude-standard', '-z'],
     cwd,
   );
+  if ([result, staged, untracked].some(probe => probe.status !== 0)) {
+    return 'Diff unavailable. Check the repository and the protected Git installation.'
+  }
   const parts = [result.stdout.trim(), staged.stdout.trim()].filter(Boolean);
 
   if (untracked.status === 0 && untracked.stdout.length > 0) {
@@ -65,6 +71,9 @@ export async function collectWorkspaceDiff(cwd: string): Promise<string> {
       );
       // git diff --no-index returns 1 when the files differ. Its binary form
       // reports a safe summary instead of copying binary bytes to the pager.
+      if (fileDiff.status !== 0 && fileDiff.status !== 1) {
+        parts.push('# Diff unavailable for ' + JSON.stringify(path))
+      }
       if ((fileDiff.status === 0 || fileDiff.status === 1) && fileDiff.stdout.trim()) {
         parts.push(`# Untracked file: ${JSON.stringify(path)}\n${fileDiff.stdout.trim()}`);
       }
@@ -83,12 +92,24 @@ export async function openDiffReview(ports: DiffReviewPorts): Promise<{
 }> {
   const draftBefore = ports.getComposerDraft();
   const diffText = await ports.getDiff();
-  const buffer = new ScrollbackBuffer();
-  for (const line of diffText.split('\n')) {
-    buffer.push(line);
+  const buffer = new ScrollbackBuffer()
+  const lines = sanitizeUntrustedTerminalBlock(diffText).split('\n')
+  buffer.push(accentBright('[o o] BABEL  /  Review changes'))
+  buffer.push(muted('Workspace diff  ·  Includes local edits  ·  Read only'))
+  if (ports.history) buffer.push(muted('Last turn (historical)  ·  ' + sanitizeUntrustedTerminalBlock(ports.history).replace(/\n/g, ' ')))
+  buffer.push('')
+  for (const line of lines) {
+    if (/^(diff --git |@@ |--- |\+\+\+ |# Untracked file:)/.test(line)) buffer.push(accentBright(line))
+    else if (line.startsWith('+')) buffer.push(success(line))
+    else if (line.startsWith('-')) buffer.push(error(line))
+    else buffer.push(line)
   }
-  await PagerOverlay.show(buffer);
-  ports.setComposerDraft(draftBefore);
+  buffer.setViewportOffset(Math.max(0, buffer.totalLines - Math.max(3, (process.stdout.rows || 24) - 1)))
+  try {
+    await PagerOverlay.show(buffer)
+  } finally {
+    ports.setComposerDraft(draftBefore)
+  }
   return { restoredDraft: draftBefore, diffText };
 }
 
@@ -96,9 +117,11 @@ export async function openLastReviewDiff(ports: {
   getComposerDraft: () => string;
   setComposerDraft: (text: string) => void;
   cwd?: string;
+  history?: string
 }): Promise<{ restoredDraft: string; diffText: string }> {
   const cwd = ports.cwd ?? lastReview.cwd ?? process.cwd();
   return openDiffReview({
+    ...(ports.history ? { history: ports.history } : {}),
     getDiff: () => collectWorkspaceDiff(cwd),
     getComposerDraft: ports.getComposerDraft,
     setComposerDraft: ports.setComposerDraft,

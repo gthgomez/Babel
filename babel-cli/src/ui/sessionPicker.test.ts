@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { SessionPicker } from './sessionPicker.js';
+import { registerExclusiveTerminalRunner } from './inputCoordinator.js';
 import { isA11yMode } from './a11y.js';
 import type { ChatSessionInfo } from '../services/chatSessionIndex.js';
 
@@ -96,5 +97,34 @@ test('interactive picker is opt-in (default is plain; non-TTY still cancels)', a
     Object.defineProperty(process.stdout, 'isTTY', { value: origIsTTY, configurable: true });
     if (prevFlag === undefined) delete process.env['BABEL_INTERACTIVE_RESUME_PICKER'];
     else process.env['BABEL_INTERACTIVE_RESUME_PICKER'] = prevFlag;
+  }
+});
+
+test('picker drains only before the hosted shell resumes its input reader', async (t) => {
+  const origIsTTY = process.stdout.isTTY;
+  const flag = process.env['BABEL_INTERACTIVE_RESUME_PICKER'];
+  const events: string[] = [];
+  const unregister = registerExclusiveTerminalRunner(async (_reason, work) => {
+    const result = await work();
+    events.push('resume');
+    return result;
+  });
+  try {
+    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+    process.env['BABEL_INTERACTIVE_RESUME_PICKER'] = '0';
+    t.mock.method(SessionPicker as unknown as { showPlain(): Promise<unknown> }, 'showPlain',
+      async () => ({ action: 'cancel' }));
+    t.mock.method(process.stdin, 'pause', () => {
+      events.push('pause');
+      return process.stdin;
+    });
+    t.mock.method(process.stdin, 'read', () => null);
+    assert.deepEqual(await SessionPicker.show([makeSession({ id: 'session' })]), { action: 'cancel' });
+    assert.deepEqual(events, ['pause', 'resume']);
+  } finally {
+    unregister();
+    Object.defineProperty(process.stdout, 'isTTY', { value: origIsTTY, configurable: true });
+    if (flag === undefined) delete process.env['BABEL_INTERACTIVE_RESUME_PICKER'];
+    else process.env['BABEL_INTERACTIVE_RESUME_PICKER'] = flag;
   }
 });

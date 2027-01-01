@@ -23,6 +23,7 @@ import { createPromptInputAdapter, shouldUsePromptInputV2 } from '../ui/promptIn
 import { resolveAgentTarget, type AgentTargetContext } from '../services/targetResolver.js';
 import { ScreenManager } from '../ui/screenManager.js';
 import { PaneManager } from '../ui/paneManager.js';
+import { mascotProtocol } from '../ui/shell/mascot.js'
 import { guideChoices, guideHint, welcomeRows } from '../ui/shell/taskGuide.js';
 import { CommandPalette } from '../ui/palette.js';
 import { alert } from '../ui/dialog.js';
@@ -480,7 +481,7 @@ export class BabelRepl {
           ? ['Session list unavailable']
           : sources.sessionStatus === 'loading'
             ? ['Loading sessions…']
-            : sources.sessions.map((row) => row.label);
+            : sources.sessions.map((row) => sanitizeUntrustedTerminalField(row.label));
       const ready = this.connectionReadiness?.canSend ?? true
       const work = this.shellRuntime?.activeWork()
       if (this.unsentDraft && adapter.getPromptInput()?.getState().text !== this.unsentDraft) {
@@ -490,17 +491,26 @@ export class BabelRepl {
       const composerHint = activity !== 'idle' ? work || 'Working…'
         : this.needsProject && ready ? 'Not sent  ·  F2  Choose project folder'
         : guideHint(ready, !!this.unsentDraft, !!this.connectionReadiness?.repairCommand)
+      const welcome = conversation.length === 0 && activity === 'idle'
+      const welcomeWidth = layout.conversationText?.width ?? layout.center?.width ?? 1
+      const welcomeHeight = layout.conversationText?.height ?? layout.conversation?.height ?? 0
+      const hero = welcome && welcomeWidth >= 60 && welcomeHeight >= 9 && presentation.focus !== 'sessions'
+      const artwork = hero && presentation.focus === 'composer'
+        ? mascotProtocol() : undefined
       return buildShellFrameInput(layout, {
+        ...(artwork ? { artwork } : {}),
+        activity, hero,
+        sessionIds: sources.sessions.map(row => sanitizeUntrustedTerminalField(row.id)),
         composerHint,
         account: sanitizeUntrustedTerminalField(this.connectionReadiness?.accountLabel),
         mode: this.state.mode,
         model: this.state.resolvedModelId ?? this.state.model ?? 'auto',
         project: sanitizeUntrustedTerminalField(path.basename(this.targetOverrideRoot ?? this.cachedTargetRoot ?? '') || this.state.project || 'Current folder'),
-        conversation: conversation.length || activity !== 'idle' ? conversation : welcomeRows(
-          layout.conversationText?.width ?? layout.center?.width ?? 1,
-          layout.conversationText?.height ?? layout.conversation?.height ?? 0,
-          ready, this.connectionReadiness?.guideSummary ?? '',
-        ),
+        conversation: welcome ? welcomeRows(
+          welcomeWidth, welcomeHeight, ready, this.connectionReadiness?.guideSummary ?? '',
+          sources.sessionStatus === 'ready' && !layout.left ? sessionLabels : [],
+          !!artwork,
+        ) : conversation,
         sessions: sessionLabels,
         projectRows:
           sources.projectRows.length > 0

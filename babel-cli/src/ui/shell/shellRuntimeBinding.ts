@@ -5,7 +5,10 @@ import {
   createPlainCell,
   createUserMessageCell,
 } from '../historyCells/cells.js';
-import { stripAnsi } from '../theme.js';
+import { stripAnsi, success, error, muted } from '../theme.js'
+import { sanitizeUntrustedTerminalBlock } from '../sanitize.js'
+import { truncateDisplay } from '../textLayout.js'
+import { redactSecrets } from '../../utils/redaction.js'
 import { HistoryTranscript } from '../historyCells/transcript.js';
 import { HistoryCellViewport } from '../historyCells/viewport.js';
 import type { HistoryCellRecord } from '../historyCells/types.js';
@@ -73,6 +76,8 @@ export class ShellRuntimeBinding {
   private nextActivityId = 1_000_000;
   private nextNoteId = 1;
   private activity: ShellActivity = 'idle';
+  // A live excerpt only. Do not serialize patch text into session records.
+  private patchExcerpt: string[] = []
   private lastOutcome: string | null = null;
   private readonly onChange: (() => void) | undefined;
 
@@ -116,6 +121,9 @@ export class ShellRuntimeBinding {
     this.toolIdQueue.length = 0;
     this.nextToolId = 1;
     this.activityIds.clear();
+    this.patchExcerpt = []
+    this.lastOutcome = null
+    this.activity = 'idle'
     this.store.startSession(threadId, records);
     this.syncViewport();
   }
@@ -144,6 +152,7 @@ export class ShellRuntimeBinding {
     this.toolIdQueue.length = 0;
     this.nextToolId = 1;
     this.activityIds.clear();
+    this.patchExcerpt = []
     this.syncViewport();
   }
 
@@ -252,6 +261,15 @@ export class ShellRuntimeBinding {
       }
       case 'file_changed': {
         this.activity = 'running';
+        this.patchExcerpt = []
+        if (event.content && !/(?:^|[\\/])(?:\.env|credentials|secrets?|id_rsa)|\.(?:key|pem)$/i.test(event.path)) {
+          const patch = sanitizeUntrustedTerminalBlock(event.content.slice(0, 8192))
+          if (/^(?:@@|diff --git |\*\*\* Begin Patch|--- )/m.test(patch)) {
+            this.patchExcerpt = redactSecrets(patch).split('\n')
+              .filter(line => /^[+-]/.test(line) && !/^(?:---|\+\+\+)/.test(line))
+              .slice(0, 4)
+          }
+        }
         const changedId = this.nextActivityId++;
         this.transcript.beginToolCall(changedId, 'file_changed', event.path);
         this.transcript.completeToolCall(changedId, `+${event.additions} -${event.deletions}`);
@@ -351,7 +369,13 @@ export class ShellRuntimeBinding {
     // Store mutations already sync the cells. Reflow for this paint without
     // emitting an onChange event that would schedule the next paint.
     this.viewport.setWidth(width);
-    return this.viewport.getVisibleRows(height);
+    const rows = this.viewport.getVisibleRows(height)
+    if (this.activity !== 'running' || this.viewport.scrollOffsetRows || height < 12 || !this.patchExcerpt.length) return rows
+    const excerpt = this.patchExcerpt.map(line => {
+      const tint = line.startsWith('+') ? success : error
+      return tint(truncateDisplay('    ' + line, width))
+    })
+    return [...rows, muted(truncateDisplay('  Latest patch excerpt  ·  /diff for workspace', width)), ...excerpt].slice(-height)
   }
 
   /** Live event counts exclude settled calls and never estimate remaining work. */
@@ -391,6 +415,7 @@ export class ShellRuntimeBinding {
     this.toolIds.clear();
     this.toolIdQueue.length = 0;
     this.activityIds.clear();
+    this.patchExcerpt = []
     this.activity = 'idle';
     this.lastOutcome = outcome ?? this.lastOutcome ?? 'completed';
     this.syncViewport();
@@ -403,6 +428,7 @@ export class ShellRuntimeBinding {
     this.toolIds.clear();
     this.toolIdQueue.length = 0;
     this.activityIds.clear();
+    this.patchExcerpt = []
     this.activity = 'idle';
   }
 
